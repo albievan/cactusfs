@@ -809,7 +809,7 @@
           "buckets"
         ],
         "summary": "Create a sub-bucket, or set its policy",
-        "description": "Registers a sub-bucket of the bucket with the policy in the body, or - when the bucket has one of\nthis name - sets its policy in place of the one it had; it keeps the time it was created. Without\n`policy` the sub-bucket has no policy of its own, and one it had is removed. Registering a sub-bucket\nover keys that exist adopts them: nothing is moved, copied or renamed.\n\nA bucket has at most 10 sub-buckets: an 11th is refused with 409 and the problem code\n`TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit; sub-buckets do not nest.\n\nThe policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:\nevery resource is its keys (`arn:aws:s3:::<bucket>/<name>/*`), or the bucket for listing; its actions\nare those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow\nanything to a caller who has not authenticated, and cannot deny listing. A document that does not\nkeep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code\n`InvalidPolicy`, and nothing is changed. The problem then carries `faults`: every fault of the\ndocument, located, as `validateSubBucketPolicy` gives them.\n\nThe authorizer judges a request on a key of the sub-bucket by the caller's own policies, the\nbucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this\naction is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.\n",
+        "description": "Registers a sub-bucket of the bucket with the policy in the body, or - when the bucket has one of\nthis name - sets its policy in place of the one it had; it keeps the time it was created. Without\n`policy` the sub-bucket has no policy of its own, and one it had is removed. Registering a sub-bucket\nover keys that exist adopts them: nothing is moved, copied or renamed.\n\nA bucket has at most 10 sub-buckets: an 11th is refused with 409 and the problem code\n`TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit; sub-buckets do not nest.\n\nThe policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:\nevery resource is its keys (`arn:aws:s3:::<bucket>/<name>/*`), or the bucket for listing; its actions\nare those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow\nanything to a caller who has not authenticated, and cannot deny listing. A document that does not\nkeep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code\n`InvalidPolicy`, and nothing is changed. The problem then carries `faults`: every fault of the\ndocument, located, as `validateSubBucketPolicy` gives them.\n\nThe authorizer judges a request on a key of the sub-bucket by the caller's own policies, the\nbucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this\naction is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.\n\nWith `If-None-Match: *` the request only creates (PLAN Goal U): when the bucket has a sub-bucket of\nthis name already it is refused with 412 and the problem code `SubBucketExists`, the refusal is\naudited, and the sub-bucket is left as it was. It is decided after the authorization, so who may\nnot create one learns nothing of whether it is there. The check is made before the change and is\nnot part of it: two requests that create the same sub-bucket at the same moment can both pass it,\nand the later one's policy is the one kept. A conditional change in the metadata is not yet made\n(open in PLAN.md).\n",
         "x-cactusfs-action": "s3:PutSubBucket",
         "parameters": [
           {
@@ -823,6 +823,17 @@
           },
           {
             "$ref": "#/components/parameters/CSRFToken"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "`*`: create only - refuse with 412 when a sub-bucket of this name is there already.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "*"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -858,6 +869,16 @@
           },
           "409": {
             "description": "The bucket has 10 sub-buckets already (`code` is `TooManySubBuckets`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Asked to create only, and the bucket has a sub-bucket of this name already (`code` is `SubBucketExists`).",
             "content": {
               "application/problem+json": {
                 "schema": {

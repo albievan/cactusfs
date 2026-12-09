@@ -18,6 +18,7 @@ import {
   CHANGED_WHILE_CHECKED,
   checkingOf,
   NOT_SAVED_NOTICE,
+  usePolicyTools,
   usePolicyValidation,
   useRefusal,
   useSharedPolicyTools,
@@ -508,6 +509,8 @@ interface CreateSubBucketProps {
   /** The node's catalogue, read once for the section. */
   tools: PolicyTools;
   onCreated: () => void;
+  /** The name the form begins with: a prefix of the bucket being made a sub-bucket. */
+  initialName?: string;
 }
 
 /** Whether a name can be carried by the address of a sub-bucket: not empty, "." or "..". */
@@ -520,15 +523,17 @@ function addressable(name: string): boolean {
  * builder beside its JSON - or without. A policy typed is checked as the
  * policy of the sub-bucket named, once there is a name to check it for.
  */
-function CreateSubBucket({ bucket, shown, tools, onCreated }: CreateSubBucketProps) {
+export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName = '' }: CreateSubBucketProps) {
   const headingId = useId();
   const ruleId = useId();
   const policyId = useId();
   const action = useAction();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialName);
   const [text, setText] = useState('');
   // The name the last creation was of: what its error is said of.
   const [creating, setCreating] = useState('');
+  // What the last creation made, from the node's answer: said even when the list cannot be read.
+  const [made, setMade] = useState('');
   const refusal = useRefusal();
   // The faults the check at creation found, with the text it checked.
   const [checked, setChecked] = useState<{ text: string; faults: PolicyFault[] } | null>(null);
@@ -570,6 +575,7 @@ function CreateSubBucket({ bucket, shown, tools, onCreated }: CreateSubBucketPro
       }
     }
     setCreating(name);
+    setMade('');
     const sent = text;
     const created = name;
     void action.run(async () => {
@@ -587,10 +593,12 @@ function CreateSubBucket({ bucket, shown, tools, onCreated }: CreateSubBucketPro
           throw new Error(NOT_SAVED_NOTICE);
         }
       }
+      let answer: SubBucket;
       try {
-        await unwrap(
+        answer = await unwrap(
           api.PUT('/buckets/{bucket}/subbuckets/{name}', {
-            params: { path: { bucket, name } },
+            // Create only: one that is there - though the list could not show it - is refused, never replaced.
+            params: { path: { bucket, name }, header: { 'If-None-Match': '*' } },
             body: typed === undefined ? {} : { policy: typed.document },
             bodySerializer: () => (typed === undefined ? '{}' : typed.body),
           }),
@@ -601,12 +609,14 @@ function CreateSubBucket({ bucket, shown, tools, onCreated }: CreateSubBucketPro
       }
       setName('');
       setText('');
+      setMade(`Sub-bucket ${answer.name} created.`);
       onCreated();
     });
   };
 
   const explain = firstOf(
     SUB_BUCKETS_ON_AN_OLDER_NODE,
+    onCode('SubBucketExists', `Sub-bucket ${creating} is there already: it was left as it is. Open it to change its policy.`),
     onCode(
       'TooManySubBuckets',
       `A bucket has at most ${String(MOST_SUB_BUCKETS)} sub-buckets, and ${bucket} has as many already: delete one before creating ${creating}.`,
@@ -654,6 +664,9 @@ function CreateSubBucket({ bucket, shown, tools, onCreated }: CreateSubBucketPro
         />
         <div className="field-full">
           <ProblemNotice error={action.error} explain={explain} />
+          <p className="form-hint" role="status">
+            {made}
+          </p>
         </div>
         <div className="form-actions d-flex flex-wrap gap-2">
           <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this sub-bucket">
@@ -661,6 +674,78 @@ function CreateSubBucket({ bucket, shown, tools, onCreated }: CreateSubBucketPro
           </button>
         </div>
       </form>
+    </section>
+  );
+}
+
+/** The sub-bucket a prefix of the browser could be: one segment and a slash. */
+export function firstLevelName(prefix: string): string | undefined {
+  const match = /^([^/]+)\/$/.exec(prefix);
+  return match?.[1];
+}
+
+/**
+ * Making a sub-bucket from the object browser (PLAN Goal U): at the top of a
+ * bucket, a new one; at a first-level prefix, that prefix - its keys are
+ * adopted, nothing is moved. Sub-buckets do not nest, so deeper nothing is
+ * offered. The node decides whether the caller may.
+ */
+export function NewSubBucket({ bucket, prefix }: { bucket: string; prefix: string }) {
+  const tools = usePolicyTools(false);
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState('');
+  const named = firstLevelName(prefix);
+  if (prefix !== '' && named === undefined) {
+    return null;
+  }
+  const label = named === undefined ? 'New sub-bucket' : `Make ${named} a sub-bucket`;
+  return (
+    <section className="card card-body panel" aria-label={label}>
+      {open ? (
+        <>
+          <CreateSubBucket
+            bucket={bucket}
+            shown={undefined}
+            tools={tools}
+            initialName={named ?? ''}
+            onCreated={() => {
+              setDone(named === undefined ? 'The sub-bucket is made.' : `${named} is a sub-bucket now: its keys are as they were.`);
+            }}
+          />
+          <p className="form-hint" role="status">
+            {done}
+          </p>
+          <div className="d-flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              onClick={() => {
+                setOpen(false);
+              }}
+            >
+              <i className="bi bi-x-lg" aria-hidden="true" /> <span className="btn-text">Close</span>
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="d-flex flex-wrap align-items-center gap-2">
+          <button
+            type="button"
+            className="btn btn-outline-primary"
+            onClick={() => {
+              setOpen(true);
+              setDone('');
+            }}
+            title={
+              named === undefined
+                ? 'Register a sub-bucket of this bucket: a first-level prefix with a policy of its own'
+                : `Register ${named}/ as a sub-bucket, with a policy of its own; its objects stay where they are`
+            }
+          >
+            <i className="bi bi-folder-plus" aria-hidden="true" /> <span className="btn-text">{label}</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }

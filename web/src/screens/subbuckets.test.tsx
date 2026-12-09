@@ -532,6 +532,22 @@ describe('creating a sub-bucket', () => {
       expect(api.callsTo('GET', '/buckets/photos/subbuckets')).toHaveLength(2);
     });
     expect(api.callsTo('PUT', '/buckets/photos/subbuckets/scans')[0]?.body).toBe('{}');
+    // Create only (PLAN Goal U): a sub-bucket the list could not show is never replaced.
+    expect(api.callsTo('PUT', '/buckets/photos/subbuckets/scans')[0]?.headers.get('If-None-Match')).toBe('*');
+    expect(await screen.findByText('Sub-bucket scans created.')).toBeTruthy();
+  });
+
+  it('says that a sub-bucket is there already, and that it was left as it is (PLAN Goal U)', async () => {
+    signedIn({
+      // A caller who may create sub-buckets and not list them.
+      'GET /buckets/photos/subbuckets': () => refusal(403, 'AccessDenied', 'Access denied'),
+      'PUT /buckets/photos/subbuckets/scans': () => refusal(412, 'SubBucketExists', 'The sub-bucket is there already'),
+    });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    typeInto(NEW_SUB_NAME, 'scans');
+    fireEvent.click(screen.getByRole('button', { name: 'Create sub-bucket' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Sub-bucket scans is there already: it was left as it is.');
   });
 
   it.each([

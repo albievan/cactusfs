@@ -1773,7 +1773,15 @@ func (o *operations) PutSubBucket(ctx context.Context, request api.PutSubBucketR
 	if request.Body.Policy != nil {
 		policy = policyBytes(*request.Body.Policy)
 	}
-	sub, err := subBuckets.Put(ctx, who(ctx), request.Bucket, request.Name, policy)
+	put := subBuckets.Put
+	if m := request.Params.IfNoneMatch; m != nil {
+		if *m != "*" {
+			return nil, fmt.Errorf("%w: If-None-Match must be *", domain.ErrInvalidArgument)
+		}
+		// Create only: one that is there is refused, not replaced.
+		put = subBuckets.Create
+	}
+	sub, err := put(ctx, who(ctx), request.Bucket, request.Name, policy)
 	if err != nil {
 		return nil, err
 	}

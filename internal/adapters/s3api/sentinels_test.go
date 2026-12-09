@@ -72,9 +72,12 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrSubBucketNotFound:     {500, "InternalError"},
 		domain.ErrTooManySubBuckets:     {500, "InternalError"},
 		domain.ErrSubBucketNotEmpty:     {500, "InternalError"},
-		domain.ErrTooManyRequests:       {500, "InternalError"},
-		domain.ErrTooManyBuckets:        {500, "InternalError"},
-		domain.ErrQuotaExceeded:         {403, "QuotaExceeded"},
+		// Made only by the management API (PLAN Goal U): no S3 request
+		// returns it.
+		domain.ErrSubBucketExists: {500, "InternalError"},
+		domain.ErrTooManyRequests: {500, "InternalError"},
+		domain.ErrTooManyBuckets:  {500, "InternalError"},
+		domain.ErrQuotaExceeded:   {403, "QuotaExceeded"},
 		// A preview is the management API's (ADR-0028); S3 never meets one.
 		domain.ErrNotPreviewable:  {500, "InternalError"},
 		domain.ErrPreviewTooLarge: {500, "InternalError"},

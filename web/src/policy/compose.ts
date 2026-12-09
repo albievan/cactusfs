@@ -558,6 +558,13 @@ export function advise(rule: Rule, offered: readonly Ability[]): Advice[] {
       fix: { label: 'Add List contents', rule: putChip(rule, { kind: 'ability', ability: 'list' }, 'may') },
     });
   }
+  if (rule.may.includes('create-sub-buckets') && !usesObjects && !mentions(rule, 'list') && has('list')) {
+    advice.push({
+      level: 'tip',
+      text: 'To find the bucket in their list of buckets, and see what they make in it, they also need to list what is in it.',
+      fix: { label: 'Add List contents', rule: putChip(rule, { kind: 'ability', ability: 'list' }, 'may') },
+    });
+  }
   if (rule.may.includes('write') && !mentions(rule, 'delete') && has('delete')) {
     advice.push({
       level: 'tip',

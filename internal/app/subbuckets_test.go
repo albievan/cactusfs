@@ -652,3 +652,46 @@ func TestSubBucketServicePutReturnsItsOwnPolicy(t *testing.T) {
 		t.Errorf("Put without a policy = %+v, %v", got, err)
 	}
 }
+
+// TestSubBucketServiceCreate (PLAN Goal U): create only - a sub-bucket that is
+// there is refused with domain.ErrSubBucketExists, audited as failed, and
+// left as it was; one that is not is made, by a holder of s3:PutSubBucket
+// alone; who may not create one is refused before anything is looked at.
+func TestSubBucketServiceCreate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSubBucketFixture(t)
+	f.register(t, "site", map[string]string{"reports": reportsPolicy})
+	// May create sub-buckets of site and nothing else.
+	creator := iam.Principal{AccessKeyID: "C", User: "cleo", Policies: []iam.Document{{
+		Version: iam.PolicyVersion, Statements: []iam.Statement{{Effect: iam.Allow, Actions: []string{"s3:PutSubBucket"}, Resources: []string{"arn:aws:s3:::site"}}},
+	}}}
+
+	made, err := f.subs.Create(ctx, creator, "site", "drafts", nil)
+	if err != nil || made.Name != "drafts" {
+		t.Fatalf("Create by a holder of s3:PutSubBucket alone = %+v, %v", made, err)
+	}
+	wantRecord(t, f.records(t), iam.ActionPutSubBucket, audit.Succeeded)
+
+	if _, err := f.subs.Create(ctx, creator, "site", "reports", nil); !errors.Is(err, domain.ErrSubBucketExists) {
+		t.Fatalf("Create of a sub-bucket that is there = %v, want %v", err, domain.ErrSubBucketExists)
+	}
+	stored, err := f.meta.GetSubBucket(ctx, "site", "reports")
+	if err != nil || string(stored.Policy) != reportsPolicy {
+		t.Errorf("the sub-bucket that was there was changed: %+v, %v", stored, err)
+	}
+	refused := wantRecord(t, f.records(t), iam.ActionPutSubBucket, audit.Failed)
+	if refused.Details["sub_bucket"] != "reports" {
+		t.Errorf("the refusal is recorded as %+v", refused.Details)
+	}
+
+	// Who may not create one is told so, whether the name is there or not.
+	for _, name := range []string{"reports", "nothing-here"} {
+		if _, err := f.subs.Create(ctx, subReader, "site", name, nil); !errors.Is(err, domain.ErrAccessDenied) {
+			t.Errorf("Create of %s by who may not = %v, want access denied", name, err)
+		}
+	}
+	if _, err := f.subs.Create(ctx, subAdmin, "nowhere", "x", nil); !errors.Is(err, domain.ErrBucketNotFound) {
+		t.Errorf("Create in a bucket that is not there = %v, want %v", err, domain.ErrBucketNotFound)
+	}
+}

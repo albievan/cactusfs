@@ -72,6 +72,7 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrLockNotConfigured:     {500, "InternalError"},
 		domain.ErrSubBucketNotFound:     {404, "NoSuchSubBucket"},
 		domain.ErrTooManySubBuckets:     {409, "TooManySubBuckets"},
+		domain.ErrSubBucketExists:       {412, "SubBucketExists"},
 		domain.ErrSubBucketNotEmpty:     {409, "SubBucketNotEmpty"},
 		domain.ErrTooManyRequests:       {429, "TooManyRequests"},
 		domain.ErrTooManyBuckets:        {500, "InternalError"},

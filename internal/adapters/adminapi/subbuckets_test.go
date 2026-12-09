@@ -328,6 +328,7 @@ func TestSubBuckets(t *testing.T) {
 	}
 	f.must(http.StatusOK, call{method: "PUT", path: path, body: map[string]any{"policy": aDocument}})
 	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/archive", body: map[string]any{}})
+	f.must(http.StatusBadRequest, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/other", body: map[string]any{}, headers: map[string]string{"If-None-Match": "\"etag\""}})
 
 	// The list names them and their ages, and never a policy.
 	list := f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket/subbuckets"})
@@ -822,4 +823,25 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// TestCreatingASubBucketOnly (PLAN Goal U): with If-None-Match: * a PUT only
+// creates - one that is there is refused with 412 SubBucketExists and left
+// as it was; any other value of the header is no condition the API knows.
+func TestCreatingASubBucketOnly(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "some-bucket"}})
+	only := map[string]string{"If-None-Match": "*"}
+	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/reports", body: map[string]any{"policy": aDocument}, headers: only})
+	exists := f.must(http.StatusPreconditionFailed, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/reports", body: map[string]any{}, headers: only})
+	if code := exists.problem(t)["code"]; code != "SubBucketExists" {
+		t.Errorf("a create-only PUT of a sub-bucket that is there = %v, want SubBucketExists", code)
+	}
+	var stored map[string]any
+	f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket/subbuckets/reports"}).decode(t, &stored)
+	if _, has := stored["policy"]; !has {
+		t.Errorf("the refused create removed the policy of the sub-bucket that was there: %v", stored)
+	}
+	f.must(http.StatusBadRequest, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/other", body: map[string]any{}, headers: map[string]string{"If-None-Match": `"etag"`}})
 }

@@ -665,12 +665,26 @@ paths:
         The authorizer judges a request on a key of the sub-bucket by the caller's own policies, the
         bucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this
         action is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.
+
+        With `If-None-Match: *` the request only creates (PLAN Goal U): when the bucket has a sub-bucket of
+        this name already it is refused with 412 and the problem code `SubBucketExists`, the refusal is
+        audited, and the sub-bucket is left as it was. It is decided after the authorization, so who may
+        not create one learns nothing of whether it is there. The check is made before the change and is
+        not part of it: two requests that create the same sub-bucket at the same moment can both pass it,
+        and the later one's policy is the one kept. A conditional change in the metadata is not yet made
+        (open in PLAN.md).
       x-cactusfs-action: s3:PutSubBucket
       parameters:
         - $ref: '#/components/parameters/BucketName'
         - $ref: '#/components/parameters/SubBucketName'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/CSRFToken'
+        - name: If-None-Match
+          in: header
+          description: '`*`: create only - refuse with 412 when a sub-bucket of this name is there already.'
+          schema:
+            type: string
+            enum: ['*']
       requestBody:
         required: true
         content:
@@ -689,6 +703,12 @@ paths:
             The policy is not one a sub-bucket can have (`code` is `InvalidPolicy`; `detail` says what is
             wrong with it first, and `faults` every fault, where it is), or the name is not one a sub-bucket
             can have (`code` is `InvalidArgument`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: Asked to create only, and the bucket has a sub-bucket of this name already (`code` is `SubBucketExists`).
           content:
             application/problem+json:
               schema:

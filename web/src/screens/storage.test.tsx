@@ -251,6 +251,35 @@ describe('object browser', () => {
     expect(api.calls[0]?.query.has('prefix')).toBe(false);
   });
 
+  it('says calmly that the objects may not be listed, and still offers a new sub-bucket (PLAN Goal U)', async () => {
+    fakeApi({ 'GET /buckets/photos/objects': () => problem(403, 'Access denied', 's3:ListBucket is not allowed.') });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    expect(await screen.findByText(/You may not list the objects of this bucket/)).toBeDefined();
+    expect(screen.queryByText(/s3:ListBucket is not allowed/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'New sub-bucket' }));
+    expect((screen.getByLabelText('Sub-bucket name') as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeDefined();
+  });
+
+  it('offers to make a first-level prefix a sub-bucket, and nothing deeper (PLAN Goal U)', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
+      'PUT /buckets/photos/subbuckets/2026': (call) => json(200, { name: '2026', created_at: CREATED, ...(JSON.parse(call.body) as object) }),
+    });
+    const { unmount } = renderObjects(<ObjectsScreen bucket="photos" prefix="2026/" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Make 2026 a sub-bucket' }));
+    expect((screen.getByLabelText('Sub-bucket name') as HTMLInputElement).value).toBe('2026');
+    fireEvent.click(screen.getByRole('button', { name: 'Create sub-bucket' }));
+    expect(await screen.findByText('2026 is a sub-bucket now: its keys are as they were.')).toBeDefined();
+    expect(api.callsTo('PUT', '/buckets/photos/subbuckets/2026')[0]?.headers.get('If-None-Match')).toBe('*');
+    unmount();
+
+    renderObjects(<ObjectsScreen bucket="photos" prefix="2026/january/" />);
+    await screen.findByText('There is nothing here.');
+    expect(screen.queryByRole('button', { name: /sub-bucket/ })).toBeNull();
+  });
+
   it('shows the way back up as breadcrumbs', async () => {
     fakeApi({
       'GET /buckets/photos/objects': () => json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),

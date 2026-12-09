@@ -737,6 +737,21 @@ func (e ListAuditParamsOrder) Valid() bool {
 	}
 }
 
+// Defines values for PutSubBucketParamsIfNoneMatch.
+const (
+	Asterisk PutSubBucketParamsIfNoneMatch = "*"
+)
+
+// Valid indicates whether the value is a known member of the PutSubBucketParamsIfNoneMatch enum.
+func (e PutSubBucketParamsIfNoneMatch) Valid() bool {
+	switch e {
+	case Asterisk:
+		return true
+	default:
+		return false
+	}
+}
+
 // APIKey defines model for APIKey.
 type APIKey struct {
 	AccessKeyId string     `json:"access_key_id"`
@@ -2995,7 +3010,13 @@ type PutSubBucketParams struct {
 
 	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+
+	// IfNoneMatch `*`: create only - refuse with 412 when a sub-bucket of this name is there already.
+	IfNoneMatch *PutSubBucketParamsIfNoneMatch `json:"If-None-Match,omitempty"`
 }
+
+// PutSubBucketParamsIfNoneMatch defines parameters for PutSubBucket.
+type PutSubBucketParamsIfNoneMatch string
 
 // ValidateSubBucketPolicyParams defines parameters for ValidateSubBucketPolicy.
 type ValidateSubBucketPolicyParams struct {
@@ -6198,6 +6219,25 @@ func (siw *ServerInterfaceWrapper) PutSubBucket(w http.ResponseWriter, r *http.R
 		}
 
 		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch PutSubBucketParamsIfNoneMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
 
 	}
 
@@ -11258,6 +11298,19 @@ func (response PutSubBucket409ApplicationProblemPlusJSONResponse) VisitPutSubBuc
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSubBucket412ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSubBucket412ApplicationProblemPlusJSONResponse) VisitPutSubBucketResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
 	_, err := buf.WriteTo(w)
 	return err
 }

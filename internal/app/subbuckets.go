@@ -245,6 +245,32 @@ func (s *SubBucketService) Put(ctx context.Context, principal iam.Principal, buc
 	return put, nil
 }
 
+// Create registers a sub-bucket as Put does, and refuses with
+// domain.ErrSubBucketExists - audited as failed - when the bucket has one of
+// that name already, rather than replace its policy (PLAN Goal U). It is
+// authorized as Put is, before the sub-bucket is looked at, so that who may
+// not create one learns nothing of whether it is there. The look and the
+// change are two steps: two creations of one name at the same moment can
+// both pass the look, and the later one then sets the policy - as two Puts
+// always could.
+func (s *SubBucketService) Create(ctx context.Context, principal iam.Principal, bucketName, name string, policy []byte) (bucket.SubBucket, error) {
+	if err := s.authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutSubBucket, bucketName)); err != nil {
+		return bucket.SubBucket{}, fmt.Errorf("subbucket.Create: %w", err)
+	}
+	_, err := s.store.GetSubBucket(ctx, bucketName, name)
+	switch {
+	case err == nil:
+		if s.auditor != nil {
+			s.auditor.Succeeded(ctx, s.auditor.Record(principal, iam.ActionPutSubBucket, iam.Resource{Bucket: bucketName}, audit.Failed,
+				map[string]string{"sub_bucket": name, "reason": "a sub-bucket of that name is there already"}))
+		}
+		return bucket.SubBucket{}, fmt.Errorf("subbucket.Create: %w: %s", domain.ErrSubBucketExists, name)
+	case !errors.Is(err, domain.ErrSubBucketNotFound):
+		return bucket.SubBucket{}, fmt.Errorf("subbucket.Create: %w", err)
+	}
+	return s.Put(ctx, principal, bucketName, name, policy)
+}
+
 // Delete removes a sub-bucket and its policy; its keys are not deleted with
 // it. Only an empty one is removed: one under whose name the bucket holds
 // no object, no older version, no delete marker and no upload in progress,

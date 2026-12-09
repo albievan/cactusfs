@@ -825,6 +825,8 @@ func problemOf(err error) problem {
 		// What the bucket is decides against the change: it keeps no
 		// versions, it is replicated, or it is a replica (ADR-0026).
 		return problem{status: http.StatusConflict, code: "InvalidBucketState", title: "Not possible in the bucket's state"}
+	case is(domain.ErrSubBucketExists):
+		return problem{status: http.StatusPreconditionFailed, code: "SubBucketExists", title: "The sub-bucket is there already"}
 	case is(domain.ErrTooManySubBuckets):
 		return problem{status: http.StatusConflict, code: "TooManySubBuckets", title: "The bucket has as many sub-buckets as it can have"}
 	case is(domain.ErrSubBucketNotEmpty):

@@ -228,6 +228,15 @@ describe('the advice', () => {
     expect(complete(ALBIES_RULE, OFFERED)).toBe(true);
   });
 
+  it('offers List contents to a rule that only creates sub-buckets (PLAN Goal U)', () => {
+    const rule: Rule = { ...ALBIES_RULE, may: ['create-sub-buckets'], never: [] };
+    const fix = advise(rule, OFFERED).find((item) => item.fix?.label === 'Add List contents');
+    expect(fix?.text).toContain('find the bucket in their list of buckets');
+    expect(fix?.fix?.rule.may).toEqual(['create-sub-buckets', 'list']);
+    // Said once: a rule that also reads objects is told so by the tip of reading.
+    expect(advise(ALBIES_RULE, OFFERED).filter((item) => item.fix?.label === 'Add List contents')).toHaveLength(1);
+  });
+
   it('offers Never delete to a rule that writes and says nothing of deleting', () => {
     const rule: Rule = { ...ALBIES_RULE, may: ['list', 'write'], never: [] };
     const fix = advise(rule, OFFERED).find((item) => item.fix?.label === 'Never delete')?.fix;

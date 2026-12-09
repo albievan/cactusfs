@@ -253,3 +253,54 @@ func TestSubBucketsAcrossTheCluster(t *testing.T) {
 		return err == nil
 	})
 }
+
+// TestASubBucketMadeByWhoMayOnlyMakeOne (PLAN Goal U): a user whose one policy
+// is s3:PutSubBucket on a bucket makes a sub-bucket of it with an API key,
+// through a node other than the one that took the policy; asked to create
+// only, a second creation of that name is refused 412 and the first left as
+// it was; deleting it is refused - the user holds nothing else.
+func TestASubBucketMadeByWhoMayOnlyMakeOne(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
+	defer cancel()
+	c := clustertest.Start(t, clustertest.Options{})
+	root := gridBearer(c.AccessKey, c.SecretKey)
+	mustAdmin := func(want int, method, path string, body any) {
+		t.Helper()
+		status, _, answer, err := gridCall(ctx, c, "node1", root, method, path, body)
+		if err != nil || status != want {
+			t.Fatalf("%s %s = %d %s (%v), want %d", method, path, status, answer, err, want)
+		}
+	}
+	mustAdmin(http.StatusCreated, http.MethodPost, "/buckets", map[string]any{"name": "studio"})
+	mustAdmin(http.StatusCreated, http.MethodPost, "/policies", map[string]any{"name": "make-sub-buckets", "document": map[string]any{
+		"Version":   "2012-10-17",
+		"Statement": []any{map[string]any{"Effect": "Allow", "Action": "s3:PutSubBucket", "Resource": "arn:aws:s3:::studio"}},
+	}})
+	mustAdmin(http.StatusCreated, http.MethodPost, "/roles", map[string]any{"name": "sub-bucket-maker", "policies": []string{"make-sub-buckets"}})
+	keyID, secret, err := gridUser(ctx, c, "node1", root, "maker", map[string]any{"roles": []string{"sub-bucket-maker"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	maker := gridBearer(keyID, secret)
+	only := map[string]string{"Authorization": maker["Authorization"], "If-None-Match": "*"}
+
+	c.Eventually("the maker makes a sub-bucket through node2", 2*time.Minute, func() bool {
+		status, _, body, err := gridCall(ctx, c, "node2", only, http.MethodPut, "/buckets/studio/subbuckets/drafts", map[string]any{})
+		if err == nil && status != http.StatusOK && status != http.StatusForbidden && status != http.StatusUnauthorized && status < 500 {
+			t.Fatalf("PUT studio/drafts by the maker = %d %s", status, body)
+		}
+		return err == nil && status == http.StatusOK
+	})
+	status, _, body, err := gridCall(ctx, c, "node2", only, http.MethodPut, "/buckets/studio/subbuckets/drafts", map[string]any{})
+	if err != nil || status != http.StatusPreconditionFailed || !bytes.Contains(body, []byte("SubBucketExists")) {
+		t.Errorf("a second create-only PUT = %d %s (%v), want 412 SubBucketExists", status, body, err)
+	}
+	status, _, body, err = gridCall(ctx, c, "node3", maker, http.MethodDelete, "/buckets/studio/subbuckets/drafts", nil)
+	if err != nil || status != http.StatusForbidden {
+		t.Errorf("DELETE by who may only make sub-buckets = %d %s (%v), want 403", status, body, err)
+	}
+	status, _, body, err = gridCall(ctx, c, "node3", root, http.MethodGet, "/buckets/studio/subbuckets/drafts", nil)
+	if err != nil || status != http.StatusOK {
+		t.Errorf("the sub-bucket made = %d %s (%v)", status, body, err)
+	}
+}

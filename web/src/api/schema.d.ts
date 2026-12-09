@@ -357,6 +357,14 @@ export interface paths {
          *     The authorizer judges a request on a key of the sub-bucket by the caller's own policies, the
          *     bucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this
          *     action is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.
+         *
+         *     With `If-None-Match: *` the request only creates (PLAN Goal U): when the bucket has a sub-bucket of
+         *     this name already it is refused with 412 and the problem code `SubBucketExists`, the refusal is
+         *     audited, and the sub-bucket is left as it was. It is decided after the authorization, so who may
+         *     not create one learns nothing of whether it is there. The check is made before the change and is
+         *     not part of it: two requests that create the same sub-bucket at the same moment can both pass it,
+         *     and the later one's policy is the one kept. A conditional change in the metadata is not yet made
+         *     (open in PLAN.md).
          */
         put: operations["putSubBucket"];
         post?: never;
@@ -4019,6 +4027,8 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
                 "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+                /** @description `*`: create only - refuse with 412 when a sub-bucket of this name is there already. */
+                "If-None-Match"?: "*";
             };
             path: {
                 bucket: components["parameters"]["BucketName"];
@@ -4057,6 +4067,15 @@ export interface operations {
             };
             /** @description The bucket has 10 sub-buckets already (`code` is `TooManySubBuckets`). */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Asked to create only, and the bucket has a sub-bucket of this name already (`code` is `SubBucketExists`). */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };

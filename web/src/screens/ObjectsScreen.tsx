@@ -27,6 +27,7 @@ import { UPLOADS_AT_ONCE } from '../uploads/engine';
 import { totalsOf } from '../uploads/state';
 import { UploadTile } from '../uploads/UploadTile';
 import { BucketDetails, useBucketFacts } from './BucketDetails';
+import { NewSubBucket } from './SubBuckets';
 import { REPLICATION_STATUS_HINTS } from './BucketReplication';
 import { DeleteAll } from './DeleteAll';
 import { ObjectTags } from './ObjectTags';
@@ -159,6 +160,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
     [bucket, prefix, token],
   );
   const listing = useLoad(load);
+  const listingRefused = listing.error instanceof ApiError && listing.error.problem.status === 403;
   const action = useAction();
   // The keys of the objects whose details are open, of this page. Several can
   // be: one compares objects by reading them side by side.
@@ -416,8 +418,10 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
     <>
       <h1>{bucket}</h1>
       <Breadcrumbs bucket={bucket} prefix={prefix} />
-      <ProblemNotice error={action.error ?? listing.error} />
+      {/* A listing refused is no failure: the caller may still upload, or make a sub-bucket (PLAN Goal U). */}
+      <ProblemNotice error={action.error ?? (listingRefused ? null : listing.error)} />
       <BucketDetails bucket={bucket} facts={facts} />
+      <NewSubBucket bucket={bucket} prefix={prefix} />
 
       <section className="card card-body panel" aria-labelledby="upload-object">
         <h2 id="upload-object">Upload an object</h2>
@@ -492,6 +496,9 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
           </p>
         ) : null}
         {empty && listing.error === null ? <p>There is nothing here.</p> : null}
+        {listingRefused && page === undefined ? (
+          <p role="status">You may not list the objects of this bucket. You can still upload, and make a sub-bucket, where you are allowed to.</p>
+        ) : null}
         <BucketDeletions
           bucket={bucket}
           focusId={focusDeletion}
