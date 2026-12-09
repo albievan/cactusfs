@@ -35,6 +35,7 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal N | The dunes of the sign-in page move | done - on k3s as 0.7.0-77 |
 | Goal O | Bucket details that fold; previews of objects their viewer owns or may preview (ADR-0028) | done - O.0 to O.14 (images, text, PDF, DOCX and XLSX previewed in the console; the malicious-file suites; four-node test; the documents; seen in a browser; on k3s as 0.7.0-86) (code part: the 404 `NotFound` wording and the comment of `openPreview`) |
 | Goal P | Check for the latest release; upgrade from the console (ADR-0029) | done - P.0 to P.13 (`make check` green 2026-11-10; `make test-k8s` PASS, `TestUpgradeOnK3s`); on k3s as 0.7.0-92, without schema 5 |
+| Goal R | The bucket list shows a user only the buckets they may list (ADR-0034) | in progress - R.0 to R.5 done 2026-12-09 |
 
 As of 2026-11-10.
 
@@ -939,6 +940,57 @@ policies only through roles and groups). No API, contract, Raft entry or on-disk
 | Q.3 | done | Documents | README (the composer), ADR-0032 addendum (the composer writes documents and decides nothing), this goal's rows | `README.md`, `docs/adr/0032-policy-builder.md`, `PLAN.md` |
 | Q.4 | done | Review, gates, commit, binaries | reviewer findings met; `make check` green on the test host; seen in a browser at desktop and phone width; committed and pushed; binaries rebuilt | - |
 
+## Goal R — the bucket list shows a user only the buckets they may list (Albie, 2026-12-09)
+
+"I want to add a policy whereby user citydeep only has read, write and create access to
+bucket citydeep ... now I can see all buckets, I only want the user to see the citydeep
+bucket."
+
+Today `BucketService.List` (`internal/app/buckets.go`) is all or nothing: it asks
+`s3:ListAllMyBuckets` (resource `arn:aws:s3:::*`) once and then returns every bucket. A
+user limited to one bucket is either refused the whole Buckets screen ("Access denied")
+or, once given `s3:ListAllMyBuckets`, shown the name of every bucket of the deployment
+(seen with user `citydeep` and the `cactuscontrol-*` buckets). No policy can express "see
+only my buckets". The search of Goals B, C, D already decides this the right way
+(`searchWalk.visible` in `internal/app/search.go`): every bucket the caller may list, all
+buckets for who holds `s3:ListAllMyBuckets`, and the gate asked - and audited - only when
+nothing is the caller's. The bucket list is to decide the same way:
+
+- a caller **allowed** `s3:ListAllMyBuckets` sees every bucket, as today (root,
+  `cluster-admin`, `bucket-admin`, `read-write`, `read-only` unchanged);
+- a caller **not allowed** it sees the buckets on which they are allowed `s3:ListBucket`
+  (the same question a listing asks, bucket policies included), in name order;
+- a caller who may list no bucket at all is refused through the gate, once, audited, as
+  today; an explicit Deny of `s3:ListAllMyBuckets` therefore still refuses (stricter
+  reading of CLAUDE.md §3);
+- the filter is a decision with `Allowed` (not audited, not logged), as in
+  `ListDetailed` and the search: a bucket left out leaves no record.
+
+`ListDetailed` builds on `List`, so the console grid and `GET /api/v1/buckets` follow.
+The S3 `ListBuckets` operation (`internal/adapters/s3api/operations.go`) calls the same
+`List` and is filtered too - Albie, 2026-12-09: "this will be for the API and the
+console". AWS itself refuses ListBuckets without `s3:ListAllMyBuckets`; the difference
+is deliberate and recorded in ADR-0034. No API contract
+change (the response shapes stay; only which buckets are in them), no Raft entry, no
+on-disk change. The cost is one decision per bucket on this node, bounded as the search
+bounds it (`primeBucketPolicies`, a page of policies at a time, the time of a call).
+
+The policy for the case that started this, with no `s3:ListAllMyBuckets`:
+`s3:ListBucket`, `s3:GetBucketLocation`, `s3:ListBucketMultipartUploads` on
+`arn:aws:s3:::citydeep`; `s3:GetObject`, `s3:GetObjectTagging`, `s3:PutObject`,
+`s3:PutObjectTagging`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts`,
+`admin:PreviewObject` on `arn:aws:s3:::citydeep/*`.
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| R.0 | done | ADR | `docs/adr/0034-bucket-list-filtered-by-access.md` (accepted): the rule above, why the search's decision is reused, the difference from AWS for S3 ListBuckets, cost and bounds; ADR README index updated | `docs/adr/0034-bucket-list-filtered-by-access.md`, `docs/adr/README.md` |
+| R.1 | done | The decision in the use case | `BucketService.List` returns every bucket when `s3:ListAllMyBuckets` is allowed; otherwise the buckets allowed `s3:ListBucket` (the request a listing asks, one place shared with the search rather than a copy); gate asked and audited only when none, and at once for a caller without credentials; an explicit Deny of `s3:ListAllMyBuckets` hides the other buckets' names only (as built, see Decisions - open for Albie); the sub-buckets decided by are this node's own; no authorization logic in an adapter | `internal/app/buckets.go`, `internal/app/search.go` (shared helper if extracted) |
+| R.2 | done | Tests of the use case | table-driven: root; built-in roles; a user with `s3:ListBucket` on one bucket (sees only it); on a prefix-scoped bucket policy grant; with none (refused, one audit record); explicit Deny of `s3:ListAllMyBuckets` with `s3:ListBucket` (shows the bucket, as built); no credentials with a bucket open to anyone (refused, audited, no policy read); a bucket policy that grants `s3:ListBucket` to the user; `ListDetailed` carries only the filtered buckets; the time bound; coverage of `internal/app` stays ≥ 80 % | `internal/app/buckets_test.go` |
+| R.3 | in_progress | Through the APIs | integration: user with the policy above sees only `citydeep` in `GET /api/v1/buckets` and in S3 `ListBuckets` (aws-sdk-go-v2), admin sees all; `make s3-compat` no regression against the baseline | `test/integration/` (new or existing bucket-list test), `test/s3compat/` if the baseline moves |
+| R.4 | done | Console | the Buckets screen shows only the filtered list with no error for such a user; no logic added in the frontend (it shows what the API returns); "Create bucket" left as is (refused by the node without `s3:CreateBucket`) | `web/` only if a test or text needs it |
+| R.5 | done | Documents | README "Users, keys and the audit trail" and the bucket list: what a user without `s3:ListAllMyBuckets` sees; the one-bucket policy above as an example | `README.md`, `PLAN.md` |
+| R.6 | in_progress | Review, gates, commit | reviewer findings met; `make check` green; seen in the console as a one-bucket user and as admin; committed to `main` | - |
+
 ## Decisions
 
 | Date | Decision | Reason |
@@ -1675,3 +1727,6 @@ policies only through roles and groups). No API, contract, Raft entry or on-disk
 | 2026-12-09 | Goal Q: what was applied is kept per policy name as each step is done (policy made, role made, whom the role was given), and belongs to the first set of rules on the screen that shares a rule with it: applying again changes that policy (PUT), makes the role only if it is not made, gives the role to anyone new and takes it - keeping their other roles - from anyone no longer in Who; one no rule has any more is listed with what is left on the node, and its role can be taken away; the name is fixed once the role is made | an apply that stops half way (a 409 on the role, a 5xx) goes on from where it stopped, and an edit that narrows access does not leave the earlier grant in place (the first review of Goal Q). Only within the visit: the composer does not search the node for policies made in another visit |
 | 2026-12-09 | Goal Q: "Check it" asks at most 200 questions, one at a time, and gives them up when the screen goes | users × places × actions can run to thousands; the answers are the node's, each audited (ADR-0032), so they are not asked by the thousand from a browser |
 | 2026-12-09 | Goal Q, open for Albie: giving and taking a role is a read and then a write of the user or group (`GET` then `PUT /users/{name}`, `PUT /groups/{name}`) with no `If-Match` - another admin's change between the two (a user disabled, a role given) is undone by the write | the contract has no version or ETag on users and groups; the window is one request long, as on the user screen. Proposed: an ETag and `If-Match` on `PUT /users/{name}` and `PUT /groups/{name}` (a contract change, so its own goal) |
+| 2026-12-09 | Goal R: the bucket list (console, `GET /api/v1/buckets` and S3 ListBuckets) shows a caller without `s3:ListAllMyBuckets` the buckets they are allowed `s3:ListBucket` on, and refuses only when there are none; an explicit Deny of `s3:ListAllMyBuckets` still refuses (superseded by the next row: as built the Deny hides only the other buckets) | a user given one bucket must not see the names of every other bucket, and no policy can say so while the list is all or nothing; the search already decides this way; Albie (2026-12-09) asked for it in the API and the console, so S3 ListBuckets is filtered too, a deliberate difference from AWS (ADR-0034) |
+| 2026-12-09 | Goal R as built: an explicit Deny of `s3:ListAllMyBuckets` does not refuse the list of a caller who may list a bucket - it hides the other buckets' names only (R.1's "an explicit Deny refuses" is not kept; **open for Albie**: this is looser than his plan said - say if the list must be refused to such a caller, which needs the authorizer port to tell an explicit Deny apart) | `ports.Authorizer` answers allowed or not and cannot tell an explicit Deny from no grant, and the search, whose decision the list now shares (`internal/app/visibility.go`), already treats it so; a new port method only for this would be a second way to decide. To keep a user from a bucket, deny `s3:ListBucket` on it (README, ADR-0034 item 4). R.4 needed no console change: the Buckets screen shows what the API answers. R.3's `make s3-compat` is part of the gate |
+| 2026-12-09 | Goal R, after its review: a caller without credentials is refused the list at once, audited, and no policy is read; the list decides by this node's own sub-buckets (`WithLocalSubBuckets`, as the search), not the leader's; the contract's description of `GET /buckets` says the rule and the 503 `TooManyBuckets` it may answer, and that answer's detail names no search | the review found that the filter alone listed to anyone every bucket a policy let anyone list (an S3 `GET /` without credentials), and a leader round trip per bucket for a restricted caller; CLAUDE.md §3 stricter reading, ADR-0034 item 3 |

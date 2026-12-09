@@ -277,7 +277,8 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	// be made is taken back only when nothing else is in it yet: its
 	// uploads and sub-buckets are read first (ADR-0018).
 	n.buckets = app.NewBucketService(meta, n.authorizer, n.clock).WithAuditor(n.auditor).WithLocalConfig(n.telemetry.InstrumentLocalConfig(n.meta.LocalConfig())).
-		WithDetails(bucketPolicies, n.telemetry.InstrumentBucketActivity(n.meta)).WithUndo(meta, subBucketStore, logger)
+		WithDetails(bucketPolicies, n.telemetry.InstrumentBucketActivity(n.meta)).WithUndo(meta, subBucketStore, logger).
+		WithLocalSubBuckets(n.telemetry.InstrumentLocalSubBuckets(n.meta.LocalConfig()))
 	n.subBuckets = app.NewSubBucketService(subBucketStore, n.authorizer, n.auditor, n.clock, logger)
 	// Who read what: counted in memory and handed to the metadata store in
 	// the background, by this node under its own name (ADR-0016).

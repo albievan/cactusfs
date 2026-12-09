@@ -2165,6 +2165,25 @@ object, and unless a policy denies them the preview. Of the built-in roles,
 `cluster-admin` holds it through `admin:*`; `auditor`, which reads how the deployment
 is run and no object, does not.
 
+**Which buckets a user sees** (ADR-0034). Who holds `s3:ListAllMyBuckets` - the
+built-in roles but `auditor` - sees every bucket. Anybody else sees, in the console, in
+`GET /api/v1/buckets` and in S3 `ListBuckets` alike, the buckets they may list
+(`s3:ListBucket`, from their own policies or a bucket's or a sub-bucket's policy), and is
+refused only when there are none. A caller without credentials is never shown the list,
+whatever a bucket's policy opens to anyone. So a user can be given one bucket and see only
+it - for example a policy without `s3:ListAllMyBuckets`:
+
+    {"Version": "2012-10-17", "Statement": [
+      {"Effect": "Allow", "Resource": "arn:aws:s3:::citydeep",
+       "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"]},
+      {"Effect": "Allow", "Resource": "arn:aws:s3:::citydeep/*",
+       "Action": ["s3:GetObject", "s3:GetObjectTagging", "s3:PutObject", "s3:PutObjectTagging",
+                  "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "admin:PreviewObject"]}]}
+
+A Deny of `s3:ListAllMyBuckets` hides the other buckets, not one the user may list; to
+hide a bucket, deny `s3:ListBucket` on it. Unlike AWS, `ListBuckets` without
+`s3:ListAllMyBuckets` answers with the caller's buckets rather than refusing.
+
 An API key is an access key ID and a secret. The secret is shown once, when the key is
 made, and stored encrypted through the KMS. A key can expire, can carry an inline policy
 that narrows it, and stops working for every node as soon as it is deleted.

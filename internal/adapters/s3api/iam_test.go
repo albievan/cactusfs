@@ -1,6 +1,7 @@
 package s3api
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"strconv"
@@ -54,6 +55,12 @@ func TestRequestsSignedWithAUsersKey(t *testing.T) {
 	}
 	s.mustStatus(as(call{method: http.MethodPut, path: "/photos/b.jpg", body: []byte("another")}), http.StatusOK)
 	s.mustStatus(as(call{method: http.MethodGet, path: "/photos?list-type=2"}), http.StatusOK)
+	// The list of buckets shows her the one she may list, and no other
+	// (ADR-0034): before, she was refused it.
+	if r := as(call{method: http.MethodGet, path: "/"}); r.status != http.StatusOK ||
+		!bytes.Contains(r.body, []byte("<Name>photos</Name>")) || bytes.Contains(r.body, []byte("<Name>finance</Name>")) {
+		t.Errorf("alice listing the buckets: %d %s, want photos and not finance", r.status, r.body)
+	}
 
 	// What it does not: answered 403 AccessDenied, with nothing about the
 	// object - not even whether it exists.
@@ -63,7 +70,6 @@ func TestRequestsSignedWithAUsersKey(t *testing.T) {
 		"a bucket that is not there":  {method: http.MethodGet, path: "/nowhere/x"},
 		"explicitly denied prefix":    {method: http.MethodPut, path: "/photos/private/x", body: []byte("no")},
 		"deleting":                    {method: http.MethodDelete, path: "/photos/a.jpg"},
-		"listing every bucket":        {method: http.MethodGet, path: "/"},
 		"making a bucket":             {method: http.MethodPut, path: "/mine"},
 		"deleting a bucket":           {method: http.MethodDelete, path: "/photos"},
 		"listing another bucket":      {method: http.MethodGet, path: "/finance?list-type=2"},
@@ -141,8 +147,8 @@ func TestRequestsSignedWithAUsersKey(t *testing.T) {
 			}
 		}
 	}
-	if denials != 11 || authFailures != 3 {
-		t.Errorf("%d denials and %d authentication failures accounted for in the trail; want 11 and 3", denials, authFailures)
+	if denials != 10 || authFailures != 3 {
+		t.Errorf("%d denials and %d authentication failures accounted for in the trail; want 10 and 3", denials, authFailures)
 	}
 	if strings.Contains(s.logs.String(), creds.SecretKey) {
 		t.Error("a secret is in the log")

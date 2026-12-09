@@ -41,6 +41,19 @@ type BucketService struct {
 	uploads    ports.UploadStore
 	subBuckets ports.SubBucketLister
 	logger     *slog.Logger
+	// localSubBuckets, when set, is where the list of buckets reads the
+	// sub-buckets it decides by: this node's own state, as the search
+	// reads them, not the leader bucket by bucket (WithLocalSubBuckets).
+	localSubBuckets ports.SubBucketLister
+}
+
+// WithLocalSubBuckets gives the list of buckets the sub-buckets of this
+// node's own state to decide by, as the search has them: a caller who may
+// not list every bucket then causes no read of the leader per bucket. It is
+// called once, when the node is assembled.
+func (s *BucketService) WithLocalSubBuckets(local ports.SubBucketLister) *BucketService {
+	s.localSubBuckets = local
+	return s
 }
 
 // WithUndo gives CreateLowercasing what it reads before it takes back a
@@ -389,16 +402,49 @@ func (s *BucketService) Location(ctx context.Context, principal iam.Principal, n
 	return nil
 }
 
-// List returns every bucket in name order.
+// List returns, in name order, the buckets that are the caller's to see
+// (PLAN Goal R, ADR-0034): every bucket for who may list the buckets
+// (s3:ListAllMyBuckets), and otherwise those they may list, or list a
+// sub-bucket of - the question a listing asks, bucket and sub-bucket
+// policies included. A bucket left out leaves no record; a caller who may
+// see none is refused through the gate, once, and the refusal audited. It
+// is decided as the search decides it (bucketVisibility), and bounded as a
+// search is, by the time of a call.
 func (s *BucketService) List(ctx context.Context, principal iam.Principal) ([]bucket.Bucket, error) {
-	if err := s.authorize(ctx, principal, iam.ActionListAllMyBuckets, ""); err != nil {
-		return nil, fmt.Errorf("bucket.List: %w", err)
+	if principal.Anonymous() {
+		// A caller without credentials is never shown a list: a bucket
+		// policy that opens one bucket to anyone opens that bucket, not
+		// the names of the buckets (ADR-0034, the stricter reading of
+		// CLAUDE.md §3). Refused through the gate, and audited, as before.
+		if err := s.authorize(ctx, principal, iam.ActionListAllMyBuckets, ""); err != nil {
+			return nil, fmt.Errorf("bucket.List: %w", err)
+		}
+		buckets, err := s.buckets.ListBuckets(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("bucket.List: %w", err)
+		}
+		return buckets, nil
 	}
-	buckets, err := s.buckets.ListBuckets(ctx)
+	// One reading of a bucket's policy serves the whole call.
+	ctx = WithRequestScope(ctx)
+	seen, err := s.visibility().visible(ctx, principal)
 	if err != nil {
 		return nil, fmt.Errorf("bucket.List: %w", err)
 	}
-	return buckets, nil
+	return seen.buckets, nil
+}
+
+// visibility is the decision of which buckets are a caller's to see, made
+// the way a search makes it (bucketVisibility).
+func (s *BucketService) visibility() bucketVisibility {
+	subBuckets := s.localSubBuckets
+	if subBuckets == nil {
+		subBuckets = s.subBuckets
+	}
+	return bucketVisibility{
+		buckets: s.buckets, policies: s.policies, subBuckets: subBuckets, authz: s.authz,
+		clock: s.clock, logger: s.logger, limit: MaxSearchTime, what: "list of buckets",
+	}
 }
 
 // bucketRequest is the question of whether a principal may do something to
@@ -440,12 +486,13 @@ type BucketDetail struct {
 	Policy         *iam.BucketPolicySummary
 }
 
-// ListDetailed returns every bucket in name order, as List does and allowed
-// as List is, and of each bucket what the caller may see beyond that: who
+// ListDetailed returns the buckets List returns, in name order and allowed
+// as List is (ADR-0034), and of each bucket what the caller may see beyond
+// that: who
 // created it and its latest uploads and downloads, and a summary of its
 // policy (ADR-0019).
 //
-// The list is the operation, and s3:ListAllMyBuckets its gate. What a bucket
+// The list is the operation, decided as List decides it. What a bucket
 // of the list carries is not a gate of anything, so it is asked with Allowed
 // - the decision that is neither audited nor logged, which filters what a
 // result carries and gates nothing: nobody asked for anything by name that

@@ -412,155 +412,34 @@ type searchStop struct {
 	named  bool
 }
 
-// visible returns, in name order, the buckets that are the caller's to see:
-// those the caller may list and, for who may list the buckets, all of them.
-// It refuses, through the gate, who may see none.
-//
-// Every bucket there is gets decided, whatever the caller brought: what this
-// costs says nothing of which buckets are theirs, and nothing of where a
-// continuation points. The buckets are listed in one consistent read; their
-// policies are then taken from this node's own state, which is by then at
-// least as new as the listing, page by page as the decisions come to them -
-// not from the leader bucket by bucket - and every decision is the
-// authorizer's, made from them. A call keeps a decision of every bucket and
-// the policies of one page, never those of all buckets. Who is bound by no
-// bucket policy, the root identity, causes no reading at all.
+// visibility is the decision of which buckets are a caller's to see, made
+// the way the list of buckets makes it (bucketVisibility).
+func (s *SearchService) visibility() bucketVisibility {
+	return bucketVisibility{
+		buckets: s.buckets, policies: s.policies, subBuckets: s.subBuckets, authz: s.authz,
+		clock: s.clock, logger: s.logger, limit: s.bounds.time, what: "search", scopes: true,
+	}
+}
+
+// visible returns, in name order, the buckets that are the caller's to see,
+// and remembers what of each they may list (bucketVisibility.visible). It
+// refuses, through the gate, who may see none. Every bucket there is gets
+// decided, whatever the caller brought: what this costs says nothing of
+// which buckets are theirs, and nothing of where a continuation points.
 func (w *searchWalk) visible(ctx context.Context) ([]string, error) {
-	all, err := w.s.buckets.ListBuckets(ctx)
+	seen, err := w.s.visibility().visible(ctx, w.principal)
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, len(all))
-	for i, b := range all {
-		names[i] = b.Name
-	}
-	// The store lists in name order; the walk depends on it.
-	sort.Strings(names)
-	w.may = make(map[string]searchScope, len(names))
-	// From here on the authorizer takes the policies of the buckets from a
-	// walk of them all, begun after the listing above.
-	primeBucketPolicies(ctx, w.s.policies)
-	// The names of buckets are for who may list the buckets.
-	if w.listAll, err = w.s.authz.Allowed(ctx, iam.Request{Principal: w.principal, Action: iam.ActionListAllMyBuckets}); err != nil {
-		return nil, err
-	}
-	// Deciding is work in this node's memory, and still it is given no more
-	// than the time of a call; the time is looked at before every bucket,
-	// and a decision reads a page of policies at the most. When the time is
-	// not enough the call fails. It cannot stop and say where: a place among
-	// buckets that are not the caller's must not be told, and a call that
-	// went on from such a place would have to decide every bucket again.
-	// What the authorizer has parsed until then it remembers, so the same
-	// call made again gets further - unless nothing was left to parse.
-	deciding := w.s.clock.Now()
-	seen := make([]string, 0, len(names))
-	for _, name := range names {
-		if err = ctx.Err(); err != nil {
-			return nil, err
-		}
-		if w.s.clock.Now().Sub(deciding) >= w.s.bounds.time {
-			return nil, fmt.Errorf("%w: %w: the buckets could not be decided in the time of a search", domain.ErrUnavailable, domain.ErrTooManyBuckets)
-		}
-		var into searchScope
-		if into, err = w.mayList(ctx, name); err != nil {
-			return nil, err
-		}
-		if into.some() || w.listAll {
-			seen = append(seen, name)
-		}
-	}
-	if len(seen) == 0 && !w.listAll {
-		// Nothing is the caller's to see: they may not search at all, and
-		// are told so - once, through the gate, which audits it - instead
-		// of being shown an empty answer page after page.
-		if err = w.s.authz.Authorize(ctx, iam.Request{Principal: w.principal, Action: iam.ActionListAllMyBuckets}); err != nil {
-			return nil, err
-		}
-	}
-	return seen, nil
+	w.may, w.listAll = seen.may, seen.listAll
+	return seen.names(), nil
 }
 
 // mayList reports what of a bucket the caller may list: all of it, or the
-// sub-buckets they may list, or nothing. This is the one place where the
-// scope of a search is decided. It filters and does not gate: a bucket or a
-// sub-bucket that is left out leaves no record.
-//
-// In a search of all buckets the policy this decision reads is the one the
-// walk of this node's state comes by, and so are the sub-buckets; nothing
-// is asked of the leader.
+// sub-buckets they may list, or nothing (bucketVisibility.mayList). It
+// filters and does not gate.
 func (w *searchWalk) mayList(ctx context.Context, bucketName string) (searchScope, error) {
-	if into, known := w.may[bucketName]; known {
-		return into, nil
-	}
-	allowed, err := w.s.authz.Allowed(ctx, listRequest(w.principal, bucketName))
-	damaged := false
-	switch {
-	case errors.Is(err, domain.ErrIntegrity):
-		// The stored policy of this bucket is damaged, which the
-		// authorizer has logged. A listing of the bucket is refused for
-		// that; the search goes on without it rather than fail for every
-		// bucket there is. Only a damaged document reads so: when the
-		// policies cannot be read at all - damage to the store included -
-		// the authorizer says domain.ErrUnavailable, and the search fails.
-		// Its sub-buckets are not looked at: every decision about them
-		// reads the same damaged policy.
-		allowed, damaged = false, true
-	case err != nil:
-		return searchScope{}, err
-	}
-	into := searchScope{whole: allowed}
-	if !allowed && !damaged {
-		if into.prefixes, err = w.subBucketsMayList(ctx, bucketName); err != nil {
-			return searchScope{}, err
-		}
-	}
-	w.may[bucketName] = into
-	return into, nil
-}
-
-// subBucketsMayList returns, in order, the prefixes of the sub-buckets of a
-// bucket the caller may list. Each is decided by the authorizer as a listing
-// of the bucket with that prefix is (ObjectService.List), from the
-// sub-buckets as they were read here: the bucket's policy and the
-// sub-bucket's both have their say, and a Deny in either wins.
-func (w *searchWalk) subBucketsMayList(ctx context.Context, bucketName string) ([]string, error) {
-	if w.s.subBuckets == nil {
-		return nil, nil
-	}
-	subs, err := w.s.subBuckets.ListSubBuckets(ctx, bucketName)
-	switch {
-	case errors.Is(err, domain.ErrBucketNotFound):
-		// Deleted since the buckets were listed.
-		return nil, nil
-	case errors.Is(err, domain.ErrIntegrity):
-		// The stored sub-buckets of this bucket are damaged: the search
-		// goes on without them, as without a bucket whose policy is.
-		w.s.logger.ErrorContext(ctx, "the sub-buckets of a bucket cannot be read; a search leaves them out",
-			slog.String("bucket", bucketName), slog.Any("error", err))
-		return nil, nil
-	case err != nil:
-		return nil, err
-	}
-	// The authorizer decides from the same reading.
-	primeSubBuckets(ctx, bucketName, subs)
-	var prefixes []string
-	for _, sub := range subs {
-		listing := listRequest(w.principal, bucketName)
-		listing.ListPrefix = sub.Prefix()
-		allowed, err := w.s.authz.Allowed(ctx, listing)
-		switch {
-		case errors.Is(err, domain.ErrIntegrity):
-			// The stored policy of this sub-bucket is damaged, which the
-			// authorizer has logged; a listing of it is refused.
-			continue
-		case err != nil:
-			return nil, err
-		case allowed:
-			prefixes = append(prefixes, sub.Prefix())
-		}
-	}
-	sort.Strings(prefixes)
-	return prefixes, nil
+	return w.s.visibility().mayList(ctx, w.principal, w.may, bucketName)
 }
 
 // full reports whether the call has as many results as it was asked for.

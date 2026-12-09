@@ -710,14 +710,15 @@ const codeTooManyRequests = "TooManyRequests"
 // a denial by its code, so that a console asks for the token anew.
 const codeCSRFTokenInvalid = "CSRFTokenInvalid"
 
-// detailTooManyBuckets is what a caller is told when a search could not
-// decide in its time which buckets are theirs. It is said in so many words
+// detailTooManyBuckets is what a caller is told when a search or the list of
+// buckets could not decide in its time which buckets are theirs. It is said in so many words
 // because the answer is a 503 with Retry-After like any other, and unlike
 // any other it may be no passing state.
-const detailTooManyBuckets = "Deciding which buckets you may search took longer than a search has. " +
-	"A node that was started not long ago remembers more of the bucket policies with every search and gets further each time: ask again. " +
-	"If the answer stays the same, this deployment has more buckets with policies than a search can decide in its time - " +
-	"a limit of the deployment's size, not an outage. A search of one bucket, and a search by the root identity, are not subject to it."
+const detailTooManyBuckets = "Deciding which buckets are yours to see took longer than a call has. " +
+	"A node that was started not long ago remembers more of the bucket policies with every call and gets further each time: ask again. " +
+	"If the answer stays the same, this deployment has more buckets with policies than can be decided in that time - " +
+	"a limit of the deployment's size, not an outage. A search of one bucket, a call by the root identity, " +
+	"and the list of buckets of who may list every bucket are not subject to it."
 
 // codeEntityInUse is the code of a refusal because something else refers to
 // what was to be changed or removed. Its detail is always detailEntityInUse:

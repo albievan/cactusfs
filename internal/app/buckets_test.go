@@ -753,12 +753,19 @@ func TestListDetailed(t *testing.T) {
 			denied := f.denials(ctx, t)
 			if err != nil {
 				// The list itself is the one thing that is gated, and so
-				// the one thing a refusal is recorded for - before
-				// anything is read.
+				// the one thing a refusal is recorded for. Who may not
+				// list the buckets is shown those they may list (PLAN
+				// Goal R): to find there are none, the policies are read
+				// in one walk - and nothing else is read.
 				if len(denied) != 1 || denied[0].Action != "s3:ListAllMyBuckets" {
 					t.Errorf("the refusal left the audit records %+v", denied)
 				}
-				if got != nil || f.policies.all.Load() != 0 || f.policies.one.Load() != 0 || len(f.activity.asked()) != 0 {
+				// None for who has no credentials: they are refused at once.
+				walk := int64(2)
+				if tt.principal.Anonymous() {
+					walk = 0
+				}
+				if got != nil || f.policies.all.Load() != walk || f.policies.one.Load() != 0 || len(f.activity.asked()) != 0 {
 					t.Errorf("a refusal came with %+v, after %d pages of policies and %d readings of records",
 						got, f.policies.all.Load(), len(f.activity.asked()))
 				}
