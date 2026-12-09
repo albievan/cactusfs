@@ -135,6 +135,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/buckets/{bucket}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What is linked to a bucket - policies, roles, groups and users - and its full resource names
+         * @description The full resource names of the bucket (`arn`) and of its objects (`objects_arn`), and what is linked
+         *     to it (PLAN Goal T, ADR-0035): the identity policies with a statement whose Resource names the bucket
+         *     or keys of it - wildcards decided by the node - and whose actions include S3 ones; per statement its
+         *     Sid, effect, actions, the patterns that name it, whether it has a condition, whether it names the
+         *     bucket, and whether it names none, some or all of its keys. Then the roles that hold those policies,
+         *     the groups that hold those roles, and the users who hold them directly or through a group.
+         *
+         *     A link says that a statement is about the bucket, not what it allows: an Allow may be outweighed by
+         *     a Deny, and a condition may not hold - "Who may do this?" (`GET /access/explain`) answers what is
+         *     allowed. An API key's inline policy is not a link: it only narrows its owner. The bucket's own policy
+         *     and its sub-buckets' are read with their own operations.
+         *
+         *     The gate is `admin:ListPolicies`, which shows every policy document already: refused with 403 and
+         *     audited. The roles, groups and users are included only where the caller holds `admin:ListRoles`,
+         *     `admin:ListGroups` and `admin:ListUsers` (`roles_included`, `groups_included`, `users_included`); a
+         *     part left out is not audited and says nothing. Whether the bucket is there is told only to who may
+         *     know its name - who holds `s3:ListAllMyBuckets`, or `s3:ListBucket` on it; anybody else is refused
+         *     with 403, audited, whether it is there or not. A bucket that is not there is then 404 `NoSuchBucket`.
+         */
+        get: operations["getBucketLinks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/buckets/{bucket}/usage": {
         parameters: {
             query?: never;
@@ -2611,6 +2648,62 @@ export interface components {
             /** Format: password */
             password?: string;
         };
+        BucketLinks: {
+            bucket: string;
+            /** @description The full resource name of the bucket, `arn:aws:s3:::<bucket>`. */
+            arn: string;
+            /** @description The full resource name of every object of the bucket, `arn:aws:s3:::<bucket>/*`. */
+            objects_arn: string;
+            policies: components["schemas"]["LinkedPolicy"][];
+            roles_included: boolean;
+            roles: components["schemas"]["LinkedRole"][];
+            groups_included: boolean;
+            groups: components["schemas"]["LinkedGroup"][];
+            users_included: boolean;
+            users: components["schemas"]["LinkedUser"][];
+        };
+        LinkedPolicy: {
+            name: components["schemas"]["Name"];
+            built_in: boolean;
+            statements: components["schemas"]["LinkedStatement"][];
+        };
+        LinkedStatement: {
+            /** @description The statement's place in the document, from 0. */
+            index: number;
+            sid?: string;
+            /** @enum {string} */
+            effect: "Allow" | "Deny";
+            actions: string[];
+            /** @description The patterns of the statement that name the bucket or keys of it. */
+            resources: string[];
+            /** @description The statement holds only when its conditions do. */
+            conditional: boolean;
+            /** @description A pattern names the bucket itself. */
+            bucket: boolean;
+            /**
+             * @description How many keys of the bucket the patterns name.
+             * @enum {string}
+             */
+            objects: "none" | "some" | "all";
+        };
+        LinkedRole: {
+            name: components["schemas"]["Name"];
+            /** @description The linked policies the role holds. */
+            policies: components["schemas"]["Name"][];
+        };
+        LinkedGroup: {
+            name: components["schemas"]["Name"];
+            /** @description The linked roles the group holds. */
+            roles: components["schemas"]["Name"][];
+        };
+        LinkedUser: {
+            name: components["schemas"]["Name"];
+            disabled: boolean;
+            /** @description The linked roles the user holds directly. */
+            roles: components["schemas"]["Name"][];
+            /** @description The linked groups the user is in, where the caller may list groups. */
+            groups: components["schemas"]["Name"][];
+        };
         /** @description What revoking a user did. */
         UserRevocation: {
             /** @description Every console session of the user is ended. */
@@ -3666,6 +3759,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBucketLinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What is linked to the bucket. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketLinks"];
+                };
             };
             default: components["responses"]["Problem"];
         };

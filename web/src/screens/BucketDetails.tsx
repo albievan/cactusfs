@@ -7,6 +7,7 @@ import { useLoad, type Loaded } from '../ui/hooks';
 import { PolicyToolsContext, usePolicyTools } from '../ui/policyHooks';
 import { reasonOf } from '../ui/reason';
 import { useUploads } from '../uploads/context';
+import { BucketLinksSection, bucketArn, CopyableName } from './BucketLinks';
 import { BucketNotificationsSection } from './BucketNotifications';
 import { BucketReplicaSection, BucketReplicationSection } from './BucketReplication';
 import { ActivityLine, AtLeast, PolicySummary } from './BucketsScreen';
@@ -142,6 +143,12 @@ export function BucketDetails({ bucket: name, facts }: { bucket: string; facts: 
       </h2>
       <div id={bodyId} hidden={folded}>
         <dl className="facts bucket-facts">
+          <Fact name="Resource name">
+            <CopyableName value={bucketArn(name)} label="the resource name of the bucket" />
+          </Fact>
+          <Fact name="Objects' resource name">
+            <CopyableName value={`${bucketArn(name)}/*`} label="the resource name of its objects" />
+          </Fact>
           <Fact name="Objects">
             <UsageFigure usage={usage} figure={(data) => data.object_count.toLocaleString('en')} />
           </Fact>
@@ -206,6 +213,7 @@ export function BucketDetails({ bucket: name, facts }: { bucket: string; facts: 
           <BucketPolicySection bucket={name} />
           <SubBucketsSection bucket={name} />
         </PolicyToolsContext.Provider>
+        <BucketLinksSection bucket={name} />
         <BucketTagsSection bucket={name} />
         <TagRulesSection bucket={name} />
         <BucketNotificationsSection bucket={name} />

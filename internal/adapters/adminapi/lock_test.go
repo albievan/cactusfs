@@ -307,6 +307,7 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"getBucket":                  {path: "/buckets/some-bucket"},
 		"deleteBucket":               {path: "/buckets/some-bucket"},
 		"getBucketUsage":             {path: "/buckets/some-bucket/usage"},
+		"getBucketLinks":             {path: "/buckets/some-bucket/links"},
 		"recountBucketUsage":         {path: "/buckets/some-bucket/usage/recount", headers: media},
 		"getBucketQuota":             {path: "/buckets/some-bucket/quota"},
 		"putBucketQuota":             {path: "/buckets/some-bucket/quota", body: map[string]any{"quota_bytes": 1}},

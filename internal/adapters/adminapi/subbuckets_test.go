@@ -845,3 +845,43 @@ func TestCreatingASubBucketOnly(t *testing.T) {
 	}
 	f.must(http.StatusBadRequest, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/other", body: map[string]any{}, headers: map[string]string{"If-None-Match": `"etag"`}})
 }
+
+// TestBucketLinksOverHTTP (PLAN Goal T): the full resource names and what is
+// linked, gated by admin:ListPolicies; a bucket that is not there is 404.
+func TestBucketLinksOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "citydeep"}})
+	f.must(http.StatusCreated, call{method: "POST", path: "/policies", body: map[string]any{"name": "citydeep-rw", "document": map[string]any{
+		"Version":   "2012-10-17",
+		"Statement": []any{map[string]any{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::citydeep/*"}},
+	}}})
+	var links struct {
+		Arn        string `json:"arn"`
+		ObjectsArn string `json:"objects_arn"`
+		Policies   []struct {
+			Name       string `json:"name"`
+			Statements []struct {
+				Objects string `json:"objects"`
+				Bucket  bool   `json:"bucket"`
+			} `json:"statements"`
+		} `json:"policies"`
+		RolesIncluded bool `json:"roles_included"`
+	}
+	f.must(http.StatusOK, call{method: "GET", path: "/buckets/citydeep/links"}).decode(t, &links)
+	if links.Arn != "arn:aws:s3:::citydeep" || links.ObjectsArn != "arn:aws:s3:::citydeep/*" || !links.RolesIncluded {
+		t.Errorf("links = %+v", links)
+	}
+	found := false
+	for _, p := range links.Policies {
+		if p.Name == "citydeep-rw" {
+			found = len(p.Statements) == 1 && p.Statements[0].Objects == "all" && !p.Statements[0].Bucket
+		}
+	}
+	if !found {
+		t.Errorf("citydeep-rw is not linked as it should be: %+v", links.Policies)
+	}
+	if p := f.must(http.StatusNotFound, call{method: "GET", path: "/buckets/no-such-bucket/links"}).problem(t); p["code"] != "NoSuchBucket" {
+		t.Errorf("links of a bucket that is not there: %v", p)
+	}
+}

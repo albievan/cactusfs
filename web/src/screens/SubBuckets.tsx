@@ -26,6 +26,7 @@ import {
 } from '../ui/policyHooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused } from '../ui/sections';
+import { bucketArn, CopyableName } from './BucketLinks';
 import { BucketPolicyEditor } from './BucketPolicyEditor';
 
 /** The rule of a sub-bucket's name, as the contract has it (`SubBucketNameValue`). */
@@ -443,6 +444,10 @@ function SubBucketPanel({ bucket, name, tools, onClose, onChanged }: SubBucketPa
               : 'Its policy is weighed with that of the bucket and those of the callers: a deny in any refuses.'}
           </p>
         )}
+        <p className="bucket-facts-note">
+          Its objects' resource name:{' '}
+          <CopyableName value={`${bucketArn(bucket)}/${name}/*`} label={`the resource name of the objects of ${name}`} />
+        </p>
         {sub.data !== undefined && sub.error !== null ? (
           <LoadFailure error={sub.error} explain={explain} onRetry={sub.reload} what={`sub-bucket ${name}`} />
         ) : null}

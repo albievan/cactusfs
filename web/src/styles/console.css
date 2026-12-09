@@ -4080,3 +4080,30 @@ details[open] > summary .node-card-mark {
 .names-editor {
   align-items: end;
 }
+
+/* A bucket's full resource names and what is linked to it (PLAN Goal T). */
+.copyable {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.copyable .btn {
+  padding: 0 0.25rem;
+}
+
+.link-list {
+  padding-left: 1.1rem;
+  margin-bottom: 0.75rem;
+}
+
+.link-list ul {
+  padding-left: 1rem;
+  margin: 0.2rem 0 0.4rem;
+}
+
+.bucket-links code {
+  overflow-wrap: anywhere;
+}

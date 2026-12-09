@@ -90,6 +90,8 @@ type node struct {
 	// this?" through the one explainer of the node (ADR-0032).
 	policyTools *app.PolicyToolsService
 	explain     *app.ExplainService
+	// bucketLinks tells what is linked to a bucket (PLAN Goal T).
+	bucketLinks *app.BucketLinksService
 	// cluster, idempotency and maintenance serve the management API.
 	cluster *app.ClusterService
 	// local is how this node was configured, as it says it when asked;
@@ -365,6 +367,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Clock: n.clock, Entropy: rand.Reader, Sessions: sessionStore,
 	})
 	n.policyTools = app.NewPolicyToolsService(n.authorizer, n.auditor)
+	n.bucketLinks = app.NewBucketLinksService(identities, meta, n.authorizer)
 	// The explanation of access (ADR-0032, Decision 3): the authorizer's
 	// decision and why, through the one explainer of the node, which no
 	// other use case holds. Every answer is appended to the trail before

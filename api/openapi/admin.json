@@ -371,6 +371,37 @@
         }
       }
     },
+    "/buckets/{bucket}/links": {
+      "get": {
+        "operationId": "getBucketLinks",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "What is linked to a bucket - policies, roles, groups and users - and its full resource names",
+        "description": "The full resource names of the bucket (`arn`) and of its objects (`objects_arn`), and what is linked\nto it (PLAN Goal T, ADR-0035): the identity policies with a statement whose Resource names the bucket\nor keys of it - wildcards decided by the node - and whose actions include S3 ones; per statement its\nSid, effect, actions, the patterns that name it, whether it has a condition, whether it names the\nbucket, and whether it names none, some or all of its keys. Then the roles that hold those policies,\nthe groups that hold those roles, and the users who hold them directly or through a group.\n\nA link says that a statement is about the bucket, not what it allows: an Allow may be outweighed by\na Deny, and a condition may not hold - \"Who may do this?\" (`GET /access/explain`) answers what is\nallowed. An API key's inline policy is not a link: it only narrows its owner. The bucket's own policy\nand its sub-buckets' are read with their own operations.\n\nThe gate is `admin:ListPolicies`, which shows every policy document already: refused with 403 and\naudited. The roles, groups and users are included only where the caller holds `admin:ListRoles`,\n`admin:ListGroups` and `admin:ListUsers` (`roles_included`, `groups_included`, `users_included`); a\npart left out is not audited and says nothing. Whether the bucket is there is told only to who may\nknow its name - who holds `s3:ListAllMyBuckets`, or `s3:ListBucket` on it; anybody else is refused\nwith 403, audited, whether it is there or not. A bucket that is not there is then 404 `NoSuchBucket`.\n",
+        "x-cactusfs-action": "admin:ListPolicies",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is linked to the bucket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketLinks"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/buckets/{bucket}/usage": {
       "get": {
         "operationId": "getBucketUsage",
@@ -6267,6 +6298,217 @@
             "writeOnly": true,
             "minLength": 12,
             "maxLength": 1024
+          }
+        }
+      },
+      "BucketLinks": {
+        "type": "object",
+        "required": [
+          "bucket",
+          "arn",
+          "objects_arn",
+          "policies",
+          "roles_included",
+          "roles",
+          "groups_included",
+          "groups",
+          "users_included",
+          "users"
+        ],
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "arn": {
+            "type": "string",
+            "description": "The full resource name of the bucket, `arn:aws:s3:::<bucket>`."
+          },
+          "objects_arn": {
+            "type": "string",
+            "description": "The full resource name of every object of the bucket, `arn:aws:s3:::<bucket>/*`."
+          },
+          "policies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedPolicy"
+            }
+          },
+          "roles_included": {
+            "type": "boolean"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedRole"
+            }
+          },
+          "groups_included": {
+            "type": "boolean"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedGroup"
+            }
+          },
+          "users_included": {
+            "type": "boolean"
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedUser"
+            }
+          }
+        }
+      },
+      "LinkedPolicy": {
+        "type": "object",
+        "required": [
+          "name",
+          "built_in",
+          "statements"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "built_in": {
+            "type": "boolean"
+          },
+          "statements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedStatement"
+            }
+          }
+        }
+      },
+      "LinkedStatement": {
+        "type": "object",
+        "required": [
+          "index",
+          "effect",
+          "actions",
+          "resources",
+          "conditional",
+          "bucket",
+          "objects"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The statement's place in the document, from 0."
+          },
+          "sid": {
+            "type": "string"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "Allow",
+              "Deny"
+            ]
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resources": {
+            "type": "array",
+            "description": "The patterns of the statement that name the bucket or keys of it.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "conditional": {
+            "type": "boolean",
+            "description": "The statement holds only when its conditions do."
+          },
+          "bucket": {
+            "type": "boolean",
+            "description": "A pattern names the bucket itself."
+          },
+          "objects": {
+            "type": "string",
+            "enum": [
+              "none",
+              "some",
+              "all"
+            ],
+            "description": "How many keys of the bucket the patterns name."
+          }
+        }
+      },
+      "LinkedRole": {
+        "type": "object",
+        "required": [
+          "name",
+          "policies"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "policies": {
+            "type": "array",
+            "description": "The linked policies the role holds.",
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            }
+          }
+        }
+      },
+      "LinkedGroup": {
+        "type": "object",
+        "required": [
+          "name",
+          "roles"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "roles": {
+            "type": "array",
+            "description": "The linked roles the group holds.",
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            }
+          }
+        }
+      },
+      "LinkedUser": {
+        "type": "object",
+        "required": [
+          "name",
+          "disabled",
+          "roles",
+          "groups"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "roles": {
+            "type": "array",
+            "description": "The linked roles the user holds directly.",
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "description": "The linked groups the user is in, where the caller may list groups.",
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            }
           }
         }
       },

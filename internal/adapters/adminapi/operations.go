@@ -267,6 +267,45 @@ func (o *operations) DeleteBucket(ctx context.Context, request api.DeleteBucketR
 
 const defaultListLimit = 200
 
+// GetBucketLinks implements api.StrictServerInterface.
+func (o *operations) GetBucketLinks(ctx context.Context, request api.GetBucketLinksRequestObject) (api.GetBucketLinksResponseObject, error) {
+	if o.h.cfg.BucketLinks == nil {
+		return nil, notYet("bucket links")
+	}
+	links, err := o.h.cfg.BucketLinks.Links(ctx, who(ctx), request.Bucket)
+	if err != nil {
+		return nil, err
+	}
+	out := api.GetBucketLinks200JSONResponse{
+		Bucket: links.Bucket, Arn: iam.Resource{Bucket: links.Bucket}.String(), ObjectsArn: iam.Resource{Bucket: links.Bucket, Key: "*"}.String(),
+		Policies:      make([]api.LinkedPolicy, len(links.Policies)),
+		RolesIncluded: links.RolesIncluded, Roles: make([]api.LinkedRole, len(links.Roles)),
+		GroupsIncluded: links.GroupsIncluded, Groups: make([]api.LinkedGroup, len(links.Groups)),
+		UsersIncluded: links.UsersIncluded, Users: make([]api.LinkedUser, len(links.Users)),
+	}
+	for i, p := range links.Policies {
+		statements := make([]api.LinkedStatement, len(p.Statements))
+		for j, s := range p.Statements {
+			statements[j] = api.LinkedStatement{
+				Index: s.Index, Sid: stringOrNil(s.Sid), Effect: api.LinkedStatementEffect(s.Effect),
+				Actions: orEmpty(s.Actions), Resources: orEmpty(s.Resources), Conditional: s.Conditional,
+				Bucket: s.Bucket, Objects: api.LinkedStatementObjects(s.Objects),
+			}
+		}
+		out.Policies[i] = api.LinkedPolicy{Name: p.Name, BuiltIn: p.BuiltIn, Statements: statements}
+	}
+	for i, r := range links.Roles {
+		out.Roles[i] = api.LinkedRole{Name: r.Name, Policies: orEmpty(r.Policies)}
+	}
+	for i, g := range links.Groups {
+		out.Groups[i] = api.LinkedGroup{Name: g.Name, Roles: orEmpty(g.Roles)}
+	}
+	for i, u := range links.Users {
+		out.Users[i] = api.LinkedUser{Name: u.Name, Disabled: u.Disabled, Roles: orEmpty(u.Roles), Groups: orEmpty(u.Groups)}
+	}
+	return out, nil
+}
+
 // GetBucketUsage implements api.StrictServerInterface.
 func (o *operations) GetBucketUsage(ctx context.Context, request api.GetBucketUsageRequestObject) (api.GetBucketUsageResponseObject, error) {
 	usage, err := o.h.cfg.Objects.Usage(ctx, who(ctx), request.Bucket)

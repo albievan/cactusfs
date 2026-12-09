@@ -227,7 +227,11 @@ type Config struct {
 	// Explain answers "Who may do this?" (ADR-0032). It may be nil on a
 	// node that was not given the use case: the operation then answers
 	// 501.
-	Explain     *app.ExplainService
+	Explain *app.ExplainService
+	// BucketLinks tells what is linked to a bucket (PLAN Goal T). It may
+	// be nil on a node that was not given the use case: the operation then
+	// answers 501.
+	BucketLinks *app.BucketLinksService
 	Idempotency *app.IdempotencyService
 	Identities  Identities
 	Clock       ports.Clock

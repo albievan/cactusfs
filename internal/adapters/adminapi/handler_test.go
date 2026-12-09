@@ -317,6 +317,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	// to a trail a test can make fail, as a node's appends them to its own.
 	f.explainTrail = &switchedTrail{AuditLog: f.store}
 	config.PolicyTools = app.NewPolicyToolsService(authz, f.auditor)
+	config.BucketLinks = app.NewBucketLinksService(f.store, meta, authz)
 	config.Explain = app.NewExplainService(app.ExplainServiceConfig{
 		Store: f.store, Trail: f.explainTrail, Authz: authz, Explainer: app.NewExplainer(authz), Auditor: f.auditor,
 		Clock: f.clock, Logger: logger,

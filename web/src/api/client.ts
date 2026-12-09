@@ -8,6 +8,11 @@ export const API_BASE = '/api/v1';
 
 type Schemas = components['schemas'];
 
+/** What is linked to a bucket (PLAN Goal T). */
+export type BucketLinks = Schemas['BucketLinks'];
+/** A statement of a policy that names a bucket. */
+export type LinkedStatement = Schemas['LinkedStatement'];
+
 /** Problem details (RFC 9457), the body of every refusal. */
 export type Problem = Schemas['Problem'];
 /** The answer to signing in. */

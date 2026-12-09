@@ -236,6 +236,45 @@ func (e IdentityVia) Valid() bool {
 	}
 }
 
+// Defines values for LinkedStatementEffect.
+const (
+	LinkedStatementEffectAllow LinkedStatementEffect = "Allow"
+	LinkedStatementEffectDeny  LinkedStatementEffect = "Deny"
+)
+
+// Valid indicates whether the value is a known member of the LinkedStatementEffect enum.
+func (e LinkedStatementEffect) Valid() bool {
+	switch e {
+	case LinkedStatementEffectAllow:
+		return true
+	case LinkedStatementEffectDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LinkedStatementObjects.
+const (
+	LinkedStatementObjectsAll  LinkedStatementObjects = "all"
+	LinkedStatementObjectsNone LinkedStatementObjects = "none"
+	LinkedStatementObjectsSome LinkedStatementObjects = "some"
+)
+
+// Valid indicates whether the value is a known member of the LinkedStatementObjects enum.
+func (e LinkedStatementObjects) Valid() bool {
+	switch e {
+	case LinkedStatementObjectsAll:
+		return true
+	case LinkedStatementObjectsNone:
+		return true
+	case LinkedStatementObjectsSome:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeSettingsReason.
 const (
 	NodeSettingsReasonFailed      NodeSettingsReason = "failed"
@@ -975,6 +1014,23 @@ type BucketDetails struct {
 	PolicyIncluded bool `json:"policy_included"`
 }
 
+// BucketLinks defines model for BucketLinks.
+type BucketLinks struct {
+	// Arn The full resource name of the bucket, `arn:aws:s3:::<bucket>`.
+	Arn            string        `json:"arn"`
+	Bucket         string        `json:"bucket"`
+	Groups         []LinkedGroup `json:"groups"`
+	GroupsIncluded bool          `json:"groups_included"`
+
+	// ObjectsArn The full resource name of every object of the bucket, `arn:aws:s3:::<bucket>/*`.
+	ObjectsArn    string         `json:"objects_arn"`
+	Policies      []LinkedPolicy `json:"policies"`
+	Roles         []LinkedRole   `json:"roles"`
+	RolesIncluded bool           `json:"roles_included"`
+	Users         []LinkedUser   `json:"users"`
+	UsersIncluded bool           `json:"users_included"`
+}
+
 // BucketNotifications The notification rules of a bucket. No rules is no configuration.
 type BucketNotifications struct {
 	Rules []NotificationRule `json:"rules"`
@@ -1433,6 +1489,75 @@ type IdentityVia string
 type KeyPolicyVerdict struct {
 	Allowed    bool             `json:"allowed"`
 	Statements []CitedStatement `json:"statements"`
+}
+
+// LinkedGroup defines model for LinkedGroup.
+type LinkedGroup struct {
+	// Name The name of a user, group, role or policy.
+	Name Name `json:"name"`
+
+	// Roles The linked roles the group holds.
+	Roles []Name `json:"roles"`
+}
+
+// LinkedPolicy defines model for LinkedPolicy.
+type LinkedPolicy struct {
+	BuiltIn bool `json:"built_in"`
+
+	// Name The name of a user, group, role or policy.
+	Name       Name              `json:"name"`
+	Statements []LinkedStatement `json:"statements"`
+}
+
+// LinkedRole defines model for LinkedRole.
+type LinkedRole struct {
+	// Name The name of a user, group, role or policy.
+	Name Name `json:"name"`
+
+	// Policies The linked policies the role holds.
+	Policies []Name `json:"policies"`
+}
+
+// LinkedStatement defines model for LinkedStatement.
+type LinkedStatement struct {
+	Actions []string `json:"actions"`
+
+	// Bucket A pattern names the bucket itself.
+	Bucket bool `json:"bucket"`
+
+	// Conditional The statement holds only when its conditions do.
+	Conditional bool                  `json:"conditional"`
+	Effect      LinkedStatementEffect `json:"effect"`
+
+	// Index The statement's place in the document, from 0.
+	Index int `json:"index"`
+
+	// Objects How many keys of the bucket the patterns name.
+	Objects LinkedStatementObjects `json:"objects"`
+
+	// Resources The patterns of the statement that name the bucket or keys of it.
+	Resources []string `json:"resources"`
+	Sid       *string  `json:"sid,omitempty"`
+}
+
+// LinkedStatementEffect defines model for LinkedStatement.Effect.
+type LinkedStatementEffect string
+
+// LinkedStatementObjects How many keys of the bucket the patterns name.
+type LinkedStatementObjects string
+
+// LinkedUser defines model for LinkedUser.
+type LinkedUser struct {
+	Disabled bool `json:"disabled"`
+
+	// Groups The linked groups the user is in, where the caller may list groups.
+	Groups []Name `json:"groups"`
+
+	// Name The name of a user, group, role or policy.
+	Name Name `json:"name"`
+
+	// Roles The linked roles the user holds directly.
+	Roles []Name `json:"roles"`
 }
 
 // MaintenanceStatus defines model for MaintenanceStatus.
@@ -3422,6 +3547,9 @@ type ServerInterface interface {
 	// GetBucket Get a bucket
 	// (GET /buckets/{bucket})
 	GetBucket(w http.ResponseWriter, r *http.Request, bucket BucketName)
+	// GetBucketLinks What is linked to a bucket - policies, roles, groups and users - and its full resource names
+	// (GET /buckets/{bucket}/links)
+	GetBucketLinks(w http.ResponseWriter, r *http.Request, bucket BucketName)
 	// DeleteBucketNotifications Remove the notification rules of a bucket
 	// (DELETE /buckets/{bucket}/notifications)
 	DeleteBucketNotifications(w http.ResponseWriter, r *http.Request, bucket BucketName, params DeleteBucketNotificationsParams)
@@ -4140,6 +4268,39 @@ func (siw *ServerInterfaceWrapper) GetBucket(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetBucket(w, r, bucket)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBucketLinks operation middleware
+func (siw *ServerInterfaceWrapper) GetBucketLinks(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBucketLinks(w, r, bucket)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9408,6 +9569,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets", wrapper.CreateBucket)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}", wrapper.DeleteBucket)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}", wrapper.GetBucket)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/links", wrapper.GetBucketLinks)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/usage", wrapper.GetBucketUsage)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/usage/recount", wrapper.RecountBucketUsage)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/quota", wrapper.DeleteBucketQuota)
@@ -9770,6 +9932,43 @@ type GetBucketdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetBucketdefaultApplicationProblemPlusJSONResponse) VisitGetBucketResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketLinksRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+}
+
+type GetBucketLinksResponseObject interface {
+	VisitGetBucketLinksResponse(w http.ResponseWriter) error
+}
+
+type GetBucketLinks200JSONResponse BucketLinks
+
+func (response GetBucketLinks200JSONResponse) VisitGetBucketLinksResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketLinksdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetBucketLinksdefaultApplicationProblemPlusJSONResponse) VisitGetBucketLinksResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -13846,6 +14045,9 @@ type StrictServerInterface interface {
 	// GetBucket Get a bucket
 	// (GET /buckets/{bucket})
 	GetBucket(ctx context.Context, request GetBucketRequestObject) (GetBucketResponseObject, error)
+	// GetBucketLinks What is linked to a bucket - policies, roles, groups and users - and its full resource names
+	// (GET /buckets/{bucket}/links)
+	GetBucketLinks(ctx context.Context, request GetBucketLinksRequestObject) (GetBucketLinksResponseObject, error)
 	// DeleteBucketNotifications Remove the notification rules of a bucket
 	// (DELETE /buckets/{bucket}/notifications)
 	DeleteBucketNotifications(ctx context.Context, request DeleteBucketNotificationsRequestObject) (DeleteBucketNotificationsResponseObject, error)
@@ -14310,6 +14512,32 @@ func (sh *strictHandler) GetBucket(w http.ResponseWriter, r *http.Request, bucke
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetBucketResponseObject); ok {
 		if err := validResponse.VisitGetBucketResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBucketLinks operation middleware
+func (sh *strictHandler) GetBucketLinks(w http.ResponseWriter, r *http.Request, bucket BucketName) {
+	var request GetBucketLinksRequestObject
+
+	request.Bucket = bucket
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetBucketLinks(ctx, request.(GetBucketLinksRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBucketLinks")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBucketLinksResponseObject); ok {
+		if err := validResponse.VisitGetBucketLinksResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
