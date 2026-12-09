@@ -82,12 +82,16 @@ type fixture struct {
 	// watched is the store as the session and the idempotency use cases
 	// are given it: it counts what a test asks about, and sessions is the
 	// use case the handler signs in with.
-	watched     *watchedStore
-	sessions    *app.SessionService
-	clock       *porttest.Clock
-	auditor     *app.Auditor
-	iam         *app.IAMService
-	identities  *app.IdentityService
+	watched    *watchedStore
+	sessions   *app.SessionService
+	clock      *porttest.Clock
+	auditor    *app.Auditor
+	iam        *app.IAMService
+	identities *app.IdentityService
+	// mailer takes the email the deployment sends, and resets the use
+	// case that sends links to reset passwords (PLAN Goal W).
+	mailer      *porttest.Mailer
+	resets      *app.PasswordResetService
 	maintenance *app.Maintenance
 	// meta is the metadata store, and access what counts the reads on
 	// their way to it.
@@ -318,6 +322,16 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	f.explainTrail = &switchedTrail{AuditLog: f.store}
 	config.PolicyTools = app.NewPolicyToolsService(authz, f.auditor)
 	config.BucketLinks = app.NewBucketLinksService(f.store, meta, authz)
+	f.mailer = &porttest.Mailer{}
+	f.store.Now = f.clock.Now
+	config.MailSettings = app.NewMailSettingsService(app.MailSettingsServiceConfig{
+		Store: f.store, KMS: kms, Authz: authz, Auditor: f.auditor, Mailer: f.mailer, Clock: f.clock,
+	})
+	f.resets = app.NewPasswordResetService(app.PasswordResetServiceConfig{
+		Users: f.store, Resets: f.store, Settings: config.MailSettings, Mailer: f.mailer, Hasher: &porttest.Hasher{},
+		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
+	})
+	config.PasswordResets = f.resets
 	config.Explain = app.NewExplainService(app.ExplainServiceConfig{
 		Store: f.store, Trail: f.explainTrail, Authz: authz, Explainer: app.NewExplainer(authz), Auditor: f.auditor,
 		Clock: f.clock, Logger: logger,
@@ -2233,7 +2247,12 @@ func TestWhatIsPublic(t *testing.T) {
 			}
 		}
 	}
-	want := map[string]bool{"signIn": true, "getOpenAPIJSON": true, "getOpenAPIYAML": true}
+	// Resetting a password by email is asked by whoever cannot sign in
+	// (PLAN Goal W, ADR-0036).
+	want := map[string]bool{
+		"signIn": true, "getOpenAPIJSON": true, "getOpenAPIYAML": true,
+		"getPasswordReset": true, "requestPasswordReset": true, "confirmPasswordReset": true,
+	}
 	if fmt.Sprint(public) != fmt.Sprint(want) {
 		t.Errorf("public operations = %v, want %v", public, want)
 	}

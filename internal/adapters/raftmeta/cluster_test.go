@@ -62,6 +62,8 @@ type testCluster struct {
 	schema3 map[string]bool
 	schema4 map[string]bool
 	schema5 map[string]bool
+	// schema6 those that run the binary of the release of entry schema 6.
+	schema6 map[string]bool
 }
 
 type recorder struct {
@@ -87,7 +89,7 @@ func newTestCluster(t *testing.T) *testCluster {
 	return &testCluster{
 		t: t, base: t.TempDir(), stores: map[string]*Store{}, members: map[string]Member{}, sockets: map[string]*heldSocket{},
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
-		schema4: map[string]bool{}, schema5: map[string]bool{}, deaf: map[string]bool{},
+		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, deaf: map[string]bool{},
 	}
 }
 
@@ -191,8 +193,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The release of schema 5 first: a node of it that is taken back
-	// further runs the older one.
+	// The release of schema 6 first, then 5: a node of one that is taken
+	// back further runs the older one.
+	if c.schema6[id] {
+		asSchema6Release(store)
+	}
 	if c.schema5[id] {
 		asSchema5Release(store)
 	}
@@ -367,6 +372,13 @@ func asSchema3Release(s *Store) {
 // entry of schema 6. Revoking a node, which only this release can be asked,
 // that binary has no caller for; asked of this stand-in it is answered as
 // this release answers it below level 6: unavailable, with nothing logged.
+// asSchema6Release makes a store behave like the binary of the release of
+// schema 6, which applies entry schema 6 and nothing newer.
+func asSchema6Release(s *Store) {
+	s.supported = entrySchema6
+	s.fsm.supported = entrySchema6
+}
+
 func asSchema5Release(s *Store) {
 	s.supported = entrySchema5
 	s.fsm.supported = entrySchema5

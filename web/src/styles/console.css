@@ -946,6 +946,12 @@ html {
   padding-block: 0.7rem;
 }
 
+/* "Forgot your password?" and "Back to sign in": quiet, under the form. */
+.signin-switch {
+  align-self: center;
+  font-size: 0.9rem;
+}
+
 .signin-links {
   display: flex;
   flex-wrap: wrap;

@@ -95,6 +95,7 @@ const (
 	templateMetrics        = adminARNPrefix + "metrics"
 	templateCluster        = adminARNPrefix + "cluster"
 	templateSettings       = adminARNPrefix + "settings"
+	templateMailSettings   = adminARNPrefix + "mail-settings"
 	templateTargets        = adminARNPrefix + "targets"
 	templateTarget         = adminARNPrefix + "target/{name}"
 	templateTagDefinitions = adminARNPrefix + "tag-definitions"
@@ -136,6 +137,7 @@ func ResourceKinds() []ResourceKind {
 		{"metrics", templateMetrics, "the metrics of a node"},
 		{"cluster", templateCluster, "the nodes, drives and background work of the deployment"},
 		{"settings", templateSettings, "how every node of the deployment is configured"},
+		{"mail-settings", templateMailSettings, "the deployment's settings of email"},
 		{"targets", templateTargets, "the targets as a whole: what listing them is asked on"},
 		{"target", templateTarget, "a target the deployment sends to, by name"},
 		{"tag-definitions", templateTagDefinitions, "the catalogue of tags as a whole: what listing it is asked on"},
@@ -357,6 +359,8 @@ func adminEntries() []entry {
 
 		{ActionGetClusterStatus, groupCluster, "Read the nodes, drives and background work of the deployment.", []string{templateCluster}, true},
 		{ActionGetSettings, groupCluster, "Read how every node is configured: its settings, drives and certificates, without secrets.", []string{templateSettings}, true},
+		{ActionGetMailSettings, groupCluster, "Read the deployment's settings of email, without the relay's password.", []string{templateMailSettings}, true},
+		{ActionPutMailSettings, groupCluster, "Set, remove and test the deployment's settings of email, through which links to reset passwords are sent.", []string{templateMailSettings}, false},
 		{ActionGetMetrics, groupCluster, "Read the metrics of a node.", []string{templateMetrics}, true},
 
 		{ActionGetBucketQuota, groupQuotas, "Read the quota of a bucket and its usage.", bucket, true},

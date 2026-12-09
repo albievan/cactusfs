@@ -1,0 +1,5 @@
+entry	mail.settings.put	{"type":"mail.settings.put","iam":{"mail":{"host":"smtp.example.com","port":587,"tls":"starttls","username":"relay","from":"cactusfs@example.com","console_url":"https://console.example.com","kms_key_id":"local:1","wrapped_key":"AQI=","nonce":"Aw==","ciphertext":"BAU=","updated_at":"2026-12-09T10:00:00Z"}}}
+entry	mail.settings.delete	{"type":"mail.settings.delete","iam":{}}
+entry	iam.reset.issue	{"type":"iam.reset.issue","iam":{"reset":{"token_hash":"ab12","user":"auser","created_at":"2026-12-09T10:00:00Z","expires_at":"2026-12-09T10:30:00Z"}}}
+entry	iam.reset.redeem	{"type":"iam.reset.redeem","iam":{"session":{"token_hash":"pwchange:x","user":"auser","csrf_hash":"","created_at":"2026-12-09T10:00:00Z","expires_at":"2026-12-09T11:00:00Z"},"redeem":{"token_hash":"ab12","user":"auser","password_hash":"hash-2"}}}
+entry	iam.user.put with an email	{"type":"iam.user.put","iam":{"create":true,"user":{"name":"auser","password_hash":"hash-1","email":"auser@example.com","created_at":"2026-12-09T10:00:00Z"}}}

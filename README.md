@@ -2198,6 +2198,28 @@ every API key of theirs (`POST /api/v1/users/{name}/revoke`, needing `admin:PutU
 `admin:DeleteAPIKey`; the user can sign in again with their password - to stop them for
 good, disable them); and delete. Revoke and delete ask first.
 
+**Email and resetting a password** (ADR-0036). A user can have an **email address**, set
+when the user is made or changed. Under **Settings → Email** an administrator names the
+mail relay links are sent through: host and port, `starttls` (required, never optional) or
+TLS from the first byte - `none` only to a relay on `127.0.0.1` - a user name and password
+(sealed through the KMS, never shown again), the From address, the console's address that
+every link points at, and optionally the relay's CA. **Send test** sends a test message;
+**Turn email off** removes the settings. The same through the API: `GET`, `PUT` and
+`DELETE /api/v1/mail/settings` and `POST /api/v1/mail/settings/test`
+(`admin:GetMailSettings`, `admin:PutMailSettings`).
+
+Once email is set up the sign-in screen offers **Forgot your password?**: a user types their
+name or address, and - if it names an enabled user with a password and an address - a link
+of one use is mailed to them, good for 30 minutes. The answer is the same whatever was
+typed. Opening the link shows **Choose a new password**; setting it ends every session of
+the user and every other link of theirs. API keys are not touched (revoke them for that).
+Limits: five requests from one address in 15 minutes and three links to one user in an
+hour, per node. Without credentials: `GET /api/v1/password-reset` (whether email is set
+up), `POST /api/v1/password-reset` (`{"login": ...}`, 202) and
+`POST /api/v1/password-reset/confirm` (`{"token": ..., "password": ...}`, 204). These need
+metadata level 7: during a rolling upgrade from an older release they answer 503 until
+every node runs this one.
+
 An API key is an access key ID and a secret. The secret is shown once, when the key is
 made, and stored encrypted through the KMS. A key can expire, can carry an inline policy
 that narrows it, and stops working for every node as soon as it is deleted.

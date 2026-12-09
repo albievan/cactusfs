@@ -98,6 +98,10 @@ var (
 	// ErrTooManySubBuckets reports an attempt to give a bucket more
 	// sub-buckets than a bucket can have.
 	ErrTooManySubBuckets = errors.New("the bucket has as many sub-buckets as a bucket can have")
+	// ErrInvalidResetToken reports a token to reset a password that is not
+	// there, was used, has expired or whose user cannot have it (PLAN
+	// Goal W): one answer for all, so that none is told apart.
+	ErrInvalidResetToken = errors.New("the link to reset the password is not valid: ask for another")
 	// ErrSubBucketExists reports a creation of a sub-bucket that is there
 	// already, asked not to replace it (PLAN Goal U).
 	ErrSubBucketExists = errors.New("the bucket has a sub-bucket of that name already")
@@ -342,6 +346,7 @@ func wireCodes() []struct {
 		{"sub_bucket_not_found", ErrSubBucketNotFound},
 		{"too_many_sub_buckets", ErrTooManySubBuckets},
 		{"sub_bucket_exists", ErrSubBucketExists},
+		{"invalid_reset_token", ErrInvalidResetToken},
 		{"sub_bucket_not_empty", ErrSubBucketNotEmpty},
 		{"too_many_requests", ErrTooManyRequests},
 		{"too_many_buckets", ErrTooManyBuckets},

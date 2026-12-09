@@ -176,6 +176,11 @@ const (
 	// directories, the certificates it serves. No secret is part of it,
 	// but the layout of a deployment is not for everybody either.
 	ActionGetSettings Action = "admin:GetSettings"
+	// ActionGetMailSettings allows reading the deployment's settings of
+	// email, without the relay's password (PLAN Goal W).
+	ActionGetMailSettings Action = "admin:GetMailSettings"
+	// ActionPutMailSettings allows setting, removing and testing them.
+	ActionPutMailSettings Action = "admin:PutMailSettings"
 )
 
 // The admin actions of quotas, targets and replication (ADR-0023 to

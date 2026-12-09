@@ -77,6 +77,8 @@ security:
 tags:
   - name: session
     description: Signing in to the console and out of it.
+  - name: mail
+    description: How the deployment sends email - links to reset passwords.
   - name: buckets
   - name: objects
   - name: search
@@ -2827,6 +2829,157 @@ paths:
                 $ref: '#/components/schemas/MaintenanceStatus'
         default:
           $ref: '#/components/responses/Problem'
+  /mail/settings:
+    get:
+      operationId: getMailSettings
+      tags: [mail]
+      summary: How the deployment sends email
+      description: |
+        The mail relay links to reset passwords are sent through (PLAN Goal W, ADR-0036). The relay's password
+        is never returned: `password_set` says whether there is one.
+      x-cactusfs-action: admin:GetMailSettings
+      responses:
+        '200':
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailSettings'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: putMailSettings
+      tags: [mail]
+      summary: Set how the deployment sends email
+      description: |
+        Sets the mail relay. TLS is `starttls` (required, never optional) or `implicit`; `none` is accepted only
+        for a relay on this machine named by a loopback address. The relay's certificate is always verified,
+        against `ca_pem` when given. `console_url` is the base of every link sent: `https`, or `http` on
+        loopback only. The password is sealed through the KMS; leave it out to keep the one there is, or send
+        an empty string to remove it. Needs metadata level 7: while a member of an older release remains, it
+        is refused with 503.
+      x-cactusfs-action: admin:PutMailSettings
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MailSettingsUpdate'
+      responses:
+        '200':
+          description: The settings now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailSettings'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: deleteMailSettings
+      tags: [mail]
+      summary: Stop sending email
+      description: Removes the settings. No link to reset a password is sent from then on.
+      x-cactusfs-action: admin:PutMailSettings
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Removed.
+        default:
+          $ref: '#/components/responses/Problem'
+  /mail/settings/test:
+    post:
+      operationId: sendTestMail
+      tags: [mail]
+      summary: Send a test message
+      description: |
+        Sends a test message to an address with the settings kept, at most five a minute on a node. The
+        address is not recorded. A relay that does not take the message is a 503.
+      x-cactusfs-action: admin:PutMailSettings
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestMail'
+      responses:
+        '204':
+          description: The relay took the message.
+        default:
+          $ref: '#/components/responses/Problem'
+  /password-reset:
+    get:
+      operationId: getPasswordReset
+      tags: [session]
+      summary: Whether passwords can be reset by email
+      description: |
+        Whether the deployment sends links to reset passwords: whether it has mail settings. It says nothing
+        of any user. Asked without credentials, by the sign-in screen.
+      security: []
+      responses:
+        '200':
+          description: Whether passwords can be reset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordResetAvailability'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: requestPasswordReset
+      tags: [session]
+      summary: Ask for a link to reset a password
+      description: |
+        Names a user, by name or by email address. The answer is 202 whatever it names, given before anything
+        is looked up: it tells nobody whether there is such a user or whether a link was sent. A user who is
+        enabled, has a password and an email address is mailed a link of one use that lasts 30 minutes, at
+        most three in an hour. Too many requests from one address are a 429. `Idempotency-Key` is accepted
+        and has no effect.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+      responses:
+        '202':
+          description: Taken. If the login names a user who can be sent a link, one is on its way.
+        default:
+          $ref: '#/components/responses/Problem'
+  /password-reset/confirm:
+    post:
+      operationId: confirmPasswordReset
+      tags: [session]
+      summary: Set a new password with a link
+      description: |
+        Sets a new password with the token of a link. A token that is unknown, used, expired, or of a user who
+        can no longer have it is refused the same way, `InvalidResetToken`. On success every session of the
+        user ends and every other link of theirs stops working. Too many attempts from one address are a 429.
+        `Idempotency-Key` is accepted and has no effect.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetConfirm'
+      responses:
+        '204':
+          description: The password is set.
+        default:
+          $ref: '#/components/responses/Problem'
   /settings:
     get:
       operationId: getSettings
@@ -3472,6 +3625,102 @@ components:
       description: |
         What an object is shown as by the console (`X-CactusFS-Preview-Kind`). Values are only ever added to.
       enum: [png, jpeg, gif, webp, pdf, docx, xlsx, text, csv, json]
+    MailTLS:
+      type: string
+      enum: [starttls, implicit, none]
+      description: How the connection to the relay is secured. `none` only to a relay on loopback.
+    MailSettings:
+      type: object
+      required: [host, port, tls, from, console_url, password_set, updated_at]
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+        tls:
+          $ref: '#/components/schemas/MailTLS'
+        username:
+          type: string
+        from:
+          type: string
+        console_url:
+          type: string
+        ca_pem:
+          type: string
+        password_set:
+          type: boolean
+          description: Whether a password for the relay is kept. The password itself is never returned.
+        updated_at:
+          type: string
+          format: date-time
+    MailSettingsUpdate:
+      type: object
+      required: [host, port, tls, from, console_url]
+      properties:
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        tls:
+          $ref: '#/components/schemas/MailTLS'
+        username:
+          type: string
+          maxLength: 256
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          maxLength: 1024
+          description: Absent keeps the password there is; an empty string removes it.
+        from:
+          type: string
+          maxLength: 254
+        console_url:
+          type: string
+          maxLength: 2048
+        ca_pem:
+          type: string
+          maxLength: 65536
+    TestMail:
+      type: object
+      required: [to]
+      properties:
+        to:
+          type: string
+          maxLength: 254
+    PasswordResetAvailability:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+    PasswordResetRequest:
+      type: object
+      required: [login]
+      properties:
+        login:
+          type: string
+          minLength: 1
+          maxLength: 254
+          description: A user name or an email address.
+    PasswordResetConfirm:
+      type: object
+      required: [token, password]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 128
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          minLength: 12
+          maxLength: 1024
     SignInRequest:
       type: object
       required: [username, password]
@@ -4722,6 +4971,10 @@ components:
         has_password:
           type: boolean
           description: Whether the user can sign in to the console.
+        email:
+          type: string
+          maxLength: 254
+          description: Where a link to reset the user's password is sent. Absent when the user has none.
         created_at:
           type: string
           format: date-time
@@ -4729,6 +4982,10 @@ components:
       type: object
       required: [name]
       properties:
+        email:
+          type: string
+          maxLength: 254
+          description: Where a link to reset the user's password is sent (PLAN Goal W). Empty or absent is none.
         name:
           $ref: '#/components/schemas/Name'
         groups:
@@ -4889,6 +5146,12 @@ components:
       type: object
       required: [groups, roles, disabled]
       properties:
+        email:
+          type: string
+          maxLength: 254
+          description: |
+            When given, sets the user's email address; an empty string removes it. When absent, the address
+            the user has is kept.
         groups:
           type: array
           maxItems: 64

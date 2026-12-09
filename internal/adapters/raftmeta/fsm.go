@@ -618,6 +618,12 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema7 {
+			// And for the release of schema 6 (ADR-0036).
+			if err := raiseStateSchema(tx, stateSchema7); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -723,7 +729,7 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		return applyPutResync(tx, *e.PutResync)
 	default:
 		if isIAMCommand(e.Type) {
-			return applyIAM(tx, e.Type, *e.IAM)
+			return applyIAM(tx, e.Type, *e.IAM, now)
 		}
 		return applyResult{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)
 	}

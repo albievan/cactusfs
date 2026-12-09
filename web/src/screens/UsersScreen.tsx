@@ -18,6 +18,7 @@ export function UsersScreen() {
   const action = useAction();
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [email, setEmail] = useState('');
   const [roles, setRoles] = useState<string[]>([]);
   const [groups, setGroups] = useState<string[]>([]);
 
@@ -32,11 +33,13 @@ export function UsersScreen() {
             groups,
             // Without a password the user cannot sign in to the console.
             password: password === '' ? undefined : password,
+            email: email.trim() === '' ? undefined : email.trim(),
           },
         }),
       );
       setName('');
       setPassword('');
+      setEmail('');
       setRoles([]);
       setGroups([]);
       users.reload();
@@ -79,6 +82,20 @@ export function UsersScreen() {
               }}
             />
           </label>
+          <label className="field">
+            <span>Email address (optional - for resetting the password)</span>
+            <input
+              className="form-control"
+              name="email"
+              type="email"
+              autoComplete="off"
+              maxLength={254}
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value);
+              }}
+            />
+          </label>
           <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} />
           <NamePicker label="Groups" kind="groups" selected={groups} onChange={setGroups} />
           <div className="form-actions d-flex flex-wrap gap-2">
@@ -103,6 +120,7 @@ export function UsersScreen() {
                 <th scope="col">Groups</th>
                 <th scope="col">Status</th>
                 <th scope="col">Console password</th>
+                <th scope="col">Email</th>
                 <th scope="col">Created</th>
               </tr>
             </thead>
@@ -126,6 +144,7 @@ export function UsersScreen() {
                   <td data-label="Groups">{joinNames(user.groups) || '-'}</td>
                   <td data-label="Status">{user.disabled ? 'Disabled' : 'Enabled'}</td>
                   <td data-label="Console password">{user.has_password ? 'Set' : 'Not set'}</td>
+                  <td data-label="Email" className="text-break">{user.email ?? '-'}</td>
                   <td data-label="Created">{formatTime(user.created_at)}</td>
                 </tr>
               ))}

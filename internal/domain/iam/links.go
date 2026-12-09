@@ -54,8 +54,10 @@ func BucketLinks(doc Document, bucket string) []StatementLink {
 		if !namesS3(statement.Actions) {
 			continue
 		}
-		link := StatementLink{Index: i, Sid: statement.Sid, Effect: statement.Effect, Actions: statement.Actions,
-			Conditional: len(statement.Conditions) > 0, Objects: ObjectsNone}
+		link := StatementLink{
+			Index: i, Sid: statement.Sid, Effect: statement.Effect, Actions: statement.Actions,
+			Conditional: len(statement.Conditions) > 0, Objects: ObjectsNone,
+		}
 		for _, pattern := range statement.Resources {
 			onBucket := wildcardMatch(pattern, arn)
 			objects := ObjectsNone

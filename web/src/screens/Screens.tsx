@@ -10,6 +10,7 @@ import { PoliciesScreen } from './PoliciesScreen';
 import { RoleScreen } from './RoleScreen';
 import { RolesScreen } from './RolesScreen';
 import { SearchScreen } from './SearchScreen';
+import { MailSettingsCard } from './MailSettings';
 import { SettingsScreen } from './SettingsScreen';
 import { TagsScreen } from './TagsScreen';
 import { TargetsScreen } from './TargetsScreen';
@@ -68,7 +69,14 @@ export function Screens({ passwordSession = false }: ScreensProps) {
     case 'cluster':
       return <ClusterScreen />;
     case 'settings':
-      return <SettingsScreen />;
+      // How the nodes are configured, which is only read here; then how
+      // the deployment sends email, which is changed here (PLAN Goal W).
+      return (
+        <>
+          <SettingsScreen />
+          <MailSettingsCard />
+        </>
+      );
     case 'updates':
       return <UpdatesScreen passwordSession={passwordSession} />;
     case 'audit':

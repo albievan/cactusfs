@@ -63,7 +63,11 @@ type User struct {
 	// PasswordHash is the encoded hash of the console password, or empty
 	// for a user who cannot sign in to the console.
 	PasswordHash string
-	CreatedAt    time.Time
+	// Email is where a link to reset the password is sent (PLAN Goal W,
+	// ADR-0036); empty for none. It is personal data: never logged, never
+	// in an audit record.
+	Email     string
+	CreatedAt time.Time
 }
 
 // Validate reports whether the user is well formed.
@@ -73,6 +77,11 @@ func (u User) Validate() error {
 	}
 	if err := validateNames("groups", u.Groups); err != nil {
 		return err
+	}
+	if u.Email != "" {
+		if err := ValidateEmail(u.Email); err != nil {
+			return err
+		}
 	}
 	return validateNames("roles", u.Roles)
 }

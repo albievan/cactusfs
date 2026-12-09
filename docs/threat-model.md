@@ -90,6 +90,8 @@ physical side channels; denial of service by volumetric flooding (left to the ne
 | Threat | Control | Status |
 |---|---|---|
 | Use of a built-in or default account | No default API key: first start requires or generates root credentials, shown once on standard error and stored sealed | **implemented** |
+| A password is reset by whoever is not its user (ADR-0036) | Off until an administrator sets up email; only for a user with an address, enabled, with a password. The answer to a request is `202` before anything is looked up, whatever it names. A token of 32 random bytes, kept only as its SHA-256, works once for 30 minutes and points at the console address of the settings, never at one from a request; redeeming it ends every session and every other token of the user in one entry. Limits per node: 5 requests and 5 confirmations per source address in 15 min, 3 links per user an hour. Every step audited, never a token | **implemented** (`TestResettingAPasswordByEmail` - unit, HTTP and cluster); residual: whoever controls the mailbox controls the console password, and the limits are per node (open question 81) |
+| Mail intercepted or sent to another relay (ADR-0036) | STARTTLS required (never opportunistic) or TLS from the first byte, TLS 1.2+, the relay's certificate verified against the system's roots or the CA of the settings; no TLS only to a loopback address; connections judged by `egress-allow`; the relay's password sealed through the KMS and never returned | **implemented** (`TestSendingThroughEachMode`, `TestWhatIsRefused`) |
 | Sign-in to the console of a new deployment as `admin` / `admin` | **None until the operator acts.** A new deployment has that console user with `cluster-admin` (ADR-0014, the owner's decision). It is made once and never restored; the node warns in its log; `admin` cannot be set as a password again. The operator must delete the user or change the password before the admin port is reachable by others; a changed password ends the sessions already open (ADR-0027; not on a member of a previous release during a rolling upgrade, where one lives to its timeout) but does not remove keys, users or policies made through them - deleting the user ends its sessions and removes its keys, and the audit trail (`auth:SignIn`, `admin:*` by `admin`) shows whether anybody was first. The compose cluster publishes the admin port on loopback only | **accepted risk** |
 | Forged S3 requests | SigV4 verification (checked against AWS's documented examples); host and every `x-amz-*` header must be signed; constant-time comparison; 15-minute clock-skew window | **implemented**: header authentication, presigned URLs and signed streaming payloads (PLAN 6.3; `TestPresignedGetObject`, `TestPresignedPutObject` and `TestPresignedURLExpires` of `test/s3compat`) |
 | Stolen API key used indefinitely | Expiry; last use recorded (to within five minutes); revocation that every node honours with the next request; an inline policy that narrows the key | **implemented**, and managed through the management API and the console (PLAN 4.3, 5.3, 5.7) |
@@ -909,3 +911,11 @@ none of them is answered by the owner, and each stays open:
     command to run instead. The alternatives are rootless Docker for that user (a
     second engine to keep up), or a dedicated deploy user whose only privilege is
     that group.
+81. **Resetting a password by email** (PLAN Goal W, ADR-0036). Default: three public
+    operations beside sign-in let a user who has an email address set a new console
+    password through a link of one use mailed to it, once an administrator has set up
+    email; whoever controls that mailbox can therefore take the console password. The
+    limits of requests are per node. The stricter alternatives are to keep resets for
+    administrators alone (the feature off, as it is until email is set up), to exclude
+    `cluster-admin` users from it, or to keep the limits in Raft so that they hold
+    across the cluster.

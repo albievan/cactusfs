@@ -84,6 +84,7 @@ function UserForm({ user, action }: { user: User; action: Action }) {
   const [groups, setGroups] = useState(user.groups);
   const [disabled, setDisabled] = useState(user.disabled);
   const [password, setPassword] = useState('');
+  const [email, setEmail] = useState(user.email ?? '');
   const [done, setDone] = useState(false);
 
   const save = (event: FormEvent) => {
@@ -99,10 +100,13 @@ function UserForm({ user, action }: { user: User; action: Action }) {
             disabled,
             // An empty field leaves the password as it is.
             password: password === '' ? undefined : password,
+            // Sent only when changed; an empty field then removes the address.
+            email: email.trim() === (saved.email ?? '') ? undefined : email.trim(),
           },
         }),
       );
       setSaved(changed);
+      setEmail(changed.email ?? '');
       setRoles(changed.roles);
       setGroups(changed.groups);
       setDisabled(changed.disabled);
@@ -125,6 +129,20 @@ function UserForm({ user, action }: { user: User; action: Action }) {
           value={password}
           onChange={(event) => {
             setPassword(event.target.value);
+          }}
+        />
+      </label>
+      <label className="field">
+        <span>Email address (where a link to reset the password is sent; empty for none)</span>
+        <input
+          className="form-control"
+          name="email"
+          type="email"
+          autoComplete="off"
+          maxLength={254}
+          value={email}
+          onChange={(event) => {
+            setEmail(event.target.value);
           }}
         />
       </label>

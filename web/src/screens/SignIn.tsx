@@ -1,9 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 import { api, unwrap } from '../api/client';
 import logo from '../assets/brand/cactusfs-logo-tagline.svg';
+import { parseHash } from '../router';
 import { useAction } from '../ui/hooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { ForgotPassword, ResetPassword, useResetEnabled } from './PasswordReset';
 
 /**
  * Why a session ended by itself, as far as the console can tell: it timed
@@ -47,6 +49,22 @@ function storedAndNot(stored: number, notStored: number): string {
   return `${were}, ${wereNot}.`;
 }
 
+/** What the panel shows: the sign-in form, the request for a link, or a link's new password. */
+type Panel = { kind: 'sign-in' } | { kind: 'forgot' } | { kind: 'reset'; token: string };
+
+/**
+ * The panel an address opens with: a link to reset a password
+ * (`#/reset-password?token=...`) opens its form; anything else, signing in.
+ */
+function panelOf(hash: string): Panel {
+  const route = parseHash(hash);
+  const token = route.query.get('token');
+  if (route.segments[0] === 'reset-password' && token !== null && token !== '') {
+    return { kind: 'reset', token };
+  }
+  return { kind: 'sign-in' };
+}
+
 /**
  * The sign-in screen: what the store is, on the left; the form, on the right.
  * The form comes first in the document, as it does on a narrow screen and for
@@ -62,7 +80,21 @@ export function SignIn({ onSignedIn, signOutError, ended = null }: SignInProps) 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [shown, setShown] = useState(false);
+  const [panel, setPanel] = useState<Panel>(() => panelOf(window.location.hash));
+  const resetEnabled = useResetEnabled();
   const action = useAction();
+
+  // The token of a link is kept here, and taken out of the address at once:
+  // it is not left in the history of the browser.
+  useEffect(() => {
+    if (panel.kind === 'reset' && window.location.hash !== '#/') {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/`);
+    }
+  }, [panel.kind]);
+
+  const toSignIn = () => {
+    setPanel({ kind: 'sign-in' });
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -77,6 +109,9 @@ export function SignIn({ onSignedIn, signOutError, ended = null }: SignInProps) 
     <div className="signin">
       <main className="signin-panel">
         <img className="signin-logo" src={logo} alt="CactusFS" />
+        {panel.kind === 'forgot' ? <ForgotPassword onBack={toSignIn} /> : null}
+        {panel.kind === 'reset' ? <ResetPassword token={panel.token} onDone={toSignIn} /> : null}
+        {panel.kind !== 'sign-in' ? null : (
         <form className="signin-form" onSubmit={submit}>
           <h1>Sign in</h1>
           {ended === null ? null : (
@@ -130,7 +165,19 @@ export function SignIn({ onSignedIn, signOutError, ended = null }: SignInProps) 
           <button type="submit" className="btn btn-primary btn-lg signin-submit" disabled={action.busy} title="Sign in to the console">
             <span className="btn-text">Sign in</span>
           </button>
+          {resetEnabled ? (
+            <button
+              type="button"
+              className="btn btn-link signin-switch"
+              onClick={() => {
+                setPanel({ kind: 'forgot' });
+              }}
+            >
+              Forgot your password?
+            </button>
+          ) : null}
         </form>
+        )}
         <nav className="signin-links" aria-label="Documentation">
           <a className="btn btn-outline-secondary btn-sm" href="/docs" title="The management API, to read and to try">
             <i className="bi bi-book" aria-hidden="true" /> <span className="btn-text">API documentation</span>

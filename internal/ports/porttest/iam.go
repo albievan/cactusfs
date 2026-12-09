@@ -26,6 +26,11 @@ type MemIAM struct {
 	idempotency map[string]ports.IdempotencyRecord
 	sessions    map[string]ports.Session
 	trail       []audit.Record
+	// mail and resets are of schema 7 (mail.go).
+	mail   *ports.StoredMailSettings
+	resets map[string]ports.ResetToken
+	// Now is the time a redemption is decided at; time.Now when nil.
+	Now func() time.Time
 
 	// FailWrites, when set, is returned by every change.
 	FailWrites error
@@ -117,6 +122,11 @@ func (m *MemIAM) PutUser(_ context.Context, u iam.User, create bool, record audi
 		}
 		if err := m.rolesExist(u.Roles); err != nil {
 			return err
+		}
+		// A change of password or of email address, or a user disabled,
+		// makes their reset tokens go.
+		if stored, ok := m.users[u.Name]; ok && (stored.PasswordHash != u.PasswordHash || stored.Email != u.Email || u.Disabled) {
+			m.dropResets(u.Name)
 		}
 		return put(m.users, u.Name, "user", create, u)
 	})

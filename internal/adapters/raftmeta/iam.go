@@ -76,7 +76,8 @@ func isIAMCommand(kind string) bool {
 	switch kind {
 	case cmdPutUser, cmdDeleteUser, cmdPutGroup, cmdDeleteGroup, cmdPutRole, cmdDeleteRole, cmdPutPolicy, cmdDeletePolicy,
 		cmdCreateKey, cmdDeleteKey, cmdTouchKey, cmdPutSession, cmdDeleteSession, cmdExpireSessions, cmdAppendAudit,
-		cmdBeginIdem, cmdCompleteIdem, cmdDeleteIdem, cmdExpireIdem:
+		cmdBeginIdem, cmdCompleteIdem, cmdDeleteIdem, cmdExpireIdem,
+		cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset:
 		return true
 	default:
 		return false
@@ -100,6 +101,10 @@ type iamCmd struct {
 	Key     *keyRecord     `json:"key,omitempty"`
 	Session *sessionRecord `json:"session,omitempty"`
 	Idem    *idemRecord    `json:"idempotency,omitempty"`
+	// Schema 7 (mailstate.go).
+	Mail   *mailSettingsRecord `json:"mail,omitempty"`
+	Reset  *resetRecord        `json:"reset,omitempty"`
+	Redeem *redeemCmd          `json:"redeem,omitempty"`
 	// At is the time of a touch or of an expiry sweep.
 	At time.Time `json:"at,omitzero"`
 	// Audit is the record of the change, appended in the same transaction.
@@ -107,12 +112,14 @@ type iamCmd struct {
 }
 
 type userRecord struct {
-	Name         string    `json:"name"`
-	Groups       []string  `json:"groups,omitempty"`
-	Roles        []string  `json:"roles,omitempty"`
-	Disabled     bool      `json:"disabled,omitempty"`
-	PasswordHash string    `json:"password_hash,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	Name         string   `json:"name"`
+	Groups       []string `json:"groups,omitempty"`
+	Roles        []string `json:"roles,omitempty"`
+	Disabled     bool     `json:"disabled,omitempty"`
+	PasswordHash string   `json:"password_hash,omitempty"`
+	// Email is of schema 7.
+	Email     string    `json:"email,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type groupRecord struct {
@@ -218,13 +225,15 @@ func (r auditRecord) toDomain() audit.Record {
 
 func userToRecord(u iam.User) *userRecord {
 	return &userRecord{
-		Name: u.Name, Groups: u.Groups, Roles: u.Roles, Disabled: u.Disabled, PasswordHash: u.PasswordHash, CreatedAt: u.CreatedAt.UTC(),
+		Name: u.Name, Groups: u.Groups, Roles: u.Roles, Disabled: u.Disabled, PasswordHash: u.PasswordHash, Email: u.Email,
+		CreatedAt: u.CreatedAt.UTC(),
 	}
 }
 
 func (r userRecord) toDomain() iam.User {
 	return iam.User{
-		Name: r.Name, Groups: r.Groups, Roles: r.Roles, Disabled: r.Disabled, PasswordHash: r.PasswordHash, CreatedAt: r.CreatedAt,
+		Name: r.Name, Groups: r.Groups, Roles: r.Roles, Disabled: r.Disabled, PasswordHash: r.PasswordHash, Email: r.Email,
+		CreatedAt: r.CreatedAt,
 	}
 }
 
@@ -337,8 +346,15 @@ func appendAudit(tx *bbolt.Tx, record auditRecord) (ports.Event, error) {
 
 // applyIAM performs one IAM command. A change that is refused is not
 // audited here: the refusal is the proposer's to record.
-func applyIAM(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
-	result, err := applyIAMChange(tx, kind, c)
+func applyIAM(tx *bbolt.Tx, kind string, c iamCmd, now applied) (applyResult, error) {
+	var result applyResult
+	var err error
+	switch kind {
+	case cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset:
+		result, err = applyMailAndResets(tx, kind, c, now)
+	default:
+		result, err = applyIAMChange(tx, kind, c)
+	}
 	if err != nil || result.err != nil || c.Audit == nil {
 		return result, err
 	}
@@ -363,10 +379,29 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 		if name := missing(tx, rolesBucket(), u.Roles, c.Known); name != "" {
 			return refuse(domain.ErrEntityNotFound, "role %s", name)
 		}
+		if u.Email != "" {
+			if err := iam.ValidateEmail(u.Email); err != nil {
+				return applyResult{err: err}, nil
+			}
+		}
+		// A change of password or of email address, or a user disabled,
+		// makes every link to reset their password go (schema 7): a link
+		// mailed to an address the user no longer has is no longer good.
+		var stored userRecord
+		if found, err := getJSON(tx, usersBucket(), u.Name, &stored); err != nil {
+			return applyResult{}, err
+		} else if found && (stored.PasswordHash != u.PasswordHash || stored.Email != u.Email || u.Disabled) {
+			if err := deleteResetsOf(tx, u.Name); err != nil {
+				return applyResult{}, err
+			}
+		}
 		return putEntity(tx, usersBucket(), u.Name, "user", c.Create, u)
 	case cmdDeleteUser:
 		if !exists(tx, usersBucket(), c.Name) {
 			return refuse(domain.ErrEntityNotFound, "user %s", c.Name)
+		}
+		if err := deleteResetsOf(tx, c.Name); err != nil {
+			return applyResult{}, err
 		}
 		// A user's keys and sessions go with the user.
 		if err := deleteWhere(tx, keysBucket(), func(raw []byte) bool {
@@ -463,6 +498,9 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 	case cmdDeleteSession:
 		return applyResult{}, tx.Bucket(sessionsBucket()).Delete([]byte(c.Name))
 	case cmdExpireSessions:
+		if err := expireResets(tx, c.At); err != nil {
+			return applyResult{}, err
+		}
 		return applyResult{}, deleteWhere(tx, sessionsBucket(), func(raw []byte) bool {
 			var s sessionRecord
 			return json.Unmarshal(raw, &s) == nil && s.ExpiresAt.Before(c.At)

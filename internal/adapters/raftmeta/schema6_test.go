@@ -95,8 +95,9 @@ func TestTheEntryOfSchema6IsPinned(t *testing.T) {
 	if registers, removes, counts, err := s.Subject(data); err != nil || registers != "" || removes != "gateway-1" || counts != "" {
 		t.Errorf("Subject(node.revoke) = %q, %q, %q, %v", registers, removes, counts, err)
 	}
-	if MetadataVersion != entrySchema6 {
-		t.Errorf("MetadataVersion = %d: this release announces schema 6", MetadataVersion)
+	// Schema 6 is frozen since this release announces schema 7 (schema7_test.go).
+	if MetadataVersion < entrySchema6 {
+		t.Errorf("MetadataVersion = %d: this release announces schema 6 or later", MetadataVersion)
 	}
 }
 
@@ -298,7 +299,7 @@ func TestRollingUpgradeToSchema6(t *testing.T) {
 	for _, id := range nodes {
 		eventually(t, "node "+id+" to see every member on schema 6", func() bool {
 			level, err := c.store(id).entryVersion()
-			return err == nil && level == entrySchema6
+			return err == nil && level == MetadataVersion
 		})
 	}
 
@@ -306,8 +307,8 @@ func TestRollingUpgradeToSchema6(t *testing.T) {
 		t.Fatalf("CanRevoke at level 6: %v", err)
 	}
 	for _, id := range nodes {
-		if level, err := c.store(id).MetadataLevel(); err != nil || level != entrySchema6 {
-			t.Errorf("MetadataLevel on %s = %d, %v; want %d", id, level, err, entrySchema6)
+		if level, err := c.store(id).MetadataLevel(); err != nil || level != MetadataVersion {
+			t.Errorf("MetadataLevel on %s = %d, %v; want %d", id, level, err, MetadataVersion)
 		}
 	}
 	if err := c.store("m2").RevokeNode(ctx, "s4"); err != nil {
@@ -329,7 +330,7 @@ func TestRollingUpgradeToSchema6(t *testing.T) {
 	}
 	// The floor: a state of schema 6 has no member of the release before,
 	// whatever a member that has not registered says.
-	if level, err := c.store("m1").entryVersion(); err != nil || level != entrySchema6 {
+	if level, err := c.store("m1").entryVersion(); err != nil || level < entrySchema6 {
 		t.Errorf("level after the revocation = %d, %v", level, err)
 	}
 }

@@ -76,6 +76,9 @@ const (
 	entrySchema5 = 5
 	// entrySchema6 is the schema of ADR-0030.
 	entrySchema6 = 6
+	// entrySchema7 is the schema of ADR-0036: the settings of email, a
+	// user's email address and the tokens that reset a password, together.
+	entrySchema7 = 7
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -87,7 +90,7 @@ const (
 // (testdata/schema5-entries.golden.txt, testdata/schema5-records.golden.txt),
 // and so are those of schema 6 (testdata/schema6.golden.txt): a
 // change of any of them needs a schema 7.
-const MetadataVersion = entrySchema6
+const MetadataVersion = entrySchema7
 
 // Command types.
 const (
@@ -495,6 +498,16 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// The commands of the seventh schema, and a user who has an email
+	// address: a binary of the sixth would stop at the one and drop the
+	// other.
+	switch e.Type {
+	case cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset:
+		return entrySchema7
+	}
+	if e.IAM != nil && e.IAM.User != nil && e.IAM.User.Email != "" {
+		return entrySchema7
+	}
 	if e.Type == cmdRevokeNode {
 		return entrySchema6
 	}
@@ -693,7 +706,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)
 		}
-		ok = ok && e.IAM != nil && iamPayloadFits(e.Type, *e.IAM)
+		ok = ok && e.IAM != nil && iamPayloadFits(e.Type, *e.IAM) && (data[0] >= entrySchema7 || !ofSchema7(e))
 	}
 	if !ok {
 		return entry{}, fmt.Errorf("%w: metadata command %q does not match its payload", domain.ErrUnsupportedFormat, e.Type)
@@ -876,8 +889,26 @@ func decodeResult(data []byte) (applyResult, error) {
 }
 
 // iamPayloadFits reports whether an IAM command carries what its type needs.
+// ofSchema7 reports whether an IAM entry says what only schema 7 can: one of
+// its commands, or a user with an email address. In an entry that claims an
+// older schema it is refused: a binary of that schema would have dropped it.
+func ofSchema7(e entry) bool {
+	switch e.Type {
+	case cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset:
+		return true
+	}
+	c := e.IAM
+	return c != nil && (c.Mail != nil || c.Reset != nil || c.Redeem != nil || (c.User != nil && c.User.Email != ""))
+}
+
 func iamPayloadFits(kind string, c iamCmd) bool {
 	switch kind {
+	case cmdPutMailSettings:
+		return c.Mail != nil
+	case cmdIssueReset:
+		return c.Reset != nil
+	case cmdRedeemReset:
+		return c.Redeem != nil && c.Session != nil
 	case cmdPutUser:
 		return c.User != nil
 	case cmdPutGroup:

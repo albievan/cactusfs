@@ -223,6 +223,13 @@ func runtimeImage(t *testing.T) string {
 // engine's Linux, and returns the path of the executable.
 func buildReceiver(ctx context.Context, t *testing.T) string {
 	t.Helper()
+	return buildProgram(ctx, t, "receiver")
+}
+
+// buildProgram compiles the program test/integration/<name>, static, for
+// the engine's Linux, and returns the path of the executable.
+func buildProgram(ctx context.Context, t *testing.T, name string) string {
+	t.Helper()
 	provider, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
 		t.Fatalf("docker client: %v", err)
@@ -234,13 +241,13 @@ func buildReceiver(ctx context.Context, t *testing.T) string {
 	}
 	arch := map[string]string{"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[info.Info.Architecture]
 	if arch == "" {
-		t.Fatalf("the engine runs on %q, for which the receiver is not built", info.Info.Architecture)
+		t.Fatalf("the engine runs on %q, for which %s is not built", info.Info.Architecture, name)
 	}
-	bin := filepath.Join(t.TempDir(), "receiver")
-	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "integration", "-trimpath", "-o", bin, modulePath+"/test/integration/receiver")
+	bin := filepath.Join(t.TempDir(), name)
+	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "integration", "-trimpath", "-o", bin, modulePath+"/test/integration/"+name)
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build the receiver: %v\n%s", err, out)
+		t.Fatalf("go build %s: %v\n%s", name, err, out)
 	}
 	return bin
 }

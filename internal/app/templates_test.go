@@ -13,6 +13,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/cluster"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/mail"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/release"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
@@ -97,6 +98,10 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		others[node] = porttest.NodeBehaviour{Settings: settingsOf(node, "us-east-1", "d"+node[1:]+"-1")}
 	}
 	settings := newSettingsFixture(t, fourNodes(t), others, func(cfg *app.SettingsServiceConfig) { cfg.Authz = f.authz }).service
+	// The settings of email (PLAN Goal W).
+	mailSettings := app.NewMailSettingsService(app.MailSettingsServiceConfig{
+		Store: identities, KMS: f.kms, Authz: f.authz, Auditor: auditor, Mailer: &porttest.Mailer{}, Clock: f.clock,
+	})
 	root := porttest.Root()
 	if err := f.buckets.Create(ctx, root, "photos"); err != nil {
 		t.Fatal(err)
@@ -255,6 +260,12 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		ignore(services.cluster.Status(ctx, p))
 		ignore(services.cluster.Maintenance(ctx, p))
 		ignore(settings.Get(ctx, p))
+		ignore(mailSettings.Put(ctx, p, app.MailSettingsInput{Settings: mail.Settings{
+			Host: "smtp.example.com", Port: 587, TLS: mail.TLSStartTLS, From: "cactusfs@example.com", ConsoleURL: "https://console.example.com",
+		}}))
+		ignore(mailSettings.Get(ctx, p))
+		ignore(nil, mailSettings.SendTest(ctx, p, "someone@example.com"))
+		ignore(nil, mailSettings.Delete(ctx, p))
 		// Targets, notifications, replication.
 		ignore(services.targets.Put(ctx, p, app.TargetInput{
 			Name: "hook", Kind: delivery.KindWebhook, Endpoint: "https://hooks.example.com/in", Buckets: []string{"photos"},

@@ -71,6 +71,7 @@ An accepted ADR is never edited to change its meaning; it is superseded by a new
 | [0033](0033-deployment-script.md) | One deployment script for every container platform | accepted (2026-11-23, PLAN 10.12); implemented by PLAN 10.1 to 10.14 (`deploy/deploy.sh`); run on Docker Desktop and a remote k3s server in the acceptance of PLAN 10.13, and on Rancher Desktop 1.25 (moby, containerd, its Kubernetes) in PLAN 10.6; its open points (questions 72 to 80 of the threat model) keep their defaults until Albie answers |
 | [0034](0034-bucket-list-filtered-by-access.md) | The list of buckets shows a caller the buckets they may list | accepted (2026-12-09, PLAN Goal R); implemented by PLAN R.1 to R.5 (`internal/app/visibility.go`, shared with the search) |
 | [0035](0035-bucket-links.md) | What is linked to a bucket, and its full resource names | accepted (2026-12-09, PLAN Goal T); implemented by PLAN T.1 to T.6 (`internal/domain/iam/links.go`, `GET /buckets/{bucket}/links`) |
+| [0036](0036-password-reset-by-email.md) | Email, and resetting a password by it | accepted (2026-12-09, PLAN Goal W); implemented by PLAN W.1 to W.8 (`internal/app/mail.go`, `internal/app/passwordreset.go`, `internal/adapters/mail/smtp`, metadata schema 7) |
 
 "Implemented" is the state of the code when the row was last changed - each row names
 the PLAN step, or the date, it was written at (0001 to 0028 on 2026-10-16); `PLAN.md`

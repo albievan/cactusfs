@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,10 +18,12 @@ import (
 
 	auditexport "github.com/albievan/cactusfs/internal/adapters/audit"
 	"github.com/albievan/cactusfs/internal/adapters/disk"
+	"github.com/albievan/cactusfs/internal/adapters/egress"
 	"github.com/albievan/cactusfs/internal/adapters/erasurecodec"
 	"github.com/albievan/cactusfs/internal/adapters/events/inproc"
 	"github.com/albievan/cactusfs/internal/adapters/kms/local"
 	"github.com/albievan/cactusfs/internal/adapters/kms/vault"
+	"github.com/albievan/cactusfs/internal/adapters/mail/smtp"
 	"github.com/albievan/cactusfs/internal/adapters/noderpc"
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
 	"github.com/albievan/cactusfs/internal/adapters/passwords"
@@ -92,6 +95,10 @@ type node struct {
 	explain     *app.ExplainService
 	// bucketLinks tells what is linked to a bucket (PLAN Goal T).
 	bucketLinks *app.BucketLinksService
+	// mailSettings and passwordResets: email, and resetting a password by
+	// it (PLAN Goal W, ADR-0036).
+	mailSettings   *app.MailSettingsService
+	passwordResets *app.PasswordResetService
 	// cluster, idempotency and maintenance serve the management API.
 	cluster *app.ClusterService
 	// local is how this node was configured, as it says it when asked;
@@ -368,6 +375,17 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	})
 	n.policyTools = app.NewPolicyToolsService(n.authorizer, n.auditor)
 	n.bucketLinks = app.NewBucketLinksService(identities, meta, n.authorizer)
+	// Email goes out through the same outbound rules as a target's
+	// deliveries: egress-allow, and nothing to a cloud's metadata service.
+	mailer := n.telemetry.InstrumentMailer(smtp.New(egress.Policy{Allow: slices.Clone(cfg.EgressAllow)}))
+	mailStore := n.telemetry.InstrumentMail(n.meta)
+	n.mailSettings = app.NewMailSettingsService(app.MailSettingsServiceConfig{
+		Store: mailStore, KMS: kms, Authz: n.authorizer, Auditor: n.auditor, Mailer: mailer, Clock: n.clock,
+	})
+	n.passwordResets = app.NewPasswordResetService(app.PasswordResetServiceConfig{
+		Users: identities, Resets: mailStore, Settings: n.mailSettings, Mailer: mailer, Hasher: hasher, Auditor: n.auditor,
+		Clock: n.clock, Entropy: rand.Reader, Logger: logger,
+	})
 	// The explanation of access (ADR-0032, Decision 3): the authorizer's
 	// decision and why, through the one explainer of the node, which no
 	// other use case holds. Every answer is appended to the trail before
@@ -910,6 +928,8 @@ func (n *node) startBackground(ctx context.Context, cfg serverConfig) {
 	// The upload leases of the console sessions this node serves uploads
 	// for (ADR-0027).
 	n.background.Go(func() { n.sessions.Run(ctx) })
+	// Sends the links to reset passwords that were asked for on this node.
+	n.background.Go(func() { n.passwordResets.Run(ctx) })
 	// Asks the update source now and then, when one is configured.
 	n.background.Go(func() { n.updates.Run(ctx) })
 	// Counts the usage of buckets that are not exact, while this node

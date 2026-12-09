@@ -21,6 +21,10 @@ func requiredFields() map[string][]string {
 	return map[string][]string{
 		"POST " + BasePath + "/session":                       {"username", "password"},
 		"POST " + BasePath + "/session/unlock":                {"password"},
+		"PUT " + BasePath + "/mail/settings":                  {"host", "port", "tls", "from", "console_url"},
+		"POST " + BasePath + "/mail/settings/test":            {"to"},
+		"POST " + BasePath + "/password-reset":                {"login"},
+		"POST " + BasePath + "/password-reset/confirm":        {"token", "password"},
 		"POST " + BasePath + "/buckets":                       {"name"},
 		"PUT " + BasePath + "/buckets/{bucket}/quota":         {"quota_bytes"},
 		"PUT " + BasePath + "/buckets/{bucket}/policy":        {"document"},

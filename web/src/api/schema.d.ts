@@ -1416,6 +1416,113 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mail/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How the deployment sends email
+         * @description The mail relay links to reset passwords are sent through (PLAN Goal W, ADR-0036). The relay's password
+         *     is never returned: `password_set` says whether there is one.
+         */
+        get: operations["getMailSettings"];
+        /**
+         * Set how the deployment sends email
+         * @description Sets the mail relay. TLS is `starttls` (required, never optional) or `implicit`; `none` is accepted only
+         *     for a relay on this machine named by a loopback address. The relay's certificate is always verified,
+         *     against `ca_pem` when given. `console_url` is the base of every link sent: `https`, or `http` on
+         *     loopback only. The password is sealed through the KMS; leave it out to keep the one there is, or send
+         *     an empty string to remove it. Needs metadata level 7: while a member of an older release remains, it
+         *     is refused with 503.
+         */
+        put: operations["putMailSettings"];
+        post?: never;
+        /**
+         * Stop sending email
+         * @description Removes the settings. No link to reset a password is sent from then on.
+         */
+        delete: operations["deleteMailSettings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mail/settings/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test message
+         * @description Sends a test message to an address with the settings kept, at most five a minute on a node. The
+         *     address is not recorded. A relay that does not take the message is a 503.
+         */
+        post: operations["sendTestMail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/password-reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether passwords can be reset by email
+         * @description Whether the deployment sends links to reset passwords: whether it has mail settings. It says nothing
+         *     of any user. Asked without credentials, by the sign-in screen.
+         */
+        get: operations["getPasswordReset"];
+        put?: never;
+        /**
+         * Ask for a link to reset a password
+         * @description Names a user, by name or by email address. The answer is 202 whatever it names, given before anything
+         *     is looked up: it tells nobody whether there is such a user or whether a link was sent. A user who is
+         *     enabled, has a password and an email address is mailed a link of one use that lasts 30 minutes, at
+         *     most three in an hour. Too many requests from one address are a 429. `Idempotency-Key` is accepted
+         *     and has no effect.
+         */
+        post: operations["requestPasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/password-reset/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set a new password with a link
+         * @description Sets a new password with the token of a link. A token that is unknown, used, expired, or of a user who
+         *     can no longer have it is refused the same way, `InvalidResetToken`. On success every session of the
+         *     user ends and every other link of theirs stops working. Too many attempts from one address are a 429.
+         *     `Idempotency-Key` is accepted and has no effect.
+         */
+        post: operations["confirmPasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings": {
         parameters: {
             query?: never;
@@ -1772,6 +1879,53 @@ export interface components {
          * @enum {string}
          */
         PreviewKind: "png" | "jpeg" | "gif" | "webp" | "pdf" | "docx" | "xlsx" | "text" | "csv" | "json";
+        /**
+         * @description How the connection to the relay is secured. `none` only to a relay on loopback.
+         * @enum {string}
+         */
+        MailTLS: "starttls" | "implicit" | "none";
+        MailSettings: {
+            host: string;
+            port: number;
+            tls: components["schemas"]["MailTLS"];
+            username?: string;
+            from: string;
+            console_url: string;
+            ca_pem?: string;
+            /** @description Whether a password for the relay is kept. The password itself is never returned. */
+            password_set: boolean;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        MailSettingsUpdate: {
+            host: string;
+            port: number;
+            tls: components["schemas"]["MailTLS"];
+            username?: string;
+            /**
+             * Format: password
+             * @description Absent keeps the password there is; an empty string removes it.
+             */
+            password?: string;
+            from: string;
+            console_url: string;
+            ca_pem?: string;
+        };
+        TestMail: {
+            to: string;
+        };
+        PasswordResetAvailability: {
+            enabled: boolean;
+        };
+        PasswordResetRequest: {
+            /** @description A user name or an email address. */
+            login: string;
+        };
+        PasswordResetConfirm: {
+            token: string;
+            /** Format: password */
+            password: string;
+        };
         SignInRequest: {
             username: string;
             /** Format: password */
@@ -2637,10 +2791,14 @@ export interface components {
             disabled: boolean;
             /** @description Whether the user can sign in to the console. */
             has_password: boolean;
+            /** @description Where a link to reset the user's password is sent. Absent when the user has none. */
+            email?: string;
             /** Format: date-time */
             created_at: string;
         };
         UserCreate: {
+            /** @description Where a link to reset the user's password is sent (PLAN Goal W). Empty or absent is none. */
+            email?: string;
             name: components["schemas"]["Name"];
             groups?: components["schemas"]["Name"][];
             roles?: components["schemas"]["Name"][];
@@ -2714,6 +2872,11 @@ export interface components {
             keys_left: string[];
         };
         UserUpdate: {
+            /**
+             * @description When given, sets the user's email address; an empty string removes it. When absent, the address
+             *     the user has is kept.
+             */
+            email?: string;
             groups: components["schemas"]["Name"][];
             roles: components["schemas"]["Name"][];
             disabled: boolean;
@@ -6366,6 +6529,182 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MaintenanceStatus"];
                 };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getMailSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSettings"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putMailSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSettings"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteMailSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    sendTestMail: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestMail"];
+            };
+        };
+        responses: {
+            /** @description The relay took the message. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether passwords can be reset. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordResetAvailability"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    requestPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordResetRequest"];
+            };
+        };
+        responses: {
+            /** @description Taken. If the login names a user who can be sent a link, one is on its way. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    confirmPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordResetConfirm"];
+            };
+        };
+        responses: {
+            /** @description The password is set. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Problem"];
         };

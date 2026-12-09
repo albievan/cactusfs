@@ -25,6 +25,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/cluster"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/mail"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/release"
 	"github.com/albievan/cactusfs/internal/domain/tagging"
@@ -618,7 +619,7 @@ func timeOrNil(t time.Time) *time.Time {
 func userOf(u iam.User) api.User {
 	return api.User{
 		Name: u.Name, Groups: names(u.Groups), Roles: names(u.Roles), Disabled: u.Disabled,
-		HasPassword: u.PasswordHash != "", CreatedAt: u.CreatedAt,
+		HasPassword: u.PasswordHash != "", CreatedAt: u.CreatedAt, Email: stringOrNil(u.Email),
 	}
 }
 
@@ -643,6 +644,7 @@ func (o *operations) CreateUser(ctx context.Context, request api.CreateUserReque
 	b := request.Body
 	u, err := o.h.cfg.IAM.CreateUser(ctx, who(ctx), app.UserInput{
 		Name: b.Name, Groups: optional(b.Groups), Roles: optional(b.Roles), Disabled: optional(b.Disabled), Password: optional(b.Password),
+		Email: b.Email,
 	})
 	if err != nil {
 		return nil, err
@@ -667,6 +669,7 @@ func (o *operations) UpdateUser(ctx context.Context, request api.UpdateUserReque
 	b := request.Body
 	u, err := o.h.cfg.IAM.UpdateUser(ctx, who(ctx), app.UserInput{
 		Name: request.Name, Groups: b.Groups, Roles: b.Roles, Disabled: b.Disabled, Password: optional(b.Password),
+		Email: b.Email,
 	})
 	if err != nil {
 		return nil, err
@@ -2738,4 +2741,107 @@ func upgradeNodeStateOf(state release.NodeState) api.UpgradeNodeState {
 		release.NodeDone: api.UpgradeNodeStateDone, release.NodeFailed: api.UpgradeNodeStateFailed,
 		release.NodeRestored: api.UpgradeNodeStateRestored,
 	}[state]
+}
+
+// --- email and resetting passwords (PLAN Goal W, ADR-0036) ---
+
+func mailSettingsOf(shown app.ShownMailSettings) api.MailSettings {
+	s := shown.Settings
+	return api.MailSettings{
+		Host: s.Host, Port: s.Port, Tls: api.MailTLS(s.TLS), Username: stringOrNil(s.Username), From: s.From,
+		ConsoleUrl: s.ConsoleURL, CaPem: stringOrNil(s.CAPEM), PasswordSet: shown.PasswordSet, UpdatedAt: shown.UpdatedAt,
+	}
+}
+
+// GetMailSettings implements api.StrictServerInterface.
+func (o *operations) GetMailSettings(ctx context.Context, _ api.GetMailSettingsRequestObject) (api.GetMailSettingsResponseObject, error) {
+	if o.h.cfg.MailSettings == nil {
+		return nil, notYet("mail settings")
+	}
+	shown, err := o.h.cfg.MailSettings.Get(ctx, who(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return api.GetMailSettings200JSONResponse(mailSettingsOf(shown)), nil
+}
+
+// PutMailSettings implements api.StrictServerInterface.
+func (o *operations) PutMailSettings(ctx context.Context, request api.PutMailSettingsRequestObject) (api.PutMailSettingsResponseObject, error) {
+	if o.h.cfg.MailSettings == nil {
+		return nil, notYet("mail settings")
+	}
+	if request.Body == nil {
+		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
+	}
+	b := request.Body
+	shown, err := o.h.cfg.MailSettings.Put(ctx, who(ctx), app.MailSettingsInput{
+		Settings: mail.Settings{
+			Host: b.Host, Port: b.Port, TLS: mail.TLSMode(b.Tls), Username: optional(b.Username), From: b.From,
+			ConsoleURL: b.ConsoleUrl, CAPEM: optional(b.CaPem),
+		},
+		Password: b.Password,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.PutMailSettings200JSONResponse(mailSettingsOf(shown)), nil
+}
+
+// DeleteMailSettings implements api.StrictServerInterface.
+func (o *operations) DeleteMailSettings(ctx context.Context, _ api.DeleteMailSettingsRequestObject) (api.DeleteMailSettingsResponseObject, error) {
+	if o.h.cfg.MailSettings == nil {
+		return nil, notYet("mail settings")
+	}
+	if err := o.h.cfg.MailSettings.Delete(ctx, who(ctx)); err != nil {
+		return nil, err
+	}
+	return api.DeleteMailSettings204Response{}, nil
+}
+
+// SendTestMail implements api.StrictServerInterface.
+func (o *operations) SendTestMail(ctx context.Context, request api.SendTestMailRequestObject) (api.SendTestMailResponseObject, error) {
+	if o.h.cfg.MailSettings == nil {
+		return nil, notYet("mail settings")
+	}
+	if request.Body == nil {
+		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
+	}
+	if err := o.h.cfg.MailSettings.SendTest(ctx, who(ctx), request.Body.To); err != nil {
+		return nil, err
+	}
+	return api.SendTestMail204Response{}, nil
+}
+
+// GetPasswordReset implements api.StrictServerInterface.
+func (o *operations) GetPasswordReset(ctx context.Context, _ api.GetPasswordResetRequestObject) (api.GetPasswordResetResponseObject, error) {
+	enabled := o.h.cfg.PasswordResets != nil && o.h.cfg.PasswordResets.Enabled(ctx)
+	return api.GetPasswordReset200JSONResponse{Enabled: enabled}, nil
+}
+
+// RequestPasswordReset implements api.StrictServerInterface.
+func (o *operations) RequestPasswordReset(ctx context.Context, request api.RequestPasswordResetRequestObject) (api.RequestPasswordResetResponseObject, error) {
+	if o.h.cfg.PasswordResets == nil {
+		return nil, notYet("password reset")
+	}
+	if request.Body == nil {
+		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
+	}
+	if err := o.h.cfg.PasswordResets.Request(ctx, request.Body.Login, infoOf(ctx).session); err != nil {
+		return nil, err
+	}
+	return api.RequestPasswordReset202Response{}, nil
+}
+
+// ConfirmPasswordReset implements api.StrictServerInterface.
+func (o *operations) ConfirmPasswordReset(ctx context.Context, request api.ConfirmPasswordResetRequestObject) (api.ConfirmPasswordResetResponseObject, error) {
+	if o.h.cfg.PasswordResets == nil {
+		return nil, notYet("password reset")
+	}
+	if request.Body == nil {
+		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
+	}
+	if err := o.h.cfg.PasswordResets.Confirm(ctx, request.Body.Token, optional(request.Body.Password), infoOf(ctx).session); err != nil {
+		return nil, err
+	}
+	return api.ConfirmPasswordReset204Response{}, nil
 }

@@ -276,10 +276,10 @@ func TestTheWalkOfTheContractFindsEverySecret(t *testing.T) {
 // other operation.
 func TestEverySecretOfTheContractIsConcealed(t *testing.T) {
 	t.Parallel()
-	// Sign-in, unlocking and starting an upgrade carry a password, and keep
-	// no answer: their requests are carried out again whatever key they
-	// come with.
-	want := contractSecrets(t, openapi.AdminJSON(), "signIn", "unlockSession", "startUpgrade")
+	// Sign-in, unlocking, starting an upgrade and setting a password with a
+	// link carry a password, and keep no answer: their requests are carried
+	// out again whatever key they come with.
+	want := contractSecrets(t, openapi.AdminJSON(), "signIn", "unlockSession", "startUpgrade", "confirmPasswordReset")
 	got := map[string]bool{}
 	for pattern := range adminapi.ConcealedOperations() {
 		got[pattern] = true

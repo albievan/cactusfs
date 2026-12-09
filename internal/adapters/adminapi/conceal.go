@@ -9,6 +9,7 @@ func concealedOperations() map[string]bool {
 		"POST " + BasePath + "/users":         true,
 		"PUT " + BasePath + "/users/{name}":   true,
 		"PUT " + BasePath + "/targets/{name}": true,
+		"PUT " + BasePath + "/mail/settings":  true,
 	}
 }
 

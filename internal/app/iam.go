@@ -86,6 +86,10 @@ type UserInput struct {
 	// Password, when not empty, sets the console password. It is hashed
 	// before it is stored and never logged.
 	Password string
+	// Email, when not nil, sets the user's email address - where a link to
+	// reset the password is sent - and "" removes it; nil keeps it as it is
+	// (PLAN Goal W). It is never logged nor put in an audit record.
+	Email *string
 }
 
 // MinPasswordLength is the shortest console password accepted.
@@ -153,16 +157,20 @@ func (s *IAMService) EnsureDefaultAdmin(ctx context.Context) (bool, error) {
 }
 
 // reasonBoundedSignIn is why a principal narrowed by a policy of its own
-// sets no password.
-const reasonBoundedSignIn = "an API key with a policy of its own cannot set a password"
+// sets no password and no email address.
+const reasonBoundedSignIn = "an API key with a policy of its own cannot set a password or an email address"
 
 // boundedPassword refuses a principal that is narrowed by a policy of its
 // own - an API key with an inline policy - setting a console password, of
 // any user, its owner included: whoever holds the key could then sign in as
-// that user, and a console session carries no narrowing. It is the reason
-// such a key makes no keys either (CreateAPIKey). The refusal is audited.
+// that user, and a console session carries no narrowing. An email address
+// is refused for the same reason: a link to reset the password is mailed to
+// it (ADR-0036), so setting it is setting the password in two steps;
+// removing one is not. It is the reason such a key makes no keys either
+// (CreateAPIKey). The refusal is audited.
 func (s *IAMService) boundedPassword(ctx context.Context, p iam.Principal, in UserInput) error {
-	if p.Boundary == nil || in.Password == "" {
+	setsEmail := in.Email != nil && *in.Email != ""
+	if p.Boundary == nil || (in.Password == "" && !setsEmail) {
 		return nil
 	}
 	s.auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionPutUser, Resource: iam.Resource{Admin: "user/" + in.Name}}, reasonBoundedSignIn)
@@ -178,7 +186,13 @@ func (s *IAMService) CreateUser(ctx context.Context, p iam.Principal, in UserInp
 	if err != nil {
 		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
 	}
+	if err := checkEmail(in.Email); err != nil {
+		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
+	}
 	user := iam.User{Name: in.Name, Groups: in.Groups, Roles: in.Roles, Disabled: in.Disabled, CreatedAt: s.clock.Now().UTC()}
+	if in.Email != nil {
+		user.Email = *in.Email
+	}
 	if in.Password != "" {
 		if user.PasswordHash, err = s.hash(in.Password); err != nil {
 			return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
@@ -198,6 +212,9 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 	if err := s.boundedPassword(ctx, p, in); err != nil {
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
 	}
+	if err := checkEmail(in.Email); err != nil {
+		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
+	}
 	record, err := s.allow(ctx, p, iam.ActionPutUser, "user", in.Name, userDetails("update", in))
 	if err != nil {
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
@@ -207,6 +224,9 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
 	}
 	user.Groups, user.Roles, user.Disabled = in.Groups, in.Roles, in.Disabled
+	if in.Email != nil {
+		user.Email = *in.Email
+	}
 	if in.Password != "" {
 		if user.PasswordHash, err = s.hash(in.Password); err != nil {
 			return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
@@ -256,7 +276,22 @@ func userDetails(kind string, in UserInput) map[string]string {
 	if in.Password != "" {
 		details["password"] = "changed"
 	}
+	// What became of the address, never the address.
+	if in.Email != nil {
+		details["email"] = "set"
+		if *in.Email == "" {
+			details["email"] = "removed"
+		}
+	}
 	return details
+}
+
+// checkEmail refuses an address a user cannot have; nil and "" are no address.
+func checkEmail(email *string) error {
+	if email == nil || *email == "" {
+		return nil
+	}
+	return iam.ValidateEmail(*email)
 }
 
 // redact removes what must not leave the use cases.

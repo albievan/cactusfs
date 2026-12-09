@@ -232,10 +232,15 @@ type Config struct {
 	// be nil on a node that was not given the use case: the operation then
 	// answers 501.
 	BucketLinks *app.BucketLinksService
-	Idempotency *app.IdempotencyService
-	Identities  Identities
-	Clock       ports.Clock
-	Logger      *slog.Logger
+	// MailSettings keeps how the deployment sends email, and
+	// PasswordResets resets passwords by email (PLAN Goal W). Either may be
+	// nil in a test: its operations are then not yet available.
+	MailSettings   *app.MailSettingsService
+	PasswordResets *app.PasswordResetService
+	Idempotency    *app.IdempotencyService
+	Identities     Identities
+	Clock          ports.Clock
+	Logger         *slog.Logger
 	// SpecYAML and SpecJSON are the contract, served as it is.
 	SpecYAML []byte
 	SpecJSON []byte
@@ -829,6 +834,8 @@ func problemOf(err error) problem {
 		// What the bucket is decides against the change: it keeps no
 		// versions, it is replicated, or it is a replica (ADR-0026).
 		return problem{status: http.StatusConflict, code: "InvalidBucketState", title: "Not possible in the bucket's state"}
+	case is(domain.ErrInvalidResetToken):
+		return problem{status: http.StatusBadRequest, code: "InvalidResetToken", title: "The link to reset the password is not valid"}
 	case is(domain.ErrSubBucketExists):
 		return problem{status: http.StatusPreconditionFailed, code: "SubBucketExists", title: "The sub-bucket is there already"}
 	case is(domain.ErrTooManySubBuckets):
