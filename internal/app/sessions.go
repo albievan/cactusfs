@@ -462,10 +462,16 @@ func notASession(stored ports.Session) bool {
 // record is looked for and none is deleted - the store cannot be asked for
 // the sessions of a user - so it costs one entry whatever the user has.
 func endSessionsOf(ctx context.Context, sessions ports.SessionStore, user string, now time.Time) error {
+	return endSessionsRecorded(ctx, sessions, user, now, audit.Record{})
+}
+
+// endSessionsRecorded is endSessionsOf with the audit record of the change
+// that ends them, committed with the mark.
+func endSessionsRecorded(ctx context.Context, sessions ports.SessionStore, user string, now time.Time, record audit.Record) error {
 	mark := ports.Session{
 		TokenHash: passwordChangeKey(user), User: user, CreatedAt: now.UTC(), ExpiresAt: now.UTC().Add(SessionsEndHorizon),
 	}
-	return sessions.PutSession(ctx, mark, audit.Record{})
+	return sessions.PutSession(ctx, mark, record)
 }
 
 // sessionState is what a session is at one moment.

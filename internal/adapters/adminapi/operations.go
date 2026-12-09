@@ -643,6 +643,27 @@ func (o *operations) DeleteUser(ctx context.Context, request api.DeleteUserReque
 	return api.DeleteUser204Response{}, nil
 }
 
+// RevokeUser implements api.StrictServerInterface.
+func (o *operations) RevokeUser(ctx context.Context, request api.RevokeUserRequestObject) (api.RevokeUserResponseObject, error) {
+	done, err := o.h.cfg.IAM.RevokeUser(ctx, who(ctx), request.Name)
+	if err != nil {
+		return nil, err
+	}
+	return api.RevokeUser200JSONResponse{
+		SessionsEnded: done.SessionsEnded,
+		KeysRevoked:   orEmpty(done.KeysRevoked),
+		KeysLeft:      orEmpty(done.KeysLeft),
+	}, nil
+}
+
+// orEmpty is a list that is never null in JSON.
+func orEmpty(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
 // --- API keys ---
 
 // documentOf turns a policy into the JSON object the contract carries.

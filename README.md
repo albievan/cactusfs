@@ -2184,6 +2184,12 @@ A Deny of `s3:ListAllMyBuckets` hides the other buckets, not one the user may li
 hide a bucket, deny `s3:ListBucket` on it. Unlike AWS, `ListBuckets` without
 `s3:ListAllMyBuckets` answers with the caller's buckets rather than refusing.
 
+The **Users** table has, in its first column, compact buttons for each user: enable or
+disable; **revoke** - end every console session of the user, on every node, and delete
+every API key of theirs (`POST /api/v1/users/{name}/revoke`, needing `admin:PutUser` and
+`admin:DeleteAPIKey`; the user can sign in again with their password - to stop them for
+good, disable them); and delete. Revoke and delete ask first.
+
 An API key is an access key ID and a secret. The secret is shown once, when the key is
 made, and stored encrypted through the KMS. A key can expire, can carry an inline policy
 that narrows it, and stops working for every node as soon as it is deleted.

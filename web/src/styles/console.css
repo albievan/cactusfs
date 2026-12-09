@@ -4008,3 +4008,34 @@ details[open] > summary .node-card-mark {
     transition: none;
   }
 }
+
+/* The compact actions of a row of the Users table (PLAN Goal Y): the first
+   column, as small icon buttons; a confirmation takes their place. */
+.row-actions-cell {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 22rem;
+  white-space: normal;
+}
+
+.row-confirm .confirm-question {
+  font-size: 0.85rem;
+}
+
+@media (max-width: 575.98px) {
+  .row-actions-cell {
+    width: auto;
+  }
+
+  .row-actions .btn {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

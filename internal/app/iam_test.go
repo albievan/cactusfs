@@ -1638,3 +1638,141 @@ func TestAuditNewestOfAnEmptyTrail(t *testing.T) {
 		t.Errorf("AuditNewest of an empty trail = %v, %d, %v; want none, 0", got, latest, err)
 	}
 }
+
+// TestRevokeUser (PLAN Goal Y): every console session of the user ends and
+// every key of theirs is deleted, each recorded; the user is not changed;
+// both actions are asked first, and a refusal of either changes nothing.
+func TestRevokeUser(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newIAMFixture(t)
+	const password = "a long enough password"
+	first := f.user(t, "alice", iam.RoleReadOnly)
+	second, _, err := f.iam.CreateAPIKey(ctx, f.root, app.APIKeyInput{Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.iam.UpdateUser(ctx, f.root, app.UserInput{Name: "alice", Roles: []string{iam.RoleReadOnly}, Password: password}); err != nil {
+		t.Fatal(err)
+	}
+	bob := f.as(t, f.user(t, "bob", iam.RoleReadOnly))
+
+	// Who may not change users changes nothing, and is recorded.
+	if _, err := f.iam.RevokeUser(ctx, bob, "alice"); !errors.Is(err, domain.ErrAccessDenied) {
+		t.Fatalf("RevokeUser by a read-only user = %v, want access denied", err)
+	}
+	if _, err := f.iam.RevokeUser(ctx, f.root, "nobody"); !errors.Is(err, domain.ErrEntityNotFound) {
+		t.Errorf("RevokeUser of nobody = %v, want not found", err)
+	}
+
+	f.clock.Advance(time.Second)
+	done, err := f.iam.RevokeUser(ctx, f.root, "alice")
+	if err != nil {
+		t.Fatalf("RevokeUser: %v", err)
+	}
+	want := []string{first.AccessKeyID, second.AccessKeyID}
+	slices.Sort(want)
+	got := slices.Clone(done.KeysRevoked)
+	slices.Sort(got)
+	if !done.SessionsEnded || !slices.Equal(got, want) || len(done.KeysLeft) != 0 {
+		t.Errorf("RevokeUser = %+v, want sessions ended and keys %v revoked", done, want)
+	}
+	for _, key := range want {
+		if _, _, err := f.identities.SecretFor(ctx, key); err == nil {
+			t.Errorf("key %s of a revoked user still has a secret", key)
+		}
+	}
+	// The user is as it was: they can sign in again.
+	if user, err := f.iam.GetUser(ctx, f.root, "alice"); err != nil || user.Disabled {
+		t.Errorf("the revoked user = %+v, %v; want them there and enabled", user, err)
+	}
+	f.clock.Advance(time.Second)
+	if _, err := f.sessions.SignIn(ctx, "alice", password, session("10.0.0.5")); err != nil {
+		t.Errorf("a revoked user cannot sign in again: %v", err)
+	}
+	// Recorded: the end of the sessions and each key, by root.
+	var ended, deleted int
+	for _, r := range f.trail(t) {
+		if r.Actor == "root" && r.Action == "admin:PutUser" && r.Details["change"] == "revoke sessions and keys" {
+			ended++
+		}
+		if r.Actor == "root" && r.Action == "admin:DeleteAPIKey" && r.Details["change"] == "revoke" {
+			deleted++
+		}
+	}
+	if ended != 1 || deleted != 2 {
+		t.Errorf("the trail records %d revocations and %d keys deleted, want 1 and 2", ended, deleted)
+	}
+	// Again: nothing left to revoke, and no error.
+	if again, err := f.iam.RevokeUser(ctx, f.root, "alice"); err != nil || len(again.KeysRevoked) != 0 {
+		t.Errorf("RevokeUser again = %+v, %v", again, err)
+	}
+}
+
+// racingKeys is an IAM store in which a key is made while the keys of its
+// owner are being deleted, and one key cannot be deleted.
+type racingKeys struct {
+	*porttest.MemIAM
+	refuse string
+	made   bool
+	newKey iam.APIKey
+	err    error
+}
+
+func (r *racingKeys) DeleteAPIKey(ctx context.Context, accessKeyID string, record audit.Record) error {
+	if !r.made {
+		r.made = true
+		r.err = r.MemIAM.CreateAPIKey(ctx, r.newKey, audit.Record{Time: testNow, Actor: "racer", Action: "admin:CreateAPIKey", Outcome: audit.Succeeded})
+	}
+	if accessKeyID == r.refuse {
+		return fmt.Errorf("%w: the leader went away", domain.ErrUnavailable)
+	}
+	return r.MemIAM.DeleteAPIKey(ctx, accessKeyID, record)
+}
+
+// TestRevokeUserMeetsKeysMadeMeanwhileAndRefused (PLAN Goal Y, after its
+// review): a key made while the others are deleted is deleted too; a key
+// that cannot be deleted is said in KeysLeft and recorded as failed.
+func TestRevokeUserMeetsKeysMadeMeanwhileAndRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newIAMFixture(t)
+	first := f.user(t, "alice", iam.RoleReadOnly)
+	second, _, err := f.iam.CreateAPIKey(ctx, f.root, app.APIKeyInput{Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := f.store.ListAPIKeys(ctx, "alice")
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("keys = %v, %v", keys, err)
+	}
+	made := keys[0]
+	if made.AccessKeyID, err = iam.GenerateAccessKeyID(rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	store := &racingKeys{MemIAM: f.store, refuse: second.AccessKeyID, newKey: made}
+	service := app.NewIAMService(app.IAMServiceConfig{
+		Store: store, Trail: f.store, Authz: f.authz, Auditor: f.auditor, KMS: f.kms, Hasher: f.hasher,
+		Clock: f.clock, Entropy: rand.Reader, Sessions: f.store,
+	})
+	done, err := service.RevokeUser(ctx, f.root, "alice")
+	if err != nil || store.err != nil {
+		t.Fatal(err, store.err)
+	}
+	revoked := slices.Clone(done.KeysRevoked)
+	slices.Sort(revoked)
+	want := []string{made.AccessKeyID, first.AccessKeyID}
+	slices.Sort(want)
+	if !slices.Equal(revoked, want) || !slices.Equal(done.KeysLeft, []string{second.AccessKeyID}) {
+		t.Errorf("RevokeUser = %+v; want %v revoked and %s left", done, want, second.AccessKeyID)
+	}
+	failed := 0
+	for _, r := range f.trail(t) {
+		if r.Action == "admin:DeleteAPIKey" && r.Outcome == audit.Failed && r.Details["access_key_id"] == second.AccessKeyID {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("%d failed records of the key that stayed, want 1", failed)
+	}
+}

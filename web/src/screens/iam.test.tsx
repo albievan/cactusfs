@@ -53,6 +53,71 @@ describe('users', () => {
     expect(row.getByText('Not set')).toBeDefined();
   });
 
+  it('puts enable, revoke and delete as compact buttons in the first column of every row (PLAN Goal Y)', async () => {
+    const api = fakeApi({
+      'GET /users': () => json(200, [user(), user({ name: 'eve', disabled: true })]),
+      // Another administrator took bob's group away since the list was loaded.
+      'GET /users/bob': () => json(200, user({ groups: [] })),
+      'GET /users/eve': () => json(200, user({ name: 'eve', disabled: true })),
+      'PUT /users/bob': () => json(200, user({ disabled: true })),
+      'PUT /users/eve': () => json(200, user({ name: 'eve', disabled: false })),
+      'POST /users/bob/revoke': () => json(200, { sessions_ended: true, keys_revoked: ['AK1', 'AK2'], keys_left: [] }),
+      'DELETE /users/eve': () => noContent(),
+    });
+    render(<UsersScreen />);
+    await screen.findByRole('link', { name: 'bob' });
+
+    // The first column of the table and of every row.
+    expect(screen.getAllByRole('columnheader')[0]?.textContent).toBe('Actions');
+    const bobRow = screen.getByRole('link', { name: 'bob' }).closest('tr') as HTMLElement;
+    const firstCell = within(bobRow.querySelector('td') as HTMLElement);
+    expect(firstCell.getByRole('button', { name: 'Disable bob' })).toBeDefined();
+    expect(firstCell.getByRole('button', { name: 'Revoke bob' })).toBeDefined();
+    expect(firstCell.getByRole('button', { name: 'Delete bob' })).toBeDefined();
+
+    // Disable: the user as they are now - not as the list showed them - with
+    // the status turned over: the group taken away is not written back.
+    fireEvent.click(screen.getByRole('button', { name: 'Disable bob' }));
+    await waitFor(() => {
+      expect(api.callsTo('PUT', '/users/bob')).toHaveLength(1);
+    });
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({ roles: ['read-only'], groups: [], disabled: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Enable eve' }));
+    await waitFor(() => {
+      expect(body(api.callsTo('PUT', '/users/eve')[0])).toEqual({ roles: ['read-only'], groups: ['ops'], disabled: false });
+    });
+
+    // Revoke asks first, then says what the node did.
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke bob' }));
+    expect(api.callsTo('POST', '/users/bob/revoke')).toHaveLength(0);
+    const ask = screen.getByRole('group', { name: 'Revoke bob: end every session and delete every API key?' });
+    fireEvent.click(within(ask).getByRole('button', { name: 'Yes' }));
+    expect(await screen.findByText('Revoked: every session ended, 2 API keys deleted.')).toBeDefined();
+    expect(api.callsTo('POST', '/users/bob/revoke')[0]?.headers.get('Content-Type')).toBe('application/json');
+
+    // Delete asks first; No leaves it.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete eve' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Delete user eve?' })).getByRole('button', { name: 'No' }));
+    expect(api.callsTo('DELETE', '/users/eve')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete eve' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Delete user eve?' })).getByRole('button', { name: 'Yes' }));
+    await waitFor(() => {
+      expect(api.callsTo('DELETE', '/users/eve')).toHaveLength(1);
+    });
+  });
+
+  it('says on the row why an action was refused', async () => {
+    fakeApi({
+      'GET /users': () => json(200, [user()]),
+      'POST /users/bob/revoke': () => problem(403, 'Access denied', 'admin:DeleteAPIKey is not allowed.'),
+    });
+    render(<UsersScreen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke bob' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    const row = within(screen.getByRole('link', { name: 'bob' }).closest('tr') as HTMLElement);
+    expect((await row.findByRole('alert')).textContent).toContain('admin:DeleteAPIKey is not allowed.');
+  });
+
   it('creates a user with roles, groups and a password', async () => {
     const api = fakeApi({
       'GET /users': () => json(200, []),

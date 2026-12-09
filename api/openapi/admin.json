@@ -2798,6 +2798,43 @@
         }
       }
     },
+    "/users/{name}/revoke": {
+      "post": {
+        "operationId": "revokeUser",
+        "tags": [
+          "users"
+        ],
+        "summary": "End every session of a user and revoke every API key of theirs",
+        "description": "Ends every console session of the user, on every node, and deletes every API key of theirs\n(PLAN Goal Y). The user is not changed: they can sign in again with their password, and an\nadministrator can make them new keys; to stop a user at once and for good, disable them. Needs\n`admin:PutUser` and `admin:DeleteAPIKey` on the user, both asked before anything is done - a refusal\nof either is audited and nothing is changed. The sessions are ended in one change, recorded in the\naudit trail; each key is deleted with a record of its own. It is not one change: a key that could\nnot be deleted, or was made meanwhile, is listed in `keys_left`, and asking again revokes it.\n",
+        "x-cactusfs-action": "admin:PutUser",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EntityName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRevocation"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/users/{name}/keys": {
       "get": {
         "operationId": "listAPIKeys",
@@ -6209,6 +6246,35 @@
             "writeOnly": true,
             "minLength": 12,
             "maxLength": 1024
+          }
+        }
+      },
+      "UserRevocation": {
+        "type": "object",
+        "description": "What revoking a user did.",
+        "required": [
+          "sessions_ended",
+          "keys_revoked",
+          "keys_left"
+        ],
+        "properties": {
+          "sessions_ended": {
+            "type": "boolean",
+            "description": "Every console session of the user is ended."
+          },
+          "keys_revoked": {
+            "type": "array",
+            "description": "The access key IDs of the keys deleted.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keys_left": {
+            "type": "array",
+            "description": "The access key IDs of keys that could not be deleted; asking again deletes them.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

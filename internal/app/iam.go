@@ -603,6 +603,91 @@ func (s *IAMService) DeleteAPIKey(ctx context.Context, p iam.Principal, accessKe
 	return nil
 }
 
+// UserRevocation is what RevokeUser did.
+type UserRevocation struct {
+	// SessionsEnded says that every console session of the user is ended.
+	SessionsEnded bool
+	// KeysRevoked are the API keys deleted, by access key ID.
+	KeysRevoked []string
+	// KeysLeft are the keys that could not be deleted: asking again
+	// deletes them.
+	KeysLeft []string
+}
+
+// RevokeUser ends every console session of a user and deletes every API key
+// of theirs (PLAN Goal Y): what is left of their access is a new sign-in
+// with their password. The user itself is not changed - disabling is the
+// stop that holds at once and for good. It needs admin:PutUser and
+// admin:DeleteAPIKey on the user, both asked first: a refusal of either is
+// audited and nothing is done. It is not one change: the sessions are ended
+// in one entry, recorded with it, and each key is deleted with a record of
+// its own; a key made meanwhile, or one that could not be deleted, is said
+// to be left, and asking again deletes it.
+func (s *IAMService) RevokeUser(ctx context.Context, p iam.Principal, name string) (UserRevocation, error) {
+	record, err := s.allow(ctx, p, iam.ActionPutUser, "user", name, map[string]string{"change": "revoke sessions and keys"})
+	if err != nil {
+		return UserRevocation{}, fmt.Errorf("iam.RevokeUser: %w", err)
+	}
+	if _, err := s.allow(ctx, p, iam.ActionDeleteKey, "user", name, nil); err != nil {
+		return UserRevocation{}, fmt.Errorf("iam.RevokeUser: %w", err)
+	}
+	if _, err := s.store.GetUser(ctx, name); err != nil {
+		return UserRevocation{}, fmt.Errorf("iam.RevokeUser: %w", err)
+	}
+	var done UserRevocation
+	if s.sessions != nil {
+		if err := endSessionsRecorded(ctx, s.sessions, name, s.clock.Now(), record); err != nil {
+			return done, fmt.Errorf("iam.RevokeUser: the sessions of the user are not ended: %w", err)
+		}
+		done.SessionsEnded = true
+	}
+	// The keys are listed again after each round: a key made while the
+	// others were deleted is deleted too, and whatever is still there at the
+	// end - made after the last round, or refused - is said in KeysLeft.
+	failed := map[string]bool{}
+	for round := 0; ; round++ {
+		keys, err := s.store.ListAPIKeys(ctx, name)
+		if err != nil {
+			return done, fmt.Errorf("iam.RevokeUser: the sessions are ended, the keys could not be listed: %w", err)
+		}
+		var left []string
+		for _, key := range keys {
+			if failed[key.AccessKeyID] {
+				left = append(left, key.AccessKeyID)
+			}
+		}
+		pending := len(keys) - len(left)
+		if pending == 0 || round == revokeRounds {
+			for _, key := range keys {
+				if !failed[key.AccessKeyID] && pending > 0 {
+					left = append(left, key.AccessKeyID)
+				}
+			}
+			done.KeysLeft = left
+			return done, nil
+		}
+		for _, key := range keys {
+			if failed[key.AccessKeyID] {
+				continue
+			}
+			resource := iam.Resource{Admin: "user/" + name}
+			details := map[string]string{"access_key_id": bound(key.AccessKeyID), "change": "revoke"}
+			deletion := s.auditor.Record(p, iam.ActionDeleteKey, resource, audit.Succeeded, details)
+			if err := s.store.DeleteAPIKey(ctx, key.AccessKeyID, deletion); err != nil && !errors.Is(err, domain.ErrEntityNotFound) {
+				failed[key.AccessKeyID] = true
+				details["reason"] = "the key could not be deleted: " + errorKind(err)
+				s.auditor.Succeeded(ctx, s.auditor.Record(p, iam.ActionDeleteKey, resource, audit.Failed, details))
+				continue
+			}
+			done.KeysRevoked = append(done.KeysRevoked, key.AccessKeyID)
+		}
+	}
+}
+
+// revokeRounds is how many times RevokeUser lists the keys of a user again
+// to delete one made meanwhile.
+const revokeRounds = 3
+
 // ListAPIKeys returns the keys of a user. Secrets are not part of the
 // answer in any form.
 func (s *IAMService) ListAPIKeys(ctx context.Context, p iam.Principal, owner string) ([]iam.APIKey, error) {

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 
-import { api, unwrap } from '../api/client';
+import { api, unwrap, type User } from '../api/client';
 import { routeHref } from '../router';
 import { formatTime, joinNames, parseNames } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
@@ -120,6 +120,7 @@ export function UsersScreen() {
           <table className="table table-hover align-middle grid">
             <thead>
               <tr>
+                <th scope="col">Actions</th>
                 <th scope="col">Name</th>
                 <th scope="col">Roles</th>
                 <th scope="col">Groups</th>
@@ -131,6 +132,9 @@ export function UsersScreen() {
             <tbody>
               {users.data.map((user) => (
                 <tr key={user.name}>
+                  <td data-label="Actions" className="row-actions-cell">
+                    <UserRowActions user={user} onChanged={users.reload} />
+                  </td>
                   <td data-label="Name">
                     <a
                       className="btn btn-link-row"
@@ -153,5 +157,136 @@ export function UsersScreen() {
         ) : null}
       </section>
     </>
+  );
+}
+
+type RowAsk = 'revoke' | 'delete' | null;
+
+/**
+ * The compact actions of a user's row (PLAN Goal Y): enable or disable,
+ * revoke - end every console session and delete every API key - and delete.
+ * Revoke and delete ask first. What the node answers is said on the row.
+ */
+function UserRowActions({ user, onChanged }: { user: User; onChanged: () => void }) {
+  const action = useAction();
+  const [asking, setAsking] = useState<RowAsk>(null);
+  const [said, setSaid] = useState('');
+
+  const toggle = () => {
+    setSaid('');
+    void action.run(async () => {
+      // The user as they are now, not as the list showed them when it was
+      // loaded: only the status is turned over, so that roles or groups
+      // another administrator changed since are not written back.
+      const current = await unwrap(api.GET('/users/{name}', { params: { path: { name: user.name } } }));
+      await unwrap(
+        api.PUT('/users/{name}', {
+          params: { path: { name: user.name } },
+          body: { roles: current.roles, groups: current.groups, disabled: !user.disabled },
+        }),
+      );
+      setSaid(user.disabled ? `Enabled ${user.name}.` : `Disabled ${user.name}; their sessions are ended.`);
+      onChanged();
+    });
+  };
+
+  const revoke = () => {
+    setAsking(null);
+    setSaid('');
+    void action.run(async () => {
+      const done = await unwrap(
+        api.POST('/users/{name}/revoke', {
+          params: { path: { name: user.name } },
+          // The request has no body, and says it is JSON all the same, as every POST of the API must.
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+      const keys = done.keys_revoked.length;
+      setSaid(
+        `Revoked: ${done.sessions_ended ? 'every session ended' : 'no sessions to end'}, ${String(keys)} API key${keys === 1 ? '' : 's'} deleted` +
+          (done.keys_left.length > 0 ? `; ${String(done.keys_left.length)} could not be deleted - revoke again.` : '.'),
+      );
+      onChanged();
+    });
+  };
+
+  const remove = () => {
+    setAsking(null);
+    setSaid('');
+    void action.run(async () => {
+      await unwrap(api.DELETE('/users/{name}', { params: { path: { name: user.name } } }));
+      onChanged();
+    });
+  };
+
+  if (asking !== null) {
+    const question = asking === 'revoke' ? `Revoke ${user.name}: end every session and delete every API key?` : `Delete user ${user.name}?`;
+    return (
+      <span className="row-actions row-confirm" role="group" aria-label={question}>
+        <span className="confirm-question">{question}</span>
+        <button
+          type="button"
+          className="btn btn-sm btn-danger"
+          onClick={asking === 'revoke' ? revoke : remove}
+          title="Do it: this cannot be undone"
+        >
+          Yes
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-secondary"
+          onClick={() => {
+            setAsking(null);
+          }}
+        >
+          No
+        </button>
+      </span>
+    );
+  }
+
+  return (
+    <span className="row-actions">
+      <span className="btn-group btn-group-sm" role="group" aria-label={`Actions for ${user.name}`}>
+        <button
+          type="button"
+          className="btn btn-outline-secondary"
+          disabled={action.busy}
+          onClick={toggle}
+          aria-label={user.disabled ? `Enable ${user.name}` : `Disable ${user.name}`}
+          title={user.disabled ? 'Enable this user' : 'Disable this user: they cannot sign in or use their keys until enabled'}
+        >
+          <i className={user.disabled ? 'bi bi-toggle-off' : 'bi bi-toggle-on'} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline-warning"
+          disabled={action.busy}
+          onClick={() => {
+            setAsking('revoke');
+          }}
+          aria-label={`Revoke ${user.name}`}
+          title="Revoke: end every console session of this user and delete every API key of theirs"
+        >
+          <i className="bi bi-shield-x" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline-danger"
+          disabled={action.busy}
+          onClick={() => {
+            setAsking('delete');
+          }}
+          aria-label={`Delete ${user.name}`}
+          title="Delete this user"
+        >
+          <i className="bi bi-trash" aria-hidden="true" />
+        </button>
+      </span>
+      <ProblemNotice error={action.error} />
+      <span className="form-hint" role="status">
+        {said}
+      </span>
+    </span>
   );
 }

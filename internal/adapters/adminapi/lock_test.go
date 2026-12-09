@@ -354,6 +354,7 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"getUser":                    {path: "/users/somebody"},
 		"updateUser":                 {path: "/users/somebody", body: map[string]any{"roles": []string{iam.RoleClusterAdmin}, "groups": []string{}, "disabled": false}},
 		"deleteUser":                 {path: "/users/somebody"},
+		"revokeUser":                 {path: "/users/somebody/revoke", headers: media},
 		"listAPIKeys":                {path: "/users/somebody/keys"},
 		"createAPIKey":               {path: "/users/locksmith/keys", body: map[string]any{}},
 		"deleteAPIKey":               {path: "/keys/" + keyID},

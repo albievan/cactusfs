@@ -1035,6 +1035,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/users/{name}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End every session of a user and revoke every API key of theirs
+         * @description Ends every console session of the user, on every node, and deletes every API key of theirs
+         *     (PLAN Goal Y). The user is not changed: they can sign in again with their password, and an
+         *     administrator can make them new keys; to stop a user at once and for good, disable them. Needs
+         *     `admin:PutUser` and `admin:DeleteAPIKey` on the user, both asked before anything is done - a refusal
+         *     of either is audited and nothing is changed. The sessions are ended in one change, recorded in the
+         *     audit trail; each key is deleted with a record of its own. It is not one change: a key that could
+         *     not be deleted, or was made meanwhile, is listed in `keys_left`, and asking again revokes it.
+         */
+        post: operations["revokeUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users/{name}/keys": {
         parameters: {
             query?: never;
@@ -2576,6 +2602,15 @@ export interface components {
             disabled?: boolean;
             /** Format: password */
             password?: string;
+        };
+        /** @description What revoking a user did. */
+        UserRevocation: {
+            /** @description Every console session of the user is ended. */
+            sessions_ended: boolean;
+            /** @description The access key IDs of the keys deleted. */
+            keys_revoked: string[];
+            /** @description The access key IDs of keys that could not be deleted; asking again deletes them. */
+            keys_left: string[];
         };
         UserUpdate: {
             groups: components["schemas"]["Name"][];
@@ -5492,6 +5527,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    revokeUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["EntityName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was revoked. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserRevocation"];
+                };
             };
             default: components["responses"]["Problem"];
         };
