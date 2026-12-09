@@ -17,6 +17,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
@@ -55,7 +56,8 @@ func main() {
 		tls:  &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 		file: *messages, user: os.Getenv("SINK_USER"), password: os.Getenv("SINK_PASSWORD"),
 	}
-	listener, err := net.Listen("tcp", *addr)
+	var listen net.ListenConfig
+	listener, err := listen.Listen(context.Background(), "tcp", *addr)
 	if err != nil {
 		logger.Error("listen", slog.Any("error", err))
 		os.Exit(1)
@@ -100,7 +102,10 @@ func (s *sink) serve(conn net.Conn, logger *slog.Logger) {
 		case "STARTTLS":
 			say("220 go ahead")
 			upgraded := tls.Server(conn, s.tls)
-			if err := upgraded.Handshake(); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := upgraded.HandshakeContext(ctx)
+			cancel()
+			if err != nil {
 				logger.Warn("handshake", slog.Any("error", err))
 				return
 			}

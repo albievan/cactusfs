@@ -329,7 +329,9 @@ func TestRollingUpgradeToSchema7(t *testing.T) {
 			t.Fatalf("%s: PutMailSettings = %v, want a definite %v", step, err, domain.ErrUnavailable)
 		}
 		for _, id := range nodes {
-			c.ready(id)
+			if err := c.store(id).WaitReady(ctx); err != nil {
+				t.Fatalf("%s: node %s did not become ready: %v", step, id, err)
+			}
 			if schema := stateSchema(t, c.store(id).fsm); schema >= stateSchema7 {
 				t.Errorf("%s: node %s: state schema %d", step, id, schema)
 			}

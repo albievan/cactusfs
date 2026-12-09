@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -785,7 +786,7 @@ func (s *IAMService) AuditNewest(ctx context.Context, p iam.Principal, before ui
 	if top > uint64(limit) {
 		after = top - uint64(limit)
 	}
-	records, err := ReadAudit(ctx, s.trail, after, int(top-after))
+	records, err := ReadAudit(ctx, s.trail, after, countOf(top-after))
 	if err != nil {
 		return nil, 0, fmt.Errorf("iam.AuditNewest: %w", err)
 	}
@@ -798,4 +799,13 @@ func (s *IAMService) AuditNewest(ctx context.Context, p iam.Principal, before ui
 	}
 	slices.Reverse(kept)
 	return kept, latest, nil
+}
+
+// countOf is a number of records as an int; one past what an int holds, as
+// none can be, is the most an int holds.
+func countOf(n uint64) int {
+	if n > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(n)
 }

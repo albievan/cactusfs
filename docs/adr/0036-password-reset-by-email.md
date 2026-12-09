@@ -52,8 +52,8 @@ written from RFC 5321 (SMTP), RFC 3207 (STARTTLS) and RFC 4616 (PLAIN) on Go's
    every session of the user - in one Raft entry. A token unknown, used, expired, or of a
    user disabled, deleted or without a password is refused the same way
    (`InvalidResetToken`, 400). Changing or deleting a user drops their tokens.
-7. **Audited:** every request served (`auth:RequestPasswordReset`, succeeded per link or
-   failed with a reason), every redemption (`auth:ResetPassword`), every refused token
+7. **Audited:** every request served (`auth:RequestResetLink`, succeeded per link or
+   failed with a reason), every redemption (`auth:RedeemResetLink`), every refused token
    (as an authentication failure), and every change and test of the settings. Never a
    token, a password or the address a test went to.
 8. **Schema 7.** The entries `mail.settings.put`, `mail.settings.delete`,

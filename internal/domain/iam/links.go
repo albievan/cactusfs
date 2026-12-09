@@ -15,11 +15,11 @@ import (
 type ObjectsReach string
 
 const (
-	// ObjectsNone: no key of the bucket.
+	// ObjectsNone is no key of the bucket.
 	ObjectsNone ObjectsReach = "none"
-	// ObjectsSome: some keys of the bucket, not every one.
+	// ObjectsSome is some keys of the bucket, not every one.
 	ObjectsSome ObjectsReach = "some"
-	// ObjectsAll: every key of the bucket.
+	// ObjectsAll is every key of the bucket.
 	ObjectsAll ObjectsReach = "all"
 )
 
@@ -108,12 +108,12 @@ func step(pattern string, states []bool, char string) []bool {
 		if !on || p == len(pattern) {
 			continue
 		}
-		switch {
-		case pattern[p] == '*':
+		switch pattern[p] {
+		case '*':
 			// The star takes the character and stays.
 			next[p] = true
 			moved = true
-		case pattern[p] == '?':
+		case '?':
 			next[p+1] = true
 			moved = true
 		default:

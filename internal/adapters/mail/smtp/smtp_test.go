@@ -28,6 +28,7 @@ import (
 // AUTH PLAIN, MAIL, RCPT, DATA, QUIT - over TLS from the first byte or not.
 
 type relay struct {
+	ctx      context.Context
 	listener net.Listener
 	cert     tls.Certificate
 	caPEM    string
@@ -58,20 +59,27 @@ func certificate(t *testing.T) (tls.Certificate, string) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
-func newRelay(t *testing.T, starttls, implicit bool) *relay {
+func newRelay(ctx context.Context, t *testing.T, starttls, implicit bool) *relay {
 	t.Helper()
 	cert, caPEM := certificate(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	var listen net.ListenConfig
+	listener, err := listen.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &relay{listener: listener, cert: cert, caPEM: caPEM, starttls: starttls, implicit: implicit}
+	r := &relay{ctx: ctx, listener: listener, cert: cert, caPEM: caPEM, starttls: starttls, implicit: implicit}
 	t.Cleanup(func() { _ = listener.Close() })
 	go r.serve()
 	return r
 }
 
-func (r *relay) port() int { return r.listener.Addr().(*net.TCPAddr).Port }
+func (r *relay) port() int {
+	addr, ok := r.listener.Addr().(*net.TCPAddr)
+	if !ok {
+		return 0
+	}
+	return addr.Port
+}
 
 func (r *relay) serve() {
 	for {
@@ -109,7 +117,7 @@ func (r *relay) session(conn net.Conn) {
 		case "STARTTLS":
 			say("220 go ahead")
 			upgraded := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{r.cert}, MinVersion: tls.VersionTLS12})
-			if upgraded.Handshake() != nil {
+			if upgraded.HandshakeContext(r.ctx) != nil {
 				return
 			}
 			conn, rd, w, secured = upgraded, bufio.NewReader(upgraded), upgraded, true
@@ -190,9 +198,9 @@ func TestSendingThroughEachMode(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRelay(t, c.starttls, c.implicit)
+			r := newRelay(t.Context(), t, c.starttls, c.implicit)
 			s := settingsFor(r, c.mode)
-			if err := New(c.policy).Send(context.Background(), s, message(t, s)); err != nil {
+			if err := New(c.policy).Send(t.Context(), s, message(t, s)); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			taken := r.taken()
@@ -211,11 +219,11 @@ func TestSendingThroughEachMode(t *testing.T) {
 
 func TestWhatIsRefused(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	t.Run("a relay that does not offer STARTTLS", func(t *testing.T) {
 		t.Parallel()
-		r := newRelay(t, false, false)
+		r := newRelay(ctx, t, false, false)
 		s := settingsFor(r, mail.TLSStartTLS)
 		err := New(loopback).Send(ctx, s, message(t, s))
 		if !errors.Is(err, errNoSTARTTLS) || len(r.taken()) != 0 {
@@ -228,7 +236,7 @@ func TestWhatIsRefused(t *testing.T) {
 
 	t.Run("a certificate that is not the one trusted", func(t *testing.T) {
 		t.Parallel()
-		r := newRelay(t, true, false)
+		r := newRelay(ctx, t, true, false)
 		s := settingsFor(r, mail.TLSStartTLS)
 		_, other := certificate(t)
 		s.CAPEM = other
@@ -247,7 +255,7 @@ func TestWhatIsRefused(t *testing.T) {
 
 	t.Run("loopback over TLS, without egress-allow", func(t *testing.T) {
 		t.Parallel()
-		r := newRelay(t, true, false)
+		r := newRelay(ctx, t, true, false)
 		s := settingsFor(r, mail.TLSStartTLS)
 		if err := New(egress.Policy{}).Send(ctx, s, message(t, s)); err == nil {
 			t.Error("a loopback relay was reached over TLS without egress-allow")

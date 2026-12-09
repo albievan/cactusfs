@@ -62,9 +62,9 @@ func NewMailSettingsService(cfg MailSettingsServiceConfig) *MailSettingsService 
 // MostTestsAMinute is how many test messages one node sends in a minute.
 const MostTestsAMinute = 5
 
-// mailPasswordContext binds the sealed password of the relay to what it is,
+// relaySealContext binds the sealed password of the relay to what it is,
 // so that it cannot be taken for any other sealed secret.
-const mailPasswordContext = "cactusfs/mail-settings/relay-password"
+const relaySealContext = "cactusfs/mail-settings/relay-password"
 
 // ShownMailSettings are the settings as they are shown: never the password,
 // only whether there is one.
@@ -236,7 +236,7 @@ func (s *MailSettingsService) SendTest(ctx context.Context, p iam.Principal, to 
 
 // seal seals the relay's password through the KMS, bound to what it is.
 func (s *MailSettingsService) seal(ctx context.Context, password string) (iam.SealedSecret, error) {
-	aad := []byte(mailPasswordContext)
+	aad := []byte(relaySealContext)
 	key, err := s.kms.GenerateDataKey(ctx, aad)
 	if err != nil {
 		return iam.SealedSecret{}, err
@@ -253,7 +253,7 @@ func (s *MailSettingsService) seal(ctx context.Context, password string) (iam.Se
 
 // open unseals the relay's password.
 func (s *MailSettingsService) open(ctx context.Context, sealed iam.SealedSecret) ([]byte, error) {
-	aad := []byte(mailPasswordContext)
+	aad := []byte(relaySealContext)
 	if sealed.KMSKeyID != s.kms.KeyID() {
 		return nil, fmt.Errorf("%w: sealed with KMS key %s, this node has %s", domain.ErrKeyUnavailable, sealed.KMSKeyID, s.kms.KeyID())
 	}

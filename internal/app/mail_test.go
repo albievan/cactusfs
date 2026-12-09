@@ -65,10 +65,10 @@ func newMailFixture(t *testing.T) *mailFixture {
 	return f
 }
 
-func (f *mailFixture) trail(t *testing.T) []audit.Record {
+func (f *mailFixture) trail(ctx context.Context, t *testing.T) []audit.Record {
 	t.Helper()
-	f.auditor.Flush(context.Background())
-	records, err := f.store.ListAudit(context.Background(), 0, 0)
+	f.auditor.Flush(ctx)
+	records, err := f.store.ListAudit(ctx, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestMailSettings(t *testing.T) {
 		t.Errorf("Put that removes the password = %+v, %v", shown, err)
 	}
 	// Never the password in the trail, nor in the logs.
-	for _, r := range f.trail(t) {
+	for _, r := range f.trail(ctx, t) {
 		for _, v := range r.Details {
 			if strings.Contains(v, "relay-secret") {
 				t.Fatalf("the relay's password is in the audit trail: %+v", r)
@@ -239,7 +239,7 @@ func TestResettingAPasswordByEmail(t *testing.T) {
 			t.Errorf("a request by address sent %d messages in all, want 2", len(sent))
 		}
 		// The token is never in the trail or the logs.
-		for _, r := range f.trail(t) {
+		for _, r := range f.trail(ctx, t) {
 			for _, v := range r.Details {
 				if strings.Contains(v, token) {
 					t.Fatal("a token is in the audit trail")

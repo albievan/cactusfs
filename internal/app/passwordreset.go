@@ -21,8 +21,8 @@ import (
 // of nobody - who resets a password has not authenticated - and are not in
 // the catalogue.
 const (
-	ActionRequestPasswordReset iam.Action = "auth:RequestPasswordReset"
-	ActionResetPassword        iam.Action = "auth:ResetPassword"
+	ActionRequestResetLink iam.Action = "auth:RequestResetLink"
+	ActionRedeemResetLink  iam.Action = "auth:RedeemResetLink"
 )
 
 // Bounds of resetting passwords.
@@ -240,7 +240,7 @@ func (s *PasswordResetService) serve(ctx context.Context, r resetRequest) {
 	}
 	anonymous := iam.Principal{Session: r.session}
 	fail := func(reason string) {
-		s.auditor.Succeeded(ctx, s.auditor.Record(anonymous, ActionRequestPasswordReset, iam.Resource{Admin: "user"}, audit.Failed,
+		s.auditor.Succeeded(ctx, s.auditor.Record(anonymous, ActionRequestResetLink, iam.Resource{Admin: "user"}, audit.Failed,
 			map[string]string{"reason": reason}))
 	}
 	settings, err := s.settings.Opened(ctx)
@@ -291,7 +291,7 @@ func (s *PasswordResetService) issueAndMail(ctx context.Context, anonymous iam.P
 		return false
 	}
 	now := s.clock.Now().UTC()
-	record := s.auditor.Record(anonymous, ActionRequestPasswordReset, iam.Resource{Admin: "user/" + u.Name}, audit.Succeeded, nil)
+	record := s.auditor.Record(anonymous, ActionRequestResetLink, iam.Resource{Admin: "user/" + u.Name}, audit.Succeeded, nil)
 	issued := ports.ResetToken{TokenHash: hashToken(token), User: u.Name, CreatedAt: now, ExpiresAt: now.Add(mail.ResetLife)}
 	if err := s.resets.IssueReset(ctx, issued, record); err != nil {
 		s.logger.WarnContext(ctx, "a link to reset a password could not be issued", slog.String("user", u.Name), slog.String("error", errorKind(err)))
@@ -302,7 +302,7 @@ func (s *PasswordResetService) issueAndMail(ctx context.Context, anonymous iam.P
 		err = s.mailer.Send(ctx, settings, message)
 	}
 	if err != nil {
-		s.auditor.Succeeded(ctx, s.auditor.Record(anonymous, ActionRequestPasswordReset, iam.Resource{Admin: "user/" + u.Name}, audit.Failed,
+		s.auditor.Succeeded(ctx, s.auditor.Record(anonymous, ActionRequestResetLink, iam.Resource{Admin: "user/" + u.Name}, audit.Failed,
 			map[string]string{"reason": "the link could not be sent"}))
 		// What a relay answers often names the address it refused: only
 		// the kind of failure is logged.
@@ -325,14 +325,14 @@ func (s *PasswordResetService) Confirm(ctx context.Context, token, password stri
 		return fmt.Errorf("passwordreset.Confirm: %w: a password must be %d to %d characters", domain.ErrInvalidArgument, MinPasswordLength, maxPasswordLength)
 	}
 	if !isHexToken(token) {
-		s.auditor.AuthenticationFailed(ctx, string(ActionResetPassword), "", session, "an invalid link")
+		s.auditor.AuthenticationFailed(ctx, string(ActionRedeemResetLink), "", session, "an invalid link")
 		return fmt.Errorf("passwordreset.Confirm: %w", domain.ErrInvalidResetToken)
 	}
 	hash := hashToken(token)
 	found, err := s.resets.LookupReset(ctx, hash)
 	if err != nil {
 		if errors.Is(err, domain.ErrInvalidResetToken) {
-			s.auditor.AuthenticationFailed(ctx, string(ActionResetPassword), "", session, "an invalid link")
+			s.auditor.AuthenticationFailed(ctx, string(ActionRedeemResetLink), "", session, "an invalid link")
 		}
 		return fmt.Errorf("passwordreset.Confirm: %w", err)
 	}
@@ -343,11 +343,11 @@ func (s *PasswordResetService) Confirm(ctx context.Context, token, password stri
 	now := s.clock.Now().UTC()
 	mark := ports.Session{TokenHash: passwordChangeKey(found.User), User: found.User, CreatedAt: now, ExpiresAt: now.Add(SessionsEndHorizon)}
 	user := iam.Principal{User: found.User, Session: session}
-	record := s.auditor.Record(user, ActionResetPassword, iam.Resource{Admin: "user/" + found.User}, audit.Succeeded,
+	record := s.auditor.Record(user, ActionRedeemResetLink, iam.Resource{Admin: "user/" + found.User}, audit.Succeeded,
 		map[string]string{"password": "changed"})
 	if err := s.resets.RedeemReset(ctx, hash, found.User, encoded, mark, record); err != nil {
 		if errors.Is(err, domain.ErrInvalidResetToken) {
-			s.auditor.AuthenticationFailed(ctx, string(ActionResetPassword), "", session, "an invalid link")
+			s.auditor.AuthenticationFailed(ctx, string(ActionRedeemResetLink), "", session, "an invalid link")
 		}
 		return fmt.Errorf("passwordreset.Confirm: %w", err)
 	}

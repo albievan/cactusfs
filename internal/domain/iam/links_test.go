@@ -1,7 +1,6 @@
 package iam
 
 import (
-	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -32,7 +31,7 @@ func suffixes(n int) []string {
 func TestPatternCoverageAgreesWithMatching(t *testing.T) {
 	t.Parallel()
 	chars := []string{"a", "b", "/", "é", "*", "?"}
-	rng := rand.New(rand.NewPCG(20261209, 35))
+	rng := &splitMix{state: 20261209}
 	tails := suffixes(6)
 	for range 3000 {
 		var pattern, prefix string

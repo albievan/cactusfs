@@ -1492,6 +1492,15 @@ const defaultAuditLimit = 100
 // for: one less than the store gives in full.
 const maxAuditLimit = ports.MaxAuditPage - 1
 
+// sequenceFrom carries the contract's signed integer into a sequence number
+// of the trail; a number below 0 - refused before - is 0.
+func sequenceFrom(n int64) uint64 {
+	if n < 0 {
+		return 0
+	}
+	return uint64(n)
+}
+
 // sequenceOf carries a sequence number of the trail into the contract's
 // signed integer.
 func sequenceOf(n uint64) int64 {
@@ -1531,7 +1540,7 @@ func (o *operations) ListAudit(ctx context.Context, request api.ListAuditRequest
 		}
 		var latest uint64
 		var err error
-		records, latest, err = o.h.cfg.IAM.AuditNewest(ctx, who(ctx), uint64(before), limit)
+		records, latest, err = o.h.cfg.IAM.AuditNewest(ctx, who(ctx), sequenceFrom(before), limit)
 		if err != nil {
 			return nil, err
 		}

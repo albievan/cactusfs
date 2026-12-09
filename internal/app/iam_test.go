@@ -1722,7 +1722,7 @@ type racingKeys struct {
 func (r *racingKeys) DeleteAPIKey(ctx context.Context, accessKeyID string, record audit.Record) error {
 	if !r.made {
 		r.made = true
-		r.err = r.MemIAM.CreateAPIKey(ctx, r.newKey, audit.Record{Time: testNow, Actor: "racer", Action: "admin:CreateAPIKey", Outcome: audit.Succeeded})
+		r.err = r.CreateAPIKey(ctx, r.newKey, audit.Record{Time: testNow, Actor: "racer", Action: "admin:CreateAPIKey", Outcome: audit.Succeeded})
 	}
 	if accessKeyID == r.refuse {
 		return fmt.Errorf("%w: the leader went away", domain.ErrUnavailable)

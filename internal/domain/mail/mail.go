@@ -22,12 +22,12 @@ import (
 type TLSMode string
 
 const (
-	// TLSStartTLS: a plain connection upgraded with STARTTLS (RFC 3207),
+	// TLSStartTLS is a plain connection upgraded with STARTTLS (RFC 3207),
 	// which must be offered; a relay that does not offer it is not sent to.
 	TLSStartTLS TLSMode = "starttls"
-	// TLSImplicit: TLS from the first byte (RFC 8314), usually port 465.
+	// TLSImplicit is TLS from the first byte (RFC 8314), usually port 465.
 	TLSImplicit TLSMode = "implicit"
-	// TLSNone: no TLS, only to a relay on this machine (a loopback address
+	// TLSNone is no TLS, only to a relay on this machine (a loopback address
 	// written as an IP literal).
 	TLSNone TLSMode = "none"
 )
