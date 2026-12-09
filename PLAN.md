@@ -35,7 +35,13 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal N | The dunes of the sign-in page move | done - on k3s as 0.7.0-77 |
 | Goal O | Bucket details that fold; previews of objects their viewer owns or may preview (ADR-0028) | done - O.0 to O.14 (images, text, PDF, DOCX and XLSX previewed in the console; the malicious-file suites; four-node test; the documents; seen in a browser; on k3s as 0.7.0-86) (code part: the 404 `NotFound` wording and the comment of `openPreview`) |
 | Goal P | Check for the latest release; upgrade from the console (ADR-0029) | done - P.0 to P.13 (`make check` green 2026-11-10; `make test-k8s` PASS, `TestUpgradeOnK3s`); on k3s as 0.7.0-92, without schema 5 |
-| Goal R | The bucket list shows a user only the buckets they may list (ADR-0034) | in progress - R.0 to R.5 done 2026-12-09 |
+| Goal R | The bucket list shows a user only the buckets they may list (ADR-0034) | done 2026-12-09 (7647c9d); the explicit-Deny reading open for Albie |
+| Goal T | A bucket's details show what is linked to it and its full resource names (ADR-0035) | in progress - built, under review |
+| Goal U | Sub-bucket creation | in progress - built, under review |
+| Goal V | Pick groups, roles and policies from lists | in progress - built, under review |
+| Goal W | Email, and resetting a password by it (ADR-0036, schema 7) | in progress - built, under review |
+| Goal Y | Compact user actions in the first column | in progress - built, under review |
+| Goal Z | The audit log newest first, and live | in progress - built, under review |
 
 As of 2026-11-10.
 
@@ -986,10 +992,87 @@ The policy for the case that started this, with no `s3:ListAllMyBuckets`:
 | R.0 | done | ADR | `docs/adr/0034-bucket-list-filtered-by-access.md` (accepted): the rule above, why the search's decision is reused, the difference from AWS for S3 ListBuckets, cost and bounds; ADR README index updated | `docs/adr/0034-bucket-list-filtered-by-access.md`, `docs/adr/README.md` |
 | R.1 | done | The decision in the use case | `BucketService.List` returns every bucket when `s3:ListAllMyBuckets` is allowed; otherwise the buckets allowed `s3:ListBucket` (the request a listing asks, one place shared with the search rather than a copy); gate asked and audited only when none, and at once for a caller without credentials; an explicit Deny of `s3:ListAllMyBuckets` hides the other buckets' names only (as built, see Decisions - open for Albie); the sub-buckets decided by are this node's own; no authorization logic in an adapter | `internal/app/buckets.go`, `internal/app/search.go` (shared helper if extracted) |
 | R.2 | done | Tests of the use case | table-driven: root; built-in roles; a user with `s3:ListBucket` on one bucket (sees only it); on a prefix-scoped bucket policy grant; with none (refused, one audit record); explicit Deny of `s3:ListAllMyBuckets` with `s3:ListBucket` (shows the bucket, as built); no credentials with a bucket open to anyone (refused, audited, no policy read); a bucket policy that grants `s3:ListBucket` to the user; `ListDetailed` carries only the filtered buckets; the time bound; coverage of `internal/app` stays ≥ 80 % | `internal/app/buckets_test.go` |
-| R.3 | in_progress | Through the APIs | integration: user with the policy above sees only `citydeep` in `GET /api/v1/buckets` and in S3 `ListBuckets` (aws-sdk-go-v2), admin sees all; `make s3-compat` no regression against the baseline | `test/integration/` (new or existing bucket-list test), `test/s3compat/` if the baseline moves |
+| R.3 | done | Through the APIs | integration: user with the policy above sees only `citydeep` in `GET /api/v1/buckets` and in S3 `ListBuckets` (aws-sdk-go-v2), admin sees all; `make s3-compat` no regression against the baseline | `test/integration/` (new or existing bucket-list test), `test/s3compat/` if the baseline moves |
 | R.4 | done | Console | the Buckets screen shows only the filtered list with no error for such a user; no logic added in the frontend (it shows what the API returns); "Create bucket" left as is (refused by the node without `s3:CreateBucket`) | `web/` only if a test or text needs it |
 | R.5 | done | Documents | README "Users, keys and the audit trail" and the bucket list: what a user without `s3:ListAllMyBuckets` sees; the one-bucket policy above as an example | `README.md`, `PLAN.md` |
-| R.6 | in_progress | Review, gates, commit | reviewer findings met; `make check` green; seen in the console as a one-bucket user and as admin; committed to `main` | - |
+| R.6 | done | Review, gates, commit | reviewer findings met; `make check` green; seen in the console as a one-bucket user and as admin; committed to `main` | - |
+
+## Goal T — a bucket's details show everything linked to it, and its full resource names (Albie, 2026-12-09)
+
+"When I look at a bucket's details I want to see all details, even policies, users etc.
+linked to the bucket; I also want to see the full resource name." ADR-0035.
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| T.1 | done | Coverage in the domain | `BucketLinks`, `PatternMayMatchPrefix`, `PatternCoversPrefix` decide which Resource patterns name a bucket and none, some or all of its keys, as the authorizer matches; brute-force, table and fuzz tests | `internal/domain/iam/links.go`, `links_test.go` |
+| T.2 | done | Use case | `BucketLinksService.Links` gated by `admin:ListPolicies`; roles, groups and users included only where the caller is `Allowed` to list them; table-driven tests | `internal/app/bucketlinks.go`, `bucketlinks_test.go` |
+| T.3 | done | Contract and handler | `GET /buckets/{bucket}/links` (ARN, objects' ARN, policies with statements, roles, groups, users); 404 for a bucket that is not there | `api/openapi/admin.yaml`, `internal/adapters/adminapi/operations.go`, generated files |
+| T.4 | done | Wiring | `Config.BucketLinks`; 501 on a node without it | `cmd/cactusfs/node.go`, `server.go`, `handler.go` |
+| T.5 | done | Console | the bucket page shows its ARN and its objects' ARN (copyable) and a "Linked" section; the sub-bucket panel shows its ARN | `web/src/screens/BucketLinks.tsx`, `BucketDetails.tsx`, `SubBuckets.tsx` |
+| T.6 | in_progress | Review, gates, commit | reviewer findings met; `make check` green; committed to `main` | - |
+
+## Goal U — sub-bucket creation (Albie, 2026-12-09)
+
+"Implement sub-bucket creation" - Albie chose both: a "New sub-bucket" button in the
+object browser, and creation that works for a user who holds only `s3:PutSubBucket`.
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| U.1 | done | Create only | `SubBucketService.Create` refuses a sub-bucket that exists (`domain.ErrSubBucketExists`, 412 `SubBucketExists`); `PUT /buckets/{bucket}/subbuckets/{name}` with `If-None-Match: *` creates only | `internal/app/subbuckets.go`, `internal/domain/errors.go`, `handler.go`, `operations.go`, contract |
+| U.2 | done | Console | "New sub-bucket" in the object browser, first-level name from the prefix shown; a listing refused calmly; the composer offers "List contents" for a rule that only creates sub-buckets | `web/src/screens/SubBuckets.tsx`, `ObjectsScreen.tsx`, `ComposerScreen.tsx` |
+| U.3 | done | Tests | app, handler `TestCreatingASubBucketOnly`, integration `TestASubBucketMadeByWhoMayOnlyMakeOne`, console | tests |
+| U.4 | in_progress | Review, gates, commit | as T.6 | - |
+
+## Goal V — pick groups, roles and policies from lists (Albie, 2026-12-09)
+
+"When I add a new user and need to select role/group etc give me a list ... I do not want
+to type the names." The lists are what the API returns; a refused list falls back to
+typing.
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| V.1 | done | Picker | `NamePicker` and `useNames`: choose from the API's list, a name it does not have kept and marked, typing only when the list is refused | `web/src/ui/NamePicker.tsx`, `NamesEditor.tsx` |
+| V.2 | done | Screens | users, user, groups, roles and role screens use pickers; a user's policies listed with where each comes from; policies given directly through role `user.<name>`, shown as a plan first | `UsersScreen.tsx`, `UserScreen.tsx`, `GroupsScreen.tsx`, `RolesScreen.tsx`, `RoleScreen.tsx`, `UserPolicies.tsx` |
+| V.3 | in_progress | Review, gates, commit | as T.6 | - |
+
+## Goal W — email, and resetting a password by it (Albie, 2026-12-09)
+
+"Add an email setup ... a password reset function that will email the user the link ...
+add an email address for the user." Albie chose to build it ourselves and approved
+metadata schema 7. ADR-0036.
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| W.1 | done | Domain | `User.Email` validated; `mail.Settings` (TLS modes, `none` only to loopback, console URL https), `ResetMessage`, `TestMessage`; fuzz tests | `internal/domain/iam/email.go`, `internal/domain/mail/` |
+| W.2 | done | Schema 7 | entries `mail.settings.put/delete`, `iam.reset.issue/redeem`, user with email; buckets `mail`, `passwordresets`; refused above the cluster level; golden file; older tests at level 7 | `internal/adapters/raftmeta/` |
+| W.3 | done | Use cases | `MailSettingsService` (password sealed through the KMS, never shown), `PasswordResetService` (202 before lookup, worker, limits, token hash, redeem ends sessions); table-driven tests | `internal/app/mail.go`, `passwordreset.go`, `mail_test.go` |
+| W.4 | done | SMTP | `net/smtp` through `egress`; STARTTLS required or implicit TLS, verified; tested against an in-test relay in each mode | `internal/adapters/mail/smtp/` |
+| W.5 | done | Contract, handlers, wiring, telemetry | `/mail/settings`, `/mail/settings/test`, `/password-reset`, `/password-reset/confirm`; email on users; public operations listed; password bodies concealed; spans and metrics | contract, `adminapi`, `telemetry/mail.go`, `cmd/cactusfs` |
+| W.6 | done | Console | Settings → Email card; email on user create, edit and list; "Forgot your password?"; `#/reset-password` page that takes the token out of the address | `web/src/screens/MailSettings.tsx`, `PasswordReset.tsx`, `SignIn.tsx`, `Screens.tsx`, user screens |
+| W.7 | in_progress | Integration and chaos | `TestResettingAPasswordByEmail` against a STARTTLS sink beside a 4-node cluster; `make test-chaos` (Raft entries) | `test/integration/passwordreset_test.go`, `test/integration/smtpsink/` |
+| W.8 | in_progress | Documents, review, gates, commit | ADR-0036, threat model (open question 81), README; reviewer findings met; `make check` green | docs |
+
+## Goal Y — compact user actions in the first column (Albie, 2026-12-09)
+
+"Add a compressed button to enable/disable/revoke/delete a user ... the location of the
+buttons must be the first column of the table." Albie chose revoke = sessions + API keys.
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| Y.1 | done | Revoke | `IAMService.RevokeUser` ends every session (one recorded change) and deletes every key (a record each), asking `admin:PutUser` and `admin:DeleteAPIKey` first; `POST /users/{name}/revoke` answers `UserRevocation` | `internal/app/iam.go`, `sessions.go`, contract, `operations.go` |
+| Y.2 | done | Console | first-column toggle, revoke and delete, the last two confirmed | `web/src/screens/UsersScreen.tsx` |
+| Y.3 | done | Tests | `TestRevokeUser`, integration `TestRevokingAUserAcrossTheCluster`, console row actions | tests |
+| Y.4 | in_progress | Review, gates, commit | as T.6 | - |
+
+## Goal Z — the audit log newest first, and live (Albie, 2026-12-09)
+
+"Change the audit log to list the latest entry in the log and add view live logging."
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| Z.1 | done | Newest first | `ports.AuditLog.LatestAuditSequence`; `IAMService.AuditNewest`; `GET /audit` takes `order` and `before`, answers `next_before` and `latest_sequence`, refuses bad combinations | `internal/ports`, `raftmeta`, `internal/app/iam.go`, contract, `operations.go` |
+| Z.2 | done | Console | the audit screen opens newest first; "Live" polls every 5 s and adds what is new on top; oldest first at `?order=asc` | `web/src/screens/AuditScreen.tsx`, `Screens.tsx` |
+| Z.3 | in_progress | Review, gates, commit | as T.6 | - |
 
 ## Decisions
 
@@ -1730,3 +1813,7 @@ The policy for the case that started this, with no `s3:ListAllMyBuckets`:
 | 2026-12-09 | Goal R: the bucket list (console, `GET /api/v1/buckets` and S3 ListBuckets) shows a caller without `s3:ListAllMyBuckets` the buckets they are allowed `s3:ListBucket` on, and refuses only when there are none; an explicit Deny of `s3:ListAllMyBuckets` still refuses (superseded by the next row: as built the Deny hides only the other buckets) | a user given one bucket must not see the names of every other bucket, and no policy can say so while the list is all or nothing; the search already decides this way; Albie (2026-12-09) asked for it in the API and the console, so S3 ListBuckets is filtered too, a deliberate difference from AWS (ADR-0034) |
 | 2026-12-09 | Goal R as built: an explicit Deny of `s3:ListAllMyBuckets` does not refuse the list of a caller who may list a bucket - it hides the other buckets' names only (R.1's "an explicit Deny refuses" is not kept; **open for Albie**: this is looser than his plan said - say if the list must be refused to such a caller, which needs the authorizer port to tell an explicit Deny apart) | `ports.Authorizer` answers allowed or not and cannot tell an explicit Deny from no grant, and the search, whose decision the list now shares (`internal/app/visibility.go`), already treats it so; a new port method only for this would be a second way to decide. To keep a user from a bucket, deny `s3:ListBucket` on it (README, ADR-0034 item 4). R.4 needed no console change: the Buckets screen shows what the API answers. R.3's `make s3-compat` is part of the gate |
 | 2026-12-09 | Goal R, after its review: a caller without credentials is refused the list at once, audited, and no policy is read; the list decides by this node's own sub-buckets (`WithLocalSubBuckets`, as the search), not the leader's; the contract's description of `GET /buckets` says the rule and the 503 `TooManyBuckets` it may answer, and that answer's detail names no search | the review found that the filter alone listed to anyone every bucket a policy let anyone list (an S3 `GET /` without credentials), and a leader round trip per bucket for a restricted caller; CLAUDE.md §3 stricter reading, ADR-0034 item 3 |
+| 2026-12-09 | Goal R done: R.3 by the integration suite and `make s3-compat` (68/68) in the gate; R.6's look at the console as a one-bucket user and as admin was made by the console's tests, not by eye. | The gate's evidence; said as it is. |
+| 2026-12-09 | Goals T, U, V, Y and Z were built in a separate worktree, beside Goal R, and are landed on `main` one commit per goal after one combined gate; the commits between are not gated one by one. | A gate takes about 80 minutes on the gate host; the goals touch separate code. |
+| 2026-12-09 | Goal W (Albie): email is built here, from the RFCs on Go's `net/smtp`, with no new dependency; its settings and tokens are metadata schema 7, approved by Albie. Limits of reset requests are per node. | Albie chose "build our own" and approved schema 7; per-node limits avoid a Raft entry per request (ADR-0036, threat model question 81). |
+| 2026-12-09 | Goal W, after its review: an API key with a policy of its own sets no email address (it would set the password in two steps); a change of a user's address drops their reset links; the relay's kept password goes only with the same relay (host, port, TLS, user, CA); the limits forget idle sources, count an IPv6 /64 as one, and a node serves at most 300 requests in 15 minutes; relay errors are logged by kind only. | Reviewer findings (1 blocker, 3 major) met. |
