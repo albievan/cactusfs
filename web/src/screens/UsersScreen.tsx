@@ -2,9 +2,10 @@ import { useState, type FormEvent } from 'react';
 
 import { api, unwrap, type User } from '../api/client';
 import { routeHref } from '../router';
-import { formatTime, joinNames, parseNames } from '../ui/format';
+import { formatTime, joinNames } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
 
 function loadUsers() {
@@ -17,8 +18,8 @@ export function UsersScreen() {
   const action = useAction();
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
-  const [roles, setRoles] = useState('');
-  const [groups, setGroups] = useState('');
+  const [roles, setRoles] = useState<string[]>([]);
+  const [groups, setGroups] = useState<string[]>([]);
 
   const create = (event: FormEvent) => {
     event.preventDefault();
@@ -27,8 +28,8 @@ export function UsersScreen() {
         api.POST('/users', {
           body: {
             name,
-            roles: parseNames(roles),
-            groups: parseNames(groups),
+            roles,
+            groups,
             // Without a password the user cannot sign in to the console.
             password: password === '' ? undefined : password,
           },
@@ -36,8 +37,8 @@ export function UsersScreen() {
       );
       setName('');
       setPassword('');
-      setRoles('');
-      setGroups('');
+      setRoles([]);
+      setGroups([]);
       users.reload();
     });
   };
@@ -78,32 +79,8 @@ export function UsersScreen() {
               }}
             />
           </label>
-          <label className="field">
-            <span>Roles (separated by commas)</span>
-            <input
-              className="form-control"
-              name="roles"
-              spellCheck={false}
-              autoCapitalize="none"
-              value={roles}
-              onChange={(event) => {
-                setRoles(event.target.value);
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>Groups (separated by commas)</span>
-            <input
-              className="form-control"
-              name="groups"
-              spellCheck={false}
-              autoCapitalize="none"
-              value={groups}
-              onChange={(event) => {
-                setGroups(event.target.value);
-              }}
-            />
-          </label>
+          <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} />
+          <NamePicker label="Groups" kind="groups" selected={groups} onChange={setGroups} />
           <div className="form-actions d-flex flex-wrap gap-2">
             <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this user">
               <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Create user</span>

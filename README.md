@@ -2184,6 +2184,13 @@ A Deny of `s3:ListAllMyBuckets` hides the other buckets, not one the user may li
 hide a bucket, deny `s3:ListBucket` on it. Unlike AWS, `ListBuckets` without
 `s3:ListAllMyBuckets` answers with the caller's buckets rather than refusing.
 
+Roles, groups and policies are **chosen from lists**, never typed: a user's roles and
+groups, a group's roles and a role's policies are picked from what the node lists (when a
+list may not be read, the names are typed, and the node judges them). A user's page shows
+the policies they get and where each comes from. Policies are given to a user through a
+role that holds them, or a group that has one; the console makes no role of its own for a
+user.
+
 The **Users** table has, in its first column, compact buttons for each user: enable or
 disable; **revoke** - end every console session of the user, on every node, and delete
 every API key of theirs (`POST /api/v1/users/{name}/revoke`, needing `admin:PutUser` and

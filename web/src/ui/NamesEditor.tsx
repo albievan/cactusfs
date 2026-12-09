@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from 'react';
 
-import { joinNames, parseNames } from './format';
+import { NamePicker, type NameKind } from './NamePicker';
 
 interface NamesEditorProps {
   /** What the names are, for example "Roles of group ops". */
   label: string;
+  /** What they are names of: they are chosen from the node's list of them. */
+  kind: NameKind;
   /** The names as they are now. */
   names: string[];
   /** True while a change is being carried out. */
@@ -15,29 +17,18 @@ interface NamesEditorProps {
   onCancel: () => void;
 }
 
-/** Edits a list of names (roles, policies) typed with commas between them. */
-export function NamesEditor({ label, names, busy, onSave, onCancel }: NamesEditorProps) {
-  const [text, setText] = useState(joinNames(names));
+/** Edits a list of names (roles, policies), chosen from the node's list of them (PLAN Goal V). */
+export function NamesEditor({ label, kind, names, busy, onSave, onCancel }: NamesEditorProps) {
+  const [chosen, setChosen] = useState(names);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    onSave(parseNames(text));
+    onSave(chosen);
   };
 
   return (
-    <form className="form-row" onSubmit={submit}>
-      <label className="field field-wide">
-        <span>{label}</span>
-        <input
-          className="form-control"
-          spellCheck={false}
-          autoCapitalize="none"
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-          }}
-        />
-      </label>
+    <form className="form-row names-editor" onSubmit={submit}>
+      <NamePicker label={label} kind={kind} selected={chosen} onChange={setChosen} disabled={busy} />
       <button type="submit" className="btn btn-primary" disabled={busy} title="Save the change">
         <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save</span>
       </button>

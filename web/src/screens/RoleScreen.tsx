@@ -71,6 +71,7 @@ export function RoleScreen({ name }: RoleScreenProps) {
                 {editing ? (
                   <NamesEditor
                     label={`Policies of role ${name}`}
+                    kind="policies"
                     names={attached}
                     busy={action.busy}
                     onSave={save}

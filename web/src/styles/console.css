@@ -4039,3 +4039,44 @@ details[open] > summary .node-card-mark {
     min-height: 2.75rem;
   }
 }
+
+/* The picker of names (PLAN Goal V): chips of what is chosen, a search and
+   a list of check boxes, bounded in height. */
+.name-picker {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.name-picker legend {
+  font-size: 0.875rem;
+  font-weight: 600;
+  margin-bottom: 0.2rem;
+}
+
+.name-options {
+  list-style: none;
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  max-height: 12rem;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.name-options li {
+  padding: 0.1rem 0;
+}
+
+.chip-unknown {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.names-editor {
+  align-items: end;
+}

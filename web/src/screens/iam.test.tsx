@@ -29,6 +29,16 @@ function typeInto(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+/** The roles, groups and policies the pickers choose from. */
+const ROLE_LIST = ['read-only', 'read-write', 'auditor'].map((name) => ({ name, policies: [name], built_in: true, created_at: CREATED }));
+const GROUP_LIST = [{ name: 'ops', roles: ['read-only'], created_at: CREATED }];
+
+/** Ticks or unticks a name in a picker (PLAN Goal V). */
+function pick(picker: string, name: string) {
+  const group = screen.getByRole('group', { name: picker });
+  fireEvent.click(within(group).getByRole('checkbox', { name: new RegExp(`^${name}( built-in)?$`) }));
+}
+
 function body(call: { body: string } | undefined): unknown {
   return JSON.parse(call?.body ?? 'null');
 }
@@ -121,6 +131,8 @@ describe('users', () => {
   it('creates a user with roles, groups and a password', async () => {
     const api = fakeApi({
       'GET /users': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
       'POST /users': () => json(201, user()),
     });
     render(<UsersScreen />);
@@ -128,8 +140,12 @@ describe('users', () => {
 
     typeInto('User name', 'bob');
     typeInto('Console password (optional)', 'a long enough password');
-    typeInto('Roles (separated by commas)', 'read-only, auditor');
-    typeInto('Groups (separated by commas)', 'ops');
+    // Chosen from the lists the node gives, never typed (PLAN Goal V).
+    await screen.findByRole('checkbox', { name: /^read-only/ });
+    pick('Roles', 'read-only');
+    pick('Roles', 'auditor');
+    await screen.findByRole('checkbox', { name: 'ops' });
+    pick('Groups', 'ops');
     fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
 
     await waitFor(() => {
@@ -162,14 +178,18 @@ describe('users', () => {
     const api = fakeApi({
       'GET /users/bob': () => json(200, user()),
       'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
       'PUT /users/bob': () => json(200, user({ roles: ['read-write'], groups: [], disabled: true })),
     });
     render(<UserScreen name="bob" />);
 
-    const roles = (await screen.findByLabelText('Roles (separated by commas)')) as HTMLInputElement;
-    expect(roles.value).toBe('read-only');
-    typeInto('Roles (separated by commas)', 'read-write');
-    typeInto('Groups (separated by commas)', '');
+    await screen.findAllByRole('checkbox', { name: /^read-only/ });
+    const roles = screen.getByRole('group', { name: 'Roles' });
+    expect((within(roles).getByRole('checkbox', { name: /^read-only/ }) as HTMLInputElement).checked).toBe(true);
+    pick('Roles', 'read-only');
+    pick('Roles', 'read-write');
+    pick('Groups', 'ops');
     typeInto('New console password (leave empty to keep the current one)', 'another long password');
     fireEvent.click(screen.getByLabelText('Disabled'));
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -370,11 +390,55 @@ describe('API keys', () => {
   });
 });
 
+describe('pickers and policies of a user (PLAN Goal V)', () => {
+  it('keeps and marks a name the list does not have, and falls back to typing when the list is refused', async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user({ roles: ['read-only', 'gone'] })),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => problem(403, 'Access denied', 'admin:ListGroups is not allowed.'),
+      'PUT /users/bob': () => json(200, user()),
+    });
+    render(<UserScreen name="bob" />);
+    await screen.findAllByRole('checkbox', { name: /^read-only/ });
+    const roles = within(screen.getByRole('group', { name: 'Roles' }));
+    expect(roles.getByRole('button', { name: 'Take gone out of Roles' })).toBeDefined();
+    expect(roles.getByText('(not in the list)')).toBeDefined();
+    const typed = (await screen.findByLabelText('Groups (separated by commas)')) as HTMLInputElement;
+    expect(typed.value).toBe('ops');
+    expect(screen.getByText(/The groups could not be listed/)).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Saved.');
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({ roles: ['read-only', 'gone'], groups: ['ops'], disabled: false });
+  });
+
+  it('shows the policies a user gets and where from, and grants none itself', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user()),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, [{ name: 'ops', roles: ['auditor'], created_at: CREATED }]),
+      'GET /policies': () =>
+        json(200, ['read-only', 'auditor', 'photos-rw'].map((name) => ({ name, document: {}, built_in: false, created_at: CREATED }))),
+    });
+    render(<UserScreen name="bob" />);
+
+    const gets = await screen.findByRole('heading', { name: 'Policies they get' });
+    const list = within(gets.nextElementSibling as HTMLElement);
+    expect(list.getByText('- role read-only')).toBeDefined();
+    expect(list.getByText('- group ops (role auditor)')).toBeDefined();
+    // No role is made for a user here: policies are given through roles.
+    expect(screen.queryByRole('group', { name: 'Policies given directly' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Roles' }).getAttribute('href')).toBe('#/roles');
+  });
+});
+
 describe('groups', () => {
   it('creates, changes and deletes a group', async () => {
     let groups = [{ name: 'ops', roles: ['read-only'], created_at: CREATED }];
     const api = fakeApi({
       'GET /groups': () => json(200, groups),
+      'GET /roles': () => json(200, ROLE_LIST),
       'POST /groups': (call) => {
         const created = { ...(JSON.parse(call.body) as { name: string; roles: string[] }), created_at: CREATED };
         groups = [...groups, created];
@@ -394,13 +458,15 @@ describe('groups', () => {
     await screen.findByText('ops');
 
     typeInto('Group name', 'dev');
-    typeInto('Roles (separated by commas)', 'read-write');
+    await screen.findByRole('checkbox', { name: /^read-write/ });
+    pick('Roles', 'read-write');
     fireEvent.click(screen.getByRole('button', { name: 'Create group' }));
     await screen.findByText('dev');
     expect(body(api.callsTo('POST', '/groups')[0])).toEqual({ name: 'dev', roles: ['read-write'] });
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit group ops' }));
-    typeInto('Roles of group ops', 'read-only, auditor');
+    await within(screen.getByRole('group', { name: 'Roles of group ops' })).findByRole('checkbox', { name: /^auditor/ });
+    pick('Roles of group ops', 'auditor');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('read-only, auditor');
     expect(body(api.callsTo('PUT', '/groups/ops')[0])).toEqual({ roles: ['read-only', 'auditor'] });
@@ -433,6 +499,11 @@ describe('roles', () => {
   it('creates a role and changes its policies', async () => {
     const api = fakeApi({
       'GET /roles': () => json(200, roles),
+      'GET /policies': () =>
+        json(
+          200,
+          ['get-only', 'put-only', 'list'].map((name) => ({ name, document: {}, built_in: false, created_at: CREATED })),
+        ),
       'POST /roles': () => json(201, { name: 'viewer', policies: ['get-only'], built_in: false, created_at: CREATED }),
       'PUT /roles/uploader': () => json(200, { ...roles[1], policies: ['put-only', 'list'] }),
     });
@@ -440,14 +511,16 @@ describe('roles', () => {
     await screen.findByText('uploader');
 
     typeInto('Role name', 'viewer');
-    typeInto('Policies (separated by commas)', 'get-only');
+    await screen.findByRole('checkbox', { name: 'get-only' });
+    pick('Policies', 'get-only');
     fireEvent.click(screen.getByRole('button', { name: 'Create role' }));
     await waitFor(() => {
       expect(body(api.callsTo('POST', '/roles')[0])).toEqual({ name: 'viewer', policies: ['get-only'] });
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit role uploader' }));
-    typeInto('Policies of role uploader', 'put-only list');
+    await within(screen.getByRole('group', { name: 'Policies of role uploader' })).findByRole('checkbox', { name: 'list' });
+    pick('Policies of role uploader', 'list');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => {
       expect(body(api.callsTo('PUT', '/roles/uploader')[0])).toEqual({ policies: ['put-only', 'list'] });
@@ -696,6 +769,8 @@ describe('one role', () => {
       'GET /roles/uploader': () =>
         json(200, { name: 'uploader', policies: ['put-only'], built_in: false, created_at: CREATED }),
       'GET /roles': () => json(200, []),
+      'GET /policies': () =>
+        json(200, ['put-only', 'list'].map((name) => ({ name, document: {}, built_in: false, created_at: CREATED }))),
       'GET /policies/put-only': () => json(200, policies[0]),
       'GET /policies/list': () => problem(404, 'No such policy'),
       'PUT /roles/uploader': () =>
@@ -705,7 +780,8 @@ describe('one role', () => {
     render(<RoleScreen name="uploader" />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Change policies' }));
-    typeInto('Policies of role uploader', 'put-only list');
+    await within(screen.getByRole('group', { name: 'Policies of role uploader' })).findByRole('checkbox', { name: 'list' });
+    pick('Policies of role uploader', 'list');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => {
       expect(body(api.callsTo('PUT', '/roles/uploader')[0])).toEqual({ policies: ['put-only', 'list'] });

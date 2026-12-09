@@ -3,9 +3,10 @@ import { useState, type FormEvent } from 'react';
 import { api, unwrap } from '../api/client';
 import { routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
-import { formatTime, joinNames, parseNames } from '../ui/format';
+import { formatTime, joinNames } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import { NamePicker } from '../ui/NamePicker';
 import { NamesEditor } from '../ui/NamesEditor';
 import { ProblemNotice } from '../ui/ProblemNotice';
 
@@ -18,15 +19,15 @@ export function RolesScreen() {
   const roles = useLoad(loadRoles);
   const action = useAction();
   const [name, setName] = useState('');
-  const [policies, setPolicies] = useState('');
+  const [policies, setPolicies] = useState<string[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
 
   const create = (event: FormEvent) => {
     event.preventDefault();
     void action.run(async () => {
-      await unwrap(api.POST('/roles', { body: { name, policies: parseNames(policies) } }));
+      await unwrap(api.POST('/roles', { body: { name, policies } }));
       setName('');
-      setPolicies('');
+      setPolicies([]);
       roles.reload();
     });
   };
@@ -70,19 +71,7 @@ export function RolesScreen() {
               }}
             />
           </label>
-          <label className="field field-wide">
-            <span>Policies (separated by commas)</span>
-            <input
-              className="form-control"
-              name="policies"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={policies}
-              onChange={(event) => {
-                setPolicies(event.target.value);
-              }}
-            />
-          </label>
+          <NamePicker label="Policies" kind="policies" selected={policies} onChange={setPolicies} />
           <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this role">
             <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Create role</span>
           </button>
@@ -121,6 +110,7 @@ export function RolesScreen() {
                     {editing === role.name ? (
                       <NamesEditor
                         label={`Policies of role ${role.name}`}
+                        kind="policies"
                         names={role.policies}
                         busy={action.busy}
                         onSave={(names) => {

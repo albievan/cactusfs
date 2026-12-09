@@ -2,9 +2,10 @@ import { useState, type FormEvent } from 'react';
 
 import { api, unwrap } from '../api/client';
 import { ConfirmButton } from '../ui/ConfirmButton';
-import { formatTime, joinNames, parseNames } from '../ui/format';
+import { formatTime, joinNames } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import { NamePicker } from '../ui/NamePicker';
 import { NamesEditor } from '../ui/NamesEditor';
 import { ProblemNotice } from '../ui/ProblemNotice';
 
@@ -17,15 +18,15 @@ export function GroupsScreen() {
   const groups = useLoad(loadGroups);
   const action = useAction();
   const [name, setName] = useState('');
-  const [roles, setRoles] = useState('');
+  const [roles, setRoles] = useState<string[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
 
   const create = (event: FormEvent) => {
     event.preventDefault();
     void action.run(async () => {
-      await unwrap(api.POST('/groups', { body: { name, roles: parseNames(roles) } }));
+      await unwrap(api.POST('/groups', { body: { name, roles } }));
       setName('');
-      setRoles('');
+      setRoles([]);
       groups.reload();
     });
   };
@@ -69,19 +70,7 @@ export function GroupsScreen() {
               }}
             />
           </label>
-          <label className="field field-wide">
-            <span>Roles (separated by commas)</span>
-            <input
-              className="form-control"
-              name="roles"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={roles}
-              onChange={(event) => {
-                setRoles(event.target.value);
-              }}
-            />
-          </label>
+          <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} />
           <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this group">
             <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Create group</span>
           </button>
@@ -110,6 +99,7 @@ export function GroupsScreen() {
                     {editing === group.name ? (
                       <NamesEditor
                         label={`Roles of group ${group.name}`}
+                        kind="roles"
                         names={group.roles}
                         busy={action.busy}
                         onSave={(names) => {

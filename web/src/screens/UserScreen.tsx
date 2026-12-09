@@ -3,11 +3,13 @@ import { useCallback, useState, type FormEvent } from 'react';
 import { api, unwrap, type User } from '../api/client';
 import { navigate, routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
-import { formatTime, joinNames, parseNames } from '../ui/format';
+import { formatTime } from '../ui/format';
 import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { ApiKeys } from './ApiKeys';
+import { UserPolicies } from './UserPolicies';
 
 interface UserScreenProps {
   /** The name of the user. */
@@ -50,7 +52,8 @@ export function UserScreen({ name }: UserScreenProps) {
         {user.loading ? <Loading /> : null}
         {user.data === undefined ? null : (
           <>
-            <UserForm user={user.data} action={action} />
+            {/* A fresh form when the roles change elsewhere on the screen. */}
+            <UserForm key={user.data.roles.join('\n')} user={user.data} action={action} />
             <div className="danger-zone">
               <ConfirmButton
                 label="Delete user"
@@ -63,6 +66,13 @@ export function UserScreen({ name }: UserScreenProps) {
         )}
       </section>
 
+      {user.data === undefined ? null : (
+        <section className="card card-body panel" aria-labelledby="user-policies">
+          <h2 id="user-policies">Policies</h2>
+          <UserPolicies user={user.data} />
+        </section>
+      )}
+
       <ApiKeys user={name} />
     </>
   );
@@ -70,8 +80,8 @@ export function UserScreen({ name }: UserScreenProps) {
 
 function UserForm({ user, action }: { user: User; action: Action }) {
   const [saved, setSaved] = useState(user);
-  const [roles, setRoles] = useState(joinNames(user.roles));
-  const [groups, setGroups] = useState(joinNames(user.groups));
+  const [roles, setRoles] = useState(user.roles);
+  const [groups, setGroups] = useState(user.groups);
   const [disabled, setDisabled] = useState(user.disabled);
   const [password, setPassword] = useState('');
   const [done, setDone] = useState(false);
@@ -84,8 +94,8 @@ function UserForm({ user, action }: { user: User; action: Action }) {
         api.PUT('/users/{name}', {
           params: { path: { name: user.name } },
           body: {
-            roles: parseNames(roles),
-            groups: parseNames(groups),
+            roles,
+            groups,
             disabled,
             // An empty field leaves the password as it is.
             password: password === '' ? undefined : password,
@@ -93,8 +103,8 @@ function UserForm({ user, action }: { user: User; action: Action }) {
         }),
       );
       setSaved(changed);
-      setRoles(joinNames(changed.roles));
-      setGroups(joinNames(changed.groups));
+      setRoles(changed.roles);
+      setGroups(changed.groups);
       setDisabled(changed.disabled);
       setPassword('');
       setDone(true);
@@ -103,32 +113,8 @@ function UserForm({ user, action }: { user: User; action: Action }) {
 
   return (
     <form className="form-grid" onSubmit={save}>
-      <label className="field">
-        <span>Roles (separated by commas)</span>
-        <input
-          className="form-control"
-          name="roles"
-          spellCheck={false}
-          autoCapitalize="none"
-          value={roles}
-          onChange={(event) => {
-            setRoles(event.target.value);
-          }}
-        />
-      </label>
-      <label className="field">
-        <span>Groups (separated by commas)</span>
-        <input
-          className="form-control"
-          name="groups"
-          spellCheck={false}
-          autoCapitalize="none"
-          value={groups}
-          onChange={(event) => {
-            setGroups(event.target.value);
-          }}
-        />
-      </label>
+      <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} />
+      <NamePicker label="Groups" kind="groups" selected={groups} onChange={setGroups} />
       <label className="field">
         <span>New console password (leave empty to keep the current one)</span>
         <input
