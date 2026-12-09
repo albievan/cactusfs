@@ -36,12 +36,12 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal O | Bucket details that fold; previews of objects their viewer owns or may preview (ADR-0028) | done - O.0 to O.14 (images, text, PDF, DOCX and XLSX previewed in the console; the malicious-file suites; four-node test; the documents; seen in a browser; on k3s as 0.7.0-86) (code part: the 404 `NotFound` wording and the comment of `openPreview`) |
 | Goal P | Check for the latest release; upgrade from the console (ADR-0029) | done - P.0 to P.13 (`make check` green 2026-11-10; `make test-k8s` PASS, `TestUpgradeOnK3s`); on k3s as 0.7.0-92, without schema 5 |
 | Goal R | The bucket list shows a user only the buckets they may list (ADR-0034) | done 2026-12-09 (7647c9d); the explicit-Deny reading open for Albie |
-| Goal T | A bucket's details show what is linked to it and its full resource names (ADR-0035) | in progress - built, under review |
-| Goal U | Sub-bucket creation | in progress - built, under review |
-| Goal V | Pick groups, roles and policies from lists | in progress - built, under review |
-| Goal W | Email, and resetting a password by it (ADR-0036, schema 7) | in progress - built, under review |
-| Goal Y | Compact user actions in the first column | in progress - built, under review |
-| Goal Z | The audit log newest first, and live | in progress - built, under review |
+| Goal T | A bucket's details show what is linked to it and its full resource names (ADR-0035) | done 2026-12-09 |
+| Goal U | Sub-bucket creation | done 2026-12-09 |
+| Goal V | Pick groups, roles and policies from lists | done 2026-12-09 |
+| Goal W | Email, and resetting a password by it (ADR-0036, schema 7) | done 2026-12-09 |
+| Goal Y | Compact user actions in the first column | done 2026-12-09 |
+| Goal Z | The audit log newest first, and live | done 2026-12-09 |
 
 As of 2026-11-10.
 
@@ -1009,7 +1009,7 @@ linked to the bucket; I also want to see the full resource name." ADR-0035.
 | T.3 | done | Contract and handler | `GET /buckets/{bucket}/links` (ARN, objects' ARN, policies with statements, roles, groups, users); 404 for a bucket that is not there | `api/openapi/admin.yaml`, `internal/adapters/adminapi/operations.go`, generated files |
 | T.4 | done | Wiring | `Config.BucketLinks`; 501 on a node without it | `cmd/cactusfs/node.go`, `server.go`, `handler.go` |
 | T.5 | done | Console | the bucket page shows its ARN and its objects' ARN (copyable) and a "Linked" section; the sub-bucket panel shows its ARN | `web/src/screens/BucketLinks.tsx`, `BucketDetails.tsx`, `SubBuckets.tsx` |
-| T.6 | in_progress | Review, gates, commit | reviewer findings met; `make check` green; committed to `main` | - |
+| T.6 | done | Review, gates, commit | reviewer findings met; `make check` green; committed to `main` | - |
 
 ## Goal U — sub-bucket creation (Albie, 2026-12-09)
 
@@ -1021,7 +1021,7 @@ object browser, and creation that works for a user who holds only `s3:PutSubBuck
 | U.1 | done | Create only | `SubBucketService.Create` refuses a sub-bucket that exists (`domain.ErrSubBucketExists`, 412 `SubBucketExists`); `PUT /buckets/{bucket}/subbuckets/{name}` with `If-None-Match: *` creates only | `internal/app/subbuckets.go`, `internal/domain/errors.go`, `handler.go`, `operations.go`, contract |
 | U.2 | done | Console | "New sub-bucket" in the object browser, first-level name from the prefix shown; a listing refused calmly; the composer offers "List contents" for a rule that only creates sub-buckets | `web/src/screens/SubBuckets.tsx`, `ObjectsScreen.tsx`, `ComposerScreen.tsx` |
 | U.3 | done | Tests | app, handler `TestCreatingASubBucketOnly`, integration `TestASubBucketMadeByWhoMayOnlyMakeOne`, console | tests |
-| U.4 | in_progress | Review, gates, commit | as T.6 | - |
+| U.4 | done | Review, gates, commit | as T.6 | - |
 
 ## Goal V — pick groups, roles and policies from lists (Albie, 2026-12-09)
 
@@ -1032,8 +1032,8 @@ typing.
 | ID | Status | Step | Acceptance criterion | Files |
 |---|---|---|---|---|
 | V.1 | done | Picker | `NamePicker` and `useNames`: choose from the API's list, a name it does not have kept and marked, typing only when the list is refused | `web/src/ui/NamePicker.tsx`, `NamesEditor.tsx` |
-| V.2 | done | Screens | users, user, groups, roles and role screens use pickers; a user's policies listed with where each comes from; policies given directly through role `user.<name>`, shown as a plan first | `UsersScreen.tsx`, `UserScreen.tsx`, `GroupsScreen.tsx`, `RolesScreen.tsx`, `RoleScreen.tsx`, `UserPolicies.tsx` |
-| V.3 | in_progress | Review, gates, commit | as T.6 | - |
+| V.2 | done | Screens | users, user, groups, roles and role screens use pickers; a user's policies listed with where each comes from (read only: policies are given through roles; see Decisions) | `UsersScreen.tsx`, `UserScreen.tsx`, `GroupsScreen.tsx`, `RolesScreen.tsx`, `RoleScreen.tsx`, `UserPolicies.tsx` |
+| V.3 | done | Review, gates, commit | as T.6 | - |
 
 ## Goal W — email, and resetting a password by it (Albie, 2026-12-09)
 
@@ -1049,8 +1049,8 @@ metadata schema 7. ADR-0036.
 | W.4 | done | SMTP | `net/smtp` through `egress`; STARTTLS required or implicit TLS, verified; tested against an in-test relay in each mode | `internal/adapters/mail/smtp/` |
 | W.5 | done | Contract, handlers, wiring, telemetry | `/mail/settings`, `/mail/settings/test`, `/password-reset`, `/password-reset/confirm`; email on users; public operations listed; password bodies concealed; spans and metrics | contract, `adminapi`, `telemetry/mail.go`, `cmd/cactusfs` |
 | W.6 | done | Console | Settings → Email card; email on user create, edit and list; "Forgot your password?"; `#/reset-password` page that takes the token out of the address | `web/src/screens/MailSettings.tsx`, `PasswordReset.tsx`, `SignIn.tsx`, `Screens.tsx`, user screens |
-| W.7 | in_progress | Integration and chaos | `TestResettingAPasswordByEmail` against a STARTTLS sink beside a 4-node cluster; `make test-chaos` (Raft entries) | `test/integration/passwordreset_test.go`, `test/integration/smtpsink/` |
-| W.8 | in_progress | Documents, review, gates, commit | ADR-0036, threat model (open question 81), README; reviewer findings met; `make check` green | docs |
+| W.7 | done | Integration and chaos | `TestResettingAPasswordByEmail` against a STARTTLS sink beside a 4-node cluster; `make test-chaos` (Raft entries) | `test/integration/passwordreset_test.go`, `test/integration/smtpsink/` |
+| W.8 | done | Documents, review, gates, commit | ADR-0036, threat model (open question 81), README; reviewer findings met; `make check` green | docs |
 
 ## Goal Y — compact user actions in the first column (Albie, 2026-12-09)
 
@@ -1062,7 +1062,7 @@ buttons must be the first column of the table." Albie chose revoke = sessions + 
 | Y.1 | done | Revoke | `IAMService.RevokeUser` ends every session (one recorded change) and deletes every key (a record each), asking `admin:PutUser` and `admin:DeleteAPIKey` first; `POST /users/{name}/revoke` answers `UserRevocation` | `internal/app/iam.go`, `sessions.go`, contract, `operations.go` |
 | Y.2 | done | Console | first-column toggle, revoke and delete, the last two confirmed | `web/src/screens/UsersScreen.tsx` |
 | Y.3 | done | Tests | `TestRevokeUser`, integration `TestRevokingAUserAcrossTheCluster`, console row actions | tests |
-| Y.4 | in_progress | Review, gates, commit | as T.6 | - |
+| Y.4 | done | Review, gates, commit | as T.6 | - |
 
 ## Goal Z — the audit log newest first, and live (Albie, 2026-12-09)
 
@@ -1072,7 +1072,7 @@ buttons must be the first column of the table." Albie chose revoke = sessions + 
 |---|---|---|---|---|
 | Z.1 | done | Newest first | `ports.AuditLog.LatestAuditSequence`; `IAMService.AuditNewest`; `GET /audit` takes `order` and `before`, answers `next_before` and `latest_sequence`, refuses bad combinations | `internal/ports`, `raftmeta`, `internal/app/iam.go`, contract, `operations.go` |
 | Z.2 | done | Console | the audit screen opens newest first; "Live" polls every 5 s and adds what is new on top; oldest first at `?order=asc` | `web/src/screens/AuditScreen.tsx`, `Screens.tsx` |
-| Z.3 | in_progress | Review, gates, commit | as T.6 | - |
+| Z.3 | done | Review, gates, commit | as T.6 | - |
 
 ## Decisions
 
@@ -1817,3 +1817,6 @@ buttons must be the first column of the table." Albie chose revoke = sessions + 
 | 2026-12-09 | Goals T, U, V, Y and Z were built in a separate worktree, beside Goal R, and are landed on `main` one commit per goal after one combined gate; the commits between are not gated one by one. | A gate takes about 80 minutes on the gate host; the goals touch separate code. |
 | 2026-12-09 | Goal W (Albie): email is built here, from the RFCs on Go's `net/smtp`, with no new dependency; its settings and tokens are metadata schema 7, approved by Albie. Limits of reset requests are per node. | Albie chose "build our own" and approved schema 7; per-node limits avoid a Raft entry per request (ADR-0036, threat model question 81). |
 | 2026-12-09 | Goal W, after its review: an API key with a policy of its own sets no email address (it would set the password in two steps); a change of a user's address drops their reset links; the relay's kept password goes only with the same relay (host, port, TLS, user, CA); the limits forget idle sources, count an IPv6 /64 as one, and a node serves at most 300 requests in 15 minutes; relay errors are logged by kind only. | Reviewer findings (1 blocker, 3 major) met. |
+| 2026-12-09 | Goals T, U, V, Y, Z after their review: Y - revoke lists the keys again after each round and records each key it could not delete as failed; the row's enable or disable reads the user afresh and turns over only the status. V - the console makes no `user.<name>` role to give a user policies directly: which role belongs to whom is not the console's to decide (ADR-0032) and such a role could be held by others; the user's page shows the policies they get, read only. U - the contract says that the create-only check is made before the change, not in it. T - whether a bucket is there is told by the links only to who may list it; the stand-in for "a character the pattern does not name" is always one. Z - `before=0` is refused. | Reviewer findings (1 blocker - PLAN.md, met by 3a1e27c - and 5 major) met. |
+| 2026-12-09 | Open: an atomic create-only for sub-buckets (U) needs the condition carried in the Raft entry - a change of the entry schema, so an ADR, a migration and an upgrade test; and giving a user policies directly (V) would want a server operation that owns a per-user role. Neither is built. | Each needs Albie's decision. |
+| 2026-12-09 | Goals T, U, V, W, Y and Z done: `make check` green on the gate host on one tree holding all six (coverage domain 96.7 %, app 92.9 %; s3-compat 68/68; the integration suite with `TestResettingAPasswordByEmail` against a STARTTLS sink beside four nodes) and `make test-chaos` green; the first gate failed at lint, met by a commit of its own; the six commits between were not gated one by one. | The evidence; said as it is. |
