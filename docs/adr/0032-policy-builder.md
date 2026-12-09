@@ -654,6 +654,22 @@ this?" screen and the link "What may *name* do?" from a user's page (9.10).
 - Question 71 of the threat model: the authorizer and the admin API's 5xx path log a
   damaged stored policy's parser text to the node's log (older than this record).
 
+## Addendum: the policy composer (Goal Q, Albie, 2026-12-09)
+
+The console's policy composer (`web/src/policy/{compose,intent}.ts`,
+`web/src/screens/ComposerScreen.tsx`) builds identity policies from rules - who, may,
+never, where - made by dragging, by picking and putting, or from a sentence. It keeps to
+this record: it writes ordinary documents and decides nothing. An *ability* is a name in
+the console for a list of catalogue actions, offered only when the answering node's
+catalogue lists every one; resources come from each action's catalogue templates. The
+document is validated by the node as it is composed (`POST /policy-validation`) and not
+applied while the node finds a fault in it. Applying is the requests a person would make
+by hand - `POST /policies`, `POST /roles`, and `PUT /users/{name}` or `PUT /groups/{name}`
+keeping the roles already held - shown and confirmed first. "Check it" shows the answers
+of `GET /access/explain` beside what the rule meant; the console reckons no decision of
+its own. Its advice is about the words of a rule (what is missing, what may surprise),
+never a verdict on access. No contract, entry or format changed.
+
 ## Alternatives
 
 - **The catalogue as a file of the console** - it would be React's word on which actions

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import { api, unwrap, type Policy } from '../api/client';
 import { canonicalPolicy } from '../policy/read';
+import { routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
 import {
   formatPolicyDocument,
@@ -93,6 +94,15 @@ export function PoliciesScreen() {
   return (
     <>
       <h1>Policies</h1>
+      <p>
+        <a
+          className="btn btn-outline-primary btn-sm"
+          href={routeHref(['policies', 'compose'])}
+          title="Build policies by dragging who, what and where into rules, with help"
+        >
+          <i className="bi bi-grid-3x3-gap" aria-hidden="true" /> <span className="btn-text">Compose by dragging</span>
+        </a>
+      </p>
       <ProblemNotice error={action.error ?? policies.error} />
 
       <section className="card card-body panel" aria-labelledby="create-policy">

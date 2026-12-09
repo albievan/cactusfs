@@ -3719,3 +3719,272 @@ details[open] > summary .node-card-mark {
     min-height: 44px;
   }
 }
+
+/* The policy composer (PLAN Goal Q): trays of chips beside the rules they
+   are dragged into - or picked and put, by keyboard or touch. On a phone
+   the trays come first and everything is one column. */
+.composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  align-items: start;
+  margin-bottom: var(--gap);
+}
+
+@media (min-width: 62rem) {
+  .composer {
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 3fr);
+  }
+
+  .composer-trays {
+    position: sticky;
+    top: 1rem;
+  }
+}
+
+.composer-trays h3,
+.rule-card h3,
+.audience h3 {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.tray {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0.2rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+  cursor: grab;
+}
+
+.chip-person {
+  border-color: var(--saguaro);
+}
+
+.chip-place {
+  border-color: var(--dune);
+  background: var(--wash);
+}
+
+.chip-ability {
+  border-color: var(--night-green);
+  background: var(--sand);
+}
+
+.chip[aria-pressed='true'] {
+  border-color: var(--night-green);
+  background: var(--saguaro);
+  color: var(--paper);
+}
+
+.chip:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.chip-placed {
+  cursor: default;
+  padding-right: 0.25rem;
+}
+
+.chip-never {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 0.2rem;
+  line-height: 1;
+}
+
+.prefix-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 0.3rem;
+}
+
+.composer-rules {
+  display: grid;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+.composer-rules > h2 {
+  margin: 0;
+}
+
+.rule-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.rule-zones {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.6rem;
+}
+
+.drop-zone {
+  display: grid;
+  gap: 0.4rem;
+  align-content: start;
+  min-height: 5.5rem;
+  min-width: 0;
+  padding: 0.6rem;
+  border: 2px dashed var(--line);
+  border-radius: var(--radius);
+  background: var(--wash);
+}
+
+.drop-zone.fits {
+  border-color: var(--saguaro);
+}
+
+.drop-zone.over {
+  background: var(--sand);
+}
+
+.drop-never {
+  border-color: var(--danger-soft);
+}
+
+.drop-title {
+  font-weight: 600;
+}
+
+.drop-empty {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.drop-new {
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.put-here {
+  justify-self: start;
+}
+
+.rule-words {
+  margin: 0.75rem 0 0.25rem;
+}
+
+.advice {
+  list-style: none;
+  padding: 0;
+  margin: 0.25rem 0 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.advice li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.25rem 0.4rem;
+}
+
+.advice li > .btn {
+  grid-column: 2;
+  justify-self: start;
+}
+
+.advice-missing > .bi {
+  color: var(--danger);
+}
+
+.advice-warning > .bi {
+  color: #8a5a00;
+}
+
+.advice-tip > .bi {
+  color: var(--saguaro);
+}
+
+.intent-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.audience {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.policy-preview pre {
+  max-height: 24rem;
+  overflow: auto;
+  padding: 0.75rem;
+  border-radius: var(--radius);
+  background: var(--wash);
+  font-size: 0.85rem;
+}
+
+.apply-plan ol {
+  margin-bottom: 0.5rem;
+}
+
+.step-done {
+  color: var(--saguaro);
+}
+
+.step-failed {
+  color: var(--danger);
+}
+
+.check-differs td {
+  background: var(--danger-soft);
+}
+
+@media (max-width: 575.98px) {
+  .intent-form,
+  .prefix-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chip {
+    min-height: 2.75rem;
+  }
+
+  .chip-remove {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

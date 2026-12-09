@@ -130,6 +130,9 @@ control and a hash-chained audit trail.
   type, and sent as the JSON shows it; **Who may do this?** asks the node what it would
   decide for a user, a key or anyone, and why
   ([The policy builder, and "Who may do this?"](#the-policy-builder-and-who-may-do-this)).
+  The **policy composer** builds policies by dragging people, places and abilities into
+  rules, or from a sentence in plain words, says each rule back with advice, and applies
+  and checks what it makes ([The policy composer](#the-policy-composer)).
   An object you may read and either uploaded
   or may preview opens in a preview - images, text, CSV, JSON, PDF, DOCX and XLSX - drawn
   by the console itself, never served inline (ADR-0028). A session that times out
@@ -1646,6 +1649,39 @@ nothing and is never a permission to do what is asked about.
   `admin:*` on a resource that matches `arn:cactusfs:admin:::policy-catalogue` now
   includes `admin:GetPolicyCatalogue`, which tells nothing that this page and the
   contract do not.
+
+### The policy composer
+
+**Policies → Compose by dragging** (`#/policies/compose`) builds identity policies from
+rules instead of statements. The trays hold the people (users and groups), the places
+(buckets, and any prefix of one you add) and the abilities - *List contents*, *Read
+objects*, *Write objects*, *Delete objects*, *Tag objects*, *Read old versions*, *See*,
+*Create* and *Delete sub-buckets*, *Manage bucket policy* - each a named set of the
+catalogue's actions, offered only when the node's catalogue lists all of them. Drag a
+chip into a rule's **Who**, **May**, **Never** or **Where**; without a mouse, press a chip
+and then *Put … here*. **Say what you want** reads a sentence into a rule with the names
+the console knows - for example
+
+    auser can only read, write, create sub-bucket and not delete objects in bucket1
+
+- and makes no rule of a sentence it cannot read for certain (a word it does not know, a
+"not" that is unclear, two rules in one sentence), saying why: drag the chips in instead. Each rule is said back in words, with advice: what
+is missing, that browsing needs *List contents*, that a Never on delete holds even when
+another role allows it, that writing still replaces an object of the same name (turn on
+versioning to keep what is replaced), that creating a sub-bucket sets its policy too.
+
+A policy names nobody, so the rules about the same people come to one policy and one
+role of the same name, and the people are given the role. The policy is shown as the JSON
+it will be sent as and checked by the node as you compose it; **Apply…** shows the
+requests it will make - create the policy, create the role, give the role to each user
+or group, keeping the roles they have - and makes them only once confirmed, stopping at
+the first refusal. **Check it** then asks "Who may do this?" of every user, place and
+action of the rules and shows the node's answer beside what was meant. The rule above
+comes to an Allow of `s3:GetObject`, `s3:PutObject` and the multipart actions on
+`arn:aws:s3:::bucket1/*`, an Allow of `s3:PutSubBucket` on `arn:aws:s3:::bucket1`, and a
+Deny of `s3:DeleteObject` and `s3:DeleteObjectVersion` on `arn:aws:s3:::bucket1/*`. The
+composer decides nothing itself (ADR-0032): validation, the decision and its reasons are
+the node's.
 
 ### Quotas
 

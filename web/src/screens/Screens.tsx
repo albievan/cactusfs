@@ -2,6 +2,7 @@ import { useRoute } from '../router';
 import { AccessScreen } from './AccessScreen';
 import { AuditScreen } from './AuditScreen';
 import { BucketsScreen } from './BucketsScreen';
+import { ComposerScreen } from './ComposerScreen';
 import { ClusterScreen } from './ClusterScreen';
 import { GroupsScreen } from './GroupsScreen';
 import { ObjectsScreen } from './ObjectsScreen';
@@ -54,7 +55,7 @@ export function Screens({ passwordSession = false }: ScreensProps) {
     case 'roles':
       return item === undefined ? <RolesScreen /> : <RoleScreen key={item} name={item} />;
     case 'policies':
-      return <PoliciesScreen />;
+      return item === 'compose' ? <ComposerScreen /> : <PoliciesScreen />;
     case 'access': {
       const user = route.query.get('user') ?? '';
       // The key makes a fresh form for every user a link fills in.
