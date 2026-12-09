@@ -3988,3 +3988,23 @@ details[open] > summary .node-card-mark {
     min-height: 2.75rem;
   }
 }
+
+/* The audit log newest first (PLAN Goal Z): the live switch beside the
+   pager, and a row that came in live marked for a moment. */
+.live-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0 0.5rem;
+}
+
+.audit-new > td {
+  background: var(--sand);
+  transition: background 1s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .audit-new > td {
+    transition: none;
+  }
+}

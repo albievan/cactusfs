@@ -651,6 +651,15 @@ func (l lateAuditLog) ListAudit(ctx context.Context, after uint64, limit int) ([
 	return meta.ListAudit(ctx, after, limit)
 }
 
+// LatestAuditSequence implements ports.AuditLog.
+func (l lateAuditLog) LatestAuditSequence(ctx context.Context) (uint64, error) {
+	meta, err := l.store()
+	if err != nil {
+		return 0, err
+	}
+	return meta.LatestAuditSequence(ctx)
+}
+
 // sessionSweepInterval is how often ended console sessions are removed.
 const sessionSweepInterval = 10 * time.Minute
 

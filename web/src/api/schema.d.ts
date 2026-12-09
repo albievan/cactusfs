@@ -1620,7 +1620,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read the audit trail */
+        /**
+         * Read the audit trail
+         * @description Oldest first by default, a page at a time forward from `after`. With `order=desc` the newest
+         *     first: the records numbered below `before`, or the newest when `before` is not given, and the
+         *     answer says the number of the newest record there is (`latest_sequence`), so that a console can
+         *     ask for what is new since with `after` (PLAN Goal Z). Either way the chain of hashes is verified
+         *     before the records are returned. A successful read is not written to the audit trail.
+         */
         get: operations["listAudit"];
         put?: never;
         post?: never;
@@ -3359,6 +3366,16 @@ export interface components {
              * @description Pass it as `after` for the next page. Absent on the last page.
              */
             next_after?: number;
+            /**
+             * Format: int64
+             * @description With `order=desc` - pass it as `before` for the older records that follow. Absent on the last page.
+             */
+            next_before?: number;
+            /**
+             * Format: int64
+             * @description With `order=desc` - the number of the newest record there is, 0 for an empty trail.
+             */
+            latest_sequence?: number;
         };
     };
     responses: {
@@ -6558,8 +6575,12 @@ export interface operations {
     listAudit: {
         parameters: {
             query?: {
-                /** @description Return records with a sequence number greater than this. */
+                /** @description Return records with a sequence number greater than this. Oldest first only. */
                 after?: number;
+                /** @description `asc`, oldest first (the default), or `desc`, newest first. */
+                order?: "asc" | "desc";
+                /** @description With `order=desc` only - return records with a sequence number smaller than this. */
+                before?: number;
                 limit?: number;
             };
             header?: never;
@@ -6568,7 +6589,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Records in the order they were written. The chain of hashes is verified before they are returned. */
+            /** @description Records in the order asked for. The chain of hashes is verified before they are returned. */
             200: {
                 headers: {
                     [name: string]: unknown;

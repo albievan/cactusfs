@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { App } from '../App';
 import { fakeApi, json, problem, signedIn } from '../test/fakeApi';
-import { AuditScreen } from './AuditScreen';
+import { AuditScreen, LIVE_INTERVAL_MS } from './AuditScreen';
 import { ClusterScreen } from './ClusterScreen';
 
 const TIME = '2026-10-01T00:00:00Z';
@@ -103,7 +103,7 @@ describe('audit log', () => {
           ? json(200, { records: records(51, 60) })
           : json(200, { records: records(1, 50), next_after: 50 }),
     });
-    window.location.hash = '#/audit';
+    window.location.hash = '#/audit?order=asc';
     render(<App />);
 
     expect(await screen.findByText('user/u1')).toBeDefined();
@@ -115,7 +115,7 @@ describe('audit log', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Newer' }));
 
     expect(await screen.findByText('user/u60')).toBeDefined();
-    expect(window.location.hash).toBe('#/audit?after=50');
+    expect(window.location.hash).toBe('#/audit?order=asc&after=50');
     expect(api.callsTo('GET', '/audit').at(-1)?.query.get('after')).toBe('50');
     expect(screen.getByRole('heading', { name: 'Records after number 50' })).toBeDefined();
     expect((screen.getByRole('button', { name: 'Newer' }) as HTMLButtonElement).disabled).toBe(true);
@@ -135,7 +135,7 @@ describe('audit log', () => {
         return json(200, { records: records(after + 1, last), next_after: last < 1230 ? last : undefined });
       },
     });
-    window.location.hash = '#/audit';
+    window.location.hash = '#/audit?order=asc';
     render(<App />);
     await screen.findByText('user/u1');
 
@@ -144,7 +144,7 @@ describe('audit log', () => {
     expect(await screen.findByText('user/u1230')).toBeDefined();
     expect(screen.getByText('user/u1181')).toBeDefined();
     expect(screen.queryByText('user/u1180')).toBeNull();
-    expect(window.location.hash).toBe('#/audit?after=1180');
+    expect(window.location.hash).toBe('#/audit?order=asc&after=1180');
     const walked = api
       .callsTo('GET', '/audit')
       .filter((call) => call.query.get('limit') === '1000')
@@ -164,14 +164,14 @@ describe('audit log', () => {
         return json(200, { records: records(1001, 1010), next_after: 1000 });
       },
     });
-    window.location.hash = '#/audit';
+    window.location.hash = '#/audit?order=asc';
     render(<App />);
     await screen.findByText('user/u1');
 
     fireEvent.click(screen.getByRole('button', { name: 'Newest' }));
 
     await waitFor(() => {
-      expect(window.location.hash).toBe('#/audit?after=1000');
+      expect(window.location.hash).toBe('#/audit?order=asc&after=1000');
     });
     expect(await screen.findByText('user/u1010')).toBeDefined();
     const walked = api
@@ -201,8 +201,8 @@ describe('audit log', () => {
         });
       });
     });
-    window.location.hash = '#/audit';
-    const { unmount } = render(<AuditScreen after={0} />);
+    window.location.hash = '#/audit?order=asc';
+    const { unmount } = render(<AuditScreen after={0} ascending />);
     await screen.findByText('user/u1');
 
     fireEvent.click(screen.getByRole('button', { name: 'Newest' }));
@@ -217,7 +217,7 @@ describe('audit log', () => {
     held[0]?.release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(held).toHaveLength(1);
-    expect(window.location.hash).toBe('#/audit');
+    expect(window.location.hash).toBe('#/audit?order=asc');
   });
 
   it('shows the details of a record', async () => {
@@ -235,7 +235,7 @@ describe('audit log', () => {
           ],
         }),
     });
-    window.location.hash = '#/audit';
+    window.location.hash = '#/audit?order=asc';
     render(<App />);
 
     const row = within((await screen.findByText('user/u1')).closest('tr') as HTMLElement);
@@ -251,11 +251,103 @@ describe('audit log', () => {
 
   it('shows the problem of the API when the trail may not be read', async () => {
     signedIn({ 'GET /audit': () => problem(403, 'Access denied', 'admin:GetAuditLog is not allowed.', 'req-8') });
-    window.location.hash = '#/audit';
+    window.location.hash = '#/audit?order=asc';
     render(<App />);
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('admin:GetAuditLog is not allowed.');
     expect(alert.textContent).toContain('req-8');
+  });
+});
+
+/** Records from one number down to another, newest first. */
+function newestFirst(from: number, to: number) {
+  return records(to, from).reverse();
+}
+
+describe('audit log, newest first (PLAN Goal Z)', () => {
+  it('opens on the newest records and pages down with next_before', async () => {
+    const api = signedIn({
+      'GET /audit': (call) =>
+        call.query.get('before') === '11'
+          ? json(200, { records: newestFirst(10, 1), latest_sequence: 60 })
+          : json(200, { records: newestFirst(60, 11), next_before: 11, latest_sequence: 60 }),
+    });
+    window.location.hash = '#/audit';
+    render(<App />);
+
+    expect(await screen.findByText('user/u60')).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'Newest records' })).toBeDefined();
+    const first = api.callsTo('GET', '/audit')[0];
+    expect(first?.query.get('order')).toBe('desc');
+    expect(first?.query.get('before')).toBeNull();
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(within(rows[0] as HTMLElement).getByText('user/u60')).toBeDefined();
+    expect(within(rows.at(-1) as HTMLElement).getByText('user/u11')).toBeDefined();
+    expect((screen.getByRole('button', { name: 'Newer' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Older' }));
+    expect(await screen.findByText('user/u1')).toBeDefined();
+    expect(window.location.hash).toBe('#/audit?before=11');
+    expect(api.callsTo('GET', '/audit').at(-1)?.query.get('before')).toBe('11');
+    expect((screen.getByRole('button', { name: 'Older' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Newer' }));
+    await screen.findByText('user/u60');
+    expect(window.location.hash).toBe('#/audit');
+  });
+
+  it('reads a node of an older release oldest first, and says so', async () => {
+    signedIn({ 'GET /audit': () => json(200, { records: records(1, 3) }) });
+    window.location.hash = '#/audit';
+    render(<App />);
+
+    expect(await screen.findByText(/cannot read the trail newest first/)).toBeDefined();
+    expect(await screen.findByText('user/u1')).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'Records from the beginning' })).toBeDefined();
+  });
+
+  it('shows what is written as it is, on top, while Live is on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let newest = 12;
+      const api = signedIn({
+        'GET /audit': (call) => {
+          if (call.query.get('order') === 'desc') {
+            return json(200, { records: newestFirst(newest, 1), latest_sequence: newest });
+          }
+          const after = Number(call.query.get('after'));
+          return json(200, { records: after < newest ? records(after + 1, newest) : [] });
+        },
+      });
+      window.location.hash = '#/audit';
+      render(<App />);
+      await screen.findByText('user/u12');
+
+      fireEvent.click(screen.getByRole('switch', { name: 'Live' }));
+      // Nothing new yet: an ask after the newest shown, and no new row.
+      await vi.advanceTimersByTimeAsync(LIVE_INTERVAL_MS);
+      await waitFor(() => {
+        expect(api.callsTo('GET', '/audit').some((call) => call.query.get('after') === '12')).toBe(true);
+      });
+
+      // Two records are written; the next ask brings them, newest on top.
+      newest = 14;
+      await vi.advanceTimersByTimeAsync(LIVE_INTERVAL_MS);
+      expect(await screen.findByText('user/u14')).toBeDefined();
+      const rows = screen.getAllByRole('row').slice(1);
+      expect(within(rows[0] as HTMLElement).getByText('user/u14')).toBeDefined();
+      expect(within(rows[1] as HTMLElement).getByText('user/u13')).toBeDefined();
+      expect(within(rows[2] as HTMLElement).getByText('user/u12')).toBeDefined();
+      expect((rows[0] as HTMLElement).className).toContain('audit-new');
+
+      // Off: no more asks.
+      fireEvent.click(screen.getByRole('switch', { name: 'Live' }));
+      const asked = api.callsTo('GET', '/audit').length;
+      await vi.advanceTimersByTimeAsync(LIVE_INTERVAL_MS * 3);
+      expect(api.callsTo('GET', '/audit')).toHaveLength(asked);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

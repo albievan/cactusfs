@@ -88,6 +88,10 @@ type AuditLog interface {
 	// than after, in order. A limit that is not positive, or larger than
 	// MaxAuditPage, may be taken as MaxAuditPage.
 	ListAudit(ctx context.Context, after uint64, limit int) ([]audit.Record, error)
+	// LatestAuditSequence returns the sequence number of the newest record,
+	// 0 when there is none: where a reading of the trail newest first
+	// begins (PLAN Goal Z).
+	LatestAuditSequence(ctx context.Context) (uint64, error)
 }
 
 // Session is a signed-in console user, as it is stored. The token itself is

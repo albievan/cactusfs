@@ -991,6 +991,27 @@ func (s *Store) ListAudit(ctx context.Context, after uint64, limit int) ([]audit
 	return records, nil
 }
 
+// LatestAuditSequence implements ports.AuditLog: the key of the last record,
+// read as ListAudit reads.
+func (s *Store) LatestAuditSequence(ctx context.Context) (uint64, error) {
+	var latest uint64
+	err := s.view(ctx, func(tx *bbolt.Tx) error {
+		key, _ := tx.Bucket(auditBucket()).Cursor().Last()
+		if key == nil {
+			return nil
+		}
+		if len(key) != 8 {
+			return fmt.Errorf("%w: stored audit key of %d bytes", domain.ErrIntegrity, len(key))
+		}
+		latest = binary.BigEndian.Uint64(key)
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("raftmeta.LatestAuditSequence: %w", err)
+	}
+	return latest, nil
+}
+
 // PutSession implements ports.SessionStore.
 func (s *Store) PutSession(ctx context.Context, session ports.Session, record audit.Record) error {
 	c := iamCmd{Session: &sessionRecord{

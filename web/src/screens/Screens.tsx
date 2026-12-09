@@ -72,7 +72,13 @@ export function Screens({ passwordSession = false }: ScreensProps) {
     case 'updates':
       return <UpdatesScreen passwordSession={passwordSession} />;
     case 'audit':
-      return <AuditScreen after={parseAfter(route.query.get('after'))} />;
+      return (
+        <AuditScreen
+          after={parseAfter(route.query.get('after'))}
+          before={parseAfter(route.query.get('before')) || undefined}
+          ascending={route.query.get('order') === 'asc'}
+        />
+      );
     default:
       return (
         <>

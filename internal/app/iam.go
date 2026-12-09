@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -633,4 +634,48 @@ func (s *IAMService) AuditLog(ctx context.Context, p iam.Principal, after uint64
 		return nil, fmt.Errorf("iam.AuditLog: %w", err)
 	}
 	return records, nil
+}
+
+// AuditNewest returns up to limit records of the audit trail newest first:
+// those numbered below before, or the newest when before is 0 (PLAN Goal Z).
+// The page is the window of the trail it covers, read and verified against
+// the hash chain as AuditLog reads it, then turned round. It also returns
+// the number of the newest record there is, 0 for an empty trail, so that a
+// console can tell what is new since. The error wraps domain.ErrIntegrity
+// when the trail has been tampered with.
+func (s *IAMService) AuditNewest(ctx context.Context, p iam.Principal, before uint64, limit int) ([]audit.Record, uint64, error) {
+	if _, err := s.allow(ctx, p, iam.ActionGetAuditLog, "audit", "", nil); err != nil {
+		return nil, 0, fmt.Errorf("iam.AuditNewest: %w", err)
+	}
+	if limit <= 0 || limit > ports.MaxAuditPage {
+		return nil, 0, fmt.Errorf("iam.AuditNewest: %w: limit must be 1 to %d", domain.ErrInvalidArgument, ports.MaxAuditPage)
+	}
+	latest, err := s.trail.LatestAuditSequence(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("iam.AuditNewest: %w", err)
+	}
+	top := latest
+	if before != 0 && before-1 < top {
+		top = before - 1
+	}
+	if top == 0 {
+		return []audit.Record{}, latest, nil
+	}
+	after := uint64(0)
+	if top > uint64(limit) {
+		after = top - uint64(limit)
+	}
+	records, err := ReadAudit(ctx, s.trail, after, int(top-after))
+	if err != nil {
+		return nil, 0, fmt.Errorf("iam.AuditNewest: %w", err)
+	}
+	// A record appended since the newest was read is not part of this page.
+	kept := records[:0]
+	for _, r := range records {
+		if r.Sequence <= top {
+			kept = append(kept, r)
+		}
+	}
+	slices.Reverse(kept)
+	return kept, latest, nil
 }

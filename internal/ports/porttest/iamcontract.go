@@ -484,6 +484,18 @@ func IAMContract(t *testing.T, open func(t *testing.T) IAM) {
 		if tail, err := s.ListAudit(ctx, ^uint64(0), 10); err != nil || len(tail) != 0 {
 			t.Errorf("ListAudit after the largest number = %d, %v", len(tail), err)
 		}
+		// The newest record's number, where a reading newest first begins.
+		if latest, err := s.LatestAuditSequence(ctx); err != nil || latest != 9 {
+			t.Errorf("LatestAuditSequence = %d, %v; want 9", latest, err)
+		}
+	})
+
+	t.Run("an empty audit trail", func(t *testing.T) {
+		t.Parallel()
+		s := open(t)
+		if latest, err := s.LatestAuditSequence(ctx); err != nil || latest != 0 {
+			t.Errorf("LatestAuditSequence of an empty trail = %d, %v; want 0", latest, err)
+		}
 	})
 
 	t.Run("sessions", func(t *testing.T) {

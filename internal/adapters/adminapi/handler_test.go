@@ -1975,6 +1975,69 @@ func TestEveryPageOfTheAuditTrailSaysWhetherAnotherFollows(t *testing.T) {
 	f.must(http.StatusBadRequest, call{method: "GET", path: "/audit?limit=1001"})
 }
 
+// TestTheAuditTrailNewestFirst (PLAN Goal Z): order=desc gives the newest
+// first, pages down by before to the first record, and says the newest
+// number; before is for desc only, after for asc only.
+func TestTheAuditTrailNewestFirst(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	record := audit.Record{Actor: "user/alice", Action: "s3:GetObject", Resource: "arn:aws:s3:::b/k", Outcome: audit.Denied}
+	for i := range 25 {
+		if err := f.store.AppendAudit(context.Background(), record); err != nil {
+			t.Fatalf("AppendAudit %d: %v", i, err)
+		}
+	}
+	total := int64(len(f.trail()))
+	type page struct {
+		Records []struct {
+			Sequence int64 `json:"sequence"`
+		} `json:"records"`
+		NextBefore     *int64 `json:"next_before"`
+		NextAfter      *int64 `json:"next_after"`
+		LatestSequence *int64 `json:"latest_sequence"`
+	}
+	var seen []int64
+	path := "/audit?order=desc&limit=10"
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("the pages do not end")
+		}
+		var p page
+		f.must(http.StatusOK, call{method: "GET", path: path}).decode(t, &p)
+		if p.LatestSequence == nil || *p.LatestSequence != total {
+			t.Fatalf("latest_sequence = %v, want %d", p.LatestSequence, total)
+		}
+		if p.NextAfter != nil {
+			t.Errorf("a page newest first carries next_after %d", *p.NextAfter)
+		}
+		for _, r := range p.Records {
+			seen = append(seen, r.Sequence)
+		}
+		if p.NextBefore == nil {
+			break
+		}
+		path = fmt.Sprintf("/audit?order=desc&limit=10&before=%d", *p.NextBefore)
+	}
+	if int64(len(seen)) != total {
+		t.Fatalf("the pages saw %d records, the trail has %d", len(seen), total)
+	}
+	for i, sequence := range seen {
+		if sequence != total-int64(i) {
+			t.Fatalf("record %d of the walk is %d, want %d: %v", i, sequence, total-int64(i), seen)
+		}
+	}
+	f.must(http.StatusBadRequest, call{method: "GET", path: "/audit?before=5"})
+	f.must(http.StatusBadRequest, call{method: "GET", path: "/audit?order=desc&after=5"})
+	f.must(http.StatusBadRequest, call{method: "GET", path: "/audit?order=desc&before=0"})
+	f.must(http.StatusBadRequest, call{method: "GET", path: "/audit?order=sideways"})
+	// Oldest first is as it was: no latest_sequence.
+	var oldest page
+	f.must(http.StatusOK, call{method: "GET", path: "/audit?limit=5"}).decode(t, &oldest)
+	if oldest.LatestSequence != nil || len(oldest.Records) != 5 || oldest.Records[0].Sequence != 1 {
+		t.Errorf("oldest first = %+v", oldest)
+	}
+}
+
 // callChain matches the qualified name of a function at the head of a part
 // of an error message: what the code inside calls itself.
 var callChain = regexp.MustCompile(`(^|: |; )[a-z][a-z0-9]*\.[A-Za-z_][A-Za-z0-9_]*:`)

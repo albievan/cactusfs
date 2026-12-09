@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, unwrap, type AuditPage, type AuditRecord } from '../api/client';
 import { navigate, routeHref } from '../router';
@@ -10,26 +10,266 @@ import { ProblemNotice } from '../ui/ProblemNotice';
 const PAGE_SIZE = 50;
 // The most the API returns at once; used to walk to the end of the trail.
 const WALK_SIZE = 1000;
+/** How often the live view asks for what is new. */
+export const LIVE_INTERVAL_MS = 5000;
+/** The longest the live view waits between asks after failures. */
+export const LIVE_MAX_INTERVAL_MS = 60_000;
+/** The most rows the live view keeps on the screen. */
+export const LIVE_MAX_ROWS = 1000;
+/** How long a row that came in live is marked as new. */
+const NEW_MARK_MS = 4000;
 
 function fetchPage(after: number, limit: number, signal?: AbortSignal): Promise<AuditPage> {
   return unwrap(api.GET('/audit', { params: { query: { after, limit } }, signal }));
 }
 
-function auditHref(after: number): string {
-  return after === 0 ? routeHref(['audit']) : routeHref(['audit'], { after: String(after) });
+function fetchNewest(before: number | undefined, signal?: AbortSignal): Promise<AuditPage> {
+  return unwrap(api.GET('/audit', { params: { query: { order: 'desc', before, limit: PAGE_SIZE } }, signal }));
+}
+
+/** The place of a page oldest first. */
+function ascendingHref(after: number): string {
+  return after === 0 ? routeHref(['audit'], { order: 'asc' }) : routeHref(['audit'], { order: 'asc', after: String(after) });
+}
+
+/** The place of a page newest first: the newest, or those below a number. */
+function newestHref(before?: number): string {
+  return before === undefined ? routeHref(['audit']) : routeHref(['audit'], { before: String(before) });
 }
 
 interface AuditScreenProps {
-  /** Show the records whose sequence number is greater than this. */
+  /** Oldest first: show the records whose sequence number is greater than this. */
   after: number;
+  /** Newest first: show the records below this number; undefined for the newest. */
+  before?: number;
+  /** Whether the records are shown oldest first, in the order they were written. */
+  ascending?: boolean;
 }
 
 /**
- * The audit trail, in the order it was written. The API pages forward from a
+ * The audit trail. Newest first by default (PLAN Goal Z): a page below a
+ * number at a time, and, on the newest page, a live view that shows what is
+ * written as it is. Oldest first on asking (`?order=asc`), forward from a
+ * number - and always on a node of a release that cannot read newest first.
+ */
+export function AuditScreen({ after, before, ascending = false }: AuditScreenProps) {
+  if (ascending || after > 0) {
+    return <OldestFirst after={after} />;
+  }
+  return <NewestFirst key={before ?? 'newest'} before={before} />;
+}
+
+/** Whether a page was answered by a node that reads newest first: it says the newest number. */
+function readsNewestFirst(page: AuditPage | undefined): boolean {
+  return page?.latest_sequence !== undefined;
+}
+
+function NewestFirst({ before }: { before?: number }) {
+  const load = useCallback((signal: AbortSignal) => fetchNewest(before, signal), [before]);
+  const page = useLoad(load);
+  const [live, setLive] = useState(false);
+  // Rows that came in live, newest first, above the page; and when each came.
+  const [arrived, setArrived] = useState<AuditRecord[]>([]);
+  const [marked, setMarked] = useState<Set<number>>(() => new Set());
+  const [liveError, setLiveError] = useState<unknown>(null);
+  const atNewest = before === undefined;
+
+  // A node of an older release ignores the order and answers oldest first:
+  // it is read the old way, and told.
+  if (page.data !== undefined && !readsNewestFirst(page.data)) {
+    return <OldestFirst after={0} olderNode />;
+  }
+
+  const records = page.data === undefined ? [] : [...arrived, ...page.data.records];
+  const newestShown = records[0]?.sequence ?? page.data?.latest_sequence ?? 0;
+  const nextBefore = page.data?.next_before;
+
+  return (
+    <>
+      <h1>Audit log</h1>
+      <ProblemNotice error={page.error} />
+
+      <section className="card card-body panel" aria-labelledby="audit-records">
+        <h2 id="audit-records">{atNewest ? 'Newest records' : `Records before number ${String(before)}`}</h2>
+        <div className="pager">
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            disabled={atNewest}
+            onClick={() => {
+              navigate(newestHref());
+            }}
+            title="Go to the newest records"
+          >
+            <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">Newest</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            disabled={atNewest}
+            onClick={() => {
+              const newer = (before ?? 0) + PAGE_SIZE;
+              navigate(page.data?.latest_sequence !== undefined && newer > page.data.latest_sequence ? newestHref() : newestHref(newer));
+            }}
+            title="Go to newer records"
+          >
+            <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Newer</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            disabled={nextBefore === undefined}
+            onClick={() => {
+              if (nextBefore !== undefined) {
+                navigate(newestHref(nextBefore));
+              }
+            }}
+            title="Go to older records"
+          >
+            <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Older</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            onClick={() => {
+              navigate(ascendingHref(0));
+            }}
+            title="Read the trail from its first record, oldest first"
+          >
+            <i className="bi bi-chevron-double-right" aria-hidden="true" /> <span className="btn-text">Oldest first</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            onClick={() => {
+              setArrived([]);
+              page.reload();
+            }}
+            title="Load this again"
+          >
+            <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Refresh</span>
+          </button>
+          {atNewest ? (
+            <label className="form-check form-switch live-switch">
+              <input
+                className="form-check-input"
+                type="checkbox"
+                role="switch"
+                checked={live}
+                disabled={page.data === undefined}
+                onChange={(event) => {
+                  setLive(event.target.checked);
+                  setLiveError(null);
+                }}
+              />
+              <span className="form-check-label">Live</span>
+            </label>
+          ) : null}
+        </div>
+        {live && page.data !== undefined ? (
+          <LiveFeed
+            since={newestShown}
+            onRecords={(fresh) => {
+              // Newest first, on top; the screen keeps a bounded number of rows.
+              const ordered = [...fresh].reverse();
+              setArrived((rows) => [...ordered, ...rows].slice(0, LIVE_MAX_ROWS));
+              setMarked(new Set(fresh.map((record) => record.sequence)));
+            }}
+            onUnmark={() => {
+              setMarked(new Set());
+            }}
+            onError={setLiveError}
+          />
+        ) : null}
+        <p className="form-hint" role="status" aria-live="polite">
+          {live ? `Live: new records appear at the top as they are written, every ${String(LIVE_INTERVAL_MS / 1000)} seconds.` : ''}
+          {live && liveError !== null ? ' The last ask failed; asking again, less often.' : ''}
+        </p>
+        {page.loading ? <Loading /> : null}
+        {page.data !== undefined && records.length === 0 ? <p>There are no records here.</p> : null}
+        {records.length > 0 ? <RecordTable records={records} marked={marked} /> : null}
+      </section>
+    </>
+  );
+}
+
+interface LiveFeedProps {
+  /** The number of the newest record shown: what is asked for is after it. */
+  since: number;
+  onRecords: (records: AuditRecord[]) => void;
+  onUnmark: () => void;
+  onError: (error: unknown) => void;
+}
+
+/**
+ * Asks for the records written since the newest shown, every few seconds,
+ * while it is mounted and the page is visible; after a failure less often,
+ * up to a minute. Nothing it asks is written to the audit trail - a read is
+ * not - and it extends no session: a session ends at its time (ADR-0027),
+ * and the console's lock screen takes over as for any other request.
+ */
+function LiveFeed({ since, onRecords, onUnmark, onError }: LiveFeedProps) {
+  const latest = useRef({ since, onRecords, onUnmark, onError });
+  latest.current = { since, onRecords, onUnmark, onError };
+  useEffect(() => {
+    const stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unmark: ReturnType<typeof setTimeout> | undefined;
+    let wait = LIVE_INTERVAL_MS;
+    const ask = async () => {
+      if (document.hidden) {
+        timer = setTimeout(() => void ask(), LIVE_INTERVAL_MS);
+        return;
+      }
+      try {
+        let cursor = latest.current.since;
+        const fresh: AuditRecord[] = [];
+        // What came since, oldest first, a page at a time - at most as many as the screen keeps.
+        for (;;) {
+          const page = await fetchPage(cursor, WALK_SIZE, stop.signal);
+          fresh.push(...page.records);
+          if (page.next_after === undefined || page.next_after <= cursor || fresh.length >= LIVE_MAX_ROWS) {
+            break;
+          }
+          cursor = page.next_after;
+        }
+        if (stop.signal.aborted) {
+          return;
+        }
+        latest.current.onError(null);
+        wait = LIVE_INTERVAL_MS;
+        if (fresh.length > 0) {
+          latest.current.onRecords(fresh.slice(-LIVE_MAX_ROWS));
+          clearTimeout(unmark);
+          unmark = setTimeout(() => {
+            latest.current.onUnmark();
+          }, NEW_MARK_MS);
+        }
+      } catch (error) {
+        if (stop.signal.aborted) {
+          return;
+        }
+        latest.current.onError(error);
+        wait = Math.min(wait * 2, LIVE_MAX_INTERVAL_MS);
+      }
+      timer = setTimeout(() => void ask(), wait);
+    };
+    timer = setTimeout(() => void ask(), LIVE_INTERVAL_MS);
+    return () => {
+      stop.abort();
+      clearTimeout(timer);
+      clearTimeout(unmark);
+    };
+  }, []);
+  return null;
+}
+
+/**
+ * The audit trail in the order it was written. The API pages forward from a
  * sequence number, so the place in the trail is that number and lives in the
  * address.
  */
-export function AuditScreen({ after }: AuditScreenProps) {
+function OldestFirst({ after, olderNode = false }: { after: number; olderNode?: boolean }) {
   const load = useCallback(() => fetchPage(after, PAGE_SIZE), [after]);
   const page = useLoad(load);
   const action = useAction();
@@ -44,11 +284,11 @@ export function AuditScreen({ after }: AuditScreenProps) {
     [],
   );
 
-  // The API has no way to ask for the last page, so walk to it: follow
-  // next_after in the largest steps allowed, then show the tail of the last
-  // step. A next_after that does not lie ahead of the step it came with
-  // ends the walk where it is: following it would ask for the same records
-  // for ever.
+  // Oldest first there is no way to ask for the last page, so walk to it:
+  // follow next_after in the largest steps allowed, then show the tail of
+  // the last step. A next_after that does not lie ahead of the step it came
+  // with ends the walk where it is: following it would ask for the same
+  // records for ever.
   const newest = () => {
     walking.current?.abort();
     const walk = new AbortController();
@@ -65,24 +305,31 @@ export function AuditScreen({ after }: AuditScreenProps) {
       }
       walking.current = null;
       const before = last.records.at(-PAGE_SIZE - 1);
-      navigate(auditHref(before === undefined ? cursor : before.sequence));
+      navigate(ascendingHref(before === undefined ? cursor : before.sequence));
     });
   };
 
   return (
     <>
       <h1>Audit log</h1>
+      {olderNode ? (
+        <p className="form-hint">This node cannot read the trail newest first; it is shown oldest first.</p>
+      ) : (
+        <p>
+          <a href={newestHref()}>Newest first, with the live view</a>
+        </p>
+      )}
       <ProblemNotice error={action.error ?? page.error} />
 
       <section className="card card-body panel" aria-labelledby="audit-records">
-        <h2 id="audit-records">{after === 0 ? 'Records from the beginning' : `Records after number ${after}`}</h2>
+        <h2 id="audit-records">{after === 0 ? 'Records from the beginning' : `Records after number ${String(after)}`}</h2>
         <div className="pager">
           <button
             type="button"
             className="btn btn-outline-secondary"
             disabled={after === 0}
             onClick={() => {
-              navigate(auditHref(0));
+              navigate(ascendingHref(0));
             }}
             title="Go to the oldest records"
           >
@@ -93,7 +340,7 @@ export function AuditScreen({ after }: AuditScreenProps) {
             className="btn btn-outline-secondary"
             disabled={after === 0}
             onClick={() => {
-              navigate(auditHref(Math.max(0, after - PAGE_SIZE)));
+              navigate(ascendingHref(Math.max(0, after - PAGE_SIZE)));
             }}
             title="Go to older records"
           >
@@ -105,7 +352,7 @@ export function AuditScreen({ after }: AuditScreenProps) {
             disabled={nextAfter === undefined}
             onClick={() => {
               if (nextAfter !== undefined) {
-                navigate(auditHref(nextAfter));
+                navigate(ascendingHref(nextAfter));
               }
             }}
             title="Go to newer records"
@@ -121,45 +368,49 @@ export function AuditScreen({ after }: AuditScreenProps) {
         </div>
         {page.loading ? <Loading /> : null}
         {page.data !== undefined && page.data.records.length === 0 ? <p>There are no records here.</p> : null}
-        {page.data !== undefined && page.data.records.length > 0 ? (
-          <table className="table table-hover align-middle grid">
-            <thead>
-              <tr>
-                <th scope="col">Number</th>
-                <th scope="col">Time</th>
-                <th scope="col">Actor</th>
-                <th scope="col">Action</th>
-                <th scope="col">Resource</th>
-                <th scope="col">Outcome</th>
-                <th scope="col">Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {page.data.records.map((record) => (
-                <tr key={record.sequence}>
-                  <td data-label="Number">{record.sequence}</td>
-                  <td data-label="Time">{formatTime(record.time)}</td>
-                  <td data-label="Actor">{record.actor || '-'}</td>
-                  <td data-label="Action">{record.action}</td>
-                  <td data-label="Resource">{record.resource || '-'}</td>
-                  <td data-label="Outcome">{record.outcome}</td>
-                  <td data-label="Details">
-                    <RecordDetails record={record} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : null}
+        {page.data !== undefined && page.data.records.length > 0 ? <RecordTable records={page.data.records} /> : null}
       </section>
     </>
+  );
+}
+
+function RecordTable({ records, marked }: { records: AuditRecord[]; marked?: ReadonlySet<number> }) {
+  return (
+    <table className="table table-hover align-middle grid">
+      <thead>
+        <tr>
+          <th scope="col">Number</th>
+          <th scope="col">Time</th>
+          <th scope="col">Actor</th>
+          <th scope="col">Action</th>
+          <th scope="col">Resource</th>
+          <th scope="col">Outcome</th>
+          <th scope="col">Details</th>
+        </tr>
+      </thead>
+      <tbody>
+        {records.map((record) => (
+          <tr key={record.sequence} className={marked?.has(record.sequence) === true ? 'audit-new' : undefined}>
+            <td data-label="Number">{record.sequence}</td>
+            <td data-label="Time">{formatTime(record.time)}</td>
+            <td data-label="Actor">{record.actor || '-'}</td>
+            <td data-label="Action">{record.action}</td>
+            <td data-label="Resource">{record.resource || '-'}</td>
+            <td data-label="Outcome">{record.outcome}</td>
+            <td data-label="Details">
+              <RecordDetails record={record} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
 function RecordDetails({ record }: { record: AuditRecord }) {
   return (
     <details>
-      <summary aria-label={`Details of record ${record.sequence}`}>Show</summary>
+      <summary aria-label={`Details of record ${String(record.sequence)}`}>Show</summary>
       <dl className="facts">
         {record.access_key_id === undefined ? null : (
           <>

@@ -458,6 +458,16 @@ func (m *MemIAM) ListAudit(_ context.Context, after uint64, limit int) ([]audit.
 	return records, nil
 }
 
+// LatestAuditSequence implements ports.AuditLog.
+func (m *MemIAM) LatestAuditSequence(_ context.Context) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.trail) == 0 {
+		return 0, nil
+	}
+	return m.trail[len(m.trail)-1].Sequence, nil
+}
+
 // Tamper changes a stored audit record in place, as an attacker with access
 // to the state would.
 func (m *MemIAM) Tamper(sequence uint64, change func(*audit.Record)) {

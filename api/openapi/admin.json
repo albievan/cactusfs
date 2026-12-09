@@ -4217,17 +4217,41 @@
           "audit"
         ],
         "summary": "Read the audit trail",
+        "description": "Oldest first by default, a page at a time forward from `after`. With `order=desc` the newest\nfirst: the records numbered below `before`, or the newest when `before` is not given, and the\nanswer says the number of the newest record there is (`latest_sequence`), so that a console can\nask for what is new since with `after` (PLAN Goal Z). Either way the chain of hashes is verified\nbefore the records are returned. A successful read is not written to the audit trail.\n",
         "x-cactusfs-action": "admin:GetAuditLog",
         "parameters": [
           {
             "name": "after",
             "in": "query",
-            "description": "Return records with a sequence number greater than this.",
+            "description": "Return records with a sequence number greater than this. Oldest first only.",
             "schema": {
               "type": "integer",
               "format": "int64",
               "minimum": 0,
               "default": 0
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`asc`, oldest first (the default), or `desc`, newest first.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "asc"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "With `order=desc` only - return records with a sequence number smaller than this.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
             }
           },
           {
@@ -4243,7 +4267,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Records in the order they were written. The chain of hashes is verified before they are returned.",
+            "description": "Records in the order asked for. The chain of hashes is verified before they are returned.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8035,6 +8059,16 @@
             "type": "integer",
             "format": "int64",
             "description": "Pass it as `after` for the next page. Absent on the last page."
+          },
+          "next_before": {
+            "type": "integer",
+            "format": "int64",
+            "description": "With `order=desc` - pass it as `before` for the older records that follow. Absent on the last page."
+          },
+          "latest_sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "With `order=desc` - the number of the newest record there is, 0 for an empty trail."
           }
         }
       }

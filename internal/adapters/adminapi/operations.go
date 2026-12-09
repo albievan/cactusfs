@@ -20,6 +20,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/httpsession"
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
@@ -1446,17 +1447,51 @@ func (o *operations) ListAudit(ctx context.Context, request api.ListAuditRequest
 	if after < 0 || limit < 1 || limit > maxAuditLimit {
 		return nil, fmt.Errorf("%w: after must not be negative and limit must be 1 to %d", domain.ErrInvalidArgument, maxAuditLimit)
 	}
-	// One more than asked for tells whether there is a next page: the
-	// store gives a page of the largest limit and one more in full.
-	records, err := o.h.cfg.IAM.AuditLog(ctx, who(ctx), uint64(after), limit+1)
-	if err != nil {
-		return nil, err
+	if o := request.Params.Order; o != nil && *o != api.Asc && *o != api.Desc {
+		return nil, fmt.Errorf("%w: order must be asc or desc", domain.ErrInvalidArgument)
+	}
+	desc := request.Params.Order != nil && *request.Params.Order == api.Desc
+	if request.Params.Before != nil && !desc {
+		return nil, fmt.Errorf("%w: before is for order=desc only", domain.ErrInvalidArgument)
+	}
+	if desc && request.Params.After != nil {
+		return nil, fmt.Errorf("%w: after is for order=asc only; with order=desc, give before", domain.ErrInvalidArgument)
 	}
 	page := api.AuditPage{}
-	if len(records) > limit {
-		records = records[:limit]
-		next := sequenceOf(records[limit-1].Sequence)
-		page.NextAfter = &next
+	var records []audit.Record
+	if desc {
+		// Absent is "the newest"; given, it is a sequence, 1 or more, as the
+		// contract says.
+		before := optional(request.Params.Before)
+		if request.Params.Before != nil && before < 1 {
+			return nil, fmt.Errorf("%w: before must be 1 or more", domain.ErrInvalidArgument)
+		}
+		var latest uint64
+		var err error
+		records, latest, err = o.h.cfg.IAM.AuditNewest(ctx, who(ctx), uint64(before), limit)
+		if err != nil {
+			return nil, err
+		}
+		newest := sequenceOf(latest)
+		page.LatestSequence = &newest
+		// The oldest of the page is not the first record: older ones follow.
+		if n := len(records); n > 0 && records[n-1].Sequence > 1 {
+			next := sequenceOf(records[n-1].Sequence)
+			page.NextBefore = &next
+		}
+	} else {
+		// One more than asked for tells whether there is a next page: the
+		// store gives a page of the largest limit and one more in full.
+		var err error
+		records, err = o.h.cfg.IAM.AuditLog(ctx, who(ctx), uint64(after), limit+1)
+		if err != nil {
+			return nil, err
+		}
+		if len(records) > limit {
+			records = records[:limit]
+			next := sequenceOf(records[limit-1].Sequence)
+			page.NextAfter = &next
+		}
 	}
 	page.Records = make([]api.AuditRecord, len(records))
 	for i, r := range records {

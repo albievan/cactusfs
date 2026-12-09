@@ -1554,3 +1554,87 @@ func TestEnsureDefaultAdminWhenTheOutcomeIsUnknown(t *testing.T) {
 		})
 	}
 }
+
+// TestAuditNewest (PLAN Goal Z): the trail newest first, a page below a
+// number at a time, verified as AuditLog verifies it, with the number of the
+// newest record; refused without admin:GetAuditLog.
+func TestAuditNewest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newIAMFixture(t)
+	creds := f.user(t, "alice", iam.RoleReadOnly)
+	alice := f.as(t, creds)
+	for range 7 {
+		if err := f.store.AppendAudit(ctx, audit.Record{Actor: "user/alice", Action: "s3:GetObject", Resource: "arn:aws:s3:::b/k", Outcome: audit.Denied}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := f.trail(t)
+	newest := all[len(all)-1].Sequence
+	sequences := func(records []audit.Record) []uint64 {
+		out := make([]uint64, len(records))
+		for i, r := range records {
+			out[i] = r.Sequence
+		}
+		return out
+	}
+	tests := []struct {
+		name   string
+		before uint64
+		limit  int
+		want   []uint64
+	}{
+		{name: "the newest", limit: 3, want: []uint64{newest, newest - 1, newest - 2}},
+		{name: "below a number", before: newest - 2, limit: 3, want: []uint64{newest - 3, newest - 4, newest - 5}},
+		{name: "down to the first", before: 3, limit: 5, want: []uint64{2, 1}},
+		{name: "below the first", before: 1, limit: 5, want: []uint64{}},
+		{name: "above the newest is the newest", before: newest + 50, limit: 2, want: []uint64{newest, newest - 1}},
+		{name: "the whole trail", limit: 1000, want: func() []uint64 {
+			out := sequences(all)
+			slices.Reverse(out)
+			return out
+		}()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, latest, err := f.iam.AuditNewest(ctx, f.root, tt.before, tt.limit)
+			if err != nil {
+				t.Fatalf("AuditNewest: %v", err)
+			}
+			if latest != newest {
+				t.Errorf("latest = %d, want %d", latest, newest)
+			}
+			if !slices.Equal(sequences(got), tt.want) {
+				t.Errorf("AuditNewest(before %d, limit %d) = %v, want %v", tt.before, tt.limit, sequences(got), tt.want)
+			}
+		})
+	}
+	if _, _, err := f.iam.AuditNewest(ctx, f.root, 0, 0); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Errorf("a limit of 0 = %v, want %v", err, domain.ErrInvalidArgument)
+	}
+	if _, _, err := f.iam.AuditNewest(ctx, alice, 0, 10); !errors.Is(err, domain.ErrAccessDenied) {
+		t.Errorf("a read-only user = %v, want %v", err, domain.ErrAccessDenied)
+	}
+	// Somebody edits the state: a page over the record is refused, one above it is not.
+	f.store.Tamper(4, func(r *audit.Record) { r.Actor = "user/somebody-else" })
+	if _, _, err := f.iam.AuditNewest(ctx, f.root, 6, 3); !errors.Is(err, domain.ErrIntegrity) {
+		t.Errorf("a page that holds the tampered record = %v, want %v", err, domain.ErrIntegrity)
+	}
+	if _, _, err := f.iam.AuditNewest(ctx, f.root, 0, 2); err != nil {
+		t.Errorf("a page above the tampered record: %v", err)
+	}
+}
+
+// TestAuditNewestOfAnEmptyTrail: nothing to show, and the newest is 0.
+func TestAuditNewestOfAnEmptyTrail(t *testing.T) {
+	t.Parallel()
+	trail := porttest.NewMemIAM()
+	clock, logger := porttest.NewClock(testNow), slog.New(slog.DiscardHandler)
+	auditor := app.NewAuditor(trail, clock, logger)
+	authz := app.NewAuthorizer(logger, clock, auditor)
+	s := app.NewIAMService(app.IAMServiceConfig{Store: trail, Trail: trail, Authz: authz, Auditor: auditor, Clock: clock})
+	got, latest, err := s.AuditNewest(context.Background(), porttest.Root(), 0, 10)
+	if err != nil || len(got) != 0 || latest != 0 {
+		t.Errorf("AuditNewest of an empty trail = %v, %d, %v; want none, 0", got, latest, err)
+	}
+}

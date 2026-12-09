@@ -2205,6 +2205,14 @@ before it is authorized is answered `400` and not recorded;
 target defined with `audit: true` is sent each record, in sequence, as the same line
 ([Notifications](#notifications)).
 
+The console's **Audit log** opens on the newest records, newest first
+(`GET /api/v1/audit?order=desc`, paged with `before`), and its **Live** switch shows new
+records at the top as they are written: it asks for what came after the newest shown
+every five seconds, less often after a failure, not while the tab is hidden, and keeps the
+last 1 000 rows. Reading the trail is not written to it, and the live view does not keep
+a session alive. **Oldest first** (`?order=asc`, paged with `after`) reads it from the
+first record, as a node of an older release always does.
+
 ## Operations
 
 - **Probes.** `GET /healthz` and `GET /readyz` on the admin listener are unauthenticated

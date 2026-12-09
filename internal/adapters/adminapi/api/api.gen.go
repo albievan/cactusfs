@@ -719,6 +719,24 @@ func (e UpgradeState) Valid() bool {
 	}
 }
 
+// Defines values for ListAuditParamsOrder.
+const (
+	Asc  ListAuditParamsOrder = "asc"
+	Desc ListAuditParamsOrder = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListAuditParamsOrder enum.
+func (e ListAuditParamsOrder) Valid() bool {
+	switch e {
+	case Asc:
+		return true
+	case Desc:
+		return true
+	default:
+		return false
+	}
+}
+
 // APIKey defines model for APIKey.
 type APIKey struct {
 	AccessKeyId string     `json:"access_key_id"`
@@ -807,9 +825,15 @@ type AccessExplanationRule string
 
 // AuditPage defines model for AuditPage.
 type AuditPage struct {
+	// LatestSequence With `order=desc` - the number of the newest record there is, 0 for an empty trail.
+	LatestSequence *int64 `json:"latest_sequence,omitempty"`
+
 	// NextAfter Pass it as `after` for the next page. Absent on the last page.
-	NextAfter *int64        `json:"next_after,omitempty"`
-	Records   []AuditRecord `json:"records"`
+	NextAfter *int64 `json:"next_after,omitempty"`
+
+	// NextBefore With `order=desc` - pass it as `before` for the older records that follow. Absent on the last page.
+	NextBefore *int64        `json:"next_before,omitempty"`
+	Records    []AuditRecord `json:"records"`
 }
 
 // AuditRecord defines model for AuditRecord.
@@ -2678,10 +2702,19 @@ type ExplainAccessParams struct {
 
 // ListAuditParams defines parameters for ListAudit.
 type ListAuditParams struct {
-	// After Return records with a sequence number greater than this.
+	// After Return records with a sequence number greater than this. Oldest first only.
 	After *int64 `form:"after,omitempty" json:"after,omitempty"`
-	Limit *int   `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Order `asc`, oldest first (the default), or `desc`, newest first.
+	Order *ListAuditParamsOrder `form:"order,omitempty" json:"order,omitempty"`
+
+	// Before With `order=desc` only - return records with a sequence number smaller than this.
+	Before *int64 `form:"before,omitempty" json:"before,omitempty"`
+	Limit  *int   `form:"limit,omitempty" json:"limit,omitempty"`
 }
+
+// ListAuditParamsOrder defines parameters for ListAudit.
+type ListAuditParamsOrder string
 
 // ListBucketsParams defines parameters for ListBuckets.
 type ListBucketsParams struct {
@@ -3801,6 +3834,32 @@ func (siw *ServerInterfaceWrapper) ListAudit(w http.ResponseWriter, r *http.Requ
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "after"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "after", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", r.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "order"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "order", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
 		}
 		return
 	}

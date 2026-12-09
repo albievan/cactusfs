@@ -341,6 +341,14 @@ func (a *auditLog) ListAudit(ctx context.Context, after uint64, limit int) ([]au
 	return result, err
 }
 
+// LatestAuditSequence implements ports.AuditLog.
+func (a *auditLog) LatestAuditSequence(ctx context.Context) (uint64, error) {
+	ctx, done := a.t.call(ctx, portAudit, "LatestAuditSequence")
+	latest, err := a.next.LatestAuditSequence(ctx)
+	done(err)
+	return latest, err
+}
+
 // InstrumentEventPublisher returns next wrapped so that every call is traced and
 // counted. An event that cannot be delivered is counted here; the change it
 // tells of is committed all the same.
