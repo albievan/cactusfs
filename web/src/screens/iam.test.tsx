@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { fakeApi, json, noContent, problem } from '../test/fakeApi';
+import { fakeApi, json, noContent, problem, refusal } from '../test/fakeApi';
 import { formatPolicyDocument } from '../ui/format';
 import { ApiKeys } from './ApiKeys';
 import { GroupsScreen } from './GroupsScreen';
@@ -412,24 +412,56 @@ describe('pickers and policies of a user (PLAN Goal V)', () => {
     expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({ roles: ['read-only', 'gone'], groups: ['ops'], disabled: false });
   });
 
-  it('shows the policies a user gets and where from, and grants none itself', async () => {
-    fakeApi({
-      'GET /users/bob': () => json(200, user()),
+  it('shows the policies a user gets and where from, and saves their own at the version read (PLAN Goal AA)', async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user({ policies: ['read-only'], version: 'v-1' })),
       'GET /users/bob/keys': () => json(200, []),
       'GET /roles': () => json(200, ROLE_LIST),
       'GET /groups': () => json(200, [{ name: 'ops', roles: ['auditor'], created_at: CREATED }]),
       'GET /policies': () =>
         json(200, ['read-only', 'auditor', 'photos-rw'].map((name) => ({ name, document: {}, built_in: false, created_at: CREATED }))),
+      'PUT /users/bob': () => json(200, user({ policies: ['read-only', 'photos-rw'], version: 'v-2' })),
     });
     render(<UserScreen name="bob" />);
 
     const gets = await screen.findByRole('heading', { name: 'Policies they get' });
     const list = within(gets.nextElementSibling as HTMLElement);
+    expect(list.getByText('- their own')).toBeDefined();
     expect(list.getByText('- role read-only')).toBeDefined();
     expect(list.getByText('- group ops (role auditor)')).toBeDefined();
-    // No role is made for a user here: policies are given through roles.
-    expect(screen.queryByRole('group', { name: 'Policies given directly' })).toBeNull();
-    expect(screen.getByRole('link', { name: 'Roles' }).getAttribute('href')).toBe('#/roles');
+
+    await within(screen.getByRole('group', { name: 'Policies of their own' })).findByRole('checkbox', { name: 'photos-rw' });
+    pick('Policies of their own', 'photos-rw');
+    fireEvent.click(screen.getByRole('button', { name: 'Save policies' }));
+    await waitFor(() => {
+      expect(api.callsTo('PUT', '/users/bob')).toHaveLength(1);
+    });
+    const put = api.callsTo('PUT', '/users/bob')[0];
+    expect(put?.headers.get('If-Match')).toBe('v-1');
+    expect(body(put)).toEqual({ roles: ['read-only'], groups: ['ops'], disabled: false, policies: ['read-only', 'photos-rw'] });
+    // No role is made for a user: the node keeps the policies on the user.
+    expect(api.callsTo('POST', '/roles')).toHaveLength(0);
+  });
+
+  it('a change of a user that lost to another is said, and the user read again (PLAN Goal AA)', async () => {
+    let reads = 0;
+    fakeApi({
+      'GET /users/bob': () => {
+        reads += 1;
+        return json(200, user({ version: `v-${String(reads)}` }));
+      },
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, []),
+      'GET /policies': () => json(200, []),
+      'PUT /users/bob': () => refusal(412, 'PreconditionFailed', 'Changed since it was read'),
+    });
+    render(<UserScreen name="bob" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Changed since it was read');
+    await waitFor(() => {
+      expect(reads).toBeGreaterThan(1);
+    });
   });
 });
 

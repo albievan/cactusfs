@@ -8,6 +8,7 @@ import { Loading } from '../ui/Loading';
 import { NamePicker } from '../ui/NamePicker';
 import { NamesEditor } from '../ui/NamesEditor';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { changedMeanwhile, ifMatch } from '../ui/version';
 
 function loadGroups() {
   return unwrap(api.GET('/groups'));
@@ -31,11 +32,21 @@ export function GroupsScreen() {
     });
   };
 
-  const save = (group: string, newRoles: string[]) => {
+  // A change is made from the group as the list showed it (PLAN Goal AA):
+  // changed by somebody else since, the node refuses it, and the list is
+  // read again to show what the group is now.
+  const save = (group: string, version: string | undefined, newRoles: string[]) => {
     void action.run(async () => {
-      await unwrap(
-        api.PUT('/groups/{name}', { params: { path: { name: group } }, body: { roles: newRoles } }),
-      );
+      try {
+        await unwrap(
+          api.PUT('/groups/{name}', { params: { path: { name: group }, header: ifMatch(version) }, body: { roles: newRoles } }),
+        );
+      } catch (error) {
+        if (changedMeanwhile(error)) {
+          groups.reload();
+        }
+        throw error;
+      }
       setEditing(null);
       groups.reload();
     });
@@ -103,7 +114,7 @@ export function GroupsScreen() {
                         names={group.roles}
                         busy={action.busy}
                         onSave={(names) => {
-                          save(group.name, names);
+                          save(group.name, group.version, names);
                         }}
                         onCancel={() => {
                           setEditing(null);

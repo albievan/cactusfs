@@ -1069,7 +1069,8 @@ export interface paths {
          * Change a user
          * @description Replaces the groups, the roles and the state of a user, and the password when one is given. A new
          *     password ends every console session of the user at once - locked ones too, and that of the caller
-         *     when the caller changes their own: the next request of such a session answers 401.
+         *     when the caller changes their own: the next request of such a session answers 401. With `If-Match`
+         *     the change is made only while the user is of that `version` (412 `PreconditionFailed` otherwise).
          */
         put: operations["updateUser"];
         post?: never;
@@ -2791,12 +2792,22 @@ export interface components {
             disabled: boolean;
             /** @description Whether the user can sign in to the console. */
             has_password: boolean;
+            /** @description The policies the user holds as their own, beside those of their roles and groups. */
+            policies?: components["schemas"]["Name"][];
+            /**
+             * @description The version of what is stored (PLAN Goal AA). Send it back in `If-Match` with a change, and the
+             *     change is made only while the user is still of this version - otherwise 412 `PreconditionFailed`,
+             *     decided in the change itself.
+             */
+            version?: string;
             /** @description Where a link to reset the user's password is sent. Absent when the user has none. */
             email?: string;
             /** Format: date-time */
             created_at: string;
         };
         UserCreate: {
+            /** @description The policies the user holds as their own (PLAN Goal AA). */
+            policies?: components["schemas"]["Name"][];
             /** @description Where a link to reset the user's password is sent (PLAN Goal W). Empty or absent is none. */
             email?: string;
             name: components["schemas"]["Name"];
@@ -2861,6 +2872,8 @@ export interface components {
             roles: components["schemas"]["Name"][];
             /** @description The linked groups the user is in, where the caller may list groups. */
             groups: components["schemas"]["Name"][];
+            /** @description The linked policies the user holds as their own. */
+            policies?: components["schemas"]["Name"][];
         };
         /** @description What revoking a user did. */
         UserRevocation: {
@@ -2872,6 +2885,8 @@ export interface components {
             keys_left: string[];
         };
         UserUpdate: {
+            /** @description When given, the policies the user holds as their own; an empty list takes them all away. When absent, they are kept. */
+            policies?: components["schemas"]["Name"][];
             /**
              * @description When given, sets the user's email address; an empty string removes it. When absent, the address
              *     the user has is kept.
@@ -2891,6 +2906,12 @@ export interface components {
             roles: components["schemas"]["Name"][];
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description The version of what is stored (PLAN Goal AA). Send it back in `If-Match` with a change, and the
+             *     change is made only while the group is still of this version - otherwise 412 `PreconditionFailed`,
+             *     decided in the change itself.
+             */
+            version?: string;
         };
         GroupCreate: {
             name: components["schemas"]["Name"];
@@ -3689,6 +3710,12 @@ export interface components {
         };
     };
     parameters: {
+        /**
+         * @description The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
+         *     what is stored is still of that version; otherwise 412 `PreconditionFailed`, and nothing is changed.
+         *     Without it the change is made whatever is stored now.
+         */
+        IfMatchVersion: string;
         /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
         IdempotencyKey: string;
         /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
@@ -5763,6 +5790,12 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
                 "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+                /**
+                 * @description The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
+                 *     what is stored is still of that version; otherwise 412 `PreconditionFailed`, and nothing is changed.
+                 *     Without it the change is made whatever is stored now.
+                 */
+                "If-Match"?: components["parameters"]["IfMatchVersion"];
             };
             path: {
                 name: components["parameters"]["EntityName"];
@@ -6020,6 +6053,12 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
                 "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+                /**
+                 * @description The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
+                 *     what is stored is still of that version; otherwise 412 `PreconditionFailed`, and nothing is changed.
+                 *     Without it the change is made whatever is stored now.
+                 */
+                "If-Match"?: components["parameters"]["IfMatchVersion"];
             };
             path: {
                 name: components["parameters"]["EntityName"];

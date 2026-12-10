@@ -1447,6 +1447,11 @@ type Group struct {
 	// Name The name of a user, group, role or policy.
 	Name  Name   `json:"name"`
 	Roles []Name `json:"roles"`
+
+	// Version The version of what is stored (PLAN Goal AA). Send it back in `If-Match` with a change, and the
+	// change is made only while the group is still of this version - otherwise 412 `PreconditionFailed`,
+	// decided in the change itself.
+	Version *string `json:"version,omitempty"`
 }
 
 // GroupCreate defines model for GroupCreate.
@@ -1576,6 +1581,9 @@ type LinkedUser struct {
 
 	// Name The name of a user, group, role or policy.
 	Name Name `json:"name"`
+
+	// Policies The linked policies the user holds as their own.
+	Policies *[]Name `json:"policies,omitempty"`
 
 	// Roles The linked roles the user holds directly.
 	Roles []Name `json:"roles"`
@@ -2828,8 +2836,16 @@ type User struct {
 	HasPassword bool `json:"has_password"`
 
 	// Name The name of a user, group, role or policy.
-	Name  Name   `json:"name"`
-	Roles []Name `json:"roles"`
+	Name Name `json:"name"`
+
+	// Policies The policies the user holds as their own, beside those of their roles and groups.
+	Policies *[]Name `json:"policies,omitempty"`
+	Roles    []Name  `json:"roles"`
+
+	// Version The version of what is stored (PLAN Goal AA). Send it back in `If-Match` with a change, and the
+	// change is made only while the user is still of this version - otherwise 412 `PreconditionFailed`,
+	// decided in the change itself.
+	Version *string `json:"version,omitempty"`
 }
 
 // UserCreate defines model for UserCreate.
@@ -2843,6 +2859,9 @@ type UserCreate struct {
 	// Name The name of a user, group, role or policy.
 	Name     Name    `json:"name"`
 	Password *string `json:"password,omitempty"`
+
+	// Policies The policies the user holds as their own (PLAN Goal AA).
+	Policies *[]Name `json:"policies,omitempty"`
 	Roles    *[]Name `json:"roles,omitempty"`
 }
 
@@ -2869,6 +2888,9 @@ type UserUpdate struct {
 
 	// Password When given, replaces the console password.
 	Password *string `json:"password,omitempty"`
+
+	// Policies When given, the policies the user holds as their own; an empty list takes them all away. When absent, they are kept.
+	Policies *[]Name `json:"policies,omitempty"`
 	Roles    []Name  `json:"roles"`
 }
 
@@ -2883,6 +2905,9 @@ type EntityName = Name
 
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
+
+// IfMatchVersion defines model for IfMatchVersion.
+type IfMatchVersion = string
 
 // ObjectKey defines model for ObjectKey.
 type ObjectKey = string
@@ -3311,6 +3336,11 @@ type UpdateGroupParams struct {
 
 	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+
+	// IfMatch The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
+	// what is stored is still of that version; otherwise 412 `PreconditionFailed`, and nothing is changed.
+	// Without it the change is made whatever is stored now.
+	IfMatch *IfMatchVersion `json:"If-Match,omitempty"`
 }
 
 // DeleteAPIKeyParams defines parameters for DeleteAPIKey.
@@ -3551,6 +3581,11 @@ type UpdateUserParams struct {
 
 	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+
+	// IfMatch The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
+	// what is stored is still of that version; otherwise 412 `PreconditionFailed`, and nothing is changed.
+	// Without it the change is made whatever is stored now.
+	IfMatch *IfMatchVersion `json:"If-Match,omitempty"`
 }
 
 // CreateAPIKeyParams defines parameters for CreateAPIKey.
@@ -7442,6 +7477,25 @@ func (siw *ServerInterfaceWrapper) UpdateGroup(w http.ResponseWriter, r *http.Re
 
 	}
 
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatchVersion
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateGroup(w, r, name, params)
 	}))
@@ -9718,6 +9772,25 @@ func (siw *ServerInterfaceWrapper) UpdateUser(w http.ResponseWriter, r *http.Req
 		}
 
 		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatchVersion
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
 
 	}
 

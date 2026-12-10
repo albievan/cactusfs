@@ -1,8 +1,11 @@
 package iam
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
@@ -57,6 +60,9 @@ type User struct {
 	// directly.
 	Groups []string
 	Roles  []string
+	// Policies are the policies the user holds directly, beside those of
+	// their roles and groups (PLAN Goal AA, ADR-0037).
+	Policies []string
 	// Disabled suspends the user: every key and session stops working, and
 	// nothing is deleted.
 	Disabled bool
@@ -83,7 +89,44 @@ func (u User) Validate() error {
 			return err
 		}
 	}
+	if err := validateNames("policies", u.Policies); err != nil {
+		return err
+	}
 	return validateNames("roles", u.Roles)
+}
+
+// Version is a version of what is stored of the user, for a precondition
+// (If-Match, PLAN Goal AA): it changes with any of the user's groups,
+// roles, policies, status, email address or time of creation. The password
+// hash is not part of it: a change of password alone is no change another
+// administrator's edit could undo, since an edit that names no password
+// keeps the one there is.
+func (u User) Version() string {
+	return version("user", []string{u.Name}, u.Groups, u.Roles, u.Policies,
+		[]string{strconv.FormatBool(u.Disabled), u.Email, u.CreatedAt.UTC().Format(time.RFC3339Nano)})
+}
+
+// Version is a version of what is stored of the group, for a precondition.
+func (g Group) Version() string {
+	return version("group", []string{g.Name}, g.Roles, []string{g.CreatedAt.UTC().Format(time.RFC3339Nano)})
+}
+
+// version hashes lists of strings, each list and each string as a
+// netstring, so that no two different contents read the same.
+func version(kind string, lists ...[]string) string {
+	h := sha256.New()
+	field := func(s string) {
+		// A netstring: "<length>:<bytes>,".
+		h.Write([]byte(strconv.Itoa(len(s)) + ":" + s + ","))
+	}
+	field(kind)
+	for _, list := range lists {
+		field(strconv.Itoa(len(list)))
+		for _, s := range list {
+			field(s)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // Group is a set of users that hold roles together.

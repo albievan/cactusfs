@@ -1776,3 +1776,70 @@ func TestRevokeUserMeetsKeysMadeMeanwhileAndRefused(t *testing.T) {
 		t.Errorf("%d failed records of the key that stayed, want 1", failed)
 	}
 }
+
+// TestPoliciesOfAUsersOwnAndChangesAtAVersion (PLAN Goal AA): a user holds
+// policies of their own, kept when a change names none; a change from a
+// version that is no longer the user's or the group's is refused, and the
+// change that came first is kept.
+func TestPoliciesOfAUsersOwnAndChangesAtAVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newIAMFixture(t)
+	if err := f.iam.PutPolicy(ctx, f.root, "photos-read", []byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::photos/*"}]}`), true); err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.iam.CreateUser(ctx, f.root, app.UserInput{Name: "olga", Policies: &[]string{"photos-read"}})
+	if err != nil || !slices.Equal(created.Policies, []string{"photos-read"}) {
+		t.Fatalf("CreateUser = %+v, %v", created, err)
+	}
+	for _, c := range []struct {
+		name string
+		in   app.UserInput
+		want []string
+	}{
+		{name: "a change that names no policies keeps them", in: app.UserInput{Name: "olga", Roles: []string{iam.RoleReadOnly}}, want: []string{"photos-read"}},
+		{name: "an empty list takes them away", in: app.UserInput{Name: "olga", Policies: &[]string{}}, want: nil},
+		{name: "a built-in policy can be held", in: app.UserInput{Name: "olga", Policies: &[]string{iam.RoleAuditor}}, want: []string{iam.RoleAuditor}},
+	} {
+		got, err := f.iam.UpdateUser(ctx, f.root, c.in)
+		if err != nil || !slices.Equal(got.Policies, c.want) {
+			t.Errorf("%s: UpdateUser = %+v, %v", c.name, got.Policies, err)
+		}
+	}
+	if _, err := f.iam.UpdateUser(ctx, f.root, app.UserInput{Name: "olga", Policies: &[]string{"no-such-policy"}}); !errors.Is(err, domain.ErrEntityNotFound) {
+		t.Errorf("a policy that is not there = %v", err)
+	}
+
+	read, err := f.iam.GetUser(ctx, f.root, "olga")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.iam.UpdateUser(ctx, f.root, app.UserInput{Name: "olga", Disabled: true, Policies: &read.Policies, IfMatch: read.Version()}); err != nil {
+		t.Fatalf("a change at the version read: %v", err)
+	}
+	stale := app.UserInput{Name: "olga", Roles: []string{iam.RoleClusterAdmin}, IfMatch: read.Version()}
+	if _, err := f.iam.UpdateUser(ctx, f.root, stale); !errors.Is(err, domain.ErrPreconditionFailed) {
+		t.Errorf("a change from a version that is gone = %v", err)
+	}
+	if now, _ := f.iam.GetUser(ctx, f.root, "olga"); !now.Disabled || len(now.Roles) != 0 {
+		t.Errorf("olga = %+v: the first change is not the one kept", now)
+	}
+
+	if err := f.iam.PutGroup(ctx, f.root, iam.Group{Name: "crew", Roles: []string{iam.RoleReadOnly}}, true); err != nil {
+		t.Fatal(err)
+	}
+	group, err := f.iam.GetGroup(ctx, f.root, "crew")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.iam.ReplaceGroup(ctx, f.root, iam.Group{Name: "crew"}, group.Version()); err != nil {
+		t.Fatalf("ReplaceGroup at the version read: %v", err)
+	}
+	if err := f.iam.ReplaceGroup(ctx, f.root, iam.Group{Name: "crew", Roles: []string{iam.RoleClusterAdmin}}, group.Version()); !errors.Is(err, domain.ErrPreconditionFailed) {
+		t.Errorf("ReplaceGroup from a version that is gone = %v", err)
+	}
+	bob := f.as(t, f.user(t, "bob", iam.RoleReadOnly))
+	if err := f.iam.ReplaceGroup(ctx, bob, iam.Group{Name: "crew"}, group.Version()); !errors.Is(err, domain.ErrAccessDenied) {
+		t.Errorf("ReplaceGroup by a read-only user = %v", err)
+	}
+}

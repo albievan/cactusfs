@@ -3,3 +3,6 @@ entry	mail.settings.delete	{"type":"mail.settings.delete","iam":{}}
 entry	iam.reset.issue	{"type":"iam.reset.issue","iam":{"reset":{"token_hash":"ab12","user":"auser","created_at":"2026-12-09T10:00:00Z","expires_at":"2026-12-09T10:30:00Z"}}}
 entry	iam.reset.redeem	{"type":"iam.reset.redeem","iam":{"session":{"token_hash":"pwchange:x","user":"auser","csrf_hash":"","created_at":"2026-12-09T10:00:00Z","expires_at":"2026-12-09T11:00:00Z"},"redeem":{"token_hash":"ab12","user":"auser","password_hash":"hash-2"}}}
 entry	iam.user.put with an email	{"type":"iam.user.put","iam":{"create":true,"user":{"name":"auser","password_hash":"hash-1","email":"auser@example.com","created_at":"2026-12-09T10:00:00Z"}}}
+entry	iam.user.put with policies	{"type":"iam.user.put","iam":{"create":true,"known":["auditor"],"user":{"name":"puser","policies":["p-read","auditor"],"created_at":"2026-12-09T10:00:00Z"}}}
+entry	iam.user.put at a version	{"type":"iam.user.put","iam":{"known":["read-only"],"user":{"name":"auser","roles":["read-only"],"created_at":"2026-12-09T10:00:00Z"},"if_match":"0123456789abcdef0123456789abcdef","keep_password":true}}
+entry	iam.group.put at a version	{"type":"iam.group.put","iam":{"known":["read-only"],"group":{"name":"team","roles":["read-only"],"created_at":"2026-12-09T10:00:00Z"},"if_match":"fedcba9876543210fedcba9876543210"}}

@@ -52,6 +52,9 @@ type LinkedUser struct {
 	Roles []string
 	// Groups are the linked groups the user is in.
 	Groups []string
+	// Policies are the linked policies the user holds as their own (PLAN
+	// Goal AA).
+	Policies []string
 }
 
 // BucketLinks is what is linked to a bucket, as far as the caller may see.
@@ -166,12 +169,13 @@ func (s *BucketLinksService) Links(ctx context.Context, principal iam.Principal,
 		for _, user := range users {
 			roles := slices.DeleteFunc(slices.Clone(user.Roles), func(role string) bool { return !linkedRoles[role] })
 			groups := slices.DeleteFunc(slices.Clone(user.Groups), func(group string) bool { return !linkedGroups[group] })
-			if len(roles) > 0 || len(groups) > 0 {
+			own := slices.DeleteFunc(slices.Clone(user.Policies), func(policy string) bool { return !linked[policy] })
+			if len(roles) > 0 || len(groups) > 0 || len(own) > 0 {
 				// A user's groups are named only where the caller may list groups.
 				if !out.GroupsIncluded {
 					groups = nil
 				}
-				out.Users = append(out.Users, LinkedUser{Name: user.Name, Disabled: user.Disabled, Roles: roles, Groups: groups})
+				out.Users = append(out.Users, LinkedUser{Name: user.Name, Disabled: user.Disabled, Roles: roles, Groups: groups, Policies: own})
 			}
 		}
 	}

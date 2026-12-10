@@ -7,6 +7,7 @@ import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { atVersion, ifMatch } from '../ui/version';
 
 function loadUsers() {
   return unwrap(api.GET('/users'));
@@ -174,12 +175,18 @@ function UserRowActions({ user, onChanged }: { user: User; onChanged: () => void
       // The user as they are now, not as the list showed them when it was
       // loaded: only the status is turned over, so that roles or groups
       // another administrator changed since are not written back.
-      const current = await unwrap(api.GET('/users/{name}', { params: { path: { name: user.name } } }));
-      await unwrap(
-        api.PUT('/users/{name}', {
-          params: { path: { name: user.name } },
-          body: { roles: current.roles, groups: current.groups, disabled: !user.disabled },
-        }),
+      // At the version read (PLAN Goal AA): a change that comes between
+      // the read and the write is read again, not written over.
+      await atVersion(
+        () => unwrap(api.GET('/users/{name}', { params: { path: { name: user.name } } })),
+        async (current) => {
+          await unwrap(
+            api.PUT('/users/{name}', {
+              params: { path: { name: user.name }, header: ifMatch(current.version) },
+              body: { roles: current.roles, groups: current.groups, disabled: !user.disabled },
+            }),
+          );
+        },
       );
       setSaid(user.disabled ? `Enabled ${user.name}.` : `Disabled ${user.name}; their sessions are ended.`);
       onChanged();

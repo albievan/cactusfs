@@ -40,6 +40,22 @@ func (d *iamStore) PutUser(ctx context.Context, u iam.User, create bool, record 
 	return err
 }
 
+// ReplaceUser implements ports.IAMStore.
+func (d *iamStore) ReplaceUser(ctx context.Context, u iam.User, version string, keepPassword bool, record audit.Record) error {
+	ctx, done := d.t.call(ctx, portIAM, "ReplaceUser")
+	err := d.next.ReplaceUser(ctx, u, version, keepPassword, record)
+	done(err)
+	return err
+}
+
+// ReplaceGroup implements ports.IAMStore.
+func (d *iamStore) ReplaceGroup(ctx context.Context, g iam.Group, version string, record audit.Record) error {
+	ctx, done := d.t.call(ctx, portIAM, "ReplaceGroup")
+	err := d.next.ReplaceGroup(ctx, g, version, record)
+	done(err)
+	return err
+}
+
 // DeleteUser implements ports.IAMStore.
 func (d *iamStore) DeleteUser(ctx context.Context, name string, record audit.Record) error {
 	ctx, done := d.t.call(ctx, portIAM, "DeleteUser")

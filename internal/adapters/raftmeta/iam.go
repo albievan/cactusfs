@@ -105,6 +105,12 @@ type iamCmd struct {
 	Mail   *mailSettingsRecord `json:"mail,omitempty"`
 	Reset  *resetRecord        `json:"reset,omitempty"`
 	Redeem *redeemCmd          `json:"redeem,omitempty"`
+	// IfMatch, on a put of a user or a group, is the version what is
+	// stored must have for the change to be made (schema 7, PLAN Goal AA).
+	IfMatch string `json:"if_match,omitempty"`
+	// KeepPassword, on a put of a user at a version, keeps the password
+	// hash stored when the entry is applied (schema 7, PLAN Goal AA).
+	KeepPassword bool `json:"keep_password,omitempty"`
 	// At is the time of a touch or of an expiry sweep.
 	At time.Time `json:"at,omitzero"`
 	// Audit is the record of the change, appended in the same transaction.
@@ -112,9 +118,11 @@ type iamCmd struct {
 }
 
 type userRecord struct {
-	Name         string   `json:"name"`
-	Groups       []string `json:"groups,omitempty"`
-	Roles        []string `json:"roles,omitempty"`
+	Name   string   `json:"name"`
+	Groups []string `json:"groups,omitempty"`
+	Roles  []string `json:"roles,omitempty"`
+	// Policies are of schema 7 (PLAN Goal AA).
+	Policies     []string `json:"policies,omitempty"`
 	Disabled     bool     `json:"disabled,omitempty"`
 	PasswordHash string   `json:"password_hash,omitempty"`
 	// Email is of schema 7.
@@ -225,15 +233,15 @@ func (r auditRecord) toDomain() audit.Record {
 
 func userToRecord(u iam.User) *userRecord {
 	return &userRecord{
-		Name: u.Name, Groups: u.Groups, Roles: u.Roles, Disabled: u.Disabled, PasswordHash: u.PasswordHash, Email: u.Email,
-		CreatedAt: u.CreatedAt.UTC(),
+		Name: u.Name, Groups: u.Groups, Roles: u.Roles, Policies: u.Policies, Disabled: u.Disabled, PasswordHash: u.PasswordHash,
+		Email: u.Email, CreatedAt: u.CreatedAt.UTC(),
 	}
 }
 
 func (r userRecord) toDomain() iam.User {
 	return iam.User{
-		Name: r.Name, Groups: r.Groups, Roles: r.Roles, Disabled: r.Disabled, PasswordHash: r.PasswordHash, Email: r.Email,
-		CreatedAt: r.CreatedAt,
+		Name: r.Name, Groups: r.Groups, Roles: r.Roles, Policies: r.Policies, Disabled: r.Disabled, PasswordHash: r.PasswordHash,
+		Email: r.Email, CreatedAt: r.CreatedAt,
 	}
 }
 
@@ -379,6 +387,9 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 		if name := missing(tx, rolesBucket(), u.Roles, c.Known); name != "" {
 			return refuse(domain.ErrEntityNotFound, "role %s", name)
 		}
+		if name := missing(tx, policiesBucket(), u.Policies, c.Known); name != "" {
+			return refuse(domain.ErrEntityNotFound, "policy %s", name)
+		}
 		if u.Email != "" {
 			if err := iam.ValidateEmail(u.Email); err != nil {
 				return applyResult{err: err}, nil
@@ -388,9 +399,23 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 		// makes every link to reset their password go (schema 7): a link
 		// mailed to an address the user no longer has is no longer good.
 		var stored userRecord
-		if found, err := getJSON(tx, usersBucket(), u.Name, &stored); err != nil {
+		found, err := getJSON(tx, usersBucket(), u.Name, &stored)
+		if err != nil {
 			return applyResult{}, err
-		} else if found && (stored.PasswordHash != u.PasswordHash || stored.Email != u.Email || u.Disabled) {
+		}
+		// A precondition is judged against what is stored, in this entry.
+		if c.IfMatch != "" {
+			if !found {
+				return refuse(domain.ErrEntityNotFound, "user %s", u.Name)
+			}
+			if stored.toDomain().Version() != c.IfMatch {
+				return refuse(domain.ErrPreconditionFailed, "user %s was changed since it was read", u.Name)
+			}
+			if c.KeepPassword {
+				u.PasswordHash = stored.PasswordHash
+			}
+		}
+		if found && (stored.PasswordHash != u.PasswordHash || stored.Email != u.Email || u.Disabled) {
 			if err := deleteResetsOf(tx, u.Name); err != nil {
 				return applyResult{}, err
 			}
@@ -424,6 +449,19 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 		}
 		if name := missing(tx, rolesBucket(), g.Roles, c.Known); name != "" {
 			return refuse(domain.ErrEntityNotFound, "role %s", name)
+		}
+		if c.IfMatch != "" {
+			var stored groupRecord
+			found, err := getJSON(tx, groupsBucket(), g.Name, &stored)
+			if err != nil {
+				return applyResult{}, err
+			}
+			if !found {
+				return refuse(domain.ErrEntityNotFound, "group %s", g.Name)
+			}
+			if (iam.Group{Name: stored.Name, Roles: stored.Roles, CreatedAt: stored.CreatedAt}).Version() != c.IfMatch {
+				return refuse(domain.ErrPreconditionFailed, "group %s was changed since it was read", g.Name)
+			}
 		}
 		return putEntity(tx, groupsBucket(), g.Name, "group", c.Create, g)
 	case cmdDeleteGroup:
@@ -461,6 +499,17 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 		}
 		return putEntity(tx, policiesBucket(), p.Name, "policy", c.Create, p)
 	case cmdDeletePolicy:
+		// A policy a user holds directly is in use, as one a role holds is.
+		heldByUser := func(raw []byte) bool {
+			var u userRecord
+			return json.Unmarshal(raw, &u) == nil && slices.Contains(u.Policies, c.Name)
+		}
+		if inUse, err := anyWhere(tx, usersBucket(), heldByUser); err != nil || inUse {
+			if err != nil {
+				return applyResult{}, err
+			}
+			return refuse(domain.ErrEntityInUse, "policy %s is held by a user", c.Name)
+		}
 		return deleteEntity(tx, policiesBucket(), c.Name, "policy", rolesBucket(), func(raw []byte) bool {
 			var r roleRecord
 			return json.Unmarshal(raw, &r) == nil && slices.Contains(r.Policies, c.Name)
@@ -632,7 +681,31 @@ func (s *Store) PutUser(ctx context.Context, u iam.User, create bool, record aud
 	if err := u.Validate(); err != nil {
 		return fmt.Errorf("raftmeta.PutUser: %w", err)
 	}
-	return s.proposeIAM(ctx, "PutUser", cmdPutUser, iamCmd{Create: create, User: userToRecord(u), Known: known(u.Roles)}, record)
+	return s.proposeIAM(ctx, "PutUser", cmdPutUser, iamCmd{Create: create, User: userToRecord(u), Known: known(slices.Concat(u.Roles, u.Policies))}, record)
+}
+
+// ReplaceUser implements ports.IAMStore.
+func (s *Store) ReplaceUser(ctx context.Context, u iam.User, version string, keepPassword bool, record audit.Record) error {
+	if err := u.Validate(); err != nil {
+		return fmt.Errorf("raftmeta.ReplaceUser: %w", err)
+	}
+	if version == "" {
+		return fmt.Errorf("raftmeta.ReplaceUser: %w: no version to match", domain.ErrInvalidArgument)
+	}
+	c := iamCmd{User: userToRecord(u), Known: known(slices.Concat(u.Roles, u.Policies)), IfMatch: version, KeepPassword: keepPassword}
+	return s.proposeIAM(ctx, "ReplaceUser", cmdPutUser, c, record)
+}
+
+// ReplaceGroup implements ports.IAMStore.
+func (s *Store) ReplaceGroup(ctx context.Context, g iam.Group, version string, record audit.Record) error {
+	if err := g.Validate(); err != nil {
+		return fmt.Errorf("raftmeta.ReplaceGroup: %w", err)
+	}
+	if version == "" {
+		return fmt.Errorf("raftmeta.ReplaceGroup: %w: no version to match", domain.ErrInvalidArgument)
+	}
+	c := iamCmd{Group: &groupRecord{Name: g.Name, Roles: g.Roles, CreatedAt: g.CreatedAt.UTC()}, Known: known(g.Roles), IfMatch: version}
+	return s.proposeIAM(ctx, "ReplaceGroup", cmdPutGroup, c, record)
 }
 
 // DeleteUser implements ports.IAMStore.
@@ -922,7 +995,8 @@ func resolveUser(tx *bbolt.Tx, name string) (user iam.User, documents []iam.Docu
 		}
 	}
 	builtIn := iam.BuiltInPolicies()
-	var policyNames []string
+	// The user's own policies (PLAN Goal AA), then those of their roles.
+	policyNames := slices.Clone(user.Policies)
 	for _, roleName := range iam.RoleNames(user, groups) {
 		if iam.IsBuiltIn(roleName) {
 			policyNames = append(policyNames, roleName)

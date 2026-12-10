@@ -1948,6 +1948,9 @@ func TestIAMOnEveryNodeOfACluster(t *testing.T) {
 	porttest.IAMContract(t, func(t *testing.T) porttest.IAM {
 		c := newTestCluster(t)
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
+		// Every member registers, as cactusfs does when it starts, so
+		// that what only this release writes (schema 7) may be written.
+		c.register("m1", "m2", "m3", "s4")
 		return c.store("s4")
 	})
 }

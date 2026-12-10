@@ -505,7 +505,7 @@ func versionOf(e entry) byte {
 	case cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset:
 		return entrySchema7
 	}
-	if e.IAM != nil && e.IAM.User != nil && e.IAM.User.Email != "" {
+	if e.IAM != nil && (e.IAM.IfMatch != "" || e.IAM.KeepPassword || (e.IAM.User != nil && (e.IAM.User.Email != "" || len(e.IAM.User.Policies) > 0))) {
 		return entrySchema7
 	}
 	if e.Type == cmdRevokeNode {
@@ -898,7 +898,8 @@ func ofSchema7(e entry) bool {
 		return true
 	}
 	c := e.IAM
-	return c != nil && (c.Mail != nil || c.Reset != nil || c.Redeem != nil || (c.User != nil && c.User.Email != ""))
+	return c != nil && (c.Mail != nil || c.Reset != nil || c.Redeem != nil || c.IfMatch != "" || c.KeepPassword ||
+		(c.User != nil && (c.User.Email != "" || len(c.User.Policies) > 0)))
 }
 
 func iamPayloadFits(kind string, c iamCmd) bool {

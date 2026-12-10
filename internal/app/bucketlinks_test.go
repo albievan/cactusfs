@@ -47,6 +47,7 @@ func TestBucketLinks(t *testing.T) {
 		{Name: "direct", Roles: []string{"citydeep-role"}},
 		{Name: "viagroup", Groups: []string{"field"}},
 		{Name: "elsewhere", Roles: []string{"other-role"}},
+		{Name: "ownpolicy", Policies: &[]string{"citydeep-rw"}},
 	} {
 		if _, err := f.iam.CreateUser(ctx, f.root, u); err != nil {
 			t.Fatal(err)
@@ -86,7 +87,12 @@ func TestBucketLinks(t *testing.T) {
 		t.Errorf("groups = %+v", got.Groups)
 	}
 	users := names(len(got.Users), func(i int) string { return got.Users[i].Name })
-	if !got.UsersIncluded || !equalSet(users, []string{"direct", "viagroup"}) {
+	for _, u := range got.Users {
+		if u.Name == "ownpolicy" && (len(u.Policies) != 1 || u.Policies[0] != "citydeep-rw" || len(u.Roles) != 0) {
+			t.Errorf("a user linked by a policy of their own = %+v", u)
+		}
+	}
+	if !got.UsersIncluded || !equalSet(users, []string{"direct", "viagroup", "ownpolicy"}) {
 		t.Errorf("users = %+v", got.Users)
 	}
 
@@ -125,7 +131,7 @@ func TestBucketLinks(t *testing.T) {
 	if err != nil || !part.UsersIncluded || part.GroupsIncluded || part.RolesIncluded {
 		t.Fatalf("Links by who may list users only = %+v, %v", part, err)
 	}
-	if users := names(len(part.Users), func(i int) string { return part.Users[i].Name }); !equalSet(users, []string{"direct", "viagroup"}) {
+	if users := names(len(part.Users), func(i int) string { return part.Users[i].Name }); !equalSet(users, []string{"direct", "viagroup", "ownpolicy"}) {
 		t.Errorf("users = %v", users)
 	}
 	for _, u := range part.Users {

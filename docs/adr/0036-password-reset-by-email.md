@@ -41,7 +41,14 @@ written from RFC 5321 (SMTP), RFC 3207 (STARTTLS) and RFC 4616 (PLAIN) on Go's
 5. **Asking for a link** (`POST /password-reset`, no credentials) names a user name or an
    address and is answered `202` at once, before anything is looked up; a worker on the
    node then finds the users it names (at most five sharing an address), skips one who is
-   disabled, has no password or no address, and mails each a token. Nothing in the answer
+   disabled, has no password or no address, or holds `cluster-admin` - through a role, a
+   group or as a policy of their own (Albie, 2026-12-10) - and mails each a token. A link
+   of a user who holds `cluster-admin` when it is redeemed is refused as any link that is
+   no good is. "Holds `cluster-admin`" is read strictly (2026-12-10, PLAN Goal AA): also
+   whoever may grant rights - change any user, group, role or policy, make a key for
+   another user, or change themselves, a group they are in, a role or a policy they hold -
+   as the authorizer decides. The check at redemption is made before the redeem entry,
+   not in it: a user made cluster-admin in that moment can still redeem. Nothing in the answer
    or its timing says whether there was such a user. Limits, per node: five requests (and
    five confirmations) from one source address in 15 minutes, answered `429`; three links
    to one user in an hour, more dropped silently; 64 requests waiting, more dropped and

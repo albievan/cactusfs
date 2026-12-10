@@ -8,6 +8,7 @@ import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { changedMeanwhile, ifMatch } from '../ui/version';
 import { ApiKeys } from './ApiKeys';
 import { UserPolicies } from './UserPolicies';
 
@@ -21,6 +22,9 @@ export function UserScreen({ name }: UserScreenProps) {
   const load = useCallback(() => unwrap(api.GET('/users/{name}', { params: { path: { name } } })), [name]);
   const user = useLoad(load);
   const action = useAction();
+  // Said by the form, kept here: the form is made anew when the user is
+  // read again after it saved.
+  const [said, setSaid] = useState(false);
 
   const remove = () => {
     void action.run(async () => {
@@ -52,8 +56,22 @@ export function UserScreen({ name }: UserScreenProps) {
         {user.loading ? <Loading /> : null}
         {user.data === undefined ? null : (
           <>
-            {/* A fresh form when the roles change elsewhere on the screen. */}
-            <UserForm key={user.data.roles.join('\n')} user={user.data} action={action} />
+            {/* A fresh form whenever the user is read again at another version. */}
+            <UserForm
+              key={user.data.version ?? user.data.roles.join('\n')}
+              user={user.data}
+              action={action}
+              onReload={user.reload}
+              said={said}
+              onSaved={(done) => {
+                setSaid(done);
+                if (done) {
+                  // Read again, so that the rest of the screen - the
+                  // policies - goes on from the user's new version.
+                  user.reload();
+                }
+              }}
+            />
             <div className="danger-zone">
               <ConfirmButton
                 label="Delete user"
@@ -69,7 +87,7 @@ export function UserScreen({ name }: UserScreenProps) {
       {user.data === undefined ? null : (
         <section className="card card-body panel" aria-labelledby="user-policies">
           <h2 id="user-policies">Policies</h2>
-          <UserPolicies user={user.data} />
+          <UserPolicies key={user.data.version} user={user.data} onChanged={user.reload} />
         </section>
       )}
 
@@ -78,22 +96,34 @@ export function UserScreen({ name }: UserScreenProps) {
   );
 }
 
-function UserForm({ user, action }: { user: User; action: Action }) {
+interface UserFormProps {
+  user: User;
+  action: Action;
+  /** Reads the user again. */
+  onReload: () => void;
+  /** Whether the last save was made. */
+  said: boolean;
+  /** Called with false when a save begins, and with true when it was made. */
+  onSaved: (done: boolean) => void;
+}
+
+function UserForm({ user, action, onReload, said, onSaved }: UserFormProps) {
   const [saved, setSaved] = useState(user);
   const [roles, setRoles] = useState(user.roles);
   const [groups, setGroups] = useState(user.groups);
   const [disabled, setDisabled] = useState(user.disabled);
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState(user.email ?? '');
-  const [done, setDone] = useState(false);
 
   const save = (event: FormEvent) => {
     event.preventDefault();
-    setDone(false);
+    onSaved(false);
     void action.run(async () => {
+      // Made from the user as this form read them (PLAN Goal AA): changed by
+      // somebody else since, it is refused, and the user is read again.
       const changed = await unwrap(
         api.PUT('/users/{name}', {
-          params: { path: { name: user.name } },
+          params: { path: { name: user.name }, header: ifMatch(saved.version) },
           body: {
             roles,
             groups,
@@ -104,14 +134,19 @@ function UserForm({ user, action }: { user: User; action: Action }) {
             email: email.trim() === (saved.email ?? '') ? undefined : email.trim(),
           },
         }),
-      );
+      ).catch((error: unknown) => {
+        if (changedMeanwhile(error)) {
+          onReload();
+        }
+        throw error;
+      });
       setSaved(changed);
       setEmail(changed.email ?? '');
       setRoles(changed.roles);
       setGroups(changed.groups);
       setDisabled(changed.disabled);
       setPassword('');
-      setDone(true);
+      onSaved(true);
     });
   };
 
@@ -168,7 +203,7 @@ function UserForm({ user, action }: { user: User; action: Action }) {
         <button type="submit" className="btn btn-primary" disabled={action.busy} title="Save the changes">
           <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save changes</span>
         </button>
-        <span role="status">{done ? 'Saved.' : ''}</span>
+        <span role="status">{said ? 'Saved.' : ''}</span>
       </div>
     </form>
   );

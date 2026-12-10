@@ -56,6 +56,16 @@ func schema7Entries() map[string]entry {
 		"iam.user.put with an email": {Type: cmdPutUser, IAM: &iamCmd{Create: true, User: &userRecord{
 			Name: "auser", PasswordHash: "hash-1", Email: "auser@example.com", CreatedAt: at,
 		}}},
+		// PLAN Goal AA: policies of a user's own, and a change at a version.
+		"iam.user.put with policies": {Type: cmdPutUser, IAM: &iamCmd{Create: true, User: &userRecord{
+			Name: "puser", Policies: []string{"p-read", "auditor"}, CreatedAt: at,
+		}, Known: []string{"auditor"}}},
+		"iam.user.put at a version": {Type: cmdPutUser, IAM: &iamCmd{User: &userRecord{
+			Name: "auser", Roles: []string{"read-only"}, CreatedAt: at,
+		}, Known: []string{"read-only"}, IfMatch: "0123456789abcdef0123456789abcdef", KeepPassword: true}},
+		"iam.group.put at a version": {Type: cmdPutGroup, IAM: &iamCmd{Group: &groupRecord{
+			Name: "team", Roles: []string{"read-only"}, CreatedAt: at,
+		}, Known: []string{"read-only"}, IfMatch: "fedcba9876543210fedcba9876543210"}},
 	}
 }
 
@@ -64,7 +74,10 @@ func schema7Lines(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
 	entries := schema7Entries()
-	for _, name := range []string{cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset, "iam.user.put with an email"} {
+	for _, name := range []string{
+		cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset, "iam.user.put with an email",
+		"iam.user.put with policies", "iam.user.put at a version", "iam.group.put at a version",
+	} {
 		data, err := encodeEntry(entries[name], entrySchema7)
 		if err != nil {
 			t.Fatal(err)

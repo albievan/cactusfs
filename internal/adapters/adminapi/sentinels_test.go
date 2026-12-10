@@ -63,7 +63,7 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrCustomerKeyRequired:   {400, "InvalidArgument"},
 		domain.ErrCustomerKeyMismatch:   {500, "InternalError"},
 		domain.ErrCustomerKeyUnexpected: {500, "InternalError"},
-		domain.ErrPreconditionFailed:    {500, "InternalError"},
+		domain.ErrPreconditionFailed:    {412, "PreconditionFailed"},
 		domain.ErrNotModified:           {500, "InternalError"},
 		domain.ErrUploadNotFound:        {500, "InternalError"},
 		domain.ErrPartNotFound:          {500, "InternalError"},

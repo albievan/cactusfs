@@ -42,6 +42,7 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal W | Email, and resetting a password by it (ADR-0036, schema 7) | done 2026-12-09 |
 | Goal Y | Compact user actions in the first column | done 2026-12-09 |
 | Goal Z | The audit log newest first, and live | done 2026-12-09 |
+| Goal AA | Albie's answers of 2026-12-10: policies of a user's own, no reset by email for cluster-admin, If-Match on users and groups, milestones 9 and 10 completed, roll-out to k3s | in progress |
 
 As of 2026-11-10.
 
@@ -1074,6 +1075,45 @@ buttons must be the first column of the table." Albie chose revoke = sessions + 
 | Z.2 | done | Console | the audit screen opens newest first; "Live" polls every 5 s and adds what is new on top; oldest first at `?order=asc` | `web/src/screens/AuditScreen.tsx`, `Screens.tsx` |
 | Z.3 | done | Review, gates, commit | as T.6 | - |
 
+## Goal AA — Albie's answers of 2026-12-10
+
+Albie, answering the report of Goals R to Z: "1. only list buckets allowed, 2. fine, 3.
+yes, 4. fine, cluster-admin excluded, 5. fine, 6. complete adr-0032 and adr-0033 and
+milestone 10, 7. fine, 8. fix the issue. the roll out to .72".
+
+- 1, 2, 5, 7 are decisions, recorded below: the bucket list stays as built (a Deny of
+  `s3:ListAllMyBuckets` hides the other buckets; only the buckets a user may list are
+  listed); the create-only check of a sub-bucket stays a check before the change; schema
+  7 is one-way; the default console user stays on the acceptance hosts.
+- 3: **policies of a user's own.** A user holds policies directly, as an AWS IAM user
+  does, beside those of their roles and groups: `User.Policies`, kept in the user's
+  record (metadata schema 7, not yet in a release - v0.7.0 is schema 5 - so it joins
+  schema 7, with the golden file renewed). The node decides; the console picks them from
+  the list. A policy a user holds cannot be deleted, as one a role holds cannot.
+- 4: **no reset by email for cluster-admin.** A user whose policies - through a role, a
+  group or their own - include the built-in `cluster-admin` is sent no link, and a link
+  of theirs is refused, whenever it is redeemed.
+- 8: **If-Match on users and groups.** `GET` and `PUT` of `/users/{name}` and
+  `/groups/{name}` answer a `version` (in the body, not an `ETag` header: no generated
+  answer had to change shape), a version of what is stored; `PUT` takes
+  `If-Match`, and the state machine refuses the change with 412 `PreconditionFailed`
+  when what is stored is no longer that version - in the entry that makes it, so two
+  changes cannot both pass. The console sends it on every change of a user or a group,
+  and says when someone else changed it first.
+- 6: ADR-0032 and ADR-0033 are accepted already; milestone 9 ends with 9.13, the
+  roll-out, approved now; milestone 10's row is brought up to its steps (all done).
+
+| ID | Status | Step | Acceptance criterion | Files |
+|---|---|---|---|---|
+| AA.1 | done | Domain | `User.Policies` validated; `User.Version()` and `Group.Version()` - a hash, as netstrings, of what is stored but the password hash, pinned by a test of fixed values (part of schema 7); table tests | `internal/domain/iam/entities.go`, `entities_version_test.go` |
+| AA.2 | done | Metadata, schema 7 | the user record keeps `policies`; new port methods `ReplaceUser(u, version, keepPassword)` and `ReplaceGroup(g, version)` carry `if_match` (and `keep_password`) in the IAM command, judged by the state machine after the references, and refused with `ErrPreconditionFailed` when the stored version differs; `keep_password` keeps the hash stored at apply; a user with policies or a command with `if_match` is schema 7; `resolveUser` adds the user's own policies; a user naming a policy that is not there is refused; a policy a user holds is not deleted; golden file renewed (earlier lines unchanged); the IAM contract on every node of a cluster | `internal/ports/iam.go`, `internal/adapters/raftmeta/`, `internal/ports/porttest/`, `internal/adapters/telemetry/` |
+| AA.3 | done | Use cases | `UserInput.Policies`, `UserInput.IfMatch` (`UpdateUser` uses `ReplaceUser`, keeping the stored password when none is named); `IAMService.ReplaceGroup`; bucket links count a user's own policies (the explanation of access does through `ResolveUser`); reset by email skips and refuses whoever holds cluster-admin or may grant rights (the authorizer decides: change any user, group, role or policy, make a key for another, or change themselves, a group they are in, a role or a policy they hold); table tests | `internal/app/iam.go`, `bucketlinks.go`, `passwordreset.go` |
+| AA.4 | done | Contract and handlers | `policies` on User, UserCreate, UserUpdate and LinkedUser; `version` (in the body) on User and Group; `If-Match` on `PUT /users/{name}` and `PUT /groups/{name}` - `*`, weak tags and lists refused with 400; 412 `PreconditionFailed`; regenerated | `api/openapi/admin.yaml`, `adminapi`, generated |
+| AA.5 | done | Console | a user's own policies picked from the list and saved through the node; every change of a user or group sends `If-Match` - forms are refused and read again, the row's toggle and the composer read again and try again, three times at most (`web/src/ui/version.ts`); the user is read again after a save | `web/src/` |
+| AA.6 | done | Documents | ADR-0037; ADR-0034 and ADR-0036 amended; threat model (question 81 answered; a row for lost updates); README | docs |
+| AA.7 | in_progress | Review, gates, commit | reviewer findings met; `make check` and `make test-chaos` green; pushed | - |
+| AA.8 | todo | Roll-out to k3s (9.13) | one pod at a time from build 345, by the roll-out rule (a fresh worktree, `version` read before import, stop at the first pod not Ready); seen working; milestones 9 and 10 marked done | - |
+
 ## Decisions
 
 | Date | Decision | Reason |
@@ -1820,3 +1860,8 @@ buttons must be the first column of the table." Albie chose revoke = sessions + 
 | 2026-12-09 | Goals T, U, V, Y, Z after their review: Y - revoke lists the keys again after each round and records each key it could not delete as failed; the row's enable or disable reads the user afresh and turns over only the status. V - the console makes no `user.<name>` role to give a user policies directly: which role belongs to whom is not the console's to decide (ADR-0032) and such a role could be held by others; the user's page shows the policies they get, read only. U - the contract says that the create-only check is made before the change, not in it. T - whether a bucket is there is told by the links only to who may list it; the stand-in for "a character the pattern does not name" is always one. Z - `before=0` is refused. | Reviewer findings (1 blocker - PLAN.md, met by 3a1e27c - and 5 major) met. |
 | 2026-12-09 | Open: an atomic create-only for sub-buckets (U) needs the condition carried in the Raft entry - a change of the entry schema, so an ADR, a migration and an upgrade test; and giving a user policies directly (V) would want a server operation that owns a per-user role. Neither is built. | Each needs Albie's decision. |
 | 2026-12-09 | Goals T, U, V, W, Y and Z done: `make check` green on the gate host on one tree holding all six (coverage domain 96.7 %, app 92.9 %; s3-compat 68/68; the integration suite with `TestResettingAPasswordByEmail` against a STARTTLS sink beside four nodes) and `make test-chaos` green; the first gate failed at lint, met by a commit of its own; the six commits between were not gated one by one. | The evidence; said as it is. |
+| 2026-12-10 | Albie's answers: (1) the bucket list lists only the buckets a user may list - a Deny of `s3:ListAllMyBuckets` hides the others and refuses nothing, as built (ADR-0034's open item closed); (2) the create-only check of a sub-bucket stays a check before the change; (5) schema 7 is one-way, accepted; (7) the default console user stays on the acceptance hosts. | Albie, 2026-12-10. |
+| 2026-12-10 | Policies of a user's own are kept on the user (`User.Policies`), not in a role the node or the console makes for them: one record, one entry, nothing another user could hold, and what AWS IAM users have. It joins schema 7, which no release has: the entry schema is still being made. | Albie asked for direct grants made by the node (answer 3); a per-user role would need ownership the role does not carry. |
+| 2026-12-10 | If-Match on users and groups is decided in the entry that makes the change (the state machine compares the stored version), not by the use case before proposing it: a check before the change is the race Goal U still has. | Answer 8: "fix the issue". |
+| 2026-12-10 | Goal AA after its review (1 blocker, 3 major, 7 minor). Blocker: AA's rows described an ETag header and `PutUser`/`PutGroup` with `IfMatch`, and were `done` before the gate - corrected, `in_progress` until AA.7. Majors: (1) the version decides an entry, so it is pinned by fixed values and declared part of schema 7 (ADR-0037); (2) an edit at a version could write back a password changed after it read the user - the entry now carries `keep_password` and the state machine keeps the stored hash; (3) "cluster-admin excluded" is read strictly: whoever may grant rights, and so make themselves cluster-admin, is excluded too (the authorizer decides). Minors met: `*`, weak tags and lists in `If-Match` are 400; both stores judge references before the version; a group path and custom equivalents tested; the user is read again after a save. Accepted, not built: the cluster-admin check of a redemption is made before the redeem entry, not in it - a user made cluster-admin in that moment can still redeem (ADR-0036); "Who may do this?" counts a user's own policies through `ResolveUser`, which the IAM contract tests, and has no case of its own. Recorded: no node of the commits of 2026-12-09 (schema 7 without these fields) may join a cluster of this build; while the roll-out from build 345 is under way, every console change of a user or group is refused with 503. | Reviewer findings; CLAUDE.md section 3, stricter reading - an open question for Albie. |
+| 2026-12-10 | AA.1 to AA.6 done: `make check` green on the gate host on one tree (coverage domain 96.7 %, app 92.8 %; s3-compat 68/68), in two runs - the first stopped at `image` on a full disk (the build cache pruned, as approved), the steps after it run on the same tree. AA.7 waits for `make test-chaos`. | The evidence. |

@@ -59,7 +59,7 @@ func newMailFixture(t *testing.T) *mailFixture {
 		Store: f.store, KMS: kms, Authz: authz, Auditor: f.auditor, Mailer: f.mailer, Clock: f.clock,
 	})
 	f.resets = app.NewPasswordResetService(app.PasswordResetServiceConfig{
-		Users: f.store, Resets: f.store, Settings: f.settings, Mailer: f.mailer, Hasher: hasher, Auditor: f.auditor,
+		Users: f.store, Authz: authz, Resets: f.store, Settings: f.settings, Mailer: f.mailer, Hasher: hasher, Auditor: f.auditor,
 		Clock: f.clock, Entropy: rand.Reader, Logger: logger,
 	})
 	return f
@@ -362,6 +362,68 @@ func TestResettingAPasswordByEmail(t *testing.T) {
 		f.resets.Drain(ctx)
 		if err := f.resets.Request(ctx, "nobody", session("2001:db8::1")); err != nil {
 			t.Errorf("the /64 after the window = %v", err)
+		}
+	})
+
+	t.Run("a cluster-admin is sent no link, and a link of one is refused", func(t *testing.T) {
+		t.Parallel()
+		f := setUp(t)
+		root := porttest.Root()
+		mustNil := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Cluster-admin by name, through a group, and in all but name: a
+		// policy that lets its holder change any user, or only themselves,
+		// or a role they hold.
+		mustNil(f.iam.PutGroup(ctx, root, iam.Group{Name: "admins", Roles: []string{iam.RoleClusterAdmin}}, true))
+		mustNil(f.iam.PutPolicy(ctx, root, "everything", []byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["admin:*","s3:*"],"Resource":"*"}]}`), true))
+		mustNil(f.iam.PutPolicy(ctx, root, "self-edit", []byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"admin:PutUser","Resource":"arn:cactusfs:admin:::user/selfish"}]}`), true))
+		mustNil(f.iam.PutPolicy(ctx, root, "role-edit", []byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"admin:PutRole","Resource":"arn:cactusfs:admin:::role/mine"}]}`), true))
+		mustNil(f.iam.PutRole(ctx, root, iam.Role{Name: "mine", Policies: []string{"role-edit"}}, true))
+		admins := []app.UserInput{
+			{Name: "boss", Roles: []string{iam.RoleClusterAdmin}},
+			{Name: "direct", Policies: &[]string{iam.RoleClusterAdmin}},
+			{Name: "grouped", Groups: []string{"admins"}},
+			{Name: "custom", Policies: &[]string{"everything"}},
+			{Name: "selfish", Policies: &[]string{"self-edit"}},
+			{Name: "roler", Roles: []string{"mine"}},
+		}
+		for _, u := range admins {
+			u.Password, u.Email = "the first password", ptr(u.Name+"@example.com")
+			if _, err := f.iam.CreateUser(ctx, root, u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, u := range admins {
+			login := u.Name
+			if i%2 == 1 {
+				login = u.Name + "@example.com"
+			}
+			if err := f.resets.Request(ctx, login, session(fmt.Sprintf("10.0.3.%d", i+1))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.resets.Drain(ctx)
+		if sent := f.mailer.Sent(); len(sent) != 0 {
+			t.Fatalf("whoever is or may make themselves cluster-admin was sent %+v", sent)
+		}
+		// A link sent before the user became cluster-admin is refused.
+		if err := f.resets.Request(ctx, "auser", from); err != nil {
+			t.Fatal(err)
+		}
+		f.resets.Drain(ctx)
+		token := tokenOf(t, f)
+		if _, err := f.iam.UpdateUser(ctx, porttest.Root(), app.UserInput{Name: "auser", Roles: []string{iam.RoleClusterAdmin}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.resets.Confirm(ctx, token, "a brand new password", from); !errors.Is(err, domain.ErrInvalidResetToken) {
+			t.Errorf("the link of a user made cluster-admin since = %v", err)
+		}
+		if u, _ := f.store.GetUser(ctx, "auser"); u.PasswordHash != "test-hash:the first password" {
+			t.Errorf("the password was changed: %q", u.PasswordHash)
 		}
 	})
 

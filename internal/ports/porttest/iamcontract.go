@@ -327,6 +327,97 @@ func IAMContract(t *testing.T, open func(t *testing.T) IAM) {
 		}
 	})
 
+	// Policies of a user's own (PLAN Goal AA): resolved with those of the
+	// user's roles, each once; a policy that is not there is refused; a
+	// policy a user holds is in use.
+	t.Run("a user holds policies of their own", func(t *testing.T) {
+		t.Parallel()
+		s := open(t)
+		setup(t, s)
+		if err := s.PutUser(ctx, iam.User{Name: "dora", Policies: []string{"p-deny", "p-nowhere"}, CreatedAt: contractTime}, true, auditOf("admin:PutUser", "user/dora")); !errors.Is(err, domain.ErrEntityNotFound) {
+			t.Errorf("a user naming a policy that is not there = %v", err)
+		}
+		for i, err := range []error{
+			s.PutUser(ctx, iam.User{Name: "dora", Roles: []string{"viewers"}, Policies: []string{"p-deny", "p-read", iam.RoleAuditor}, CreatedAt: contractTime}, true, auditOf("admin:PutUser", "user/dora")),
+			s.CreateAPIKey(ctx, key("AKIDDORA00000000001", "dora"), auditOf("admin:CreateAPIKey", "user/dora")),
+		} {
+			if err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+		}
+		identity, err := s.ResolveIdentity(ctx, "AKIDDORA00000000001")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{iam.RoleAuditor, "p-deny", "p-read"}; !slices.Equal(identity.PolicyNames, want) {
+			t.Errorf("PolicyNames = %q, want %q", identity.PolicyNames, want)
+		}
+		if got, err := s.GetUser(ctx, "dora"); err != nil || !slices.Equal(got.Policies, []string{"p-deny", "p-read", iam.RoleAuditor}) {
+			t.Errorf("GetUser = %+v, %v", got, err)
+		}
+		if err := s.DeletePolicy(ctx, "p-deny", auditOf("admin:DeletePolicy", "policy/p-deny")); !errors.Is(err, domain.ErrEntityInUse) {
+			t.Errorf("deleting a policy a user holds = %v", err)
+		}
+	})
+
+	// Replace at a version (PLAN Goal AA): made only while what is stored
+	// is of the version given; of two replaces from one version, one.
+	t.Run("a user or a group is replaced only at the version it was read at", func(t *testing.T) {
+		t.Parallel()
+		s := open(t)
+		setup(t, s)
+		read, err := s.GetUser(ctx, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, second := read, read
+		first.Disabled = true
+		second.Roles = []string{iam.RoleClusterAdmin}
+		if err := s.ReplaceUser(ctx, first, read.Version(), true, auditOf("admin:PutUser", "user/alice")); err != nil {
+			t.Fatalf("the first replace: %v", err)
+		}
+		if err := s.ReplaceUser(ctx, second, read.Version(), true, auditOf("admin:PutUser", "user/alice")); !errors.Is(err, domain.ErrPreconditionFailed) {
+			t.Fatalf("the second replace from the same version = %v", err)
+		}
+		if now, _ := s.GetUser(ctx, "alice"); !now.Disabled || slices.Contains(now.Roles, iam.RoleClusterAdmin) {
+			t.Errorf("alice = %+v: the second replace was made", now)
+		}
+		// A password changed after the user was read is kept by a change
+		// that names none, though the version did not move.
+		before, err := s.GetUser(ctx, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		changedPassword := before
+		changedPassword.PasswordHash = "hash-after"
+		if err := s.PutUser(ctx, changedPassword, false, auditOf("admin:PutUser", "user/alice")); err != nil {
+			t.Fatal(err)
+		}
+		edit := before
+		edit.Disabled = false
+		if err := s.ReplaceUser(ctx, edit, before.Version(), true, auditOf("admin:PutUser", "user/alice")); err != nil {
+			t.Fatalf("an edit at a version a password change did not move: %v", err)
+		}
+		if now, _ := s.GetUser(ctx, "alice"); now.PasswordHash != "hash-after" || now.Disabled {
+			t.Errorf("alice = %+v: the edit wrote the password it read over the newer one", now)
+		}
+		if err := s.ReplaceUser(ctx, iam.User{Name: "nobody", CreatedAt: contractTime}, read.Version(), true, auditOf("admin:PutUser", "user/nobody")); !errors.Is(err, domain.ErrEntityNotFound) {
+			t.Errorf("replacing a user who is not there = %v", err)
+		}
+		group, err := s.GetGroup(ctx, "team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := group
+		changed.Roles = nil
+		if err := s.ReplaceGroup(ctx, changed, group.Version(), auditOf("admin:PutGroup", "group/team")); err != nil {
+			t.Fatalf("replace of the group: %v", err)
+		}
+		if err := s.ReplaceGroup(ctx, group, group.Version(), auditOf("admin:PutGroup", "group/team")); !errors.Is(err, domain.ErrPreconditionFailed) {
+			t.Errorf("a stale replace of the group = %v", err)
+		}
+	})
+
 	// ResolveNamesPolicies (PLAN 9.4): a resolution names the policies it
 	// returns, each name beside its document - PolicyNames[i] is the name
 	// of Policies[i] - each policy once however many ways it reaches the

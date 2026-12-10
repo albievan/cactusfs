@@ -91,6 +91,16 @@ type UserInput struct {
 	// reset the password is sent - and "" removes it; nil keeps it as it is
 	// (PLAN Goal W). It is never logged nor put in an audit record.
 	Email *string
+	// Policies, when not nil, are the policies the user holds directly
+	// (PLAN Goal AA); nil keeps them as they are, and an empty list takes
+	// them all away.
+	Policies *[]string
+	// IfMatch, on a change, is the version of the user (iam.User.Version)
+	// the change was made from: the change is made only while the user is
+	// still of that version, and is otherwise refused with
+	// domain.ErrPreconditionFailed - decided in the change itself. Empty
+	// changes the user whatever they are now.
+	IfMatch string
 }
 
 // MinPasswordLength is the shortest console password accepted.
@@ -191,6 +201,9 @@ func (s *IAMService) CreateUser(ctx context.Context, p iam.Principal, in UserInp
 		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
 	}
 	user := iam.User{Name: in.Name, Groups: in.Groups, Roles: in.Roles, Disabled: in.Disabled, CreatedAt: s.clock.Now().UTC()}
+	if in.Policies != nil {
+		user.Policies = *in.Policies
+	}
 	if in.Email != nil {
 		user.Email = *in.Email
 	}
@@ -225,6 +238,9 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
 	}
 	user.Groups, user.Roles, user.Disabled = in.Groups, in.Roles, in.Disabled
+	if in.Policies != nil {
+		user.Policies = *in.Policies
+	}
 	if in.Email != nil {
 		user.Email = *in.Email
 	}
@@ -233,7 +249,14 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 			return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
 		}
 	}
-	if err := s.store.PutUser(ctx, user, false, record); err != nil {
+	if in.IfMatch != "" {
+		// Naming no password, the change keeps the one stored when it is
+		// made - not the one read above, which may have changed since.
+		err = s.store.ReplaceUser(ctx, user, in.IfMatch, in.Password == "", record)
+	} else {
+		err = s.store.PutUser(ctx, user, false, record)
+	}
+	if err != nil {
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
 	}
 	if (in.Password != "" || in.Disabled) && s.sessions != nil {
@@ -273,6 +296,9 @@ func userDetails(kind string, in UserInput) map[string]string {
 	details := map[string]string{
 		"change": kind, "roles": strings.Join(in.Roles, ","), "groups": strings.Join(in.Groups, ","),
 		"disabled": strconv.FormatBool(in.Disabled),
+	}
+	if in.Policies != nil {
+		details["policies"] = strings.Join(*in.Policies, ",")
 	}
 	if in.Password != "" {
 		details["password"] = "changed"
@@ -357,6 +383,26 @@ func (s *IAMService) PutGroup(ctx context.Context, p iam.Principal, g iam.Group,
 	}
 	if err := s.store.PutGroup(ctx, g, create, record); err != nil {
 		return fmt.Errorf("iam.PutGroup: %w", err)
+	}
+	return nil
+}
+
+// ReplaceGroup changes a group only while it is of version (iam.Group.Version):
+// otherwise domain.ErrPreconditionFailed, decided in the change itself
+// (PLAN Goal AA). A group that is not there is domain.ErrEntityNotFound.
+func (s *IAMService) ReplaceGroup(ctx context.Context, p iam.Principal, g iam.Group, version string) error {
+	record, err := s.allow(ctx, p, iam.ActionPutGroup, "group", g.Name,
+		map[string]string{"change": "replace", "roles": strings.Join(g.Roles, ",")})
+	if err != nil {
+		return fmt.Errorf("iam.ReplaceGroup: %w", err)
+	}
+	existing, err := s.store.GetGroup(ctx, g.Name)
+	if err != nil {
+		return fmt.Errorf("iam.ReplaceGroup: %w", err)
+	}
+	g.CreatedAt = existing.CreatedAt
+	if err := s.store.ReplaceGroup(ctx, g, version, record); err != nil {
+		return fmt.Errorf("iam.ReplaceGroup: %w", err)
 	}
 	return nil
 }

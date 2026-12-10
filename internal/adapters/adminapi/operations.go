@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/albievan/cactusfs/internal/adapters/adminapi/api"
@@ -302,7 +303,8 @@ func (o *operations) GetBucketLinks(ctx context.Context, request api.GetBucketLi
 		out.Groups[i] = api.LinkedGroup{Name: g.Name, Roles: orEmpty(g.Roles)}
 	}
 	for i, u := range links.Users {
-		out.Users[i] = api.LinkedUser{Name: u.Name, Disabled: u.Disabled, Roles: orEmpty(u.Roles), Groups: orEmpty(u.Groups)}
+		policies := orEmpty(u.Policies)
+		out.Users[i] = api.LinkedUser{Name: u.Name, Disabled: u.Disabled, Roles: orEmpty(u.Roles), Groups: orEmpty(u.Groups), Policies: &policies}
 	}
 	return out, nil
 }
@@ -609,6 +611,20 @@ func optional[T any](p *T) T {
 	return *p
 }
 
+// versionOf is the version an If-Match header names, its quotes taken off;
+// "" when there is none. "*", a weak tag and a list are refused: a version
+// is one strong value, the one the node gave.
+func versionOf(header *api.IfMatchVersion) (string, error) {
+	if header == nil {
+		return "", nil
+	}
+	value := strings.TrimSpace(*header)
+	if value == "*" || strings.HasPrefix(value, "W/") || strings.Contains(value, ",") {
+		return "", fmt.Errorf("%w: If-Match names one version, as the node gave it: not *, a weak tag or a list", domain.ErrInvalidArgument)
+	}
+	return strings.Trim(value, `"`), nil
+}
+
 func timeOrNil(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
@@ -617,9 +633,11 @@ func timeOrNil(t time.Time) *time.Time {
 }
 
 func userOf(u iam.User) api.User {
+	policies, version := names(u.Policies), u.Version()
 	return api.User{
 		Name: u.Name, Groups: names(u.Groups), Roles: names(u.Roles), Disabled: u.Disabled,
 		HasPassword: u.PasswordHash != "", CreatedAt: u.CreatedAt, Email: stringOrNil(u.Email),
+		Policies: &policies, Version: &version,
 	}
 }
 
@@ -644,7 +662,7 @@ func (o *operations) CreateUser(ctx context.Context, request api.CreateUserReque
 	b := request.Body
 	u, err := o.h.cfg.IAM.CreateUser(ctx, who(ctx), app.UserInput{
 		Name: b.Name, Groups: optional(b.Groups), Roles: optional(b.Roles), Disabled: optional(b.Disabled), Password: optional(b.Password),
-		Email: b.Email,
+		Email: b.Email, Policies: b.Policies,
 	})
 	if err != nil {
 		return nil, err
@@ -667,9 +685,13 @@ func (o *operations) UpdateUser(ctx context.Context, request api.UpdateUserReque
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
 	b := request.Body
+	version, err := versionOf(request.Params.IfMatch)
+	if err != nil {
+		return nil, err
+	}
 	u, err := o.h.cfg.IAM.UpdateUser(ctx, who(ctx), app.UserInput{
 		Name: request.Name, Groups: b.Groups, Roles: b.Roles, Disabled: b.Disabled, Password: optional(b.Password),
-		Email: b.Email,
+		Email: b.Email, Policies: b.Policies, IfMatch: version,
 	})
 	if err != nil {
 		return nil, err
@@ -778,7 +800,8 @@ func (o *operations) DeleteAPIKey(ctx context.Context, request api.DeleteAPIKeyR
 // --- groups ---
 
 func groupOf(g iam.Group) api.Group {
-	return api.Group{Name: g.Name, Roles: names(g.Roles), CreatedAt: g.CreatedAt}
+	version := g.Version()
+	return api.Group{Name: g.Name, Roles: names(g.Roles), CreatedAt: g.CreatedAt, Version: &version}
 }
 
 // ListGroups implements api.StrictServerInterface.
@@ -830,6 +853,21 @@ func (o *operations) GetGroup(ctx context.Context, request api.GetGroupRequestOb
 func (o *operations) UpdateGroup(ctx context.Context, request api.UpdateGroupRequestObject) (api.UpdateGroupResponseObject, error) {
 	if request.Body == nil {
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
+	}
+	version, err := versionOf(request.Params.IfMatch)
+	if err != nil {
+		return nil, err
+	}
+	if version != "" {
+		// A change at a version (PLAN Goal AA).
+		if err := o.h.cfg.IAM.ReplaceGroup(ctx, who(ctx), iam.Group{Name: request.Name, Roles: request.Body.Roles}, version); err != nil {
+			return nil, err
+		}
+		g, err := o.h.cfg.IAM.GetGroup(ctx, who(ctx), request.Name)
+		if err != nil {
+			return nil, err
+		}
+		return api.UpdateGroup200JSONResponse(groupOf(g)), nil
 	}
 	g, err := o.putGroup(ctx, request.Name, request.Body.Roles, false)
 	if err != nil {

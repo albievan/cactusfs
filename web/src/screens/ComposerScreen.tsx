@@ -45,6 +45,7 @@ import { Loading } from '../ui/Loading';
 import { requireValidAtSave, usePolicyTools, usePolicyValidation, type PolicyTools } from '../ui/policyHooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { reasonOf } from '../ui/reason';
+import { atVersion, ifMatch } from '../ui/version';
 
 // The policy composer (PLAN Goal Q): rules made by dragging people, places
 // and abilities into them - or by picking a chip and then where it goes, by
@@ -851,29 +852,40 @@ function giveRole(person: Person, role: string): Step {
   if (person.kind === 'user') {
     return {
       text: `Give the user ${person.name} the role ${role}, keeping the roles they have`,
-      run: async () => {
-        const user = await unwrap(api.GET('/users/{name}', { params: { path: { name: person.name } } }));
-        if (user.roles.includes(role)) {
-          return;
-        }
-        await unwrap(
-          api.PUT('/users/{name}', {
-            params: { path: { name: person.name } },
-            body: { roles: [...user.roles, role], groups: user.groups, disabled: user.disabled },
-          }),
-        );
-      },
+      run: () =>
+        atVersion(
+          () => unwrap(api.GET('/users/{name}', { params: { path: { name: person.name } } })),
+          async (user) => {
+            if (user.roles.includes(role)) {
+              return;
+            }
+            await unwrap(
+              api.PUT('/users/{name}', {
+                params: { path: { name: person.name }, header: ifMatch(user.version) },
+                body: { roles: [...user.roles, role], groups: user.groups, disabled: user.disabled },
+              }),
+            );
+          },
+        ),
     };
   }
   return {
     text: `Give the group ${person.name} the role ${role}, keeping the roles it has`,
-    run: async () => {
-      const group = await unwrap(api.GET('/groups/{name}', { params: { path: { name: person.name } } }));
-      if (group.roles.includes(role)) {
-        return;
-      }
-      await unwrap(api.PUT('/groups/{name}', { params: { path: { name: person.name } }, body: { roles: [...group.roles, role] } }));
-    },
+    run: () =>
+      atVersion(
+        () => unwrap(api.GET('/groups/{name}', { params: { path: { name: person.name } } })),
+        async (group) => {
+          if (group.roles.includes(role)) {
+            return;
+          }
+          await unwrap(
+            api.PUT('/groups/{name}', {
+              params: { path: { name: person.name }, header: ifMatch(group.version) },
+              body: { roles: [...group.roles, role] },
+            }),
+          );
+        },
+      ),
   };
 }
 
@@ -882,31 +894,40 @@ function takeRole(person: Person, role: string): Step {
   if (person.kind === 'user') {
     return {
       text: `Take the role ${role} from the user ${person.name}, keeping their other roles`,
-      run: async () => {
-        const user = await unwrap(api.GET('/users/{name}', { params: { path: { name: person.name } } }));
-        if (!user.roles.includes(role)) {
-          return;
-        }
-        await unwrap(
-          api.PUT('/users/{name}', {
-            params: { path: { name: person.name } },
-            body: { roles: user.roles.filter((item) => item !== role), groups: user.groups, disabled: user.disabled },
-          }),
-        );
-      },
+      run: () =>
+        atVersion(
+          () => unwrap(api.GET('/users/{name}', { params: { path: { name: person.name } } })),
+          async (user) => {
+            if (!user.roles.includes(role)) {
+              return;
+            }
+            await unwrap(
+              api.PUT('/users/{name}', {
+                params: { path: { name: person.name }, header: ifMatch(user.version) },
+                body: { roles: user.roles.filter((item) => item !== role), groups: user.groups, disabled: user.disabled },
+              }),
+            );
+          },
+        ),
     };
   }
   return {
     text: `Take the role ${role} from the group ${person.name}, keeping its other roles`,
-    run: async () => {
-      const group = await unwrap(api.GET('/groups/{name}', { params: { path: { name: person.name } } }));
-      if (!group.roles.includes(role)) {
-        return;
-      }
-      await unwrap(
-        api.PUT('/groups/{name}', { params: { path: { name: person.name } }, body: { roles: group.roles.filter((item) => item !== role) } }),
-      );
-    },
+    run: () =>
+      atVersion(
+        () => unwrap(api.GET('/groups/{name}', { params: { path: { name: person.name } } })),
+        async (group) => {
+          if (!group.roles.includes(role)) {
+            return;
+          }
+          await unwrap(
+            api.PUT('/groups/{name}', {
+              params: { path: { name: person.name }, header: ifMatch(group.version) },
+              body: { roles: group.roles.filter((item) => item !== role) },
+            }),
+          );
+        },
+      ),
   };
 }
 

@@ -25,6 +25,17 @@ import (
 // Get and Delete fail with domain.ErrEntityNotFound.
 type IAMStore interface {
 	PutUser(ctx context.Context, u iam.User, create bool, record audit.Record) error
+	// ReplaceUser replaces a user only while what is stored of them is of
+	// version (iam.User.Version): otherwise domain.ErrPreconditionFailed,
+	// decided in the change itself, so that two changes made from the
+	// same version cannot both be made (PLAN Goal AA). A user who is not
+	// there is domain.ErrEntityNotFound. With keepPassword the password
+	// hash stored when the change is made is kept, whatever u holds: a
+	// change of password made after u was read - which the version does
+	// not cover - is not written over.
+	ReplaceUser(ctx context.Context, u iam.User, version string, keepPassword bool, record audit.Record) error
+	// ReplaceGroup is ReplaceUser for a group (iam.Group.Version).
+	ReplaceGroup(ctx context.Context, g iam.Group, version string, record audit.Record) error
 	// DeleteUser removes a user together with the user's API keys and
 	// sessions.
 	DeleteUser(ctx context.Context, name string, record audit.Record) error

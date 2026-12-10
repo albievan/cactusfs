@@ -836,6 +836,10 @@ func problemOf(err error) problem {
 		return problem{status: http.StatusConflict, code: "InvalidBucketState", title: "Not possible in the bucket's state"}
 	case is(domain.ErrInvalidResetToken):
 		return problem{status: http.StatusBadRequest, code: "InvalidResetToken", title: "The link to reset the password is not valid"}
+	case is(domain.ErrPreconditionFailed):
+		// A user or a group changed since the version the change was made
+		// from (PLAN Goal AA).
+		return problem{status: http.StatusPreconditionFailed, code: "PreconditionFailed", title: "Changed since it was read"}
 	case is(domain.ErrSubBucketExists):
 		return problem{status: http.StatusPreconditionFailed, code: "SubBucketExists", title: "The sub-bucket is there already"}
 	case is(domain.ErrTooManySubBuckets):

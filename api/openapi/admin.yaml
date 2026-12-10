@@ -2135,12 +2135,14 @@ paths:
       description: |
         Replaces the groups, the roles and the state of a user, and the password when one is given. A new
         password ends every console session of the user at once - locked ones too, and that of the caller
-        when the caller changes their own: the next request of such a session answers 401.
+        when the caller changes their own: the next request of such a session answers 401. With `If-Match`
+        the change is made only while the user is of that `version` (412 `PreconditionFailed` otherwise).
       x-cactusfs-action: admin:PutUser
       parameters:
         - $ref: '#/components/parameters/EntityName'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatchVersion'
       requestBody:
         required: true
         content:
@@ -2352,6 +2354,7 @@ paths:
         - $ref: '#/components/parameters/EntityName'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatchVersion'
       requestBody:
         required: true
         content:
@@ -3509,6 +3512,17 @@ components:
       name: __Host-cactusfs-session
       description: The cookie that signing in sets. Requests that change something also need `X-CSRF-Token`.
   parameters:
+    IfMatchVersion:
+      name: If-Match
+      in: header
+      description: |
+        The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
+        what is stored is still of that version; otherwise 412 `PreconditionFailed`, and nothing is changed.
+        Without it the change is made whatever is stored now.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 66
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -4971,6 +4985,17 @@ components:
         has_password:
           type: boolean
           description: Whether the user can sign in to the console.
+        policies:
+          type: array
+          description: The policies the user holds as their own, beside those of their roles and groups.
+          items:
+            $ref: '#/components/schemas/Name'
+        version:
+          type: string
+          description: |
+            The version of what is stored (PLAN Goal AA). Send it back in `If-Match` with a change, and the
+            change is made only while the user is still of this version - otherwise 412 `PreconditionFailed`,
+            decided in the change itself.
         email:
           type: string
           maxLength: 254
@@ -4982,6 +5007,12 @@ components:
       type: object
       required: [name]
       properties:
+        policies:
+          type: array
+          maxItems: 64
+          description: The policies the user holds as their own (PLAN Goal AA).
+          items:
+            $ref: '#/components/schemas/Name'
         email:
           type: string
           maxLength: 254
@@ -5124,6 +5155,11 @@ components:
           description: The linked groups the user is in, where the caller may list groups.
           items:
             $ref: '#/components/schemas/Name'
+        policies:
+          type: array
+          description: The linked policies the user holds as their own.
+          items:
+            $ref: '#/components/schemas/Name'
     UserRevocation:
       type: object
       description: What revoking a user did.
@@ -5146,6 +5182,12 @@ components:
       type: object
       required: [groups, roles, disabled]
       properties:
+        policies:
+          type: array
+          maxItems: 64
+          description: When given, the policies the user holds as their own; an empty list takes them all away. When absent, they are kept.
+          items:
+            $ref: '#/components/schemas/Name'
         email:
           type: string
           maxLength: 254
@@ -5184,6 +5226,12 @@ components:
         created_at:
           type: string
           format: date-time
+        version:
+          type: string
+          description: |
+            The version of what is stored (PLAN Goal AA). Send it back in `If-Match` with a change, and the
+            change is made only while the group is still of this version - otherwise 412 `PreconditionFailed`,
+            decided in the change itself.
     GroupCreate:
       type: object
       required: [name, roles]

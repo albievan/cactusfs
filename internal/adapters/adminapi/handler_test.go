@@ -328,7 +328,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		Store: f.store, KMS: kms, Authz: authz, Auditor: f.auditor, Mailer: f.mailer, Clock: f.clock,
 	})
 	f.resets = app.NewPasswordResetService(app.PasswordResetServiceConfig{
-		Users: f.store, Resets: f.store, Settings: config.MailSettings, Mailer: f.mailer, Hasher: &porttest.Hasher{},
+		Users: f.store, Authz: authz, Resets: f.store, Settings: config.MailSettings, Mailer: f.mailer, Hasher: &porttest.Hasher{},
 		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
 	})
 	config.PasswordResets = f.resets

@@ -383,7 +383,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Store: mailStore, KMS: kms, Authz: n.authorizer, Auditor: n.auditor, Mailer: mailer, Clock: n.clock,
 	})
 	n.passwordResets = app.NewPasswordResetService(app.PasswordResetServiceConfig{
-		Users: identities, Resets: mailStore, Settings: n.mailSettings, Mailer: mailer, Hasher: hasher, Auditor: n.auditor,
+		Users: identities, Authz: n.authorizer, Resets: mailStore, Settings: n.mailSettings, Mailer: mailer, Hasher: hasher, Auditor: n.auditor,
 		Clock: n.clock, Entropy: rand.Reader, Logger: logger,
 	})
 	// The explanation of access (ADR-0032, Decision 3): the authorizer's

@@ -2188,9 +2188,14 @@ hide a bucket, deny `s3:ListBucket` on it. Unlike AWS, `ListBuckets` without
 Roles, groups and policies are **chosen from lists**, never typed: a user's roles and
 groups, a group's roles and a role's policies are picked from what the node lists (when a
 list may not be read, the names are typed, and the node judges them). A user's page shows
-the policies they get and where each comes from. Policies are given to a user through a
-role that holds them, or a group that has one; the console makes no role of its own for a
-user.
+the policies they get and where each comes from. A user can hold **policies of their own**,
+picked from the list, beside those of their roles and groups; the node keeps them on the
+user, and a policy a user holds cannot be deleted (ADR-0037).
+
+A user and a group carry a **version**, and every change the console makes of one is made
+at the version it read (`If-Match`): when another administrator changed the user or the
+group in between, the node refuses the change with 412 `PreconditionFailed`, nothing is
+written over, and the console reads it again.
 
 The **Users** table has, in its first column, compact buttons for each user: enable or
 disable; **revoke** - end every console session of the user, on every node, and delete
@@ -2209,7 +2214,8 @@ every link points at, and optionally the relay's CA. **Send test** sends a test 
 (`admin:GetMailSettings`, `admin:PutMailSettings`).
 
 Once email is set up the sign-in screen offers **Forgot your password?**: a user types their
-name or address, and - if it names an enabled user with a password and an address - a link
+name or address, and - if it names an enabled user with a password and an address, who
+does not hold `cluster-admin` (through a role, a group or of their own) - a link
 of one use is mailed to them, good for 30 minutes. The answer is the same whatever was
 typed. Opening the link shows **Choose a new password**; setting it ends every session of
 the user and every other link of theirs. API keys are not touched (revoke them for that).

@@ -111,10 +111,29 @@ func (m *MemIAM) rolesExist(names []string) error {
 
 // PutUser implements ports.IAMStore.
 func (m *MemIAM) PutUser(_ context.Context, u iam.User, create bool, record audit.Record) error {
+	return m.putUser(u, create, "", false, record)
+}
+
+// ReplaceUser implements ports.IAMStore.
+func (m *MemIAM) ReplaceUser(_ context.Context, u iam.User, version string, keepPassword bool, record audit.Record) error {
+	if version == "" {
+		return fmt.Errorf("%w: no version to match", domain.ErrInvalidArgument)
+	}
+	return m.putUser(u, false, version, keepPassword, record)
+}
+
+// putUser checks in the order the state machine of raftmeta does: what the
+// user names, then the version.
+func (m *MemIAM) putUser(u iam.User, create bool, version string, keepPassword bool, record audit.Record) error {
 	if err := u.Validate(); err != nil {
 		return err
 	}
 	return m.change(record, func() error {
+		for _, name := range u.Policies {
+			if _, ok := m.policies[name]; !ok && !iam.IsBuiltIn(name) {
+				return fmt.Errorf("%w: policy %s", domain.ErrEntityNotFound, name)
+			}
+		}
 		for _, name := range u.Groups {
 			if _, ok := m.groups[name]; !ok {
 				return fmt.Errorf("%w: group %s", domain.ErrEntityNotFound, name)
@@ -122,6 +141,18 @@ func (m *MemIAM) PutUser(_ context.Context, u iam.User, create bool, record audi
 		}
 		if err := m.rolesExist(u.Roles); err != nil {
 			return err
+		}
+		if version != "" {
+			stored, ok := m.users[u.Name]
+			if !ok {
+				return fmt.Errorf("%w: user %s", domain.ErrEntityNotFound, u.Name)
+			}
+			if stored.Version() != version {
+				return fmt.Errorf("%w: user %s was changed since it was read", domain.ErrPreconditionFailed, u.Name)
+			}
+			if keepPassword {
+				u.PasswordHash = stored.PasswordHash
+			}
 		}
 		// A change of password or of email address, or a user disabled,
 		// makes their reset tokens go.
@@ -173,12 +204,33 @@ func (m *MemIAM) ListUsers(context.Context) ([]iam.User, error) {
 
 // PutGroup implements ports.IAMStore.
 func (m *MemIAM) PutGroup(_ context.Context, g iam.Group, create bool, record audit.Record) error {
+	return m.putGroup(g, create, "", record)
+}
+
+// ReplaceGroup implements ports.IAMStore.
+func (m *MemIAM) ReplaceGroup(_ context.Context, g iam.Group, version string, record audit.Record) error {
+	if version == "" {
+		return fmt.Errorf("%w: no version to match", domain.ErrInvalidArgument)
+	}
+	return m.putGroup(g, false, version, record)
+}
+
+func (m *MemIAM) putGroup(g iam.Group, create bool, version string, record audit.Record) error {
 	if err := g.Validate(); err != nil {
 		return err
 	}
 	return m.change(record, func() error {
 		if err := m.rolesExist(g.Roles); err != nil {
 			return err
+		}
+		if version != "" {
+			stored, ok := m.groups[g.Name]
+			if !ok {
+				return fmt.Errorf("%w: group %s", domain.ErrEntityNotFound, g.Name)
+			}
+			if stored.Version() != version {
+				return fmt.Errorf("%w: group %s was changed since it was read", domain.ErrPreconditionFailed, g.Name)
+			}
 		}
 		return put(m.groups, g.Name, "group", create, g)
 	})
@@ -306,6 +358,11 @@ func (m *MemIAM) DeletePolicy(_ context.Context, name string, record audit.Recor
 				return fmt.Errorf("%w: policy %s is part of a role", domain.ErrEntityInUse, name)
 			}
 		}
+		for _, user := range m.users {
+			if slices.Contains(user.Policies, name) {
+				return fmt.Errorf("%w: policy %s is held by a user", domain.ErrEntityInUse, name)
+			}
+		}
 		delete(m.policies, name)
 		return nil
 	})
@@ -397,7 +454,8 @@ func (m *MemIAM) resolve(name string) (iam.User, []iam.Document, []string, error
 			groups = append(groups, group)
 		}
 	}
-	var policyNames []string
+	// The user's own policies (PLAN Goal AA), then those of their roles.
+	policyNames := slices.Clone(user.Policies)
 	for _, roleName := range iam.RoleNames(user, groups) {
 		if iam.IsBuiltIn(roleName) {
 			policyNames = append(policyNames, roleName)

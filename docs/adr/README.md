@@ -72,6 +72,7 @@ An accepted ADR is never edited to change its meaning; it is superseded by a new
 | [0034](0034-bucket-list-filtered-by-access.md) | The list of buckets shows a caller the buckets they may list | accepted (2026-12-09, PLAN Goal R); implemented by PLAN R.1 to R.5 (`internal/app/visibility.go`, shared with the search) |
 | [0035](0035-bucket-links.md) | What is linked to a bucket, and its full resource names | accepted (2026-12-09, PLAN Goal T); implemented by PLAN T.1 to T.6 (`internal/domain/iam/links.go`, `GET /buckets/{bucket}/links`) |
 | [0036](0036-password-reset-by-email.md) | Email, and resetting a password by it | accepted (2026-12-09, PLAN Goal W); implemented by PLAN W.1 to W.8 (`internal/app/mail.go`, `internal/app/passwordreset.go`, `internal/adapters/mail/smtp`, metadata schema 7) |
+| [0037](0037-user-policies-and-versions.md) | Policies of a user's own, and changes of users and groups at a version | accepted (2026-12-10, PLAN Goal AA); implemented by PLAN AA.1 to AA.5 (`User.Policies`, `User.Version`, `ReplaceUser`, `ReplaceGroup`, metadata schema 7) |
 
 "Implemented" is the state of the code when the row was last changed - each row names
 the PLAN step, or the date, it was written at (0001 to 0028 on 2026-10-16); `PLAN.md`

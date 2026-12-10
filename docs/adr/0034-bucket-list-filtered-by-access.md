@@ -40,7 +40,8 @@ the buckets.
    for such a Deny to refuse the list; the authorizer's port (`ports.Authorizer`) answers
    allowed or not, and cannot tell an explicit Deny from no grant, and the search treats
    the Deny so already. To keep a user from seeing a bucket, deny them `s3:ListBucket` on
-   it. This is looser than the plan asked and is open for Albie (PLAN, Goal R).
+   it. This is looser than the plan asked; Albie decided on 2026-12-10 to keep it - "only
+   list buckets allowed" (PLAN, Goal AA).
 6. The cost is one decision per bucket on this node for who may not list them all,
    bounded as a search is: the policies of the buckets are walked page by page from this
    node's state, and the decisions are given the time of a call (`MaxSearchTime`); beyond
