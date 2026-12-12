@@ -714,7 +714,7 @@ compose when it exists, and starts the cluster the same without one. Compose put
 values into the environment of the nodes; a variable exported in the shell wins over the
 file, and the secrets are exported, not written into it. Each node is told the name of the volume behind each of its drives
 (`CACTUSFS_DRIVE_LABELS`: `cactusfs_node1-data1`, ...; with the chart, the claims
-`data1-<node>-0`, ...), which the Settings screen shows beside the directory.
+`data1-<node>-0`, ...), which Settings > Platform > CactusFS Nodes shows beside the directory.
 
 Eight drives on four nodes make one erasure set of 4 data and 4 parity shards, two per
 node. With any one node down the cluster reads and writes; with two down, objects stay
@@ -2208,11 +2208,16 @@ good, disable them); and delete. Revoke and delete ask first.
 
 **Email and resetting a password** (ADR-0036). A user can have an **email address**, set
 when the user is made or changed. Under **Settings → Email** an administrator names the
-mail relay links are sent through: host and port, `starttls` (required, never optional) or
+mail server links are sent through. A strip at the top says whether password-reset links
+are on and where they point. **Provider** fills in the server: Gmail (`smtp.gmail.com`,
+587, STARTTLS), Outlook / Microsoft 365 (`smtp.office365.com`, 587, STARTTLS), or Custom
+for any other - nothing of the provider is stored, a saved server is shown as the provider
+whose host it is, and a new one begins as Custom with no host. Then: host and port, `starttls` (required, never optional) or
 TLS from the first byte - `none` only to a relay on `127.0.0.1` - a user name and password
 (sealed through the KMS, never shown again), the From address, the console's address that
 every link points at, and optionally the relay's CA. **Send test** sends a test message;
-**Turn email off** removes the settings. The same through the API: `GET`, `PUT` and
+**Turn email off** removes the settings. A changed host, port, security, user name or CA needs the
+password again. The same through the API: `GET`, `PUT` and
 `DELETE /api/v1/mail/settings` and `POST /api/v1/mail/settings/test`
 (`admin:GetMailSettings`, `admin:PutMailSettings`).
 
@@ -2330,7 +2335,7 @@ cactusfs 0.7.0 local build (commit 330028134523-dirty, go1.27.2 darwin/arm64, bi
 | a deployment with the chart | `image.tag=<version>-<build>` names the build to run, of `image.repository` (by default `ghcr.io/albievan/cactusfs`, where releases are published); pods and the chart's other objects are labelled `app.kubernetes.io/version` with it. Without a tag the chart runs `appVersion`, the release |
 
 `GET /cluster` says the build of the node that answered. During a rolling upgrade, ask
-each node, read the Settings screen, or read the label:
+each node, read Settings > Platform > CactusFS Nodes in the console, or read the label:
 `kubectl -n cactusfs get pods -L app.kubernetes.io/version`.
 
 ## Checking for releases and upgrading

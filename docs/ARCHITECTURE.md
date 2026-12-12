@@ -301,7 +301,7 @@ Secrets have no flag, because a command line is visible to every user of the mac
 
 **The settings of a running deployment** are read live, never stored: nothing of them is
 replicated and no schema knows them. `GET /api/v1/settings` (`admin:GetSettings`; the
-console's Settings screen) is answered by `app.SettingsService` on the node that was
+console's Settings > Platform > CactusFS Nodes page) is answered by `app.SettingsService` on the node that was
 asked: its own settings come from `ports.LocalSettings`, those of every other recorded
 node are asked of that node over node RPC (`NodeService.Settings`, through
 `ports.NodeSettingsReader`), all at once and none waited for longer than 4 s (a second more than a connection is waited for, so that a node that cannot be reached is not called slow). A node

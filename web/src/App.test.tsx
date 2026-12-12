@@ -126,6 +126,8 @@ describe('session', () => {
       'Targets',
       'Cluster',
       'Settings',
+      'Email',
+      'CactusFS Nodes',
       'Updates',
       'Audit log',
     ]);
@@ -144,6 +146,8 @@ describe('session', () => {
     fireEvent.click(fold);
     expect(fold.getAttribute('aria-pressed')).toBe('true');
     expect(sections.getByRole('link', { name: 'Users' }).getAttribute('title')).toBe('Users');
+    // A place under a section says, folded, the group it is in.
+    expect(sections.getByRole('link', { name: 'CactusFS Nodes' }).getAttribute('title')).toBe('Platform: CactusFS Nodes');
     expect(screen.getByAltText('CactusFS').getAttribute('src')).toContain('cactusfs-mark.svg');
     expect(window.localStorage.getItem('cactusfs.nav.folded')).toBe('1');
 
@@ -487,14 +491,43 @@ describe('navigation', () => {
     expect(link.getAttribute('href')).toBe('#/settings');
     expect(link.querySelector('i.bi-gear')?.getAttribute('aria-hidden')).toBe('true');
 
-    window.location.hash = '#/settings';
+    // Under Settings: Email, then - under the heading Platform - the nodes.
+    const pages = within(sections.getByRole('list', { name: 'Settings' }));
+    expect(pages.getByRole('link', { name: 'Email' }).getAttribute('href')).toBe('#/settings/email');
+    const platform = within(pages.getByRole('list', { name: 'Platform' }));
+    const nodes = platform.getByRole('link', { name: 'CactusFS Nodes' });
+    expect(nodes.getAttribute('href')).toBe('#/settings/nodes');
 
-    expect(await screen.findByRole('heading', { name: 'Settings', level: 1 })).toBeDefined();
+    // Settings itself leads to Email.
+    window.location.hash = '#/settings';
+    expect(await screen.findByRole('heading', { name: 'Email', level: 1 })).toBeDefined();
+    await waitFor(() => {
+      expect(pages.getByRole('link', { name: 'Email' }).getAttribute('aria-current')).toBe('page');
+    });
+    expect(sections.getByRole('link', { name: 'Settings' }).getAttribute('aria-current')).toBe('true');
+    expect(api.callsTo('GET', '/settings')).toHaveLength(0);
+
+    window.location.hash = '#/settings/nodes';
+    expect(await screen.findByRole('heading', { name: 'CactusFS Nodes', level: 1 })).toBeDefined();
     expect(await screen.findByText('dep-1')).toBeDefined();
     expect(api.callsTo('GET', '/settings')).toHaveLength(1);
     await waitFor(() => {
-      expect(sections.getByRole('link', { name: 'Settings' }).getAttribute('aria-current')).toBe('page');
+      expect(pages.getByRole('link', { name: 'CactusFS Nodes' }).getAttribute('aria-current')).toBe('page');
     });
+    expect(pages.getByRole('link', { name: 'Email' }).getAttribute('aria-current')).toBeNull();
+    // On a phone the places are tabs on the pages.
+    const tabs = within(screen.getByRole('navigation', { name: 'Settings pages' }));
+    expect(tabs.getByRole('link', { name: 'CactusFS Nodes' }).getAttribute('aria-current')).toBe('page');
+    expect(tabs.getByRole('link', { name: 'Email' }).getAttribute('href')).toBe('#/settings/email');
+
+    // A place under Settings that does not exist: nothing is the page.
+    window.location.hash = '#/settings/nowhere';
+    expect(await screen.findByRole('heading', { name: 'Not found', level: 1 })).toBeDefined();
+    await waitFor(() => {
+      expect(sections.getByRole('link', { name: 'Settings' }).getAttribute('aria-current')).toBe('true');
+    });
+    expect(pages.getByRole('link', { name: 'Email' }).getAttribute('aria-current')).toBeNull();
+    expect(pages.getByRole('link', { name: 'CactusFS Nodes' }).getAttribute('aria-current')).toBeNull();
   });
 
   it('says so when the address names no screen', async () => {

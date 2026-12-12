@@ -9,7 +9,49 @@ import { ActivityBar } from './ui/ActivityBar';
 import { UpdatesNoticeContext, useAskedUpdates } from './updates/context';
 import { useUploads } from './uploads/context';
 
-const SECTIONS = [
+/** A place under a section of the navigation, under a group's heading or none. */
+interface SubSection {
+  /** The second segment of its address. */
+  segment: string;
+  label: string;
+  icon: string;
+  /** The heading of the group it stands in, when it is in one. */
+  group?: string;
+}
+
+interface Section {
+  segment: string;
+  label: string;
+  icon: string;
+  /** The places under it, shown under it in the navigation. */
+  children?: SubSection[];
+}
+
+/**
+ * The places under Settings (Albie, 2026-12-12): how the deployment sends
+ * email, and - under Platform - what every node is configured with. The
+ * first is where Settings itself leads.
+ */
+export const SETTINGS_PAGES: SubSection[] = [
+  { segment: 'email', label: 'Email', icon: 'bi-envelope' },
+  { segment: 'nodes', label: 'CactusFS Nodes', icon: 'bi-hdd-stack', group: 'Platform' },
+];
+
+/** The places in order, those of one group together under its heading. */
+function groupsOf(pages: SubSection[]): { group?: string; pages: SubSection[] }[] {
+  const runs: { group?: string; pages: SubSection[] }[] = [];
+  for (const page of pages) {
+    const last = runs[runs.length - 1];
+    if (last !== undefined && last.group === page.group) {
+      last.pages.push(page);
+    } else {
+      runs.push({ group: page.group, pages: [page] });
+    }
+  }
+  return runs;
+}
+
+const SECTIONS: Section[] = [
   { segment: 'buckets', label: 'Buckets', icon: 'bi-bucket' },
   { segment: 'users', label: 'Users', icon: 'bi-person' },
   { segment: 'groups', label: 'Groups', icon: 'bi-people' },
@@ -19,7 +61,7 @@ const SECTIONS = [
   { segment: 'tags', label: 'Tags', icon: 'bi-tags' },
   { segment: 'targets', label: 'Targets', icon: 'bi-broadcast' },
   { segment: 'cluster', label: 'Cluster', icon: 'bi-hdd-network' },
-  { segment: 'settings', label: 'Settings', icon: 'bi-gear' },
+  { segment: 'settings', label: 'Settings', icon: 'bi-gear', children: SETTINGS_PAGES },
   { segment: 'updates', label: 'Updates', icon: 'bi-arrow-up-circle' },
   { segment: 'audit', label: 'Audit log', icon: 'bi-journal-text' },
 ];
@@ -89,6 +131,7 @@ interface LayoutProps {
 export function Layout({ identity, onSignOut, children }: LayoutProps) {
   const route = useRoute();
   const active = route.segments[0] ?? 'buckets';
+  const activeItem = route.segments[1];
   const [folded, setFolded] = useState(readFolded);
   // What is typed into the search field; on the search screen, what was
   // searched for.
@@ -219,19 +262,59 @@ export function Layout({ identity, onSignOut, children }: LayoutProps) {
             </button>
             <nav className="sections" aria-label="Sections">
               <ul className="nav nav-pills flex-column">
-                {SECTIONS.map((section) => (
-                  <li className="nav-item" key={section.segment}>
-                    <a
-                      className={section.segment === active ? 'nav-link active' : 'nav-link'}
-                      href={routeHref([section.segment])}
-                      aria-current={section.segment === active ? 'page' : undefined}
-                      title={folded ? section.label : undefined}
-                    >
-                      <i className={`bi ${section.icon}`} aria-hidden="true" />
-                      <span className="nav-label">{section.label}</span>
-                    </a>
-                  </li>
-                ))}
+                {SECTIONS.map((section) => {
+                  const here = section.segment === active;
+                  const children = section.children ?? [];
+                  // The place under the section that is on screen: its first
+                  // when the address names none.
+                  const current = here ? (children.find((child) => child.segment === activeItem) ?? (activeItem === undefined ? children[0] : undefined)) : undefined;
+                  return (
+                    <li className="nav-item" key={section.segment}>
+                      <a
+                        className={here ? 'nav-link active' : 'nav-link'}
+                        href={routeHref([section.segment])}
+                        aria-current={here ? (current === undefined && activeItem === undefined ? 'page' : 'true') : undefined}
+                        title={folded ? section.label : undefined}
+                      >
+                        <i className={`bi ${section.icon}`} aria-hidden="true" />
+                        <span className="nav-label">{section.label}</span>
+                      </a>
+                      {children.length === 0 ? null : (
+                        <ul className="nav flex-column nav-sub" aria-label={section.label}>
+                          {groupsOf(children).map(({ group, pages }) => {
+                            const links = pages.map((child) => (
+                              <li className="nav-item" key={child.segment}>
+                                <a
+                                  className={child === current ? 'nav-link nav-sub-link active' : 'nav-link nav-sub-link'}
+                                  href={routeHref([section.segment, child.segment])}
+                                  aria-current={child === current ? 'page' : undefined}
+                                  title={folded ? (group === undefined ? child.label : `${group}: ${child.label}`) : undefined}
+                                >
+                                  <i className={`bi ${child.icon}`} aria-hidden="true" />
+                                  <span className="nav-label">{child.label}</span>
+                                </a>
+                              </li>
+                            ));
+                            if (group === undefined) {
+                              return links;
+                            }
+                            // A group is a list of its own, named by its heading.
+                            return (
+                              <li className="nav-item" key={`group:${group}`}>
+                                <span className="nav-group" aria-hidden="true">
+                                  {group}
+                                </span>
+                                <ul className="nav flex-column" aria-label={group}>
+                                  {links}
+                                </ul>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </nav>
             <div className="sidebar-session">

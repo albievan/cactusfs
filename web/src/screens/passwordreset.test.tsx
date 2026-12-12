@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { App } from '../App';
 import { fakeApi, json, noContent, problem, refusal } from '../test/fakeApi';
-import { MailSettingsCard } from './MailSettings';
+import { MailSettingsCard, providerOf } from './MailSettings';
 
 // Resetting a password by email, and the settings of email (PLAN Goal W).
 
@@ -106,9 +106,13 @@ describe('email settings', () => {
     });
     render(<MailSettingsCard />);
     await waitFor(() => {
-      expect((screen.getByLabelText('Relay host') as HTMLInputElement).value).toBe('smtp.example.com');
+      expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('smtp.example.com');
     });
-    expect(screen.getByText(/Relay password: set/)).toBeDefined();
+    // A server that is no provider's is Custom; the password is never shown.
+    expect((screen.getByLabelText('Provider') as HTMLSelectElement).value).toBe('custom');
+    expect(screen.getByRole('status', { name: 'Password reset' }).textContent).toContain('Links point to https://console.example.com');
+    expect(screen.getByText(/Password set/)).toBeDefined();
+    expect((screen.getByLabelText('Password') as HTMLInputElement).placeholder).toBe('set \u2014 type to replace');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('Saved.');
     const body = JSON.parse(api.callsTo('PUT', '/mail/settings')[0]?.body ?? '') as Record<string, unknown>;
@@ -121,16 +125,99 @@ describe('email settings', () => {
     expect(JSON.parse(api.callsTo('POST', '/mail/settings/test')[0]?.body ?? '')).toEqual({ to: 'albie@example.com' });
   });
 
-  it('says when email is not set up, and is hidden from whoever may not read it', async () => {
+  it('says when email is not set up, and says so to whoever may not read it', async () => {
     fakeApi({ 'GET /mail/settings': () => refusal(404, 'NoSuchEntity', 'No such entity') });
     const { unmount } = render(<MailSettingsCard />);
     expect(await screen.findByText(/Email is not set up/)).toBeDefined();
+    expect(screen.getByRole('status', { name: 'Password reset' }).textContent).toContain('off');
     unmount();
 
     fakeApi({ 'GET /mail/settings': () => refusal(403, 'AccessDenied', 'Access denied') });
     render(<MailSettingsCard />);
-    await waitFor(() => {
-      expect(screen.queryByRole('heading', { name: 'Email' })).toBeNull();
+    expect(await screen.findByText('You may not read the email settings.')).toBeDefined();
+    expect(screen.queryByLabelText('Host')).toBeNull();
+  });
+
+  it('fills in the server of the provider chosen, and a host typed by hand is Custom', async () => {
+    const api = fakeApi({
+      'GET /mail/settings': () => refusal(404, 'NoSuchEntity', 'No such entity'),
+      'PUT /mail/settings': () => json(200, SAVED),
     });
+    render(<MailSettingsCard />);
+    const provider = (await screen.findByLabelText('Provider')) as HTMLSelectElement;
+    // A new server begins as Custom with no host: nothing goes to a
+    // provider nobody chose.
+    expect(provider.value).toBe('custom');
+    expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('');
+    fireEvent.change(provider, { target: { value: 'gmail' } });
+    expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('smtp.gmail.com');
+    expect([...provider.options].map((option) => option.textContent)).toEqual(['Gmail', 'Outlook / Microsoft 365', 'Custom']);
+
+    fireEvent.change(provider, { target: { value: 'outlook' } });
+    expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('smtp.office365.com');
+    expect((screen.getByLabelText('Port') as HTMLInputElement).value).toBe('587');
+    expect((screen.getByLabelText('Security') as HTMLSelectElement).value).toBe('starttls');
+    expect(screen.queryByLabelText(/CA certificate/)).toBeNull();
+
+    typeInto('User name', 'storage@example.com');
+    typeInto('Password', 'app-password');
+    typeInto('Send as', 'storage@example.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Saved.');
+    const body = JSON.parse(api.callsTo('PUT', '/mail/settings')[0]?.body ?? '') as Record<string, unknown>;
+    expect(body).toMatchObject({
+      host: 'smtp.office365.com',
+      port: 587,
+      tls: 'starttls',
+      username: 'storage@example.com',
+      password: 'app-password',
+      from: 'storage@example.com',
+    });
+    // Nothing of the provider is sent: it is the server.
+    expect(body.provider).toBeUndefined();
+
+    typeInto('Host', 'mail.example.org');
+    expect(provider.value).toBe('custom');
+    expect(screen.getByLabelText(/CA certificate/)).toBeDefined();
+
+    // Custom chosen over a provider's server is another server: its host goes.
+    fireEvent.change(provider, { target: { value: 'gmail' } });
+    fireEvent.change(provider, { target: { value: 'custom' } });
+    expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('');
+    // The hint says when the password is needed again, and belongs to it.
+    expect(screen.getByLabelText('Password').getAttribute('aria-describedby')).toBe('mail-password-hint');
+    expect(document.getElementById('mail-password-hint')?.textContent).toContain('host, port, security');
+  });
+
+  it('removes the password only when told, and turns email off', async () => {
+    const api = fakeApi({
+      'GET /mail/settings': () => json(200, SAVED),
+      'PUT /mail/settings': () => json(200, { ...SAVED, password_set: false }),
+      'DELETE /mail/settings': () => noContent(),
+    });
+    render(<MailSettingsCard />);
+    const remove = (await screen.findByLabelText('Remove the password')) as HTMLInputElement;
+    fireEvent.click(remove);
+    expect((screen.getByLabelText('Password') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Saved.');
+    const body = JSON.parse(api.callsTo('PUT', '/mail/settings')[0]?.body ?? '') as Record<string, unknown>;
+    expect(body.password).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn email off' }));
+    await waitFor(() => {
+      expect(api.callsTo('DELETE', '/mail/settings')).toHaveLength(1);
+    });
+  });
+});
+
+describe('providerOf', () => {
+  it.each([
+    ['smtp.gmail.com', 'gmail'],
+    [' SMTP.Office365.com ', 'outlook'],
+    ['smtp.example.com', 'custom'],
+    ['', 'custom'],
+  ])('%s is %s', (host, id) => {
+    expect(providerOf(host)).toBe(id);
   });
 });

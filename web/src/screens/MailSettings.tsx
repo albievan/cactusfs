@@ -24,39 +24,66 @@ async function loadMailSettings(signal: AbortSignal): Promise<MailSettings | nul
 }
 
 const TLS_CHOICES: { value: MailTLS; label: string }[] = [
-  { value: 'starttls', label: 'STARTTLS (usually port 587)' },
-  { value: 'implicit', label: 'TLS from the start (usually port 465)' },
-  { value: 'none', label: 'None - only to a relay on this machine (127.0.0.1)' },
+  { value: 'starttls', label: 'STARTTLS' },
+  { value: 'implicit', label: 'TLS' },
+  { value: 'none', label: 'None (127.0.0.1 only)' },
+];
+
+/** A mail provider the form knows the server of. */
+export interface MailProvider {
+  id: 'gmail' | 'outlook' | 'custom';
+  label: string;
+  /** The server, port and security it fills in; none for Custom. */
+  server?: { host: string; port: number; tls: MailTLS };
+}
+
+/** The providers to choose from, Custom last: any other server. */
+export const MAIL_PROVIDERS: MailProvider[] = [
+  { id: 'gmail', label: 'Gmail', server: { host: 'smtp.gmail.com', port: 587, tls: 'starttls' } },
+  { id: 'outlook', label: 'Outlook / Microsoft 365', server: { host: 'smtp.office365.com', port: 587, tls: 'starttls' } },
+  { id: 'custom', label: 'Custom' },
 ];
 
 /**
- * How the deployment sends email (PLAN Goal W, ADR-0036): the relay links to
- * reset passwords go through, a test message, and turning email off. The
- * relay's password is never shown - only whether there is one. Whether a
- * setting is good is the API's to say. Shown to whoever may read the
- * settings; a refusal hides it.
+ * The provider a server is, by its host: nothing of the provider is
+ * stored, so a saved server is shown as the provider whose server it is,
+ * or as Custom.
+ */
+export function providerOf(host: string): MailProvider['id'] {
+  const known = MAIL_PROVIDERS.find((provider) => provider.server?.host === host.trim().toLowerCase());
+  return known?.id ?? 'custom';
+}
+
+/**
+ * Settings > Email (PLAN Goal W, ADR-0036; laid out as Albie asked on
+ * 2026-12-12): what email is used for and whether it is on, then the server
+ * - a provider that fills in its host, port and security, the account, the
+ * address mail is sent as - saved with one button. The password is never
+ * shown, only whether there is one; whether a setting is good is the API's
+ * to say. Shown to whoever may read the settings; a refusal says so.
  */
 export function MailSettingsCard() {
   const loaded = useLoad(loadMailSettings);
-  if (refused(loaded.error)) {
-    return null;
-  }
   const current = loaded.data;
   return (
-    <section className="card card-body panel" aria-labelledby="mail-settings">
-      <h2 id="mail-settings">Email</h2>
+    <>
+      <p className="page-trail text-body-secondary">Settings</p>
+      <h1 id="mail-settings">Email</h1>
       <p className="text-body-secondary">
-        The mail relay that links to reset passwords are sent through. Users can reset their own password only
-        when this is set and they have an email address.
+        CactusFS emails password-reset links to users who ask for one at sign-in. A user can reset their own password
+        only while email is set up here and their account has an email address. A message is sent once, through the
+        server below; the link in it is valid for a short time and only once.
       </p>
       {loaded.loading ? <Loading /> : null}
-      {current === undefined ? (
+      {refused(loaded.error) ? (
+        <p className="text-body-secondary">You may not read the email settings.</p>
+      ) : current === undefined ? (
         <ProblemNotice error={loaded.error} />
       ) : (
         // The form begins again from what is saved, each time it changes.
         <MailForm key={current?.updated_at ?? 'none'} current={current} onChanged={loaded.reload} />
       )}
-    </section>
+    </>
   );
 }
 
@@ -69,6 +96,9 @@ interface MailFormProps {
 
 function MailForm({ current, onChanged }: MailFormProps) {
   const action = useAction();
+  // A new server begins as Custom with no host: nothing - the relay's
+  // account above all - goes to a provider nobody chose.
+  const [provider, setProvider] = useState<MailProvider['id']>(current === null ? 'custom' : providerOf(current.host));
   const [host, setHost] = useState(current?.host ?? '');
   const [port, setPort] = useState(String(current?.port ?? 587));
   const [tls, setTls] = useState<MailTLS>(current?.tls ?? 'starttls');
@@ -80,6 +110,26 @@ function MailForm({ current, onChanged }: MailFormProps) {
   const [caPem, setCaPem] = useState(current?.ca_pem ?? '');
   const [testTo, setTestTo] = useState('');
   const [said, setSaid] = useState('');
+
+  const choose = (id: MailProvider['id']) => {
+    setProvider(id);
+    const server = MAIL_PROVIDERS.find((known) => known.id === id)?.server;
+    if (server !== undefined) {
+      setHost(server.host);
+      setPort(String(server.port));
+      setTls(server.tls);
+    } else if (providerOf(host) !== 'custom') {
+      // Custom is another server: the provider's host is not kept, or the
+      // page would say Custom of a host it shows as the provider's.
+      setHost('');
+    }
+  };
+
+  // A host typed by hand that is not the provider's makes it Custom.
+  const typeHost = (value: string) => {
+    setHost(value);
+    setProvider(providerOf(value));
+  };
 
   const save = (event: FormEvent) => {
     event.preventDefault();
@@ -123,198 +173,240 @@ function MailForm({ current, onChanged }: MailFormProps) {
     });
   };
 
+  const custom = provider === 'custom';
   return (
     <>
+      <div className={current === null ? 'mail-state mail-state-off' : 'mail-state'} role="status" aria-label="Password reset">
+        <strong>Password reset links:</strong>
+        {current === null ? (
+          <>
+            <span className="badge text-bg-secondary">off</span>
+            <span className="text-body-secondary">Email is not set up: no link to reset a password is sent.</span>
+          </>
+        ) : (
+          <>
+            <span className="badge text-bg-success">on</span>
+            <span className="text-body-secondary">
+              Links point to {current.console_url}. Password {current.password_set ? 'set' : 'none'}, changed{' '}
+              {formatTime(current.updated_at)}.
+            </span>
+          </>
+        )}
+      </div>
       <ProblemNotice error={action.error} />
       {said === '' ? null : (
         <p className="text-success" role="status">
           {said}
         </p>
       )}
-      {current === null ? (
-        <p>Email is not set up: no link to reset a password is sent.</p>
-      ) : (
-        <p className="text-body-secondary">
-          Relay password: {current.password_set ? 'set' : 'none'} · changed {formatTime(current.updated_at)}
-        </p>
-      )}
-      <form className="form-grid" onSubmit={save}>
-        <label className="field">
-          <span>Relay host</span>
-          <input
-            className="form-control"
-            name="mail-host"
-            required
-            maxLength={253}
-            autoCapitalize="none"
-            spellCheck={false}
-            value={host}
-            onChange={(event) => {
-              setHost(event.target.value);
-            }}
-          />
-        </label>
-        <label className="field">
-          <span>Port</span>
-          <input
-            className="form-control"
-            name="mail-port"
-            type="number"
-            required
-            min={1}
-            max={65535}
-            value={port}
-            onChange={(event) => {
-              setPort(event.target.value);
-            }}
-          />
-        </label>
-        <label className="field">
-          <span>Security</span>
-          <select
-            className="form-select"
-            name="mail-tls"
-            value={tls}
-            onChange={(event) => {
-              setTls(event.target.value as MailTLS);
-            }}
-          >
-            {TLS_CHOICES.map((choice) => (
-              <option key={choice.value} value={choice.value}>
-                {choice.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>User name (optional)</span>
-          <input
-            className="form-control"
-            name="mail-username"
-            autoComplete="off"
-            maxLength={256}
-            autoCapitalize="none"
-            value={username}
-            onChange={(event) => {
-              setUsername(event.target.value);
-            }}
-          />
-        </label>
-        <label className="field">
-          <span>Password {current?.password_set === true ? '(leave empty to keep the one there is)' : '(optional)'}</span>
-          <input
-            className="form-control"
-            name="mail-password"
-            type="password"
-            autoComplete="new-password"
-            maxLength={1024}
-            disabled={removePassword}
-            value={password}
-            onChange={(event) => {
-              setPassword(event.target.value);
-            }}
-          />
-        </label>
-        {current?.password_set === true ? (
-          <label className="check">
-            <input
-              className="form-check-input"
-              type="checkbox"
-              name="mail-remove-password"
-              checked={removePassword}
-              onChange={(event) => {
-                setRemovePassword(event.target.checked);
-              }}
-            />
-            <span>Remove the relay password</span>
-          </label>
-        ) : null}
-        <label className="field">
-          <span>From address</span>
-          <input
-            className="form-control"
-            name="mail-from"
-            type="email"
-            required
-            maxLength={254}
-            value={from}
-            onChange={(event) => {
-              setFrom(event.target.value);
-            }}
-          />
-        </label>
-        <label className="field">
-          <span>Console address (the base of every link)</span>
-          <input
-            className="form-control"
-            name="mail-console-url"
-            type="url"
-            required
-            maxLength={2048}
-            value={consoleUrl}
-            onChange={(event) => {
-              setConsoleUrl(event.target.value);
-            }}
-          />
-        </label>
-        <label className="field">
-          <span>CA certificate of the relay, PEM (optional; the system&apos;s roots otherwise)</span>
-          <textarea
-            className="form-control font-monospace"
-            name="mail-ca"
-            rows={3}
-            maxLength={65536}
-            spellCheck={false}
-            value={caPem}
-            onChange={(event) => {
-              setCaPem(event.target.value);
-            }}
-          />
-        </label>
-        <div className="form-actions d-flex flex-wrap gap-2">
-          <button type="submit" className="btn btn-primary" disabled={action.busy} title="Save the email settings">
-            <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save</span>
-          </button>
-          {current === null ? null : (
-            <button
-              type="button"
-              className="btn btn-outline-danger"
-              disabled={action.busy}
-              onClick={turnOff}
-              title="Remove the settings: no email is sent"
-            >
-              <i className="bi bi-envelope-slash" aria-hidden="true" /> <span className="btn-text">Turn email off</span>
-            </button>
-          )}
-        </div>
-      </form>
-      {current === null ? null : (
-        <div className="form-grid">
+      <section className="card card-body panel" aria-label="Mail server">
+        <form className="mail-server" onSubmit={save}>
           <label className="field">
-            <span>Send a test message to</span>
+            <span>Provider</span>
+            <select
+              className="form-select"
+              name="mail-provider"
+              value={provider}
+              onChange={(event) => {
+                choose(event.target.value as MailProvider['id']);
+              }}
+            >
+              {MAIL_PROVIDERS.map((known) => (
+                <option key={known.id} value={known.id}>
+                  {known.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Host</span>
             <input
               className="form-control"
-              name="mail-test-to"
-              type="email"
-              maxLength={254}
-              value={testTo}
+              name="mail-host"
+              required
+              maxLength={253}
+              autoCapitalize="none"
+              spellCheck={false}
+              value={host}
               onChange={(event) => {
-                setTestTo(event.target.value);
+                typeHost(event.target.value);
               }}
             />
           </label>
-          <div className="form-actions">
-            <button
-              type="button"
-              className="btn btn-outline-primary"
-              disabled={action.busy || testTo.trim() === ''}
-              onClick={sendTest}
-              title="Send a test message with the saved settings"
+          <label className="field">
+            <span>Port</span>
+            <input
+              className="form-control"
+              name="mail-port"
+              type="number"
+              required
+              min={1}
+              max={65535}
+              value={port}
+              onChange={(event) => {
+                setPort(event.target.value);
+              }}
+            />
+          </label>
+          <label className="field">
+            <span>Security</span>
+            <select
+              className="form-select"
+              name="mail-tls"
+              value={tls}
+              onChange={(event) => {
+                setTls(event.target.value as MailTLS);
+              }}
             >
-              <i className="bi bi-send" aria-hidden="true" /> <span className="btn-text">Send test</span>
+              {TLS_CHOICES.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>User name</span>
+            <input
+              className="form-control"
+              name="mail-username"
+              autoComplete="off"
+              maxLength={256}
+              autoCapitalize="none"
+              spellCheck={false}
+              value={username}
+              onChange={(event) => {
+                setUsername(event.target.value);
+              }}
+            />
+          </label>
+          <div className="field">
+            <label htmlFor="mail-password">Password</label>
+            <input
+              id="mail-password"
+              className="form-control"
+              name="mail-password"
+              type="password"
+              autoComplete="new-password"
+              maxLength={1024}
+              placeholder={current?.password_set === true ? 'set — type to replace' : ''}
+              aria-describedby="mail-password-hint"
+              disabled={removePassword}
+              value={password}
+              onChange={(event) => {
+                setPassword(event.target.value);
+              }}
+            />
+            <p id="mail-password-hint" className="field-hint text-body-secondary">
+              Encrypted and write-only. A changed host, port, security, user name or CA certificate needs it again.
+            </p>
+            {current?.password_set === true ? (
+              <label className="check">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  name="mail-remove-password"
+                  checked={removePassword}
+                  onChange={(event) => {
+                    setRemovePassword(event.target.checked);
+                  }}
+                />
+                <span>Remove the password</span>
+              </label>
+            ) : null}
+          </div>
+          <label className="field field-wide">
+            <span>Send as</span>
+            <input
+              className="form-control"
+              name="mail-from"
+              type="email"
+              required
+              maxLength={254}
+              placeholder={username.includes('@') ? username : ''}
+              value={from}
+              onChange={(event) => {
+                setFrom(event.target.value);
+              }}
+            />
+          </label>
+          <label className="field field-wide">
+            <span>Links point to (the console&apos;s address)</span>
+            <input
+              className="form-control"
+              name="mail-console-url"
+              type="url"
+              required
+              maxLength={2048}
+              value={consoleUrl}
+              onChange={(event) => {
+                setConsoleUrl(event.target.value);
+              }}
+            />
+          </label>
+          {custom || caPem !== '' ? (
+            <label className="field field-full">
+              <span>CA certificate of the server, PEM (optional; the system&apos;s roots otherwise)</span>
+              <textarea
+                className="form-control font-monospace"
+                name="mail-ca"
+                rows={3}
+                maxLength={65536}
+                spellCheck={false}
+                value={caPem}
+                onChange={(event) => {
+                  setCaPem(event.target.value);
+                }}
+              />
+            </label>
+          ) : null}
+          <div className="mail-server-actions">
+            {current === null ? null : (
+              <button
+                type="button"
+                className="btn btn-outline-danger"
+                disabled={action.busy}
+                onClick={turnOff}
+                title="Remove the settings: no email is sent"
+              >
+                <i className="bi bi-envelope-slash" aria-hidden="true" /> <span className="btn-text">Turn email off</span>
+              </button>
+            )}
+            <button type="submit" className="btn btn-primary" disabled={action.busy} title="Save the email settings">
+              <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save</span>
             </button>
           </div>
-        </div>
+        </form>
+      </section>
+      {current === null ? null : (
+        <section className="card card-body panel" aria-label="Test message">
+          <div className="form-grid">
+            <label className="field">
+              <span>Send a test message to</span>
+              <input
+                className="form-control"
+                name="mail-test-to"
+                type="email"
+                maxLength={254}
+                value={testTo}
+                onChange={(event) => {
+                  setTestTo(event.target.value);
+                }}
+              />
+            </label>
+            <div className="form-actions">
+              <button
+                type="button"
+                className="btn btn-outline-primary"
+                disabled={action.busy || testTo.trim() === ''}
+                onClick={sendTest}
+                title="Send a test message with the saved settings"
+              >
+                <i className="bi bi-send" aria-hidden="true" /> <span className="btn-text">Send test</span>
+              </button>
+            </div>
+          </div>
+        </section>
       )}
     </>
   );

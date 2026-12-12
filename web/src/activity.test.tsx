@@ -759,6 +759,7 @@ describe('the activity bar', () => {
     '#/policies',
     '#/cluster',
     '#/settings',
+    '#/settings/nodes',
     '#/audit',
     '#/nowhere',
   ])('is at the top of the screen at %s, with the navigation and above the screen', async (hash) => {

@@ -1,4 +1,5 @@
-import { useRoute } from '../router';
+import { SETTINGS_PAGES } from '../Layout';
+import { routeHref, useRoute } from '../router';
 import { AccessScreen } from './AccessScreen';
 import { AuditScreen } from './AuditScreen';
 import { BucketsScreen } from './BucketsScreen';
@@ -69,14 +70,27 @@ export function Screens({ passwordSession = false }: ScreensProps) {
     case 'cluster':
       return <ClusterScreen />;
     case 'settings':
-      // How the nodes are configured, which is only read here; then how
-      // the deployment sends email, which is changed here (PLAN Goal W).
-      return (
-        <>
-          <SettingsScreen />
-          <MailSettingsCard />
-        </>
-      );
+      // Settings has places of its own (Albie, 2026-12-12): Email, where
+      // Settings itself leads, and under Platform the nodes' settings.
+      switch (item) {
+        case undefined:
+        case 'email':
+          return (
+            <>
+              <SettingsTabs current="email" />
+              <MailSettingsCard />
+            </>
+          );
+        case 'nodes':
+          return (
+            <>
+              <SettingsTabs current="nodes" />
+              <SettingsScreen />
+            </>
+          );
+        default:
+          return <NotFound />;
+      }
     case 'updates':
       return <UpdatesScreen passwordSession={passwordSession} />;
     case 'audit':
@@ -88,13 +102,42 @@ export function Screens({ passwordSession = false }: ScreensProps) {
         />
       );
     default:
-      return (
-        <>
-          <h1>Not found</h1>
-          <p>There is no such screen in the console.</p>
-        </>
-      );
+      return <NotFound />;
   }
+}
+
+/** What an address that names no screen shows. */
+function NotFound() {
+  return (
+    <>
+      <h1>Not found</h1>
+      <p>There is no such screen in the console.</p>
+    </>
+  );
+}
+
+/**
+ * The places of Settings as tabs over its pages, for a phone, whose bar of
+ * sections has no room for them; the stylesheet shows them only there.
+ */
+function SettingsTabs({ current }: { current: string }) {
+  return (
+    <nav className="settings-tabs" aria-label="Settings pages">
+      <ul className="nav nav-pills">
+        {SETTINGS_PAGES.map((page) => (
+          <li className="nav-item" key={page.segment}>
+            <a
+              className={page.segment === current ? 'nav-link active' : 'nav-link'}
+              href={routeHref(['settings', page.segment])}
+              aria-current={page.segment === current ? 'page' : undefined}
+            >
+              {page.label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
 }
 
 function parseAfter(value: string | null): number {

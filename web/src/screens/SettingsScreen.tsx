@@ -143,7 +143,8 @@ export function SettingsScreen() {
 
   return (
     <>
-      <h1>Settings</h1>
+      <p className="page-trail text-body-secondary">Settings · Platform</p>
+      <h1>CactusFS Nodes</h1>
       <p>
         <button type="button" className="btn btn-outline-secondary" onClick={loaded.reload} title="Ask the nodes for their settings again">
           <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Reload</span>

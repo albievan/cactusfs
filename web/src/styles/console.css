@@ -378,6 +378,45 @@ code {
   font-weight: 600;
 }
 
+/* The places under a section (Settings): indented under it, smaller, with
+   the heading of a group (Platform) above the places in it. */
+.sections .nav-sub {
+  margin: 0.2rem 0 0.2rem 1.1rem;
+  padding-left: 0.6rem;
+  border-left: 1px solid rgb(217 195 154 / 25%);
+}
+
+.sections .nav-sub-link {
+  padding: 0.4rem 0.6rem;
+  font-size: 0.9rem;
+  font-weight: 400;
+}
+
+.sections .nav-group {
+  display: block;
+  padding: 0.45rem 0.6rem 0.15rem;
+  color: var(--dune);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.layout-folded .sections .nav-sub {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
+}
+
+.layout-folded .sections .nav-group {
+  display: none;
+}
+
+/* On a phone the places of Settings are tabs on its pages, not in the bar. */
+.settings-tabs {
+  display: none;
+}
+
 .sections .bi,
 .sidebar-session .bi {
   flex: none;
@@ -2355,6 +2394,15 @@ details[open] > summary .node-card-mark {
  * of its column.
  */
 @media (max-width: 47.99rem) {
+  .sections .nav-sub {
+    display: none;
+  }
+
+  .settings-tabs {
+    display: flex;
+    margin-bottom: 1rem;
+  }
+
   /* A phone: the logo and the session across the top, the sections as a
      bar of tabs along the bottom, where a thumb reaches them. */
   .layout,
@@ -4112,4 +4160,61 @@ details[open] > summary .node-card-mark {
 
 .bucket-links code {
   overflow-wrap: anywhere;
+}
+
+/* The page of email (Settings > Email): the state of what email is for, in
+   a strip, then the server in a panel. */
+.mail-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--saguaro);
+  border-radius: 0.75rem;
+  background: var(--paper);
+}
+
+.mail-state-off {
+  border-color: var(--dune);
+}
+
+.mail-server {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem 1.25rem;
+  align-items: start;
+}
+
+.mail-server .field-wide {
+  grid-column: span 2;
+}
+
+.mail-server .field-full {
+  grid-column: 1 / -1;
+}
+
+.mail-server .field-hint {
+  margin-top: 0.25rem;
+  font-size: 0.8rem;
+}
+
+.mail-server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 52rem) {
+  .mail-server {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mail-server .field-wide {
+    grid-column: auto;
+  }
 }
