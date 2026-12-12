@@ -543,6 +543,9 @@ func TestAnEvictionTheBudgetRefusesIsAskedAgain(t *testing.T) {
 
 func TestANodeThatDoesNotComeUpIsPutBackAndTheRunStops(t *testing.T) {
 	t.Parallel()
+	// A node's time: long enough that a request to the fake API, under the
+	// race detector and a busy machine, is never what runs out of it.
+	const nodeTimeout = 2 * time.Second
 	tests := []struct {
 		name   string
 		change func(f *fakeAPI, image string)
@@ -550,17 +553,17 @@ func TestANodeThatDoesNotComeUpIsPutBackAndTheRunStops(t *testing.T) {
 		reason string
 		state  release.NodeState
 	}{
-		{"a pod never ready", func(f *fakeAPI, image string) { f.unready[image] = true }, nil, "its pod did not become ready on the new image within 300ms", release.NodeRestored},
+		{"a pod never ready", func(f *fakeAPI, image string) { f.unready[image] = true }, nil, "its pod did not become ready on the new image within " + nodeTimeout.String(), release.NodeRestored},
 		{"a node that reports another version", func(f *fakeAPI, image string) { f.versions[image] = "0.7.0" }, nil, "the node did not report the version 0.7.1", release.NodeRestored},
 		{"a cluster that is not ready", nil, func(context.Context) error { return errors.New("no quorum") }, "the cluster did not become ready", release.NodeRestored},
-		{"a budget that never allows", func(f *fakeAPI, _ string) { f.evict429["store-meta-0-0"] = 1 << 30 }, nil, "the PodDisruptionBudget did not let its pod be evicted within 300ms", release.NodeFailed},
+		{"a budget that never allows", func(f *fakeAPI, _ string) { f.evict429["store-meta-0-0"] = 1 << 30 }, nil, "the PodDisruptionBudget did not let its pod be evicted within " + nodeTimeout.String(), release.NodeFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFakeAPI(t, fourNodes...)
 			u := newUpgrader(t, f, fourNodes, func(c *Config) {
-				c.NodeTimeout = 300 * time.Millisecond
+				c.NodeTimeout = nodeTimeout
 				if tt.ready != nil {
 					c.Ready = tt.ready
 				}

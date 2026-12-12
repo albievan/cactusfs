@@ -807,7 +807,9 @@ func DeliveryStatusContract(t *testing.T, open func(t *testing.T, script Deliver
 			t.Errorf("no leader = %+v, %v; want %v", got, err, domain.ErrUnavailable)
 		}
 		silent := open(t, DeliveryStatusScript{Leader: DeliveryLeaderSilent, Statuses: statuses})
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		// Long enough for the connection to be made on a busy machine:
+		// what runs out is the leader's answer, not the dialling.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		began := time.Now()
 		got, err := silent.DeliveryStatus(ctx, nil)

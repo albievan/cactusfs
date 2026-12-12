@@ -250,7 +250,9 @@ func NodeSettingsContract(t *testing.T, open func(t *testing.T, script NodeSetti
 		}{
 			{"a node of an older release", SettingsNodeOld, settingsContractWait, unsupported},
 			{"a node that is not there", SettingsNodeGone, settingsContractWait, unreachable},
-			{"a node that does not answer in time", SettingsNodeSilent, 200 * time.Millisecond, timeout},
+			// Long enough for the connection to be made on a busy machine:
+			// what runs out is the node's answer, not the dialling.
+			{"a node that does not answer in time", SettingsNodeSilent, 2 * time.Second, timeout},
 			{"a node that cannot say", SettingsNodeFailing, settingsContractWait, failed},
 		}
 		for _, tt := range tests {
