@@ -72,26 +72,6 @@ export function useBucketFacts(bucket: string): BucketFacts {
   return facts;
 }
 
-// Whether the details are folded away, remembered for this viewer only. It
-// is a convenience: without storage the details are simply shown.
-const FOLDED_KEY = 'cactusfs.bucketDetails.folded';
-
-function readFolded(): boolean {
-  try {
-    return window.localStorage.getItem(FOLDED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function rememberFolded(folded: boolean): void {
-  try {
-    window.localStorage.setItem(FOLDED_KEY, folded ? '1' : '0');
-  } catch {
-    // Not remembered, then.
-  }
-}
-
 /** Whether the API refused to tell the caller this: 403. */
 function refused(error: unknown): boolean {
   return error instanceof ApiError && error.problem.status === 403;
@@ -107,7 +87,18 @@ function refused(error: unknown): boolean {
  * tag rules, its notification rules, its replication and whether it is a
  * replica.
  */
-export function BucketDetails({ bucket: name, facts }: { bucket: string; facts: BucketFacts }) {
+interface BucketDetailsProps {
+  bucket: string;
+  facts: BucketFacts;
+  /**
+   * Whether the details begin folded, their summary alone shown. The page of
+   * a bucket always opens them folded (Albie, 2026-12-12): what the bucket
+   * holds first, its details when asked for. Nothing of it is remembered.
+   */
+  startFolded?: boolean;
+}
+
+export function BucketDetails({ bucket: name, facts, startFolded = false }: BucketDetailsProps) {
   const headingId = useId();
   const { usage, bucket } = facts;
   const found = bucket.data;
@@ -116,13 +107,19 @@ export function BucketDetails({ bucket: name, facts }: { bucket: string; facts: 
   const policy = details?.policy_included === true ? details : undefined;
   const exact = usage.data?.exact === true ? usage.data : undefined;
   const bodyId = useId();
-  const [folded, setFolded] = useState(readFolded);
+  const [folded, setFolded] = useState(startFolded);
+  // What an older console remembered of the fold is of no use any more.
+  useEffect(() => {
+    try {
+      window.localStorage.removeItem('cactusfs.bucketDetails.folded');
+    } catch {
+      // Nothing kept, or nothing to keep it in.
+    }
+  }, []);
   // The policy editors of the page share one catalogue: none of them names another bucket.
   const policyTools = usePolicyTools(false);
   const toggle = () => {
-    const next = !folded;
-    rememberFolded(next);
-    setFolded(next);
+    setFolded(!folded);
   };
 
   return (

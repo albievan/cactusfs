@@ -420,7 +420,8 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
       <Breadcrumbs bucket={bucket} prefix={prefix} />
       {/* A listing refused is no failure: the caller may still upload, or make a sub-bucket (PLAN Goal U). */}
       <ProblemNotice error={action.error ?? (listingRefused ? null : listing.error)} />
-      <BucketDetails bucket={bucket} facts={facts} />
+      {/* Folded each time a bucket is browsed to: a page of its own per bucket. */}
+      <BucketDetails key={bucket} bucket={bucket} facts={facts} startFolded />
       <NewSubBucket bucket={bucket} prefix={prefix} />
 
       <section className="card card-body panel" aria-labelledby="upload-object">

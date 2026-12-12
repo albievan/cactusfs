@@ -330,8 +330,12 @@ function noticeTitles(): string[] {
   return Array.from(document.querySelectorAll('.activitybar-notice-title')).map((title) => title.textContent);
 }
 
-/** The details of the bucket, as a name and its value each. */
+/** The details of the bucket, as a name and its value each: unfolded first, as a bucket's page opens them folded. */
 function facts(): Record<string, string> {
+  const toggle = screen.getByRole('button', { name: 'Bucket details' });
+  if (toggle.getAttribute('aria-expanded') === 'false') {
+    fireEvent.click(toggle);
+  }
   const region = screen.getByRole('region', { name: 'Bucket details' });
   const out: Record<string, string> = {};
   for (const term of within(region).getAllByRole('term')) {
@@ -453,29 +457,26 @@ describe("a bucket's details on its page", () => {
       ...fakeBucket('photos', ['a.txt'], () => json(200, { object_count: 42, total_size: 420, complete: true, exact: false })).routes,
     });
     await openBucket();
-    await waitFor(() => {
-      expect(facts().Objects).toBe('42 (not exact)');
-    });
 
-    const toggle = screen.getByRole('button', { name: 'Bucket details' });
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
+    // A bucket's page opens its details folded (Albie, 2026-12-12).
+    const toggle = await screen.findByRole('button', { name: 'Bucket details' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     const body = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
     expect(body?.hidden).toBe(true);
     expect(screen.queryAllByRole('term')).toHaveLength(0);
-    expect(screen.getByText('42 objects · < 0.01 GB (not exact)')).toBeTruthy();
-    expect(window.localStorage.getItem('cactusfs.bucketDetails.folded')).toBe('1');
+    expect(await screen.findByText('42 objects · < 0.01 GB (not exact)')).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(body?.hidden).toBe(false);
     expect(facts().Objects).toBe('42 (not exact)');
-    expect(window.localStorage.getItem('cactusfs.bucketDetails.folded')).toBe('0');
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(body?.hidden).toBe(true);
   });
 
-  it('opens folded when the viewer folded it before', async () => {
-    window.localStorage.setItem('cactusfs.bucketDetails.folded', '1');
+  it('opens folded every time a bucket is browsed to, whatever was unfolded before', async () => {
     signedIn({
       ...bucketList('photos'),
       ...fakeBucket('photos', ['a.txt'], () => json(200, { object_count: 1, total_size: 420, complete: true, exact: true })).routes,
@@ -483,12 +484,19 @@ describe("a bucket's details on its page", () => {
     await openBucket();
 
     const toggle = await screen.findByRole('button', { name: 'Bucket details' });
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    // Away to the list of buckets, and back.
+    window.location.hash = '#/buckets';
+    await screen.findByRole('heading', { name: 'Buckets', level: 1 });
+    window.location.hash = '#/buckets/photos';
+    await screen.findByRole('heading', { name: 'photos', level: 1 });
+    const again = await screen.findByRole('button', { name: 'Bucket details' });
+    expect(again.getAttribute('aria-expanded')).toBe('false');
     expect(await screen.findByText('1 object · < 0.01 GB')).toBeTruthy();
   });
 
   it('says, folded, that a count the caller may not see is not visible', async () => {
-    window.localStorage.setItem('cactusfs.bucketDetails.folded', '1');
     signedIn({
       ...bucketList('photos'),
       ...fakeBucket('photos', ['a.txt'], () => problem(403, 'Access denied')).routes,
@@ -501,7 +509,7 @@ describe("a bucket's details on its page", () => {
     expect(screen.getByRole('button', { name: 'Bucket details' }).getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('shows the details, and folds them all the same, when the browser refuses its storage', async () => {
+  it('shows the details folded, and unfolds them, when the browser refuses its storage', async () => {
     // Only the local storage is refused: the session's own storage, which
     // holds its CSRF token, works as it does.
     const real = Object.getOwnPropertyDescriptor(window, 'localStorage');
@@ -518,11 +526,12 @@ describe("a bucket's details on its page", () => {
       });
       await openBucket();
 
+      // Nothing is kept in it any more: the details open folded and unfold all the same.
       const toggle = await screen.findByRole('button', { name: 'Bucket details' });
-      expect(toggle.getAttribute('aria-expanded')).toBe('true');
-      fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(await screen.findByText('3 objects · < 0.01 GB')).toBeTruthy();
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
     } finally {
       if (real === undefined) {
         Reflect.deleteProperty(window, 'localStorage');
