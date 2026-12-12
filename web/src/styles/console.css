@@ -4180,6 +4180,41 @@ details[open] > summary .node-card-mark {
   border-color: var(--dune);
 }
 
+/* The round chevron at the top right of a panel that folds it. */
+.fold-chevron {
+  position: absolute;
+  top: -0.7rem;
+  right: 1.25rem;
+  display: grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
+  border: 1px solid var(--dune);
+  border-radius: 50%;
+  background: var(--paper);
+  font-size: 0.8rem;
+}
+
+.mail-state,
+.mail-server-panel {
+  position: relative;
+}
+
+.mail-state-more {
+  flex-basis: 100%;
+}
+
+/* The fields lie in the grid of the form as if the fieldset were not there;
+   it only disables them all when email is switched off. */
+.mail-server-fields {
+  display: contents;
+}
+
+.mail-server-actions .mail-switch {
+  margin-right: auto;
+}
+
 .mail-server {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

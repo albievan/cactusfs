@@ -111,7 +111,11 @@ describe('email settings', () => {
     // A server that is no provider's is Custom; the password is never shown.
     expect((screen.getByLabelText('Provider') as HTMLSelectElement).value).toBe('custom');
     expect(screen.getByRole('status', { name: 'Password reset' }).textContent).toContain('Links point to https://console.example.com');
+    // The strip folds its details away; its chevron shows them.
+    expect(screen.queryByText(/Password set/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the details of email' }));
     expect(screen.getByText(/Password set/)).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Fold the details of email' }).getAttribute('aria-expanded')).toBe('true');
     expect((screen.getByLabelText('Password') as HTMLInputElement).placeholder).toBe('set \u2014 type to replace');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('Saved.');
@@ -145,12 +149,10 @@ describe('email settings', () => {
     });
     render(<MailSettingsCard />);
     const provider = (await screen.findByLabelText('Provider')) as HTMLSelectElement;
-    // A new server begins as Custom with no host: nothing goes to a
-    // provider nobody chose.
-    expect(provider.value).toBe('custom');
-    expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('');
-    fireEvent.change(provider, { target: { value: 'gmail' } });
+    // A new server begins as Gmail's, as in the screenshot Albie gave.
+    expect(provider.value).toBe('gmail');
     expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('smtp.gmail.com');
+    expect((screen.getByLabelText('Use this server for all e-mail') as HTMLInputElement).checked).toBe(true);
     expect([...provider.options].map((option) => option.textContent)).toEqual(['Gmail', 'Outlook / Microsoft 365', 'Custom']);
 
     fireEvent.change(provider, { target: { value: 'outlook' } });
@@ -204,10 +206,29 @@ describe('email settings', () => {
     const body = JSON.parse(api.callsTo('PUT', '/mail/settings')[0]?.body ?? '') as Record<string, unknown>;
     expect(body.password).toBe('');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Turn email off' }));
+    // Switched off and saved, email is off: the settings are removed.
+    fireEvent.click(screen.getByLabelText('Use this server for all e-mail'));
+    expect(screen.getByLabelText('Host').matches(':disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => {
       expect(api.callsTo('DELETE', '/mail/settings')).toHaveLength(1);
     });
+    expect(api.callsTo('PUT', '/mail/settings')).toHaveLength(1);
+  });
+
+  it('saves nothing when switched off with nothing set up, and folds the server away', async () => {
+    const api = fakeApi({ 'GET /mail/settings': () => refusal(404, 'NoSuchEntity', 'No such entity') });
+    render(<MailSettingsCard />);
+    fireEvent.click(await screen.findByLabelText('Use this server for all e-mail'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Email is off: no link to reset a password is sent.');
+    expect(api.callsTo('DELETE', '/mail/settings')).toHaveLength(0);
+    expect(api.callsTo('PUT', '/mail/settings')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fold the mail server' }));
+    expect(screen.queryByLabelText('Host')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the mail server' }));
+    expect(screen.getByLabelText('Host')).toBeDefined();
   });
 });
 

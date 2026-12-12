@@ -96,12 +96,17 @@ interface MailFormProps {
 
 function MailForm({ current, onChanged }: MailFormProps) {
   const action = useAction();
-  // A new server begins as Custom with no host: nothing - the relay's
-  // account above all - goes to a provider nobody chose.
-  const [provider, setProvider] = useState<MailProvider['id']>(current === null ? 'custom' : providerOf(current.host));
-  const [host, setHost] = useState(current?.host ?? '');
-  const [port, setPort] = useState(String(current?.port ?? 587));
-  const [tls, setTls] = useState<MailTLS>(current?.tls ?? 'starttls');
+  // A new server begins as Gmail's, as Albie's screenshot has it (Goal AD).
+  const firstServer = MAIL_PROVIDERS[0]?.server;
+  const [provider, setProvider] = useState<MailProvider['id']>(current === null ? 'gmail' : providerOf(current.host));
+  const [host, setHost] = useState(current?.host ?? firstServer?.host ?? '');
+  const [port, setPort] = useState(String(current?.port ?? firstServer?.port ?? 587));
+  const [tls, setTls] = useState<MailTLS>(current?.tls ?? firstServer?.tls ?? 'starttls');
+  // Whether the deployment sends its email - password-reset links, the only
+  // email it sends - through this server. Off and saved removes the settings.
+  const [enabled, setEnabled] = useState(true);
+  const [stateOpen, setStateOpen] = useState(false);
+  const [serverOpen, setServerOpen] = useState(true);
   const [username, setUsername] = useState(current?.username ?? '');
   const [password, setPassword] = useState('');
   const [removePassword, setRemovePassword] = useState(false);
@@ -134,6 +139,16 @@ function MailForm({ current, onChanged }: MailFormProps) {
   const save = (event: FormEvent) => {
     event.preventDefault();
     setSaid('');
+    if (!enabled) {
+      void action.run(async () => {
+        if (current !== null) {
+          await unwrap(api.DELETE('/mail/settings'));
+        }
+        setSaid('Email is off: no link to reset a password is sent.');
+        onChanged();
+      });
+      return;
+    }
     void action.run(async () => {
       await unwrap(
         api.PUT('/mail/settings', {
@@ -165,14 +180,6 @@ function MailForm({ current, onChanged }: MailFormProps) {
     });
   };
 
-  const turnOff = () => {
-    setSaid('');
-    void action.run(async () => {
-      await unwrap(api.DELETE('/mail/settings'));
-      onChanged();
-    });
-  };
-
   const custom = provider === 'custom';
   return (
     <>
@@ -186,11 +193,22 @@ function MailForm({ current, onChanged }: MailFormProps) {
         ) : (
           <>
             <span className="badge text-bg-success">on</span>
-            <span className="text-body-secondary">
-              Links point to {current.console_url}. Password {current.password_set ? 'set' : 'none'}, changed{' '}
-              {formatTime(current.updated_at)}.
-            </span>
+            <span className="text-body-secondary">Links point to {current.console_url}.</span>
+            {stateOpen ? (
+              <span className="mail-state-more text-body-secondary">
+                Password {current.password_set ? 'set' : 'none'}, changed {formatTime(current.updated_at)}.
+              </span>
+            ) : null}
           </>
+        )}
+        {current === null ? null : (
+          <FoldChevron
+            open={stateOpen}
+            onToggle={() => {
+              setStateOpen(!stateOpen);
+            }}
+            what="the details of email"
+          />
         )}
       </div>
       <ProblemNotice error={action.error} />
@@ -199,184 +217,202 @@ function MailForm({ current, onChanged }: MailFormProps) {
           {said}
         </p>
       )}
-      <section className="card card-body panel" aria-label="Mail server">
-        <form className="mail-server" onSubmit={save}>
-          <label className="field">
-            <span>Provider</span>
-            <select
-              className="form-select"
-              name="mail-provider"
-              value={provider}
-              onChange={(event) => {
-                choose(event.target.value as MailProvider['id']);
-              }}
-            >
-              {MAIL_PROVIDERS.map((known) => (
-                <option key={known.id} value={known.id}>
-                  {known.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>Host</span>
-            <input
-              className="form-control"
-              name="mail-host"
-              required
-              maxLength={253}
-              autoCapitalize="none"
-              spellCheck={false}
-              value={host}
-              onChange={(event) => {
-                typeHost(event.target.value);
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>Port</span>
-            <input
-              className="form-control"
-              name="mail-port"
-              type="number"
-              required
-              min={1}
-              max={65535}
-              value={port}
-              onChange={(event) => {
-                setPort(event.target.value);
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>Security</span>
-            <select
-              className="form-select"
-              name="mail-tls"
-              value={tls}
-              onChange={(event) => {
-                setTls(event.target.value as MailTLS);
-              }}
-            >
-              {TLS_CHOICES.map((choice) => (
-                <option key={choice.value} value={choice.value}>
-                  {choice.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>User name</span>
-            <input
-              className="form-control"
-              name="mail-username"
-              autoComplete="off"
-              maxLength={256}
-              autoCapitalize="none"
-              spellCheck={false}
-              value={username}
-              onChange={(event) => {
-                setUsername(event.target.value);
-              }}
-            />
-          </label>
-          <div className="field">
-            <label htmlFor="mail-password">Password</label>
-            <input
-              id="mail-password"
-              className="form-control"
-              name="mail-password"
-              type="password"
-              autoComplete="new-password"
-              maxLength={1024}
-              placeholder={current?.password_set === true ? 'set — type to replace' : ''}
-              aria-describedby="mail-password-hint"
-              disabled={removePassword}
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-              }}
-            />
-            <p id="mail-password-hint" className="field-hint text-body-secondary">
-              Encrypted and write-only. A changed host, port, security, user name or CA certificate needs it again.
-            </p>
-            {current?.password_set === true ? (
-              <label className="check">
-                <input
-                  className="form-check-input"
-                  type="checkbox"
-                  name="mail-remove-password"
-                  checked={removePassword}
-                  onChange={(event) => {
-                    setRemovePassword(event.target.checked);
-                  }}
-                />
-                <span>Remove the password</span>
-              </label>
-            ) : null}
-          </div>
-          <label className="field field-wide">
-            <span>Send as</span>
-            <input
-              className="form-control"
-              name="mail-from"
-              type="email"
-              required
-              maxLength={254}
-              placeholder={username.includes('@') ? username : ''}
-              value={from}
-              onChange={(event) => {
-                setFrom(event.target.value);
-              }}
-            />
-          </label>
-          <label className="field field-wide">
-            <span>Links point to (the console&apos;s address)</span>
-            <input
-              className="form-control"
-              name="mail-console-url"
-              type="url"
-              required
-              maxLength={2048}
-              value={consoleUrl}
-              onChange={(event) => {
-                setConsoleUrl(event.target.value);
-              }}
-            />
-          </label>
-          {custom || caPem !== '' ? (
-            <label className="field field-full">
-              <span>CA certificate of the server, PEM (optional; the system&apos;s roots otherwise)</span>
-              <textarea
-                className="form-control font-monospace"
-                name="mail-ca"
-                rows={3}
-                maxLength={65536}
-                spellCheck={false}
-                value={caPem}
+      <section className="card card-body panel mail-server-panel" aria-label="Mail server">
+        <FoldChevron
+          open={serverOpen}
+          onToggle={() => {
+            setServerOpen(!serverOpen);
+          }}
+          what="the mail server"
+        />
+        {serverOpen ? (
+          <form className="mail-server" onSubmit={save}>
+            <fieldset className="mail-server-fields" disabled={!enabled}>
+            <label className="field">
+              <span>Provider</span>
+              <select
+                className="form-select"
+                name="mail-provider"
+                value={provider}
                 onChange={(event) => {
-                  setCaPem(event.target.value);
+                  choose(event.target.value as MailProvider['id']);
+                }}
+              >
+                {MAIL_PROVIDERS.map((known) => (
+                  <option key={known.id} value={known.id}>
+                    {known.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Host</span>
+              <input
+                className="form-control"
+                name="mail-host"
+                required
+                maxLength={253}
+                autoCapitalize="none"
+                spellCheck={false}
+                value={host}
+                onChange={(event) => {
+                  typeHost(event.target.value);
                 }}
               />
             </label>
-          ) : null}
-          <div className="mail-server-actions">
-            {current === null ? null : (
-              <button
-                type="button"
-                className="btn btn-outline-danger"
-                disabled={action.busy}
-                onClick={turnOff}
-                title="Remove the settings: no email is sent"
+            <label className="field">
+              <span>Port</span>
+              <input
+                className="form-control"
+                name="mail-port"
+                type="number"
+                required
+                min={1}
+                max={65535}
+                value={port}
+                onChange={(event) => {
+                  setPort(event.target.value);
+                }}
+              />
+            </label>
+            <label className="field">
+              <span>Security</span>
+              <select
+                className="form-select"
+                name="mail-tls"
+                value={tls}
+                onChange={(event) => {
+                  setTls(event.target.value as MailTLS);
+                }}
               >
-                <i className="bi bi-envelope-slash" aria-hidden="true" /> <span className="btn-text">Turn email off</span>
+                {TLS_CHOICES.map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>User name</span>
+              <input
+                className="form-control"
+                name="mail-username"
+                autoComplete="off"
+                maxLength={256}
+                autoCapitalize="none"
+                spellCheck={false}
+                value={username}
+                onChange={(event) => {
+                  setUsername(event.target.value);
+                }}
+              />
+            </label>
+            <div className="field">
+              <label htmlFor="mail-password">Password</label>
+              <input
+                id="mail-password"
+                className="form-control"
+                name="mail-password"
+                type="password"
+                autoComplete="new-password"
+                maxLength={1024}
+                placeholder={current?.password_set === true ? 'set — type to replace' : ''}
+                aria-describedby="mail-password-hint"
+                disabled={removePassword}
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                }}
+              />
+              <p id="mail-password-hint" className="field-hint text-body-secondary">
+                Encrypted and write-only. A changed host, port, security, user name or CA certificate needs it again.
+              </p>
+              {current?.password_set === true ? (
+                <label className="check">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    name="mail-remove-password"
+                    checked={removePassword}
+                    onChange={(event) => {
+                      setRemovePassword(event.target.checked);
+                    }}
+                  />
+                  <span>Remove the password</span>
+                </label>
+              ) : null}
+            </div>
+            <label className="field field-wide">
+              <span>Send as</span>
+              <input
+                className="form-control"
+                name="mail-from"
+                type="email"
+                required
+                maxLength={254}
+                placeholder={username.includes('@') ? username : ''}
+                value={from}
+                onChange={(event) => {
+                  setFrom(event.target.value);
+                }}
+              />
+            </label>
+            <label className="field field-wide">
+              <span>Links point to (the console&apos;s address)</span>
+              <input
+                className="form-control"
+                name="mail-console-url"
+                type="url"
+                required
+                maxLength={2048}
+                value={consoleUrl}
+                onChange={(event) => {
+                  setConsoleUrl(event.target.value);
+                }}
+              />
+            </label>
+            {custom || caPem !== '' ? (
+              <label className="field field-full">
+                <span>CA certificate of the server, PEM (optional; the system&apos;s roots otherwise)</span>
+                <textarea
+                  className="form-control font-monospace"
+                  name="mail-ca"
+                  rows={3}
+                  maxLength={65536}
+                  spellCheck={false}
+                  value={caPem}
+                  onChange={(event) => {
+                    setCaPem(event.target.value);
+                  }}
+                />
+              </label>
+            ) : null}
+            </fieldset>
+            <div className="mail-server-actions">
+              <label className="form-check form-switch mail-switch">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  role="switch"
+                  name="mail-enabled"
+                  checked={enabled}
+                  onChange={(event) => {
+                    setEnabled(event.target.checked);
+                  }}
+                />
+                <span className="form-check-label">Use this server for all e-mail</span>
+              </label>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={action.busy}
+                title={enabled ? 'Save the email settings' : 'Turn email off: the settings are removed'}
+              >
+                <span className="btn-text">Save</span>
               </button>
-            )}
-            <button type="submit" className="btn btn-primary" disabled={action.busy} title="Save the email settings">
-              <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save</span>
-            </button>
-          </div>
-        </form>
+            </div>
+          </form>
+        ) : null}
       </section>
       {current === null ? null : (
         <section className="card card-body panel" aria-label="Test message">
@@ -409,5 +445,28 @@ function MailForm({ current, onChanged }: MailFormProps) {
         </section>
       )}
     </>
+  );
+}
+
+interface FoldChevronProps {
+  open: boolean;
+  onToggle: () => void;
+  /** What it folds, for its name: "the mail server". */
+  what: string;
+}
+
+/** The round chevron at the top right of a panel that folds it. */
+function FoldChevron({ open, onToggle, what }: FoldChevronProps) {
+  return (
+    <button
+      type="button"
+      className="btn fold-chevron"
+      aria-expanded={open}
+      aria-label={open ? `Fold ${what}` : `Show ${what}`}
+      title={open ? `Fold ${what}` : `Show ${what}`}
+      onClick={onToggle}
+    >
+      <i className={open ? 'bi bi-chevron-up' : 'bi bi-chevron-down'} aria-hidden="true" />
+    </button>
   );
 }

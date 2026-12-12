@@ -2212,11 +2212,12 @@ mail server links are sent through. A strip at the top says whether password-res
 are on and where they point. **Provider** fills in the server: Gmail (`smtp.gmail.com`,
 587, STARTTLS), Outlook / Microsoft 365 (`smtp.office365.com`, 587, STARTTLS), or Custom
 for any other - nothing of the provider is stored, a saved server is shown as the provider
-whose host it is, and a new one begins as Custom with no host. Then: host and port, `starttls` (required, never optional) or
+whose host it is, and a new one begins as Gmail's. Then: host and port, `starttls` (required, never optional) or
 TLS from the first byte - `none` only to a relay on `127.0.0.1` - a user name and password
 (sealed through the KMS, never shown again), the From address, the console's address that
-every link points at, and optionally the relay's CA. **Send test** sends a test message;
-**Turn email off** removes the settings. A changed host, port, security, user name or CA needs the
+every link points at, and optionally the relay's CA. **Use this server for all e-mail**,
+switched off and saved, turns email off: the settings are removed. **Send test** sends a
+test message. The strip and the server fold with their chevrons. A changed host, port, security, user name or CA needs the
 password again. The same through the API: `GET`, `PUT` and
 `DELETE /api/v1/mail/settings` and `POST /api/v1/mail/settings/test`
 (`admin:GetMailSettings`, `admin:PutMailSettings`).
