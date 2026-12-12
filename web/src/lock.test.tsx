@@ -781,6 +781,44 @@ describe('a session that reaches its timeout while objects are being uploaded', 
     expect(kept()).not.toContain('csrf-after-unlock-1');
   });
 
+  it('ends a session an unlock given up renewed all the same, whose CSRF token never arrived (PLAN M.5)', async () => {
+    const { api, session } = await lockedWhileUploading(['a.txt']);
+    const check = holdUnlockAnswer();
+    unlockWith(UNLOCK);
+    await waitFor(() => {
+      expect(check.reached()).toBe(true);
+    });
+    // The API carried the unlock out: the session is open again, under a
+    // token this tab never got; it tells none.
+    expect(session.stands).toBe('open');
+    await pass(UNLOCK_TIMEOUT_MS);
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeDefined();
+    expect(asked(api)).toBeGreaterThan(0);
+    expect(window.sessionStorage.getItem('cactusfs.csrf')).toBeNull();
+    check.release();
+  });
+
+  it('tells nothing of a late unlock to a session signed in to since, and says an ended one once (PLAN M.5)', async () => {
+    const { api } = await lockedWhileUploading(['a.txt']);
+    const check = holdUnlockAnswer();
+    unlockWith(UNLOCK);
+    await waitFor(() => {
+      expect(check.reached()).toBe(true);
+    });
+    api.on({ 'GET /session': () => refusal(401, 'InvalidCredentials', 'Not signed in') });
+    await pass(UNLOCK_TIMEOUT_MS);
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeDefined();
+    // Somebody signs in again before the late answer comes: a session of its own.
+    window.sessionStorage.setItem('cactusfs.csrf', 'csrf-of-a-new-sign-in');
+    check.release();
+    await waitFor(() => {
+      expect(api.callsTo('DELETE', '/session')).toHaveLength(1);
+    });
+    await pass(50);
+    // The late answer ended its own session and spoke of nothing else.
+    expect(window.sessionStorage.getItem('cactusfs.csrf')).toBe('csrf-of-a-new-sign-in');
+  });
+
   it('is not signed out by a 401 to an upload sent before the unlock and answered after it: the upload is sent again, with the new token', async () => {
     const { api, session, uploads } = await lockedWhileUploading(['f1.txt']);
     // The API refuses the token the session had before it was unlocked.

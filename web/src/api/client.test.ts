@@ -129,6 +129,22 @@ describe('the API client', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it('settles a request answered 401 though a listener throws, and tells the others (PLAN M.5)', async () => {
+    fakeApi({ 'GET /session': () => problem(401, 'Not signed in') });
+    const throwing = vi.fn(() => {
+      throw new Error('a listener that fails');
+    });
+    const other = vi.fn();
+    const stops = [onUnauthorized(throwing), onUnauthorized(other)];
+
+    await expect(unwrap(api.GET('/session'))).rejects.toBeInstanceOf(ApiError);
+    expect(throwing).toHaveBeenCalledTimes(1);
+    expect(other).toHaveBeenCalledTimes(1);
+    for (const stop of stops) {
+      stop();
+    }
+  });
+
   it('builds the download address of an object', () => {
     expect(objectDownloadUrl('photos', '2026/a b&c.jpg')).toBe(
       '/api/v1/buckets/photos/object?key=2026%2Fa+b%26c.jpg',

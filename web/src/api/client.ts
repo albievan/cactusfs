@@ -348,7 +348,13 @@ function tellUnauthorized(path: string, method: string): void {
   // The session is gone: what was counted of it is of no use any more.
   wrongPasswords = 0;
   for (const listener of unauthorizedListeners) {
-    listener(cause);
+    // A listener that throws stops neither the others nor the request that
+    // was answered 401: that request is settled by whoever sent it (M.5).
+    try {
+      listener(cause);
+    } catch {
+      // Nothing more to do with it here.
+    }
   }
 }
 
@@ -357,7 +363,11 @@ function tellUnauthorized(path: string, method: string): void {
 function tellIfLocked(body: unknown): void {
   if (isProblem(body) && body.code === SESSION_LOCKED) {
     for (const listener of lockedListeners) {
-      listener();
+      try {
+        listener();
+      } catch {
+        // As tellUnauthorized: one listener stops nothing else.
+      }
     }
   }
 }
@@ -593,14 +603,17 @@ export function startUpgrade(version: string, password: string): Promise<Upgrade
 export function unlock(password: string): Promise<Session> {
   // `abandoned`: the user signed out while it was on its way. `late`: it was
   // given up at UNLOCK_TIMEOUT_MS. Either way its answer, should it still
-  // come, renews nothing here.
-  const attempt = { abandoned: false, late: false };
+  // come, renews nothing here. `began`: the tokens it began with, so that a
+  // late answer speaks only of the session it was sent for; `told`: that it
+  // spoke, once (PLAN M.5).
+  const attempt = { abandoned: false, late: false, began: readCsrfToken(), told: false };
   pendingUnlock = attempt;
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       attempt.late = true;
+      givenUp = true;
       stop.abort();
       reject(
         new ApiError({
@@ -625,7 +638,11 @@ export function unlock(password: string): Promise<Session> {
         void unwrap(api.DELETE('/session', { headers: { 'X-CSRF-Token': session.csrf_token } }))
           .catch(() => undefined)
           .then(() => {
-            if (late) {
+            // Only of the session it was sent for - this tab holds the token
+            // it began with, not one of a session signed in to or unlocked
+            // since - and only once.
+            if (late && !attempt.told && attempt.began !== null && attempt.began === readCsrfToken()) {
+              attempt.told = true;
               tellUnauthorized('/session', 'DELETE');
             }
           });
@@ -634,6 +651,7 @@ export function unlock(password: string): Promise<Session> {
       storeCsrfToken(session.csrf_token);
       generation += 1;
       wrongPasswords = 0;
+      givenUp = false;
       return session;
     },
     (error: unknown) => {
@@ -665,6 +683,29 @@ export function unlock(password: string): Promise<Session> {
     }
   });
   return call;
+}
+
+// Whether an unlock was given up since this was last asked (PLAN M.5): its
+// answer may yet have reached the browser - the new cookie in its headers -
+// though its body, and the CSRF token in it, never did.
+let givenUp = false;
+
+/**
+ * Whether an unlock was given up at UNLOCK_TIMEOUT_MS and not settled since.
+ * The console then asks `GET /session`, and a session that answers unlocked
+ * without a CSRF token - the one the unlock renewed, whose token never
+ * arrived - is ended as one the console holds no token for is. Asking does
+ * not settle it: forgetUnlockGivenUp does, once a session answered unlocked,
+ * so that an answer of "locked" that comes before the server carried the
+ * unlock out leaves it to the next one.
+ */
+export function unlockWasGivenUp(): boolean {
+  return givenUp;
+}
+
+/** Settles an unlock that was given up: see unlockWasGivenUp. */
+export function forgetUnlockGivenUp(): void {
+  givenUp = false;
 }
 
 /**

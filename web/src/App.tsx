@@ -8,7 +8,9 @@ import {
   onLocked,
   onUnauthorized,
   signOut as endSession,
+  forgetUnlockGivenUp,
   UNLOCK_ATTEMPTS,
+  unlockWasGivenUp,
   unwrap,
   type Identity,
   type Session,
@@ -212,14 +214,24 @@ export function App() {
         asking.current = false;
         const refused = csrfRefused.current;
         csrfRefused.current = false;
+        // An unlock given up since may have renewed the session all the
+        // same, under a token that never reached this tab (PLAN M.5).
         if (!shown.current || asked !== era.current) {
           return;
+        }
+        const givenUp = unlockWasGivenUp();
+        if (identity.locked !== true) {
+          forgetUnlockGivenUp();
         }
         // The session's token, and who it is: the browser's session may be
         // one another tab began since, of another user - whom the header
         // then names, and whose screens are shown (see whoIs).
         keepCsrfToken(identity);
-        if (refused && identity.csrf_token === undefined) {
+        // An unlock given up and carried out all the same leaves the session
+        // unlocked under a token this tab never got: it is ended as one
+        // whose token was refused is - but a session still locked was not
+        // renewed by it.
+        if ((refused || (givenUp && identity.locked !== true)) && identity.csrf_token === undefined) {
           // The token of this tab was refused, and the API tells no other:
           // only signing in again gives one.
           dropCsrfToken();
@@ -382,6 +394,7 @@ export function App() {
                   user={session.identity.user ?? session.identity.kind}
                   onUnlocked={unlocked}
                   onSignOut={signOut}
+                  onGivenUp={ask}
                 />
               ) : (
                 <Layout identity={session.identity} onSignOut={signOut}>

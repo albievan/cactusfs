@@ -14,6 +14,11 @@ interface LockScreenProps {
   onUnlocked: (session: Session) => void;
   /** Ends the session. */
   onSignOut: () => void;
+  /**
+   * Called when an unlock was given up, not answered in time (PLAN M.5): the
+   * API may have carried it out, so how the session stands is asked at once.
+   */
+  onGivenUp?: () => void;
 }
 
 /**
@@ -60,7 +65,7 @@ function refusalOf(error: unknown): string | null {
  * Signing out ends the uploads with the session, so while files are on
  * their way it is asked first.
  */
-export function LockScreen({ user, onUnlocked, onSignOut }: LockScreenProps) {
+export function LockScreen({ user, onUnlocked, onSignOut, onGivenUp }: LockScreenProps) {
   const uploads = useUploads();
   const field = useRef<HTMLInputElement>(null);
   const signOutButton = useRef<HTMLButtonElement>(null);
@@ -120,6 +125,9 @@ export function LockScreen({ user, onUnlocked, onSignOut }: LockScreenProps) {
       },
       (error: unknown) => {
         sending.current = false;
+        if (error instanceof ApiError && error.problem.status === 0 && error.problem.code === 'UnexpectedResponse') {
+          onGivenUp?.();
+        }
         if (!shown.current) {
           return;
         }
