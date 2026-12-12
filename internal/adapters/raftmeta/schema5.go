@@ -142,8 +142,17 @@ func (r targetRecord) toDomain() delivery.Target {
 // targetCmd defines a target, or replaces one.
 type targetCmd struct {
 	Target targetRecord `json:"target"`
+	// Read is what the change was made from (schema 8, PLAN 8.0.13a).
+	Read *targetReadRecord `json:"read,omitempty"`
 	// Audit is the record of the change, appended in the same transaction.
 	Audit *auditRecord `json:"audit,omitempty"`
+}
+
+// targetReadRecord is what a change of a target was made from: absent, or
+// the UpdatedAt it was read with.
+type targetReadRecord struct {
+	Absent    bool      `json:"absent,omitempty"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
 
 // targetRefCmd names a target: to delete it.

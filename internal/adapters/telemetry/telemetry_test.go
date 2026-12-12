@@ -702,6 +702,11 @@ func (s instrumentedTargets) PutTarget(ctx context.Context, t delivery.Target, r
 	return s.targets.PutTarget(ctx, t, record)
 }
 
+// PutTargetIf implements ports.TargetStore through the decorator.
+func (s instrumentedTargets) PutTargetIf(ctx context.Context, t delivery.Target, read ports.TargetRead, record audit.Record) error {
+	return s.targets.PutTargetIf(ctx, t, read, record)
+}
+
 // DeleteTarget implements ports.TargetStore through the decorator.
 func (s instrumentedTargets) DeleteTarget(ctx context.Context, name string, record audit.Record) error {
 	return s.targets.DeleteTarget(ctx, name, record)
@@ -731,6 +736,11 @@ func TestTargetsAreCountedAndTraced(t *testing.T) {
 			trail := porttest.NewMemIAM()
 			mem.Audit = trail
 			return instrumentedTargets{MemMetadata: mem, MemIAM: trail, targets: tel.InstrumentTargets(mem)}
+		})
+		porttest.TargetReadContract(t, func(*testing.T) ports.TargetStore {
+			mem := porttest.NewMemMetadata()
+			mem.Audit = porttest.NewMemIAM()
+			return tel.InstrumentTargets(mem)
 		})
 	})
 

@@ -861,7 +861,7 @@ func TestAStateOfSchema5IsOpenedOnlyByABinaryOfSchema5(t *testing.T) {
 
 	// And what is above this binary it refuses, as that release refuses
 	// this: a state marked with a schema it does not know.
-	if err := f.db.Update(func(tx *bbolt.Tx) error { return raiseStateSchema(tx, stateSchema7+1) }); err != nil {
+	if err := f.db.Update(func(tx *bbolt.Tx) error { return raiseStateSchema(tx, MetadataVersion+1) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.close(); err != nil {
@@ -871,7 +871,7 @@ func TestAStateOfSchema5IsOpenedOnlyByABinaryOfSchema5(t *testing.T) {
 		if newer != nil {
 			_ = newer.close()
 		}
-		t.Errorf("this binary opens a state of schema %d: %v", stateSchema7+1, err)
+		t.Errorf("this binary opens a state of schema %d: %v", MetadataVersion+1, err)
 	}
 }
 

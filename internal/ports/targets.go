@@ -38,6 +38,13 @@ type TargetStore interface {
 	// and one that is narrowed once the configurations that needed it are
 	// gone, is taken.
 	PutTarget(ctx context.Context, t delivery.Target, record audit.Record) error
+	// PutTargetIf is PutTarget made only from what was read (PLAN 8.0.13a):
+	// a target read as not there must still not be there, and one read
+	// with an UpdatedAt must still have it - decided where the change is
+	// applied, so that two changes of one target through two gateways
+	// cannot both be made. Otherwise domain.ErrConflict, and nothing is
+	// changed.
+	PutTargetIf(ctx context.Context, t delivery.Target, read TargetRead, record audit.Record) error
 	// DeleteTarget removes a target and its cursor. The error wraps
 	// domain.ErrEntityNotFound, and domain.ErrEntityInUse while a bucket
 	// configuration names the target.
@@ -120,4 +127,12 @@ type DeliveryStatusReader interface {
 	// and none of these when it was reached and could not answer. The
 	// call returns when ctx ends, whatever the leader does.
 	DeliveryStatus(ctx context.Context, targets []string) ([]TargetStatus, error)
+}
+
+// TargetRead is what a change of a target was made from (PLAN 8.0.13a):
+// Absent for a target that was not there, otherwise the UpdatedAt it was
+// read with.
+type TargetRead struct {
+	Absent    bool
+	UpdatedAt time.Time
 }

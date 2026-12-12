@@ -433,7 +433,13 @@ func (s *TargetService) put(ctx context.Context, p iam.Principal, in TargetInput
 		return TargetPutResult{}, err
 	}
 	record.Details = boundAll(details)
-	if err := s.store.PutTarget(ctx, t, record); err != nil {
+	// Made only from what was read above (PLAN 8.0.13a): the lock of the
+	// name orders the changes of one gateway, and this the changes of all.
+	read := ports.TargetRead{Absent: !exists}
+	if exists {
+		read.UpdatedAt = existing.UpdatedAt
+	}
+	if err := s.store.PutTargetIf(ctx, t, read, record); err != nil {
 		return TargetPutResult{}, err
 	}
 	// The answer is made from what was proposed, and not read back: a

@@ -352,9 +352,12 @@ func (s *ExplainService) Explain(ctx context.Context, p iam.Principal, in Explai
 		return answer, nil
 	}
 
-	// 5. The decision.
+	// 5. The decision - followed as the gate follows it (ADR-0038).
 	request := read.request
 	request.Principal = principal
+	if follows, ok := followedBySubBucket(request); ok {
+		request.Follows = &follows
+	}
 	explanation, err := s.explainer.Explain(ctx, request)
 	if err != nil {
 		return AccessExplanation{}, s.undecided(ctx, gate, request, err)
@@ -761,4 +764,26 @@ func (r citationReader) mayRead(ctx context.Context, statement iam.CitedStatemen
 	allowed = allowed && err == nil
 	r.memo[asked] = allowed
 	return allowed
+}
+
+// followedBySubBucket is what a request for a bucket's sub-buckets follows
+// as the gate follows it (ADR-0038), where that does not depend on which
+// sub-bucket: listing them follows s3:ListBucket, reading a policy
+// s3:GetBucketPolicy. Making and removing one follow the keys of the
+// sub-bucket, and only one without a policy: the explanation answers those
+// by the action's own name.
+func followedBySubBucket(req iam.Request) (iam.Request, bool) {
+	var action iam.Action
+	switch req.Action {
+	case iam.ActionListSubBuckets:
+		action = iam.ActionListBucket
+	case iam.ActionGetSubBucketPolicy:
+		action = iam.ActionGetBucketPolicy
+	default:
+		return iam.Request{}, false
+	}
+	follows := req
+	follows.Action, follows.Follows = action, nil
+	follows.Resource = iam.Resource{Bucket: req.Resource.Bucket}
+	return follows, true
 }

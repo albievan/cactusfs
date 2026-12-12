@@ -125,8 +125,8 @@ func TestTheEntriesOfSchema7ArePinned(t *testing.T) {
 	if got := versionOf(plain); got != entrySchemaVersion {
 		t.Errorf("a user without an email is of schema %d", got)
 	}
-	if MetadataVersion != entrySchema7 {
-		t.Errorf("MetadataVersion = %d: this release announces schema 7", MetadataVersion)
+	if MetadataVersion < entrySchema7 {
+		t.Errorf("MetadataVersion = %d: this release applies schema 7", MetadataVersion)
 	}
 }
 
@@ -370,9 +370,11 @@ func TestRollingUpgradeToSchema7(t *testing.T) {
 		}
 	}
 	for _, id := range nodes {
-		eventually(t, "node "+id+" to see every member on schema 7", func() bool {
+		// Upgraded to this release, which applies schema 7 and what came
+		// after it.
+		eventually(t, "node "+id+" to see every member on this release's schema", func() bool {
 			level, err := c.store(id).entryVersion()
-			return err == nil && level == entrySchema7
+			return err == nil && level == MetadataVersion
 		})
 	}
 	if err := c.store("m2").PutMailSettings(ctx, settings, audit.Record{}); err != nil {

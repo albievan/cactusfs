@@ -1,6 +1,7 @@
 # ADR-0017: Sub-buckets
 
-- **Status:** accepted; implemented. The domain rules, the confined policy and
+- **Status:** accepted; implemented. Amended by ADR-0038 (2026-12-12): the sub-bucket
+  actions follow the bucket's when nothing grants or denies them by name. The domain rules, the confined policy and
   the decision from three sources (PLAN C.1, C.1b), the port and the replicated store
   (C.2, S.3), the contract (C.0) and the authorizer, which reads a sub-bucket's policy
   with the bucket's in one consistent read, and search narrowed to sub-buckets (C.3,

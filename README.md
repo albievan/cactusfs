@@ -90,7 +90,9 @@ control and a hash-chained audit trail.
   default deny; a hash-chained audit trail.
 - **Sub-buckets** ([ADR-0017](docs/adr/0017-sub-buckets.md)): up to 10 named first-level
   prefixes of a bucket, each with a policy of its own that the single authorizer weighs
-  with the bucket's and the caller's; S3 clients address their objects as keys of the
+  with the bucket's and the caller's, and each following its bucket - whoever may list,
+  write or delete the bucket's keys may list, make or remove its sub-buckets
+  ([ADR-0038](docs/adr/0038-sub-buckets-follow-their-bucket.md)); S3 clients address their objects as keys of the
   bucket. Listed, created, given a policy and deleted (when empty) through the management
   API (`/api/v1/buckets/{bucket}/subbuckets`) and in the console, in a bucket's details.
 - **Tag rules and a catalogue of tags** ([ADR-0018](docs/adr/0018-tag-rules-and-catalogue.md)):
@@ -111,9 +113,10 @@ control and a hash-chained audit trail.
   download, an object's details opened in its own row, and who uploaded and how often an object was downloaded; uploads that go
   on while you use other screens, with a bar at the top of every screen that shows them
   and what the console did; search; users, groups, roles, policies and API keys; the
-  cluster; the settings of every node; the audit log. A bucket's page shows its details
-  and can delete every object, after asking for your password. Its details hold, folded
-  until you open them, the bucket's policy - shown as JSON, edited with the policy
+  cluster; the settings of every node; the audit log. A bucket's page shows its details -
+  folded each time you come to the bucket, with how many objects and how much it holds
+  beside the heading - and can delete every object, after asking for your password. Its
+  details hold, folded until you open them, the bucket's policy - shown as JSON, edited with the policy
   builder or as JSON, saved and removed - and
   its sub-buckets: listed, created with or without a policy, each one's policy edited or
   removed, and an empty one deleted (ADR-0017) - and its tags and tag rules: lower case,
@@ -1358,7 +1361,7 @@ What the API has, under `/api/v1` (the contract is
 | `/buckets/{bucket}/object/preview` | an object's bytes for the console to show it (ADR-0028): PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, text, CSV and JSON, decided by the stored type and the bytes together; for whoever may read the object and either uploaded the version shown or is allowed `admin:PreviewObject`; always an attachment, never served inline; up to `--preview-max-size`, text to its first MiB; counted as a download |
 | `/buckets/{bucket}/policy` | a bucket's policy: the document S3's `GetBucketPolicy` and `PutBucketPolicy` read and write; one that cannot be kept answers `400 InvalidPolicy` |
 | `/buckets/{bucket}/links` | what is linked to a bucket (ADR-0035): its full resource names, the policies whose statements name it or its keys - wildcards decided by the node - with each statement's effect, actions and reach, the roles holding them, and the groups and users holding those roles, each part as far as the caller may list it (`admin:ListPolicies`; roles, groups and users with their List actions). In the console: **Resource name** and **Linked to** in a bucket's details |
-| `/buckets/{bucket}/subbuckets`, `/buckets/{bucket}/subbuckets/{name}` | sub-buckets (ADR-0017): list (names and ages, never a policy), read with the policy, create or set the policy - with `If-None-Match: *` create only, refused 412 `SubBucketExists` when one is there - delete an empty one; at most 10 a bucket. In the console: a bucket's details, and the object browser - **New sub-bucket** at the top of a bucket, **Make *p* a sub-bucket** at a first-level prefix (its keys stay where they are). A user who holds only `s3:PutSubBucket` can make one: the console creates only, and says what it made even when it may not list them |
+| `/buckets/{bucket}/subbuckets`, `/buckets/{bucket}/subbuckets/{name}` | sub-buckets (ADR-0017): list (names and ages, never a policy), read with the policy, create or set the policy - with `If-None-Match: *` create only, refused 412 `SubBucketExists` when one is there - delete an empty one; at most 10 a bucket. In the console: a bucket's details, and the object browser - **New sub-bucket** at the top of a bucket, **Make *p* a sub-bucket** at a first-level prefix (its keys stay where they are). A user who holds only `s3:PutSubBucket` can make one: the console creates only, and says what it made even when it may not list them. **A sub-bucket follows its bucket** (ADR-0038): who may list the bucket sees every sub-bucket, who may write its keys may make one without a policy, who may delete its keys may remove an empty one, who may read the bucket's policy may read a sub-bucket's - unless a Deny says otherwise; giving one a policy still needs `s3:PutSubBucket` |
 | `/buckets/{bucket}/tags`, `/buckets/{bucket}/object/tags`, `/buckets/{bucket}/tag-rules`, `/tag-definitions`, `/tag-definitions/{key}`; `X-CactusFS-Tagging` on an upload | tags of buckets and objects, a bucket's tag rules and the catalogue of tags (ADR-0018); tags are sent and answered as lists of `{key, value}`, and an upload's tags as a query string in `X-CactusFS-Tagging`. A bucket made here keeps its tags in lower case from the start (its rule `lowercase`); one made with S3's `CreateBucket` has no rules |
 | `/search` | buckets by name and objects by key |
 | `/users`, `/users/{name}`, `/users/{name}/keys`, `/keys/{access_key_id}` | users and their API keys |
@@ -2440,7 +2443,7 @@ The gates, in the order `make check` runs them:
 | `make licences` | every dependency, of the binary and of the console, on the allow-list; the console's notices file what the build of the installed tree gives, and embedded |
 | `make web-check` | the console: lint, typecheck, tests |
 | `make build-all` | six OS/arch binaries in `dist/` |
-| `make image` | `cactusfs:<version>-<build>-amd64` and `-arm64`, each under 60 MB (see [Versions and builds](#versions-and-builds)) |
+| `make image` | `cactusfs:<version>-<build>-amd64` and `-arm64`, each under 100 MB (see [Versions and builds](#versions-and-builds)) |
 | `make sbom` | SPDX SBOMs of both images and of the console's packages in `dist/sbom/` (after `make image`) |
 | `make sign-verify` | against a throw-away registry, with a key made for the run and no network: images signed by digest, SBOMs attested, what must be refused is refused, and a release rehearsed (`scripts/release.sh --dry-run`); see [Verifying an image](#verifying-an-image) |
 | `make helm-lint` | the chart linted, rendered with every value set of `deploy/helm/cactusfs/ci/`, validated offline against the Kubernetes schemas, each render asserted, and what must not be deployed refused; the compose file validated |

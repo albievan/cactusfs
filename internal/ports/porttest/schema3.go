@@ -150,6 +150,15 @@ func cloneSubBucket(s bucket.SubBucket) bucket.SubBucket {
 
 // PutSubBucket implements ports.SubBucketStore.
 func (m *MemMetadata) PutSubBucket(ctx context.Context, bucketName string, s bucket.SubBucket, record audit.Record) error {
+	return m.putSubBucket(ctx, bucketName, s, false, record)
+}
+
+// CreateSubBucket implements ports.SubBucketStore.
+func (m *MemMetadata) CreateSubBucket(ctx context.Context, bucketName string, s bucket.SubBucket, record audit.Record) error {
+	return m.putSubBucket(ctx, bucketName, s, true, record)
+}
+
+func (m *MemMetadata) putSubBucket(ctx context.Context, bucketName string, s bucket.SubBucket, create bool, record audit.Record) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.audited(ctx, record, func() error {
@@ -165,6 +174,9 @@ func (m *MemMetadata) PutSubBucket(ctx context.Context, bucketName string, s buc
 		stored := cloneSubBucket(s)
 		stored.CreatedAt = s.CreatedAt.UTC()
 		if existing, ok := m.subs[bucketName][s.Name]; ok {
+			if create {
+				return fmt.Errorf("%w: %s/%s", domain.ErrSubBucketExists, bucketName, s.Name)
+			}
 			stored.CreatedAt = existing.CreatedAt
 		} else if len(m.subs[bucketName]) >= bucket.MaxSubBuckets {
 			return fmt.Errorf("%w: bucket %s has %d", domain.ErrTooManySubBuckets, bucketName, bucket.MaxSubBuckets)
@@ -179,6 +191,15 @@ func (m *MemMetadata) PutSubBucket(ctx context.Context, bucketName string, s buc
 
 // DeleteSubBucket implements ports.SubBucketStore.
 func (m *MemMetadata) DeleteSubBucket(ctx context.Context, bucketName, name string, record audit.Record) error {
+	return m.deleteSubBucket(ctx, bucketName, name, false, record)
+}
+
+// DeleteSubBucketWithoutPolicy implements ports.SubBucketStore.
+func (m *MemMetadata) DeleteSubBucketWithoutPolicy(ctx context.Context, bucketName, name string, record audit.Record) error {
+	return m.deleteSubBucket(ctx, bucketName, name, true, record)
+}
+
+func (m *MemMetadata) deleteSubBucket(ctx context.Context, bucketName, name string, noPolicy bool, record audit.Record) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.audited(ctx, record, func() error {
@@ -188,6 +209,9 @@ func (m *MemMetadata) DeleteSubBucket(ctx context.Context, bucketName, name stri
 		sub, ok := m.subs[bucketName][name]
 		if !ok {
 			return fmt.Errorf("%w: %s/%s", domain.ErrSubBucketNotFound, bucketName, name)
+		}
+		if noPolicy && len(sub.Policy) > 0 {
+			return fmt.Errorf("%w: sub-bucket %s/%s has a policy of its own", domain.ErrConflict, bucketName, name)
 		}
 		// Every version of every key is in objects, delete markers too.
 		for key := range m.objects[bucketName] {

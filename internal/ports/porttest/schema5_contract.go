@@ -2249,3 +2249,44 @@ func OutboxBoundContract(t *testing.T, bound int, open func(t *testing.T) Schema
 		t.Errorf("after a resync the cursor of the other deployment = %+v", cursors["site-b"])
 	}
 }
+
+// TargetReadContract (PLAN 8.0.13a): a change of a target made only from
+// what was read - an entry of schema 7, so of a store whose members all
+// apply it.
+func TargetReadContract(t *testing.T, open func(t *testing.T) ports.TargetStore) {
+	t.Helper()
+	ctx := context.Background()
+	noAudit := audit.Record{}
+	t.Run("a target is changed only from what was read", func(t *testing.T) {
+		t.Parallel()
+		s := open(t)
+		tg := SampleTarget("hook", delivery.KindWebhook)
+		if err := s.PutTargetIf(ctx, tg, ports.TargetRead{Absent: true}, noAudit); err != nil {
+			t.Fatalf("a create of a target that is not there: %v", err)
+		}
+		if err := s.PutTargetIf(ctx, tg, ports.TargetRead{Absent: true}, noAudit); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a second create = %v, want a conflict", err)
+		}
+		read, err := s.GetTarget(ctx, "hook")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, second := tg.Clone(), tg.Clone()
+		first.UpdatedAt = read.UpdatedAt.Add(time.Second)
+		first.Buckets = []string{"first"}
+		second.UpdatedAt = read.UpdatedAt.Add(2 * time.Second)
+		second.Buckets = []string{"second"}
+		if err := s.PutTargetIf(ctx, first, ports.TargetRead{UpdatedAt: read.UpdatedAt}, noAudit); err != nil {
+			t.Fatalf("the first change from what was read: %v", err)
+		}
+		if err := s.PutTargetIf(ctx, second, ports.TargetRead{UpdatedAt: read.UpdatedAt}, noAudit); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a second change from the same reading = %v, want a conflict", err)
+		}
+		if now, _ := s.GetTarget(ctx, "hook"); len(now.Buckets) != 1 || now.Buckets[0] != "first" {
+			t.Errorf("the target = %+v: the second change was made", now)
+		}
+		if err := s.PutTargetIf(ctx, SampleTarget("gone", delivery.KindWebhook), ports.TargetRead{UpdatedAt: read.UpdatedAt}, noAudit); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a change of a target that is not there = %v, want a conflict", err)
+		}
+	})
+}

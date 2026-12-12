@@ -732,6 +732,32 @@ func NewAuthorizer(logger *slog.Logger, clock ports.Clock, auditor *Auditor) *Au
 // same evaluation, which also says why - stored there, and nothing is
 // logged: an explanation leaves no trace.
 func (a *Authorizer) decide(ctx context.Context, req iam.Request, explanation *iam.Explanation) (judged iam.Request, source iam.Source, refusal, err error) {
+	judged, source, refusal, err = a.decideOne(ctx, req, explanation)
+	if err != nil || refusal == nil || source != iam.SourceNone || req.Follows == nil {
+		return judged, source, refusal, err
+	}
+	// Nothing allowed it, and no Deny refused it: a request that follows
+	// another (ADR-0038) is decided as that one is. An error of that
+	// decision is no answer to this request, which stays refused.
+	follows := *req.Follows
+	follows.Follows = nil
+	var followed iam.Explanation
+	var into *iam.Explanation
+	if explanation != nil {
+		into = &followed
+	}
+	_, followedSource, followedRefusal, followedErr := a.decideOne(ctx, follows, into)
+	if followedErr != nil || followedRefusal != nil {
+		return judged, source, refusal, nil
+	}
+	if explanation != nil {
+		*explanation = followed
+	}
+	return judged, followedSource, nil, nil
+}
+
+// decideOne is decide for one request, without what it follows.
+func (a *Authorizer) decideOne(ctx context.Context, req iam.Request, explanation *iam.Explanation) (judged iam.Request, source iam.Source, refusal, err error) {
 	// The time of the decision is this node's, never the caller's.
 	req.Now = a.clock.Now()
 	if req.Principal.LockedSession {

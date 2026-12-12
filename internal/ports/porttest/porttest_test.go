@@ -63,6 +63,11 @@ func TestMemSchema5Contract(t *testing.T) {
 	porttest.Schema5Contract(t, func(*testing.T) porttest.Schema5 { return openMemSchema5(0) })
 }
 
+func TestMemTargetReadContract(t *testing.T) {
+	t.Parallel()
+	porttest.TargetReadContract(t, func(*testing.T) ports.TargetStore { return openMemSchema5(0) })
+}
+
 func TestMemOutboxBoundContract(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []int{4, 9, 40} {

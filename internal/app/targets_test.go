@@ -822,6 +822,25 @@ func (s *racingStore) PutTarget(ctx context.Context, t delivery.Target, record a
 	return s.TargetStore.PutTarget(ctx, t, record)
 }
 
+// PutTargetIf implements ports.TargetStore, held as PutTarget is.
+func (s *racingStore) PutTargetIf(ctx context.Context, t delivery.Target, read ports.TargetRead, record audit.Record) error {
+	if ctx.Value(actor{}) == "rotate" {
+		close(s.inPut)
+		select {
+		case <-s.keepRead:
+		case <-time.After(300 * time.Millisecond):
+		}
+		defer close(s.rotated)
+	}
+	if ctx.Value(actor{}) == "keep" {
+		select {
+		case <-s.rotated:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return s.TargetStore.PutTargetIf(ctx, t, read, record)
+}
+
 // TestConcurrentChangesCannotUndoARotation: a change that keeps the signing
 // key, made while a rotation of it is between its reading and its proposal,
 // waits for the rotation, and keeps the new key.
@@ -886,6 +905,15 @@ func (s *heldStore) PutTarget(ctx context.Context, t delivery.Target, record aud
 		<-s.release
 	}
 	return s.TargetStore.PutTarget(ctx, t, record)
+}
+
+// PutTargetIf implements ports.TargetStore, held as PutTarget is.
+func (s *heldStore) PutTargetIf(ctx context.Context, t delivery.Target, read ports.TargetRead, record audit.Record) error {
+	if t.Name == "hook" && s.held.CompareAndSwap(false, true) {
+		s.entered <- struct{}{}
+		<-s.release
+	}
+	return s.TargetStore.PutTargetIf(ctx, t, read, record)
 }
 
 // TestAChangeThatStopsWaitingForItsName: a change that waits for the name

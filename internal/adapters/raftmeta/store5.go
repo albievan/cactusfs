@@ -162,6 +162,26 @@ func (s *Store) PutTarget(ctx context.Context, t delivery.Target, record audit.R
 	return nil
 }
 
+// PutTargetIf implements ports.TargetStore.
+func (s *Store) PutTargetIf(ctx context.Context, t delivery.Target, read ports.TargetRead, record audit.Record) error {
+	t.Refs = 0
+	if err := t.Validate(); err != nil {
+		return fmt.Errorf("raftmeta.PutTargetIf: %w", err)
+	}
+	trail, err := auditOf(record)
+	if err != nil {
+		return fmt.Errorf("raftmeta.PutTargetIf: %w", err)
+	}
+	cmd := &targetCmd{Target: targetToRecord(t), Audit: trail, Read: &targetReadRecord{Absent: read.Absent}}
+	if !read.Absent {
+		cmd.Read.UpdatedAt = read.UpdatedAt.UTC()
+	}
+	if _, err := s.propose(ctx, entry{Type: cmdPutTarget, PutTarget: cmd}); err != nil {
+		return fmt.Errorf("raftmeta.PutTargetIf: %w", err)
+	}
+	return nil
+}
+
 // DeleteTarget implements ports.TargetStore.
 func (s *Store) DeleteTarget(ctx context.Context, name string, record audit.Record) error {
 	if err := delivery.ValidateTargetName(name); err != nil {

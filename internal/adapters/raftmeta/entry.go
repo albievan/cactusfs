@@ -79,6 +79,10 @@ const (
 	// entrySchema7 is the schema of ADR-0036: the settings of email, a
 	// user's email address and the tokens that reset a password, together.
 	entrySchema7 = 7
+	// entrySchema8 is the schema of ADR-0038 and PLAN 8.0.13a: changes made
+	// only from what was read - a sub-bucket created only if absent, removed
+	// only if it has no policy, a target put only as it was read.
+	entrySchema8 = 8
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -88,9 +92,10 @@ const (
 // schema 6, and once all have, the cluster writes it. The bytes of an entry
 // and of a stored record of schema 5 are fixed
 // (testdata/schema5-entries.golden.txt, testdata/schema5-records.golden.txt),
-// and so are those of schema 6 (testdata/schema6.golden.txt): a
-// change of any of them needs a schema 7.
-const MetadataVersion = entrySchema7
+// and so are those of schema 6 (testdata/schema6.golden.txt), of schema 7
+// (testdata/schema7.golden.txt) and of schema 8 (testdata/schema8.golden.txt):
+// a change of any of them needs a new schema. It is 8 (ADR-0038).
+const MetadataVersion = entrySchema8
 
 // Command types.
 const (
@@ -498,6 +503,14 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the eighth schema says: a binary of the seventh would apply
+	// the change without its condition.
+	switch {
+	case e.PutTarget != nil && e.PutTarget.Read != nil,
+		e.PutSubBucket != nil && e.PutSubBucket.Create,
+		e.DeleteSubBucket != nil && e.DeleteSubBucket.NoPolicy:
+		return entrySchema8
+	}
 	// The commands of the seventh schema, and a user who has an email
 	// address: a binary of the sixth would stop at the one and drop the
 	// other.
@@ -679,9 +692,9 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 	case cmdAddReads:
 		ok = ok && e.AddReads != nil && data[0] >= entrySchema3
 	case cmdPutSubBucket:
-		ok = ok && e.PutSubBucket != nil && data[0] >= entrySchema3
+		ok = ok && e.PutSubBucket != nil && data[0] >= entrySchema3 && (!e.PutSubBucket.Create || data[0] >= entrySchema8)
 	case cmdDeleteSubBucket:
-		ok = ok && e.DeleteSubBucket != nil && data[0] >= entrySchema3
+		ok = ok && e.DeleteSubBucket != nil && data[0] >= entrySchema3 && (!e.DeleteSubBucket.NoPolicy || data[0] >= entrySchema8)
 	case cmdPutTagDefinition:
 		ok = ok && e.PutTagDefinition != nil && data[0] >= entrySchema3
 	case cmdDeleteTagDefinition:
@@ -691,7 +704,8 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 	case cmdWalkBucketUsage:
 		ok = ok && e.WalkBucketUsage != nil && data[0] >= entrySchema5
 	case cmdPutTarget:
-		ok = ok && e.PutTarget != nil && data[0] >= entrySchema5
+		// What a change was made from is of schema 8 (PLAN 8.0.13a).
+		ok = ok && e.PutTarget != nil && data[0] >= entrySchema5 && (e.PutTarget.Read == nil || data[0] >= entrySchema8)
 	case cmdDeleteTarget:
 		ok = ok && e.DeleteTarget != nil && data[0] >= entrySchema5
 	case cmdAckOutbox:

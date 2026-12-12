@@ -146,6 +146,18 @@ func (f *fakeOutbox) PutTarget(ctx context.Context, t delivery.Target, _ audit.R
 	return nil
 }
 
+// PutTargetIf implements ports.TargetStore: as PutTarget, the precondition
+// judged as a store judges it.
+func (f *fakeOutbox) PutTargetIf(ctx context.Context, t delivery.Target, read ports.TargetRead, record audit.Record) error {
+	f.mu.Lock()
+	existing, there := f.targets[t.Name]
+	f.mu.Unlock()
+	if read.Absent == there || (there && !existing.UpdatedAt.Equal(read.UpdatedAt)) {
+		return fmt.Errorf("%w: target %s was changed meanwhile", domain.ErrConflict, t.Name)
+	}
+	return f.PutTarget(ctx, t, record)
+}
+
 // DeleteTarget implements ports.TargetStore: the cursor goes with the
 // target.
 func (f *fakeOutbox) DeleteTarget(ctx context.Context, name string, _ audit.Record) error {

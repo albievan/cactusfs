@@ -404,10 +404,13 @@ func TestSubBucketServiceList(t *testing.T) {
 		err    error
 		denied bool
 	}{
-		"root":                       {principal: porttest.Root(), want: all},
-		"with s3:ListSubBuckets":     {principal: subViewer, want: all},
-		"with s3:*":                  {principal: subAdmin, want: all},
-		"who may list the bucket":    {principal: subReader, want: []string{"open", "private", "reports"}},
+		"root":                   {principal: porttest.Root(), want: all},
+		"with s3:ListSubBuckets": {principal: subViewer, want: all},
+		"with s3:*":              {principal: subAdmin, want: all},
+		// A sub-bucket follows its bucket (ADR-0038): who may list the
+		// bucket sees every sub-bucket of it, a damaged one included, as
+		// they see every key.
+		"who may list the bucket":    {principal: subReader, want: []string{"broken", "open", "private", "reports"}},
 		"by the sub-bucket's policy": {principal: subBob, want: []string{"reports"}},
 		"who may list nothing":       {principal: subNobody, err: domain.ErrAccessDenied, denied: true},
 		"who may list the bucket, which has none": {
@@ -437,8 +440,9 @@ func TestSubBucketServiceList(t *testing.T) {
 			if !tt.none {
 				f.register(t, "site", map[string]string{
 					"reports": reportsPolicy, "private": privatePolicy, "open": "",
-					// A stored policy that does not parse: whoever cannot
-					// list every sub-bucket is not shown this one.
+					// A stored policy that does not parse: whoever may list
+					// neither the sub-buckets nor the bucket is not shown
+					// this one.
 					"broken": `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/bob"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::site/elsewhere/*"}]}`,
 				})
 			}

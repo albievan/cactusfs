@@ -334,6 +334,15 @@ func (m *MemMetadata) SetBucketQuota(ctx context.Context, name string, quotaByte
 
 // PutTarget implements ports.TargetStore.
 func (m *MemMetadata) PutTarget(ctx context.Context, t delivery.Target, record audit.Record) error {
+	return m.putTarget(ctx, t, nil, record)
+}
+
+// PutTargetIf implements ports.TargetStore.
+func (m *MemMetadata) PutTargetIf(ctx context.Context, t delivery.Target, read ports.TargetRead, record audit.Record) error {
+	return m.putTarget(ctx, t, &read, record)
+}
+
+func (m *MemMetadata) putTarget(ctx context.Context, t delivery.Target, read *ports.TargetRead, record audit.Record) error {
 	if err := t.Validate(); err != nil {
 		return err
 	}
@@ -343,6 +352,16 @@ func (m *MemMetadata) PutTarget(ctx context.Context, t delivery.Target, record a
 		stored := t.Clone()
 		stored.Refs, stored.CreatedAt, stored.UpdatedAt = 0, t.CreatedAt.UTC(), t.UpdatedAt.UTC()
 		existing, replaces := m.targets[t.Name]
+		if read != nil {
+			switch {
+			case read.Absent && replaces:
+				return fmt.Errorf("%w: target %s was defined meanwhile", domain.ErrConflict, t.Name)
+			case !read.Absent && !replaces:
+				return fmt.Errorf("%w: target %s was deleted meanwhile", domain.ErrConflict, t.Name)
+			case !read.Absent && !existing.UpdatedAt.Equal(read.UpdatedAt):
+				return fmt.Errorf("%w: target %s was changed meanwhile", domain.ErrConflict, t.Name)
+			}
+		}
 		if !replaces && len(m.targets) >= delivery.MaxTargets {
 			return fmt.Errorf("%w: there are %d targets, and a deployment has no more", domain.ErrInvalidArgument, delivery.MaxTargets)
 		}

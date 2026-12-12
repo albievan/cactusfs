@@ -574,6 +574,22 @@ func (s *subBucketStore) DeleteSubBucket(ctx context.Context, bucketName, name s
 	return err
 }
 
+// CreateSubBucket implements ports.SubBucketStore.
+func (s *subBucketStore) CreateSubBucket(ctx context.Context, bucketName string, sub bucket.SubBucket, record audit.Record) error {
+	ctx, done := s.t.call(ctx, portMetadata, "CreateSubBucket")
+	err := s.next.CreateSubBucket(ctx, bucketName, sub, record)
+	done(err)
+	return err
+}
+
+// DeleteSubBucketWithoutPolicy implements ports.SubBucketStore.
+func (s *subBucketStore) DeleteSubBucketWithoutPolicy(ctx context.Context, bucketName, name string, record audit.Record) error {
+	ctx, done := s.t.call(ctx, portMetadata, "DeleteSubBucketWithoutPolicy")
+	err := s.next.DeleteSubBucketWithoutPolicy(ctx, bucketName, name, record)
+	done(err)
+	return err
+}
+
 // GetSubBucket implements ports.SubBucketStore.
 func (s *subBucketStore) GetSubBucket(ctx context.Context, bucketName, name string) (bucket.SubBucket, error) {
 	ctx, done := s.t.call(ctx, portMetadata, "GetSubBucket")
@@ -659,6 +675,14 @@ func (*targetStore) instrumented() {}
 func (s *targetStore) PutTarget(ctx context.Context, target delivery.Target, record audit.Record) error {
 	ctx, done := s.t.call(ctx, portTargets, "PutTarget")
 	err := s.next.PutTarget(ctx, target, record)
+	done(err)
+	return err
+}
+
+// PutTargetIf implements ports.TargetStore.
+func (s *targetStore) PutTargetIf(ctx context.Context, target delivery.Target, read ports.TargetRead, record audit.Record) error {
+	ctx, done := s.t.call(ctx, portTargets, "PutTargetIf")
+	err := s.next.PutTargetIf(ctx, target, read, record)
 	done(err)
 	return err
 }

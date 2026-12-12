@@ -48,15 +48,22 @@ func (r subBucketRecord) toDomain() bucket.SubBucket {
 type subBucketCmd struct {
 	Bucket    string          `json:"bucket"`
 	SubBucket subBucketRecord `json:"sub_bucket"`
+	// Create puts it only if the bucket has none of that name (schema 8,
+	// ADR-0038): otherwise domain.ErrSubBucketExists, decided here.
+	Create bool `json:"create,omitempty"`
 	// Audit is the record of the change, appended in the same transaction.
 	Audit *auditRecord `json:"audit,omitempty"`
 }
 
 // subBucketRefCmd names a sub-bucket: to delete it.
 type subBucketRefCmd struct {
-	Bucket string       `json:"bucket"`
-	Name   string       `json:"name"`
-	Audit  *auditRecord `json:"audit,omitempty"`
+	Bucket string `json:"bucket"`
+	Name   string `json:"name"`
+	// NoPolicy removes it only if it has no policy of its own (schema 8,
+	// ADR-0038): otherwise domain.ErrConflict, decided here - removing a
+	// policy can widen access.
+	NoPolicy bool         `json:"no_policy,omitempty"`
+	Audit    *auditRecord `json:"audit,omitempty"`
 }
 
 // audited returns what turns the outcome of a change into the outcome of
@@ -109,6 +116,9 @@ func applyPutSubBucket(tx *bbolt.Tx, cmd subBucketCmd) (applyResult, error) {
 		return applyResult{}, err
 	}
 	if raw := subs.Get([]byte(sub.Name)); raw != nil {
+		if cmd.Create {
+			return refuse(domain.ErrSubBucketExists, "%s/%s", cmd.Bucket, sub.Name)
+		}
 		// It is the policy that is replaced: the sub-bucket is as old as
 		// it was.
 		var stored subBucketRecord
@@ -163,8 +173,21 @@ func applyDeleteSubBucket(tx *bbolt.Tx, cmd subBucketRefCmd) (applyResult, error
 	if err != nil {
 		return applyResult{}, err
 	}
-	if subs == nil || subs.Get([]byte(cmd.Name)) == nil {
+	raw := []byte(nil)
+	if subs != nil {
+		raw = subs.Get([]byte(cmd.Name))
+	}
+	if raw == nil {
 		return refuse(domain.ErrSubBucketNotFound, "%s/%s", cmd.Bucket, cmd.Name)
+	}
+	if cmd.NoPolicy {
+		var stored subBucketRecord
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return applyResult{}, fmt.Errorf("%w: stored sub-bucket: %w", domain.ErrIntegrity, err)
+		}
+		if len(stored.Policy) > 0 {
+			return refuse(domain.ErrConflict, "sub-bucket %s/%s has a policy of its own", cmd.Bucket, cmd.Name)
+		}
 	}
 	// Empty means: no object, no version that is no longer current, no
 	// delete marker, no upload in progress. The first is in "objects", the
@@ -194,39 +217,57 @@ func auditOf(record audit.Record) (*auditRecord, error) {
 
 // PutSubBucket implements ports.SubBucketStore.
 func (s *Store) PutSubBucket(ctx context.Context, bucketName string, sub bucket.SubBucket, record audit.Record) error {
+	return s.putSubBucket(ctx, "PutSubBucket", bucketName, sub, false, record)
+}
+
+// CreateSubBucket implements ports.SubBucketStore.
+func (s *Store) CreateSubBucket(ctx context.Context, bucketName string, sub bucket.SubBucket, record audit.Record) error {
+	return s.putSubBucket(ctx, "CreateSubBucket", bucketName, sub, true, record)
+}
+
+func (s *Store) putSubBucket(ctx context.Context, op, bucketName string, sub bucket.SubBucket, create bool, record audit.Record) error {
 	// What can be refused without looking at the state is refused before
 	// anything is proposed: the first entry of schema 3 a state applies is
 	// where going back to the release before ends, whether the entry took
 	// effect or not.
 	if err := bucket.ValidateSubBucketName(sub.Name); err != nil {
-		return fmt.Errorf("raftmeta.PutSubBucket: %w", err)
+		return fmt.Errorf("raftmeta.%s: %w", op, err)
 	}
 	if len(sub.Policy) > iam.MaxPolicyBytes {
-		return fmt.Errorf("raftmeta.PutSubBucket: %w: sub-bucket policy of %d bytes, at most %d", domain.ErrInvalidArgument, len(sub.Policy), iam.MaxPolicyBytes)
+		return fmt.Errorf("raftmeta.%s: %w: sub-bucket policy of %d bytes, at most %d", op, domain.ErrInvalidArgument, len(sub.Policy), iam.MaxPolicyBytes)
 	}
 	trail, err := auditOf(record)
 	if err != nil {
-		return fmt.Errorf("raftmeta.PutSubBucket: %w", err)
+		return fmt.Errorf("raftmeta.%s: %w", op, err)
 	}
 	cmd := &subBucketCmd{
-		Bucket: bucketName, Audit: trail,
+		Bucket: bucketName, Audit: trail, Create: create,
 		SubBucket: subBucketRecord{Name: sub.Name, CreatedAt: sub.CreatedAt.UTC(), Policy: sub.Policy},
 	}
 	if _, err := s.propose(ctx, entry{Type: cmdPutSubBucket, PutSubBucket: cmd}); err != nil {
-		return fmt.Errorf("raftmeta.PutSubBucket: %w", err)
+		return fmt.Errorf("raftmeta.%s: %w", op, err)
 	}
 	return nil
 }
 
 // DeleteSubBucket implements ports.SubBucketStore.
 func (s *Store) DeleteSubBucket(ctx context.Context, bucketName, name string, record audit.Record) error {
+	return s.deleteSubBucket(ctx, "DeleteSubBucket", bucketName, name, false, record)
+}
+
+// DeleteSubBucketWithoutPolicy implements ports.SubBucketStore.
+func (s *Store) DeleteSubBucketWithoutPolicy(ctx context.Context, bucketName, name string, record audit.Record) error {
+	return s.deleteSubBucket(ctx, "DeleteSubBucketWithoutPolicy", bucketName, name, true, record)
+}
+
+func (s *Store) deleteSubBucket(ctx context.Context, op, bucketName, name string, noPolicy bool, record audit.Record) error {
 	trail, err := auditOf(record)
 	if err != nil {
-		return fmt.Errorf("raftmeta.DeleteSubBucket: %w", err)
+		return fmt.Errorf("raftmeta.%s: %w", op, err)
 	}
-	cmd := &subBucketRefCmd{Bucket: bucketName, Name: name, Audit: trail}
+	cmd := &subBucketRefCmd{Bucket: bucketName, Name: name, NoPolicy: noPolicy, Audit: trail}
 	if _, err := s.propose(ctx, entry{Type: cmdDeleteSubBucket, DeleteSubBucket: cmd}); err != nil {
-		return fmt.Errorf("raftmeta.DeleteSubBucket: %w", err)
+		return fmt.Errorf("raftmeta.%s: %w", op, err)
 	}
 	return nil
 }

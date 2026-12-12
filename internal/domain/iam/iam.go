@@ -510,6 +510,13 @@ type Request struct {
 	// sub-bucket's policy have a say: "sub/" does, "sub" and "sub-x/" do
 	// not.
 	ListPrefix string
+	// Follows, when set, is the request this one follows (PLAN Goal AB,
+	// ADR-0038): a sub-bucket follows its bucket, so a request for one
+	// that nothing allows - refused by the default deny, not by a Deny -
+	// is decided as Follows is. It is set by the use case, never from
+	// what a caller sent, and never nests: a Follows of a Follows is not
+	// consulted.
+	Follows *Request
 }
 
 // Source names where the answer to a Request came from, for the log of the

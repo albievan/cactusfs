@@ -166,6 +166,17 @@ func applyPutTarget(tx *bbolt.Tx, cmd targetCmd, now applied) (applyResult, erro
 	if err != nil {
 		return applyResult{}, err
 	}
+	// Made only from what was read (schema 8, PLAN 8.0.13a).
+	if read := cmd.Read; read != nil {
+		switch {
+		case read.Absent && existing != nil:
+			return refuse(domain.ErrConflict, "target %s was defined meanwhile", record.Name)
+		case !read.Absent && existing == nil:
+			return refuse(domain.ErrConflict, "target %s was deleted meanwhile", record.Name)
+		case !read.Absent && !existing.UpdatedAt.Equal(read.UpdatedAt):
+			return refuse(domain.ErrConflict, "target %s was changed meanwhile", record.Name)
+		}
+	}
 	if existing == nil && countTargets(tx, delivery.MaxTargets) >= delivery.MaxTargets {
 		return refuse(domain.ErrInvalidArgument, "there are %d targets, and a deployment has no more", delivery.MaxTargets)
 	}

@@ -61,6 +61,16 @@ type SubBucketStore interface {
 	// wraps domain.ErrBucketNotFound, domain.ErrSubBucketNotFound or
 	// domain.ErrSubBucketNotEmpty.
 	DeleteSubBucket(ctx context.Context, bucketName, name string, record audit.Record) error
+	// CreateSubBucket is PutSubBucket for a sub-bucket the bucket does not
+	// have: one of that name there already is domain.ErrSubBucketExists,
+	// decided where the change is applied, so that two creations of one
+	// name cannot both be made (ADR-0038).
+	CreateSubBucket(ctx context.Context, bucketName string, s bucket.SubBucket, record audit.Record) error
+	// DeleteSubBucketWithoutPolicy is DeleteSubBucket for a sub-bucket that
+	// has no policy of its own: one that has is domain.ErrConflict, decided
+	// where the change is applied - removing a policy can widen access, and
+	// whoever removes it so may not change policies (ADR-0038).
+	DeleteSubBucketWithoutPolicy(ctx context.Context, bucketName, name string, record audit.Record) error
 	// GetSubBucket returns a sub-bucket. The error wraps
 	// domain.ErrBucketNotFound or domain.ErrSubBucketNotFound.
 	GetSubBucket(ctx context.Context, bucketName, name string) (bucket.SubBucket, error)

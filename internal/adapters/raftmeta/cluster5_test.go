@@ -90,6 +90,23 @@ func TestEveryNodeOfAClusterHonoursTheContractOfSchema5(t *testing.T) {
 	})
 }
 
+// TestEveryNodeOfAClusterHonoursTheTargetReadContract (PLAN 8.0.13a): a
+// change of a target made from what was read, through a node that neither
+// leads nor votes, in a cluster whose members all apply schema 8.
+func TestEveryNodeOfAClusterHonoursTheTargetReadContract(t *testing.T) {
+	t.Parallel()
+	porttest.TargetReadContract(t, func(t *testing.T) ports.TargetStore {
+		c := newTestCluster(t)
+		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
+		c.register("m1", "m2", "m3", "s4")
+		eventually(t, "the node to see every member on this release's schema", func() bool {
+			level, err := c.store("s4").entryVersion()
+			return err == nil && level == MetadataVersion
+		})
+		return caughtUp{c.store("s4")}
+	})
+}
+
 // TestEveryNodeOfAClusterHonoursTheContractOfTheOutboxBound: what happens at
 // the bound of the outbox, asked of the same node. The bound is part of the
 // replicated format, so every member is given the same.

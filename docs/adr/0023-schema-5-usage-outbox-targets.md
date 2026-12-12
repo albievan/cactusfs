@@ -954,6 +954,11 @@ What the ports say and the text above left open (PLAN 8.0.10):
   it across gateways needs a precondition in the entry - "does not exist" for a create,
   the version read for a change - refused in apply with `ErrConflict`: a change of the
   schema-5 entry, which is frozen, so it waits for the owner's ruling (PLAN 8.0.13a).
+  **Closed 2026-12-12 (PLAN 8.0.13a, Albie's goal "complete 9 of the outstanding"):** the
+  schema-5 entry is left as it was; a put of a target now carries what it was made from
+  (`read`: absent, or the `UpdatedAt` read) as an entry of **schema 8** (approved by
+  Albie on 2026-12-12, with ADR-0038), and the state machine refuses it with `ErrConflict` (409) when that no longer
+  holds - for any gateway. `ports.TargetStore.PutTargetIf`; the use case always uses it.
 - **Cost on the write path.** One usage record read and written in the transaction of
   every put, completion, part, abort and delete; and one row appended for a bucket
   with a rule that matches. Measured for the record (PLAN 8.0.7,

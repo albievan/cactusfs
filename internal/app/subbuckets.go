@@ -84,7 +84,13 @@ func (s *SubBucketService) record(principal iam.Principal, action iam.Action, bu
 func (s *SubBucketService) List(ctx context.Context, principal iam.Principal, bucketName string) ([]bucket.SubBucket, error) {
 	ctx = withScope(ctx)
 	asked := bucketRequest(principal, iam.ActionListSubBuckets, bucketName)
-	everything, err := s.authz.Allowed(ctx, asked)
+	// A sub-bucket follows its bucket (PLAN Goal AB, ADR-0038): who may
+	// list the bucket sees every sub-bucket of it, as they see every key -
+	// decided by the authorizer, so that a Deny of s3:ListSubBuckets holds.
+	followed := asked
+	whole := listRequest(principal, bucketName)
+	followed.Follows = &whole
+	everything, err := s.authz.Allowed(ctx, followed)
 	if err != nil {
 		return nil, fmt.Errorf("subbucket.List: %w", err)
 	}
@@ -95,13 +101,21 @@ func (s *SubBucketService) List(ctx context.Context, principal iam.Principal, bu
 		}
 		return summaries(subs), nil
 	}
-	whole, err := s.authz.Allowed(ctx, listRequest(principal, bucketName))
+	// Who may list the bucket and still not its sub-buckets is refused them
+	// by a Deny, which holds whatever the bucket allows: refused through the
+	// gate, audited.
+	listsBucket, err := s.authz.Allowed(ctx, whole)
 	if err != nil {
 		return nil, fmt.Errorf("subbucket.List: %w", err)
 	}
+	if listsBucket {
+		if err := s.authz.Authorize(ctx, followed); err != nil {
+			return nil, fmt.Errorf("subbucket.List: %w", err)
+		}
+	}
 	subs, err := s.store.ListSubBuckets(ctx, bucketName)
 	switch {
-	case errors.Is(err, domain.ErrBucketNotFound) && !whole:
+	case errors.Is(err, domain.ErrBucketNotFound) && !listsBucket:
 		return nil, s.refuse(ctx, asked, err)
 	case err != nil:
 		return nil, fmt.Errorf("subbucket.List: %w", err)
@@ -110,7 +124,7 @@ func (s *SubBucketService) List(ctx context.Context, principal iam.Principal, bu
 	if err != nil {
 		return nil, fmt.Errorf("subbucket.List: %w", err)
 	}
-	if len(visible) == 0 && !whole {
+	if len(visible) == 0 && !listsBucket {
 		if err := s.refuse(ctx, asked, nil); err != nil {
 			return nil, err
 		}
@@ -157,11 +171,27 @@ func (s *SubBucketService) refuse(ctx context.Context, asked iam.Request, notFou
 	return nil
 }
 
+// follow asks the authorizer a request for a sub-bucket that follows a
+// request on its bucket (PLAN Goal AB, ADR-0038): allowed when its own
+// action is, or - when nothing allows it and no Deny refuses it - when the
+// one it follows is. The authorizer decides, records and audits it as it
+// does every request.
+func (s *SubBucketService) follow(ctx context.Context, asked, follows iam.Request) error {
+	asked.Follows = &follows
+	return s.authz.Authorize(ctx, asked)
+}
+
+// objectRequest is the request of an action on the keys of a sub-bucket.
+func objectRequest(principal iam.Principal, action iam.Action, bucketName, name string) iam.Request {
+	return iam.Request{Principal: principal, Action: action, Resource: iam.Resource{Bucket: bucketName, Key: name + "/"}}
+}
+
 // Get returns a sub-bucket with its policy. The caller must hold
 // s3:GetSubBucketPolicy on the bucket. The error wraps
 // domain.ErrBucketNotFound or domain.ErrSubBucketNotFound.
 func (s *SubBucketService) Get(ctx context.Context, principal iam.Principal, bucketName, name string) (bucket.SubBucket, error) {
-	if err := s.authz.Authorize(ctx, bucketRequest(principal, iam.ActionGetSubBucketPolicy, bucketName)); err != nil {
+	if err := s.follow(ctx, bucketRequest(principal, iam.ActionGetSubBucketPolicy, bucketName),
+		bucketRequest(principal, iam.ActionGetBucketPolicy, bucketName)); err != nil {
 		return bucket.SubBucket{}, fmt.Errorf("subbucket.Get: %w", err)
 	}
 	sub, err := s.store.GetSubBucket(ctx, bucketName, name)
@@ -207,9 +237,18 @@ func (s *SubBucketService) GetPolicy(ctx context.Context, principal iam.Principa
 // another writer have put another policy since, this call's is returned all
 // the same - never another writer's document.
 func (s *SubBucketService) Put(ctx context.Context, principal iam.Principal, bucketName, name string, policy []byte) (bucket.SubBucket, error) {
+	// Setting or removing the policy of a sub-bucket that may be there
+	// changes who may do what: s3:PutSubBucket alone (ADR-0038).
 	if err := s.authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutSubBucket, bucketName)); err != nil {
 		return bucket.SubBucket{}, fmt.Errorf("subbucket.Put: %w", err)
 	}
+	return s.put(ctx, principal, bucketName, name, policy, false)
+}
+
+// put is Put once the caller was found to be allowed it; with create, the
+// sub-bucket is made only if the bucket has none of that name, decided where
+// the change is applied (ADR-0038).
+func (s *SubBucketService) put(ctx context.Context, principal iam.Principal, bucketName, name string, policy []byte, create bool) (bucket.SubBucket, error) {
 	details := map[string]string{"sub_bucket": name, "policy": "none"}
 	if len(policy) == 0 {
 		policy = nil
@@ -229,7 +268,12 @@ func (s *SubBucketService) Put(ctx context.Context, principal iam.Principal, buc
 		return bucket.SubBucket{}, fmt.Errorf("subbucket.Put: %w", err)
 	}
 	put := bucket.SubBucket{Name: name, Policy: policy, CreatedAt: s.clock.Now().UTC()}
-	if err := s.store.PutSubBucket(ctx, bucketName, put, record); err != nil {
+	if create {
+		err = s.store.CreateSubBucket(ctx, bucketName, put, record)
+	} else {
+		err = s.store.PutSubBucket(ctx, bucketName, put, record)
+	}
+	if err != nil {
 		return bucket.SubBucket{}, fmt.Errorf("subbucket.Put: %w", err)
 	}
 	stored, err := s.store.GetSubBucket(ctx, bucketName, name)
@@ -249,26 +293,33 @@ func (s *SubBucketService) Put(ctx context.Context, principal iam.Principal, buc
 // domain.ErrSubBucketExists - audited as failed - when the bucket has one of
 // that name already, rather than replace its policy (PLAN Goal U). It is
 // authorized as Put is, before the sub-bucket is looked at, so that who may
-// not create one learns nothing of whether it is there. The look and the
-// change are two steps: two creations of one name at the same moment can
-// both pass the look, and the later one then sets the policy - as two Puts
-// always could.
+// not create one learns nothing of whether it is there. Whether it is there
+// is decided where the change is applied (ADR-0038, entry schema 8): of two
+// creations of one name at the same moment, one is made and the other is
+// refused - never one setting the policy over the other's.
 func (s *SubBucketService) Create(ctx context.Context, principal iam.Principal, bucketName, name string, policy []byte) (bucket.SubBucket, error) {
-	if err := s.authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutSubBucket, bucketName)); err != nil {
+	asked := bucketRequest(principal, iam.ActionPutSubBucket, bucketName)
+	var err error
+	if len(policy) == 0 {
+		// A new sub-bucket without a policy of its own gives nobody
+		// anything: its keys are the bucket's, decided as they were. Who
+		// may write those keys may make it (ADR-0038).
+		err = s.follow(ctx, asked, objectRequest(principal, iam.ActionPutObject, bucketName, name))
+	} else {
+		err = s.authz.Authorize(ctx, asked)
+	}
+	if err != nil {
 		return bucket.SubBucket{}, fmt.Errorf("subbucket.Create: %w", err)
 	}
-	_, err := s.store.GetSubBucket(ctx, bucketName, name)
-	switch {
-	case err == nil:
-		if s.auditor != nil {
-			s.auditor.Succeeded(ctx, s.auditor.Record(principal, iam.ActionPutSubBucket, iam.Resource{Bucket: bucketName}, audit.Failed,
-				map[string]string{"sub_bucket": name, "reason": "a sub-bucket of that name is there already"}))
-		}
-		return bucket.SubBucket{}, fmt.Errorf("subbucket.Create: %w: %s", domain.ErrSubBucketExists, name)
-	case !errors.Is(err, domain.ErrSubBucketNotFound):
+	made, err := s.put(ctx, principal, bucketName, name, policy, true)
+	if errors.Is(err, domain.ErrSubBucketExists) && s.auditor != nil {
+		s.auditor.Succeeded(ctx, s.auditor.Record(principal, iam.ActionPutSubBucket, iam.Resource{Bucket: bucketName}, audit.Failed,
+			map[string]string{"sub_bucket": name, "reason": "a sub-bucket of that name is there already"}))
+	}
+	if err != nil {
 		return bucket.SubBucket{}, fmt.Errorf("subbucket.Create: %w", err)
 	}
-	return s.Put(ctx, principal, bucketName, name, policy)
+	return made, nil
 }
 
 // Delete removes a sub-bucket and its policy; its keys are not deleted with
@@ -279,14 +330,43 @@ func (s *SubBucketService) Create(ctx context.Context, principal iam.Principal, 
 // domain.ErrBucketNotFound, domain.ErrSubBucketNotFound or
 // domain.ErrSubBucketNotEmpty.
 func (s *SubBucketService) Delete(ctx context.Context, principal iam.Principal, bucketName, name string) error {
-	if err := s.authz.Authorize(ctx, bucketRequest(principal, iam.ActionDeleteSubBucket, bucketName)); err != nil {
-		return fmt.Errorf("subbucket.Delete: %w", err)
-	}
-	record, err := s.record(principal, iam.ActionDeleteSubBucket, bucketName, map[string]string{"sub_bucket": name})
+	// Only an empty one goes, and its keys are the bucket's: who may
+	// delete them may remove it - but only one without a policy of its own,
+	// decided where the change is applied: removing a policy can widen
+	// access, which only s3:DeleteSubBucket may do (ADR-0038).
+	asked := bucketRequest(principal, iam.ActionDeleteSubBucket, bucketName)
+	byName, err := s.authz.Allowed(ctx, asked)
 	if err != nil {
 		return fmt.Errorf("subbucket.Delete: %w", err)
 	}
-	if err := s.store.DeleteSubBucket(ctx, bucketName, name, record); err != nil {
+	if byName {
+		err = s.authz.Authorize(ctx, asked)
+	} else {
+		err = s.follow(ctx, asked, objectRequest(principal, iam.ActionDeleteObject, bucketName, name))
+	}
+	if err != nil {
+		return fmt.Errorf("subbucket.Delete: %w", err)
+	}
+	details := map[string]string{"sub_bucket": name}
+	if !byName {
+		details["allowed_by"] = string(iam.ActionDeleteObject)
+	}
+	record, err := s.record(principal, iam.ActionDeleteSubBucket, bucketName, details)
+	if err != nil {
+		return fmt.Errorf("subbucket.Delete: %w", err)
+	}
+	if byName {
+		err = s.store.DeleteSubBucket(ctx, bucketName, name, record)
+	} else {
+		err = s.store.DeleteSubBucketWithoutPolicy(ctx, bucketName, name, record)
+	}
+	if !byName && errors.Is(err, domain.ErrConflict) && s.auditor != nil {
+		// Refused for its policy: who tried is recorded, as a refusal of
+		// the gate is - it may hold a Deny against them.
+		s.auditor.Succeeded(ctx, s.auditor.Record(principal, iam.ActionDeleteSubBucket, iam.Resource{Bucket: bucketName}, audit.Failed,
+			map[string]string{"sub_bucket": name, "reason": "it has a policy of its own", "allowed_by": string(iam.ActionDeleteObject)}))
+	}
+	if err != nil {
 		return fmt.Errorf("subbucket.Delete: %w", err)
 	}
 	return nil
