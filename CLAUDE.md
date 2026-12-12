@@ -237,7 +237,7 @@ These are product constraints, not optional features. Every plan must respect th
 | Contracts | `make contracts` (oapi-codegen diff, `oasdiff`, AsyncAPI validate, `buf breaking`) | generated code in sync, no unflagged breaking changes |
 | Licences | `make licences` | allow-list in §3 |
 | Frontend | `pnpm -C web lint && pnpm -C web typecheck && pnpm -C web test` | clean |
-| Build | `make build-all && make image` | all six OS/arch targets build with `CGO_ENABLED=0`; image < 60 MB |
+| Build | `make build-all && make image` | all six OS/arch targets build with `CGO_ENABLED=0`; image < 100 MB (Albie, 2026-12-12) |
 | Deploy | `make helm-lint` | chart lints and renders valid manifests |
 | Fresh clone | `make verify-clone` | a clean `git archive` export builds with `go build ./cmd/cactusfs` in a stock `golang` container and with `docker build .`; nothing outside the repo is read |
 

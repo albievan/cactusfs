@@ -397,8 +397,8 @@ zero values keep the rules of ADR-0023 for every other client, PLAN P.5):
   which StatefulSets, not to what they may say, mounted into the cactusfs container
   only, never logged, and only when the chart says so. The namespace should be the
   chart's alone.
-- The binary is larger by `sigstore-go` (measured in PLAN P.4; the image must stay under
-  60 MB).
+- The binary is larger by `sigstore-go` (measured in PLAN P.4; the image had to stay under
+  60 MB, raised to 100 MB by Albie on 2026-12-12).
 - The embedded trusted root ages. A deployment that skips many releases may hold a root
   that no longer verifies new bundles; `update-trusted-root` is the remedy, and the
   refusal says so.

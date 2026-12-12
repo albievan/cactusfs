@@ -40,7 +40,7 @@ VERSION=${VERSION:-$(sh "$(dirname "$0")/buildid.sh" version)}
 BUILD=${BUILD:-$(sh "$(dirname "$0")/buildid.sh" build)}
 COMMIT=${COMMIT-$(sh "$(dirname "$0")/buildid.sh" commit)}
 BINARIES=${IMAGE_BINARIES_DIR:-dist/image}
-LIMIT=$((60 * 1000 * 1000))
+LIMIT=$((100 * 1000 * 1000))
 # The architectures checked: both, unless IMAGE_BINARIES_ARCHES narrows them
 # to those image-binaries made (with Podman, the native one); one left out
 # is named in the result, never passed over in silence.
@@ -218,6 +218,9 @@ for arch in $ARCHES; do
 		fail "linux/$arch binaries differ: $tag $product_sum, $BINARIES ${folder_sum:-none}, $from $from_sum"
 	fi
 
+	# Unpacked before it is measured: see scripts/image.sh.
+	cid=$("$ENGINE" create --platform "linux/$arch" "$from") || fail "no container could be made of $from to measure it"
+	"$ENGINE" rm "$cid" >/dev/null
 	size=$("$ENGINE" image inspect --format '{{.Size}}' "$from")
 	[ "$size" -lt "$LIMIT" ] || fail "$from is $size bytes, limit is $LIMIT"
 
@@ -245,7 +248,7 @@ for arch in $ARCHES; do
 		fail "an image made of a changed folder does not hold the folder's binary: the named build context 'binaries' was not used"
 
 	"$ENGINE" image rm "$from" "$from-marked" >/dev/null
-	say "$from equals $tag: $((size / 1000 / 1000)) MB (limit 60 MB); $versions; made of the folder"
+	say "$from equals $tag: $((size / 1000 / 1000)) MB (limit 100 MB); $versions; made of the folder"
 done
 
 if [ -n "$unchecked" ]; then

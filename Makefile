@@ -79,7 +79,7 @@ help:
 	@echo "  web-check      console lint, typecheck, test"
 	@echo "  build          cactusfs for this OS -> bin/"
 	@echo "  build-all      six OS/arch targets -> dist/"
-	@echo "  image          container images for linux/amd64 and linux/arm64 (< 60 MB)"
+	@echo "  image          container images for linux/amd64 and linux/arm64 (< 100 MB)"
 	@echo "  image-binaries the image's own binaries for linux/amd64 and linux/arm64 -> dist/image/"
 	@echo "  image-from-binaries  an image of dist/image equals the product image (after image; with podman, on the host)"
 	@echo "  sbom           SPDX SBOMs of both images and of the console's packages -> dist/sbom/ (after image)"

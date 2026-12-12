@@ -27,7 +27,7 @@
 # refusal stands next to a verification that succeeds against the same
 # registry with the same flags.
 #
-# What runs where - the engine pushes to localhost:<port>, cosign speaks to
+# What runs where - the engine pushes to 127.0.0.1:<port>, cosign speaks to
 # the registry over a network of the run - how cosign is called and what is
 # cleaned up: the head of scripts/lib-supplychain.sh.
 #

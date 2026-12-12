@@ -265,7 +265,7 @@ func (b *bench) importImage(ctx context.Context, engine *testcontainers.DockerCl
 		return fmt.Errorf("save %s: %w", name, err)
 	}
 	defer func() { _ = saved.Close() }()
-	// The image is smaller than 60 MB (make image holds it to that).
+	// The image is smaller than 100 MB (make image holds it to that).
 	archive, err := io.ReadAll(saved)
 	if err != nil {
 		return fmt.Errorf("save %s: %w", name, err)

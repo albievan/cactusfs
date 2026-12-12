@@ -11,11 +11,11 @@
 #     |  the registry container <run>-registry, on a network of its own
 #     |  (<run>-net), its port 5000 published on 127.0.0.1:<random> of the host
 #     |
-#     |  docker tag / docker push  localhost:<random>/<run>/cactusfs:<tag>
+#     |  docker tag / docker push  127.0.0.1:<random>/<run>/cactusfs:<tag>
 #     |     The ENGINE pushes. Docker accepts plain HTTP for a registry at
 #     |     localhost and for no other address without a change to the
 #     |     daemon's configuration, which a gate must not need. So the engine
-#     |     knows the registry as SC_ENGINE_REG = localhost:<random>.
+#     |     knows the registry as SC_ENGINE_REG = 127.0.0.1:<random>.
 #     |
 #   builder container (this script) -------------------------------------------
 #        cosign, syft and the registry helper speak to the registry
@@ -31,7 +31,7 @@
 #   same under both.
 #
 #   Outside the builder (CACTUSFS_IN_BUILDER is not 1) there is no network to
-#   make: both names are localhost:<random>.
+#   make: both names are 127.0.0.1:<random>.
 #
 # Plain HTTP is spoken on the host's loopback and on that one network only,
 # for the minutes of a run, to a registry that holds nothing but what the run
@@ -151,6 +151,7 @@ SC_REGISTRY=
 SC_NET=
 SC_SELF=
 SC_ENGINE_REG=
+SC_PUSH_DIRECT=no
 SC_DIRECT_REG=
 
 sc_fail() {
@@ -352,10 +353,23 @@ sc_registry_start() {
 	case $sc_port in
 	'' | *[!0-9]*) sc_fail "the registry's port is not published on the host's loopback" ;;
 	esac
-	SC_ENGINE_REG="localhost:$sc_port"
+	# The address it is published on, not "localhost": an engine that
+	# resolves that name to ::1 first (Docker Desktop) finds nothing there.
+	SC_ENGINE_REG="127.0.0.1:$sc_port"
 	if [ -z "$SC_DIRECT_REG" ]; then
 		SC_DIRECT_REG=$SC_ENGINE_REG
 	fi
+	# Docker Desktop's engine is in a virtual machine: a port published on
+	# the loopback of the host is not where it can push to. From a builder,
+	# which reaches the registry over its network, the image is pushed from
+	# here instead.
+	case $(docker info --format '{{.OperatingSystem}}' 2>/dev/null) in
+	*"Docker Desktop"*)
+		if [ "$SC_DIRECT_REG" != "$SC_ENGINE_REG" ] && [ -z "$SC_REGISTRY_USER" ] && [ "$SC_REGISTRY_SCHEME" = http ]; then
+			SC_PUSH_DIRECT=yes
+		fi
+		;;
+	esac
 
 	sc_tries=0
 	until sc_helper ping >/dev/null 2>&1; do
@@ -420,6 +434,15 @@ sc_push() {
 	sc_ref="$SC_ENGINE_REG/$2:$3"
 	echo "$sc_ref" >>"$SC_WORK/tags"
 	docker tag "$1" "$sc_ref" || sc_fail "docker tag $1 $sc_ref"
+	if [ "$SC_PUSH_DIRECT" = yes ]; then
+		# The engine cannot reach the registry of the run (Docker
+		# Desktop): the image is saved and pushed from here, over the
+		# registry's network (test/tools/imagepush).
+		docker save -o "$SC_WORK/push.tar" "$1" || sc_fail "docker save $1"
+		sc_helper push-saved "$SC_WORK/push.tar" "$2" "$3" >/dev/null || sc_fail "push of $1 to $SC_DIRECT_REG/$2:$3"
+		rm -f "$SC_WORK/push.tar"
+		return
+	fi
 	docker push --quiet "$sc_ref" >/dev/null || sc_fail "docker push $sc_ref"
 }
 
@@ -678,12 +701,17 @@ sc_write_helper() {
     platform <repository> <reference> <architecture>
     index <repository> <tag> <reference>=<architecture>...
     retag <repository> <from reference> <to tag>
+    push-saved <file of docker save> <repository> <tag>
 
 The registry is $SC_REGISTRY_URL: the throw-away one of the run, plain HTTP,
 which asks for nothing - or, in a release, the public one over HTTPS, which
 answers 401 and says where a token is to be had. A token is asked for only
 when $SC_REGISTRY_USER is set, only of the registry's own host, and is sent
 to nobody else.
+
+push-saved puts the linux image of a file `docker save` wrote - its config,
+its layers and its manifest - under the tag: for an engine that cannot reach
+the registry of the run itself (Docker Desktop's, in its virtual machine).
 
 find is digest, with one answer more: exit status 4 when the registry says
 that there is nothing under the reference (404). Every other failure is a
@@ -695,6 +723,7 @@ import json
 import os
 import re
 import sys
+import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -863,6 +892,77 @@ def index(repository, tag, sources):
     return put(repository, tag, media, json.dumps(document, indent=2).encode())
 
 
+def upload(digest, data):
+    """Puts a blob the registry does not have yet, in one request."""
+    repository = UPLOAD_REPOSITORY[0]
+    try:
+        call("HEAD", f"/v2/{repository}/blobs/{digest}")
+        return
+    except Absent:
+        pass
+    url = os.environ["SC_REGISTRY_URL"] + f"/v2/{repository}/blobs/uploads/"
+    request = urllib.request.Request(url, data=b"", method="POST")
+    try:
+        with OPENER.open(request, timeout=60) as response:
+            location = response.headers.get("Location", "")
+    except (urllib.error.HTTPError, OSError) as error:
+        raise Failure(f"POST {url}: {error}") from error
+    if not location:
+        raise Failure(f"the upload of {digest} has no location")
+    location = urllib.parse.urljoin(url, location)
+    joiner = "&" if "?" in location else "?"
+    target = location + joiner + urllib.parse.urlencode({"digest": digest})
+    request = urllib.request.Request(target, data=data, method="PUT")
+    request.add_header("Content-Type", "application/octet-stream")
+    try:
+        with OPENER.open(request, timeout=300) as response:
+            if response.status != 201:
+                raise Failure(f"PUT {digest}: the registry answers {response.status}")
+    except (urllib.error.HTTPError, OSError) as error:
+        raise Failure(f"PUT {digest}: {error}") from error
+
+
+UPLOAD_REPOSITORY = [""]
+
+
+def push_saved(path, repository, tag):
+    """Puts the linux image of a file of docker save under a tag."""
+    UPLOAD_REPOSITORY[0] = repository
+    with tarfile.open(path) as saved:
+
+        def blob(digest):
+            member = "blobs/" + digest.replace(":", "/", 1)
+            try:
+                handle = saved.extractfile(member)
+            except KeyError as error:
+                raise Failure(f"{path} holds no {member}") from error
+            if handle is None:
+                raise Failure(f"{path}: {member} is no file")
+            data = handle.read()
+            if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
+                raise Failure(f"{path}: {member} is not what its name says")
+            return data
+
+        descriptor = json.loads(saved.extractfile("index.json").read())["manifests"][0]
+        # An index - of the image and its attestations - is walked down to
+        # the one image of linux.
+        while descriptor.get("mediaType") in INDEXES:
+            found = [
+                entry
+                for entry in json.loads(blob(descriptor["digest"])).get("manifests", [])
+                if entry.get("platform", {}).get("os") == "linux"
+            ]
+            if len(found) != 1:
+                raise Failure(f"{path}: {len(found)} linux images, want 1")
+            descriptor = found[0]
+        body = blob(descriptor["digest"])
+        document = json.loads(body)
+        for layer in [document["config"]] + document.get("layers", []):
+            upload(layer["digest"], blob(layer["digest"]))
+        media = descriptor.get("mediaType") or document.get("mediaType", "")
+        return put(repository, tag, media, body)
+
+
 def sbom_check(path, version, least, names):
     """The file is an SPDX document of that version that names the packages."""
     with open(path, encoding="utf-8") as file:
@@ -973,6 +1073,8 @@ def main(arguments):
         print(platform(*rest)["digest"])
     elif command == "index":
         print(index(rest[0], rest[1], rest[2:]))
+    elif command == "push-saved":
+        print(push_saved(*rest))
     elif command == "retag":
         _, media, body = manifest(rest[0], rest[1])
         print(put(rest[0], rest[2], media, body))

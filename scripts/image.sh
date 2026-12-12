@@ -14,7 +14,7 @@ IMAGE=${IMAGE:-cactusfs}
 VERSION=${VERSION:-$(sh "$(dirname "$0")/buildid.sh" version)}
 BUILD=${BUILD:-$(sh "$(dirname "$0")/buildid.sh" build)}
 COMMIT=${COMMIT-$(sh "$(dirname "$0")/buildid.sh" commit)}
-LIMIT=$((60 * 1000 * 1000))
+LIMIT=$((100 * 1000 * 1000))
 
 if ! docker version >/dev/null 2>&1; then
 	echo "image: FAIL - no container engine reachable; pass the engine socket (ENGINE_SOCKET=...)" >&2
@@ -45,12 +45,21 @@ for arch in amd64 arm64; do
 		echo "image: FAIL - $tag is labelled version '$label', want '$VERSION-$BUILD'" >&2
 		exit 1
 	fi
+	# An engine on containerd's image store (Docker Desktop) says, of an
+	# image of another architecture, how large its compressed layers are
+	# until it unpacks them: a container is made of it - never started, so
+	# nothing is emulated - and removed, and then the size is the image's.
+	cid=$(docker create --platform "linux/$arch" "$tag") || {
+		echo "image: FAIL - no container could be made of $tag to measure it" >&2
+		exit 1
+	}
+	docker rm "$cid" >/dev/null
 	size=$(docker image inspect --format '{{.Size}}' "$tag")
 	if [ "$size" -ge "$LIMIT" ]; then
 		echo "image: FAIL - $tag is $size bytes, limit is $LIMIT" >&2
 		exit 1
 	fi
-	echo "image: $tag linux/$arch user=$user $((size / 1000 / 1000)) MB (limit 60 MB)"
+	echo "image: $tag linux/$arch user=$user $((size / 1000 / 1000)) MB (limit 100 MB)"
 done
 
 echo "image: tagged $IMAGE:$VERSION-$BUILD-amd64 and $IMAGE:$VERSION-$BUILD-arm64"
