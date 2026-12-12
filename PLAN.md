@@ -43,7 +43,7 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal Y | Compact user actions in the first column | done 2026-12-09 |
 | Goal Z | The audit log newest first, and live | done 2026-12-09 |
 | Goal AA | Albie's answers of 2026-12-10: policies of a user's own, no reset by email for cluster-admin, If-Match on users and groups, milestones 9 and 10 completed, roll-out to k3s | done 2026-12-10 (090709c; on k3s as 0.7.0-384) |
-| Goal AB | Item 9 of the outstanding list; .70 and .72 retired; images under 100 MB; sub-buckets follow their bucket; a bucket's details folded on arrival | in progress |
+| Goal AB | Item 9 of the outstanding list; .70 and .72 retired; images under 100 MB; sub-buckets follow their bucket; a bucket's details folded on arrival | done - AB.1 to AB.9 done; cactusfs-only on 10.101.18.101 runs build 391 (commit 3b71316, schema 8) since 2026-12-12 |
 
 As of 2026-11-10.
 
@@ -1139,7 +1139,7 @@ they may write (ADR-0038).
 | AB.6 | done | M.5 | the late answer of a given-up unlock speaks only of the session it began on, once; a listener that throws stops nothing; after a give-up the console asks at once, and a session that answers unlocked without a CSRF token is ended | `web/src/api/client.ts`, `App.tsx`, `screens/LockScreen.tsx`, tests |
 | AB.7 | done | 8.0.13a | a put of a target carries what it was read as (schema 8) and the state machine refuses it with 409 when that no longer holds; contract on the in-memory store, the telemetry wrapper and a cluster of this release | `internal/ports/targets.go`, `raftmeta`, `porttest`, `internal/app/targets.go`, ADR-0023 |
 | AB.9 | done | Schema 8 | entries pinned (`testdata/schema8.golden.txt`); refused while a member of schema 7 remains (`TestRollingUpgradeToSchema8`); the release of schema 7 stops at them; every sub-bucket create is create-only in the entry | `internal/adapters/raftmeta/entry.go`, `subbuckets.go`, `targets.go`, schema8 tests, ports, porttest, telemetry |
-| AB.8 | in_progress | Review, gates, commit, deploy | reviewer findings met; `make check` and `make test-chaos` green on this Mac; pushed; `cactusfs-only` upgraded | - |
+| AB.8 | done | Review, gates, commit, deploy | reviewer findings met; `make check` and `make test-chaos` green on this Mac; pushed; `cactusfs-only` upgraded | - |
 
 ## Decisions
 
@@ -1900,3 +1900,4 @@ they may write (ADR-0038).
 | 2026-12-12 | Go 1.27.4 to 1.27.5 (the builder's `golang` image pinned by its new digest) and `golang.org/x/net` v0.62.0 to v0.64.0 (with `x/sys`, `x/term`, `x/text` that it needs): `govulncheck` found GO-2026-7051 and GO-2026-7052, published since the last gate, in the HTTP/2 code the node serves and its outbound client reach. | CLAUDE.md section 5: zero known vulnerabilities. |
 | 2026-12-12 | Gates on this Mac run with `GO_P=2`, as on the gate host: run with every package at once beside the other projects of its Docker Desktop, tests with short deadlines failed for their machine's load, not their code (three tests' deadlines were made long enough for a busy machine; none was weakened). | Evidence of three gate runs on 2026-12-12. |
 | 2026-12-12 | AB.2 to AB.7 and AB.9 done: `make check GO_P=2` green on this Mac (coverage domain 96.7 %, app 92.8 %; s3-compat 68/68; images 60 and 55 MB of 100) and `make test-chaos` green, on one tree. On the way, this Mac's Docker Desktop needed: the image measured unpacked (it reports a foreign architecture's compressed size until then), and the signing test's pushes made by the helper over the registry's network (its engine, in a virtual machine, reaches no port published on the host's loopback). Reviews: 2 blockers and 3 majors, then 1 major, all met. | The evidence. |
+| 2026-12-12 | AB.8 done: cactusfs-only upgraded to build 391 (commit 3b71316), built on this Mac's Docker Desktop for linux/amd64 (BUILD_HOST dropped from its deploy settings: 192.168.1.70 is retired), with Albie's go-ahead. Its node is Ready; the read-write user of the reported case may now list the bucket's sub-buckets and write under a new one's name, by following the bucket. | The evidence. |
