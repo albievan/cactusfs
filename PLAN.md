@@ -47,7 +47,7 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal AC | Nested sub-buckets, their depth a setting (default 15) | paused at AC.1 for Goal AD - its code in ~/.local/state/cactusfs-goalAC-wip.patch |
 | Goal AD | The email page by provider; Email and CactusFS Nodes under Settings | done - AD.1 to AD.3, the page as the screenshot has it; deployed to cactusfs-only as build 394 (bba5a4c) |
 | Goal AE | The sign-in screen as cactusTrade's, its logo the trace mark | done - committed b1783af; deployed to cactusfs-only as build 395 |
-| Goal AF | A test email that fails says why; the deploy script opens egress to a mail relay | done - committed; not deployed: cactusfs-only needs K8S_EGRESS_TO and K8S_EGRESS_PORTS and an upgrade, at Albie's word |
+| Goal AF | A test email that fails says why; the deploy script opens egress to a mail relay | done - committed df5f2e5; deployed to cactusfs-only as build 397 with egress to port 587 |
 
 As of 2026-11-10.
 
@@ -1972,3 +1972,4 @@ From the screenshot, kept true to CactusFS: the hint for a first start names no 
 | 2026-12-13 | Goal AF: egress is opened by two deploy settings, address ranges and ports, both required; for a relay whose addresses change (Gmail) `K8S_EGRESS_TO=any` with only its port; the install warns when it is `any` | A NetworkPolicy names addresses, never a host name; a rule without ports would open every port. Nothing is opened by default: the deny stays the rule |
 | 2026-12-13 | Goal AF: a failed test email says why in fixed words of the admin API, one per kind of failure; password-reset mail says nothing | The caller of the test holds `admin:PutMailSettings` and needs to know what to fix; the relay's own reply may echo an address, so it stays in the log |
 | 2026-12-13 | Goal AF done: `make check GO_P=2` green on this Mac on one tree (app 92.9 %; s3-compat 68/68; web 1411 tests); review: 0 blockers, 2 majors (a test that looked for 553 in a random request ID; two Decisions rows on one line) and 10 minors - all met but two: the admin.yaml description of the 503 (its JSON is derived; left for the next contract change) and a closed port reused by the unreachable test (a rare race, accepted). Two runs failed for a full Docker Desktop disk (other projects' volumes); all build cache was pruned (27 GB), nothing else | The evidence |
+| 2026-12-13 | Goal AF deployed: `cactusfs-only` got `K8S_EGRESS_TO=any`, `K8S_EGRESS_PORTS=587` in its deploy.env and was upgraded to build 397 (`df5f2e5`) at Albie's word ("Yes, add egress and redeploy"); the node Ready on it, the NetworkPolicy holding the rule for port 587, the install's warning for `any` printed. No test email sent by Claude: it would be mail on Albie's behalf | The record of the deploy |
