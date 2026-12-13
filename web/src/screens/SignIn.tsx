@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { api, unwrap } from '../api/client';
-import logo from '../assets/brand/cactusfs-logo-tagline.svg';
+import mark from '../assets/brand/cactusfs-trace-mark.svg';
 import { parseHash } from '../router';
 import { useAction } from '../ui/hooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
@@ -47,6 +47,28 @@ function storedAndNot(stored: number, notStored: number): string {
   const were = stored === 1 ? '1 object was stored' : `${String(stored)} objects were stored`;
   const wereNot = notStored === 1 ? '1 was not' : `${String(notStored)} were not`;
   return `${were}, ${wereNot}.`;
+}
+
+/** Where the source of CactusFS is published (CLAUDE.md §11). */
+const SOURCE = 'https://github.com/albievan/cactusfs';
+
+/**
+ * The logo of the sign-in screen: the trace mark (PLAN Goal AE), the name in
+ * two greens and what CactusFS is beneath it. The name is text, so it stays
+ * sharp at any size; read out, the whole is "CactusFS".
+ */
+function BrandLockup() {
+  return (
+    <div className="brand-lockup" role="img" aria-label="CactusFS">
+      <img className="brand-lockup-mark" src={mark} alt="" />
+      <span className="brand-lockup-words" aria-hidden="true">
+        <span className="brand-lockup-name">
+          cactus<span className="brand-lockup-fs">FS</span>
+        </span>
+        <span className="brand-lockup-tagline">Secure object storage</span>
+      </span>
+    </div>
+  );
 }
 
 /** What the panel shows: the sign-in form, the request for a link, or a link's new password. */
@@ -108,7 +130,7 @@ export function SignIn({ onSignedIn, signOutError, ended = null }: SignInProps) 
   return (
     <div className="signin">
       <main className="signin-panel">
-        <img className="signin-logo" src={logo} alt="CactusFS" />
+        <BrandLockup />
         {panel.kind === 'forgot' ? <ForgotPassword onBack={toSignIn} /> : null}
         {panel.kind === 'reset' ? <ResetPassword token={panel.token} onDone={toSignIn} /> : null}
         {panel.kind !== 'sign-in' ? null : (
@@ -137,31 +159,35 @@ export function SignIn({ onSignedIn, signOutError, ended = null }: SignInProps) 
               }}
             />
           </label>
-          <label className="field">
-            <span>Password</span>
-            <input
-              className="form-control"
-              name="password"
-              type={shown ? 'text' : 'password'}
-              autoComplete="current-password"
-              required
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-              }}
-            />
-          </label>
-          <label className="signin-show">
-            <input
-              className="form-check-input"
-              type="checkbox"
-              checked={shown}
-              onChange={(event) => {
-                setShown(event.target.checked);
-              }}
-            />
-            <span>Show what I type</span>
-          </label>
+          <div className="field">
+            <label htmlFor="signin-password">Password</label>
+            <div className="signin-secret">
+              <input
+                id="signin-password"
+                className="form-control"
+                name="password"
+                type={shown ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                }}
+              />
+              <button
+                type="button"
+                className="signin-eye"
+                aria-label="Show the password"
+                aria-pressed={shown}
+                title={shown ? 'Hide the password' : 'Show the password'}
+                onClick={() => {
+                  setShown((now) => !now);
+                }}
+              >
+                <i className={shown ? 'bi bi-eye-slash' : 'bi bi-eye'} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
           <button type="submit" className="btn btn-primary btn-lg signin-submit" disabled={action.busy} title="Sign in to the console">
             <span className="btn-text">Sign in</span>
           </button>
@@ -176,14 +202,20 @@ export function SignIn({ onSignedIn, signOutError, ended = null }: SignInProps) 
               Forgot your password?
             </button>
           ) : null}
+          <p className="signin-first">
+            First start: sign in with the console user that came with the deployment (see the README), then change its password under Users.
+          </p>
         </form>
         )}
         <nav className="signin-links" aria-label="Documentation">
-          <a className="btn btn-outline-secondary btn-sm" href="/docs" title="The management API, to read and to try">
-            <i className="bi bi-book" aria-hidden="true" /> <span className="btn-text">API documentation</span>
+          <a href="/docs" title="The management API, to read and to try">
+            API documentation
           </a>
-          <a className="btn btn-outline-secondary btn-sm" href="/api/v1/openapi.yaml" title="The OpenAPI description of the management API">
-            <i className="bi bi-file-earmark-code" aria-hidden="true" /> <span className="btn-text">API contract</span>
+          <a href="/api/v1/openapi.yaml" title="The OpenAPI description of the management API">
+            API contract
+          </a>
+          <a href={SOURCE} rel="noreferrer" title="The source of CactusFS">
+            <i className="bi bi-github" aria-hidden="true" /> Source on GitHub
           </a>
         </nav>
       </main>
@@ -200,7 +232,17 @@ export function SignIn({ onSignedIn, signOutError, ended = null }: SignInProps) 
             <li>Encrypted at rest, always</li>
             <li>Erasure-coded and self-healing</li>
             <li>One binary, standalone or cluster</li>
+            <li>S3-compatible</li>
+            <li>Object Lock and versioning</li>
+            <li>Every change audited</li>
           </ul>
+          <p className="signin-source">
+            Free and open source:{' '}
+            <a href={SOURCE} rel="noreferrer">
+              <i className="bi bi-github" aria-hidden="true" /> github.com/albievan/cactusfs
+            </a>
+          </p>
+          <p className="signin-note">In the public domain, as SQLite is. It comes with no warranty.</p>
         </div>
         <Dunes />
       </aside>

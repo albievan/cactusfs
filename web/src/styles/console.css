@@ -833,9 +833,22 @@ html {
 /* Sign-in: the store on the left, the form on the right. On a narrow screen
    the form comes first and the left side is a band under it. */
 
+/* The sign-in screen (PLAN Goal AE): a deep green side that says what
+   CactusFS is, and a near-black green side with the form - the colours of
+   the trace mark. */
 .signin {
+  --signin-bg: #1c201d;
+  --signin-text: #e4e8e4;
+  --signin-muted: #abb3ac;
+  --signin-line: #313732;
+  --signin-field-line: #6e766f;
+  --signin-sage: #9cc9b1;
+  --signin-green: #77bf89;
+  --signin-button: #466953;
+  --signin-cream: #f0eada;
+
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(20rem, 28rem);
+  grid-template-columns: minmax(0, 1.7fr) minmax(22rem, 1fr);
   min-height: 100vh;
   min-height: 100dvh;
 }
@@ -847,29 +860,45 @@ html {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: radial-gradient(120% 90% at 20% 10%, #1f4f3b 0%, var(--night-green) 55%, #0c2219 100%);
-  color: var(--sand);
+  background: linear-gradient(160deg, #2d4e39 0%, #1d3427 45%, #13211a 100%);
+  color: var(--signin-cream);
 }
 
 .signin-hero-text {
   position: relative;
   z-index: 1;
   box-sizing: content-box;
-  max-width: 34rem;
+  max-width: 38rem;
   padding: clamp(2rem, 12vh, 9rem) clamp(1.5rem, 3vw, 3rem) 2rem clamp(1.5rem, 8vw, 7rem);
 }
 
 .signin-hero h2 {
   margin: 0 0 1.25rem;
-  color: var(--sand);
-  font-size: clamp(1.5rem, 2.4vw, 2.1rem);
-  line-height: 1.2;
+  color: var(--signin-cream);
+  font-size: clamp(1.9rem, 3vw, 2.75rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
 }
 
 .signin-hero p {
   margin: 0 0 1.5rem;
-  color: #e6dcc6;
-  line-height: 1.75;
+  color: #dcd6c6;
+  line-height: 1.65;
+}
+
+.signin-hero .signin-source {
+  margin: 1.75rem 0 1rem;
+  color: var(--signin-cream);
+}
+
+.signin-source a {
+  color: var(--signin-cream);
+  font-weight: 700;
+}
+
+.signin-hero .signin-note {
+  color: #b8c1b8;
 }
 
 .signin-points {
@@ -883,9 +912,9 @@ html {
 
 .signin-points li {
   padding: 0.3rem 0.7rem;
-  border: 1px solid rgb(217 195 154 / 45%);
+  border: 1px solid rgb(240 234 218 / 50%);
   border-radius: 999px;
-  color: var(--dune);
+  color: var(--signin-cream);
   font-size: 0.875rem;
 }
 
@@ -897,7 +926,7 @@ html {
   width: 100%;
   height: min(55%, 24rem);
   fill: none;
-  stroke: var(--dune);
+  stroke: var(--signin-sage);
   stroke-width: 1.2;
 }
 
@@ -940,75 +969,208 @@ html {
 }
 
 .signin-panel {
+  --bs-body-color: var(--signin-text);
+  --bs-form-invalid-color: #ff8a80;
+  --bs-form-invalid-border-color: #ff8a80;
+  --bs-secondary-color: var(--signin-muted);
+  --bs-secondary-color-rgb: 171, 179, 172;
+
   grid-row: 1;
   grid-column: 2;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 2rem;
-  padding: clamp(1.5rem, 6vh, 4rem) clamp(1.25rem, 3vw, 2.5rem) 1.5rem;
-  background: var(--sand);
-  border-left: 1px solid var(--line);
+  padding: clamp(1.5rem, 9vh, 5rem) clamp(1.25rem, 3vw, 2.5rem) 1.5rem;
+  background: var(--signin-bg);
+  color: var(--signin-text);
 }
 
-/* The tagline logo is never shown below 64 px high. */
-.signin-logo {
-  align-self: flex-start;
-  height: 84px;
-  width: auto;
-  max-width: 100%;
-  min-height: 64px;
-  object-fit: contain;
+.signin-panel > * {
+  width: 100%;
+  max-width: 24rem;
+}
+
+.signin-panel :focus-visible {
+  outline-color: var(--signin-sage);
+}
+
+/* The logo: the trace mark, then the name in two greens over the tagline. */
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.brand-lockup-mark {
+  flex: none;
+  width: 3rem;
+  height: 3rem;
+}
+
+.brand-lockup-words {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.brand-lockup-name {
+  color: var(--signin-sage);
+  font-size: 1.65rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1;
+}
+
+.brand-lockup-fs {
+  color: var(--signin-green);
+}
+
+.brand-lockup-tagline {
+  color: var(--signin-sage);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  line-height: 1;
+  text-transform: uppercase;
 }
 
 .signin-form {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 1rem;
   width: 100%;
 }
 
 .signin-form h1 {
-  margin: 0 0 0.25rem;
-  font-size: 1.35rem;
+  margin: 0;
+  color: var(--signin-text);
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+.signin-panel .field > span,
+.signin-panel .field > label {
+  color: var(--signin-text);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.signin-panel .form-control {
+  min-height: 3rem;
+  border-color: var(--signin-field-line);
+  background-color: var(--signin-bg);
+  color: var(--signin-text);
+}
+
+.signin-panel .form-control:focus {
+  border-color: var(--signin-green);
+  box-shadow: 0 0 0 0.2rem rgb(119 191 137 / 25%);
+}
+
+/* The password and, inside its field at the right, the eye that shows it. */
+.signin-secret {
+  position: relative;
+}
+
+.signin-secret .form-control {
+  padding-right: 2.75rem;
+}
+
+.signin-eye {
+  position: absolute;
+  top: 50%;
+  right: 0.4rem;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--signin-muted);
+  transform: translateY(-50%);
+}
+
+.signin-eye:hover {
+  color: var(--signin-text);
 }
 
 .signin-show {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--muted);
+  color: var(--signin-muted);
   font-size: 0.9rem;
+}
+
+.signin-panel .btn-primary {
+  --bs-btn-bg: var(--signin-button);
+  --bs-btn-border-color: var(--signin-button);
+  --bs-btn-hover-bg: #527a60;
+  --bs-btn-hover-border-color: #527a60;
+  --bs-btn-active-bg: #3c5c48;
+  --bs-btn-active-border-color: #3c5c48;
+  --bs-btn-disabled-bg: var(--signin-button);
+  --bs-btn-disabled-border-color: var(--signin-button);
+  --bs-btn-color: #fff;
+
+  font-weight: 700;
 }
 
 .signin-submit {
-  margin-top: 0.5rem;
+  margin-top: 0.25rem;
   padding-block: 0.7rem;
 }
 
-/* "Forgot your password?" and "Back to sign in": quiet, under the form. */
+/* "Forgot your password?" and "Back to sign in": a green link under the form. */
 .signin-switch {
-  align-self: center;
-  font-size: 0.9rem;
+  --bs-btn-color: var(--signin-green);
+  --bs-btn-hover-color: var(--signin-sage);
+  --bs-btn-active-color: var(--signin-sage);
+  --bs-btn-disabled-color: var(--signin-muted);
+
+  align-self: flex-start;
+  padding: 0;
+  font-size: 1rem;
+  text-decoration: underline;
+}
+
+.signin-first {
+  margin: 0.5rem 0 0;
+  color: var(--signin-muted);
+  font-size: 0.85rem;
+  line-height: 1.5;
 }
 
 .signin-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  justify-content: flex-end;
+  gap: 0.4rem 1rem;
   margin-top: auto;
   padding-top: 1rem;
-  border-top: 1px solid var(--line);
-  font-size: 0.9rem;
+  border-top: 1px solid var(--signin-line);
+  font-size: 0.85rem;
+}
+
+.signin-links a {
+  color: var(--signin-green);
+  white-space: nowrap;
+}
+
+.signin-links a:hover {
+  color: var(--signin-sage);
 }
 
 /* Said on the sign-in screen when the session before it ended by itself. */
 .signin-ended {
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--dune);
-  border-left-width: 6px;
-  border-radius: var(--radius);
-  background: var(--paper);
-  color: var(--ink);
+  padding: 0.85rem 1rem;
+  border: 1px solid #35778e;
+  border-radius: 0.4rem;
+  background: #0e272f;
+  color: #8bdcf4;
 }
 
 .signin-ended p {
@@ -1016,8 +1178,7 @@ html {
 }
 
 .signin-ended-title {
-  color: var(--night-green);
-  font-weight: 700;
+  color: #8bdcf4;
 }
 
 .signin-ended-uploads {
@@ -1170,8 +1331,7 @@ html {
   .signin-panel {
     grid-row: 1;
     grid-column: 1;
-    border-left: 0;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--signin-line);
   }
 
   .signin-hero {

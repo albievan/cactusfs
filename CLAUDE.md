@@ -156,10 +156,14 @@ test/{integration,s3compat,chaos}/
 - **Brand assets.** The logo files already exist — use them; never redraw or regenerate
   them. Masters live in `docs/brand/`. The console imports from `web/src/assets/brand/`
   (`cactusfs-logo.svg` on light backgrounds, `cactusfs-logo-reversed.svg` on dark,
-  `cactusfs-logo-tagline*.svg` for the login screen, `cactusfs-mark.svg` where space is
-  tight) and serves `web/public/favicon.svg` as the tab icon, linked from
+  `cactusfs-mark.svg` where space is tight, `cactusfs-trace-mark.svg` on the login
+  screen) and serves `web/public/favicon.svg` as the tab icon, linked from
   `web/index.html`. Do not use the tagline versions below 64 px high. Colours: Saguaro
   `#2E6B4E`, Night Green `#163B2C`, Sand `#F4ECDD`, Dune `#D9C39A`.
+  Exception (Albie, 2026-12-12, PLAN Goal AE): the login screen is laid out as
+  cactusTrade's, and its mark `cactusfs-trace-mark.svg` is that project's
+  `web/public/logo.svg`, taken from github.com/albievan/cactustrade at his word. Its
+  name and tagline are text beside the mark; the tagline logo files are no longer used.
 
 ## 3. Data-security rules (storage product)
 

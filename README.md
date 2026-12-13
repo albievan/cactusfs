@@ -330,6 +330,12 @@ The management API is at `http://127.0.0.1:9001/api/v1`, its documentation at
 
 ## First sign-in
 
+The sign-in screen says what CactusFS is on its left and has the form on its right:
+user name, password (the eye inside the field shows what is typed), **Sign in**, and
+**Forgot your password?** once email is set up. It is public, so it names no password:
+its first-start hint points here. Its foot links to the API documentation, the API
+contract and the source.
+
 A new deployment has two kinds of credentials, and they are not the same thing:
 
 - **Console: user `admin`, password `admin`**, with the role `cluster-admin`

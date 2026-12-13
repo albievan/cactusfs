@@ -11,12 +11,18 @@ function typeInto(label: string, value: string) {
 }
 
 describe('session', () => {
-  it('shows the sign-in screen with the tagline logo when nobody is signed in', async () => {
+  it('shows the sign-in screen with the trace mark, the name and the tagline when nobody is signed in', async () => {
     fakeApi({ 'GET /session': () => problem(401, 'Not signed in') });
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeDefined();
-    expect(screen.getByAltText('CactusFS').getAttribute('src')).toContain('cactusfs-logo-tagline.svg');
+    // The logo is read out as one image named CactusFS; its words are not read twice.
+    const logo = screen.getByRole('img', { name: 'CactusFS' });
+    // The mark is small enough to be inlined: its first trace tells it apart.
+    expect(decodeURIComponent(logo.querySelector('img')?.getAttribute('src') ?? '')).toContain('M160 295V145');
+    expect(logo.querySelector('img')?.getAttribute('alt')).toBe('');
+    expect(logo.textContent).toBe('cactusFSSecure object storage');
+    expect(document.querySelector('img[src*="cactusfs-logo-tagline"]')).toBeNull();
   });
 
   it('says what the store is, links to the documentation it serves, and can show the password', async () => {
@@ -28,13 +34,25 @@ describe('session', () => {
     // Nothing leaves the deployment: both links are served by it.
     expect(screen.getByRole('link', { name: 'API documentation' }).getAttribute('href')).toBe('/docs');
     expect(screen.getByRole('link', { name: 'API contract' }).getAttribute('href')).toBe('/api/v1/openapi.yaml');
+    // The source, where it is published.
+    expect(screen.getByRole('link', { name: 'Source on GitHub' }).getAttribute('href')).toBe('https://github.com/albievan/cactusfs');
+    expect(screen.getByRole('link', { name: 'github.com/albievan/cactusfs' }).getAttribute('href')).toBe('https://github.com/albievan/cactusfs');
+    // The page is public: the hint for a first start names no password.
+    const first = document.querySelector('.signin-first')?.textContent ?? '';
+    expect(first).toContain('First start');
+    expect(first).not.toMatch(/admin/);
 
+    // The eye inside the field shows the password and hides it again.
     const password = screen.getByLabelText('Password');
+    const eye = screen.getByRole('button', { name: 'Show the password' });
     expect(password.getAttribute('type')).toBe('password');
-    fireEvent.click(screen.getByLabelText('Show what I type'));
+    expect(eye.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(eye);
     expect(password.getAttribute('type')).toBe('text');
-    fireEvent.click(screen.getByLabelText('Show what I type'));
+    expect(eye.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(eye);
     expect(password.getAttribute('type')).toBe('password');
+    expect(eye.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('signs in, keeps the CSRF token for the tab, and shows the console', async () => {

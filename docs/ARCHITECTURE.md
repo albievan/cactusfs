@@ -1905,7 +1905,10 @@ admin port by nodes with the `console` role (`internal/adapters/console`). Witho
 tag - plain `go build ./cmd/cactusfs` - the binary serves a page that says the console
 was not built into it. Logos come from the brand assets:
 masters in `docs/brand/`, the console's copies in `web/src/assets/brand/`, the tab icon
-in `web/public/favicon.svg`. They are used as they are and never redrawn.
+in `web/public/favicon.svg`. They are used as they are and never redrawn. The sign-in
+screen is the one exception (Albie, 2026-12-12, PLAN Goal AE): its mark,
+`cactusfs-trace-mark.svg`, is cactusTrade's, taken from that project at his word, with
+the name and tagline set beside it as text, on that project's dark colours.
 
 ## 9. Deployment targets **(implemented: binary, compose and the Helm chart, ADR-0015; the deployment script, ADR-0033, but for Rancher Desktop's Kubernetes)**
 
