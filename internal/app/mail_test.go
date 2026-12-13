@@ -156,6 +156,23 @@ func TestMailSettings(t *testing.T) {
 	if err := f.settings.SendTest(ctx, root, "albie@example.com"); !errors.Is(err, domain.ErrTooManyRequests) {
 		t.Errorf("a sixth test in a minute = %v", err)
 	}
+	// A test the relay did not take says why (PLAN Goal AF), a minute later.
+	f.clock.Advance(time.Minute)
+	for _, c := range []struct {
+		fail error
+		want mail.Failure
+	}{
+		{&mail.SendError{Failure: mail.FailureAuthentication, Err: errors.New("535")}, mail.FailureAuthentication},
+		{errors.New("EOF"), mail.FailureOther},
+	} {
+		f.mailer.FailWith(c.fail)
+		err := f.settings.SendTest(ctx, root, "albie@example.com")
+		var failed *app.MailTestError
+		if !errors.As(err, &failed) || failed.Failure != c.want || !errors.Is(err, domain.ErrUnavailable) {
+			t.Errorf("a test the relay did not take (%v) = %v", c.fail, err)
+		}
+	}
+	f.mailer.FailWith(nil)
 	if sent := f.mailer.Sent(); len(sent) != app.MostTestsAMinute || sent[0].To != "albie@example.com" {
 		t.Errorf("sent = %+v", sent)
 	}

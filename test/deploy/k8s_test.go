@@ -419,6 +419,25 @@ func TestK8sValues(t *testing.T) {
 			notWant: []string{"local:", "dev:"},
 		},
 		{
+			// A mail relay whose addresses change, such as Gmail's: every
+			// address, on its ports only (PLAN Goal AF).
+			name: "egress to a mail relay", nodes: "1",
+			env: "K8S_S3_ALLOW_FROM=192.0.2.0/24\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,465\n",
+			want: []string{
+				"  egressTo:\n    - to:\n        - ipBlock: {cidr: '0.0.0.0/1'}\n        - ipBlock: {cidr: '128.0.0.0/1'}\n        - ipBlock: {cidr: '::/1'}\n        - ipBlock: {cidr: '8000::/1'}\n      ports: [587,465]\nupgrade:",
+			},
+			notWant: []string{"egressTo: []"},
+		},
+		{
+			name: "egress beside vault", nodes: "1",
+			env: "K8S_S3_ALLOW_FROM=192.0.2.0/24\nKMS=vault\nVAULT_ADDR=https://192.0.2.20:8200\nVAULT_KEY=cactusfs\nVAULT_TOKEN_FILE=~/token\n" +
+				"K8S_EGRESS_TO=198.51.100.25,2001:db8::/64\nK8S_EGRESS_PORTS=587\n",
+			want: []string{
+				"  egressTo:\n    - to: [{ipBlock: {cidr: '192.0.2.20/32'}}]\n      ports: [8200]\n" +
+					"    - to:\n        - ipBlock: {cidr: '198.51.100.25/32'}\n        - ipBlock: {cidr: '2001:db8::/64'}\n      ports: [587]\n",
+			},
+		},
+		{
 			name: "image by digest", env: "K8S_S3_ALLOW_FROM=192.0.2.0/24\n", nodes: "1",
 			image: "registry.example.test/cactusfs@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			want:  []string{"image:\n  repository: 'registry.example.test/cactusfs'\n  tag: ''\n  digest: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\n"},
@@ -489,6 +508,13 @@ func TestK8sRefused(t *testing.T) {
 		{"every IPv6 address", "K8S_S3_ALLOW_FROM=::/0", "'::/0' is every address: write 'any'"},
 		{"an octet with a leading zero", "K8S_S3_ALLOW_FROM=192.0.2.010", "'192.0.2.010' is not an address"},
 		{"admin range", "K8S_S3_ALLOW_FROM=any\nK8S_ADMIN_SERVICE_TYPE=LoadBalancer\nK8S_ADMIN_ALLOW_FROM=10.0.0.0/8,", "K8S_ADMIN_ALLOW_FROM=10.0.0.0/8,"},
+		{"egress without ports", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any", "K8S_EGRESS_TO without K8S_EGRESS_PORTS"},
+		{"egress ports without addresses", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_PORTS=587", "K8S_EGRESS_PORTS without K8S_EGRESS_TO"},
+		{"egress port zero", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,0", "'0' is not a port"},
+		{"egress port too large", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=65536", "'65536' is not a port"},
+		{"egress port empty entry", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,,465", "K8S_EGRESS_PORTS=587,,465: has an empty entry"},
+		{"egress port by name", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=smtp", "K8S_EGRESS_PORTS=smtp: may hold"},
+		{"egress to every address", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=0.0.0.0/0\nK8S_EGRESS_PORTS=587", "'0.0.0.0/0' is every address: write 'any'"},
 		{"helm image by tag", "K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm:4", "HELM_IMAGE=registry.example.test/helm:4: must name the image by its digest"},
 		{"helm image by a short digest", "K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm@sha256:abcd", "must name the image by its digest"},
 		{"helm image by a digest not in hex", "K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm@sha256:" + strings.Repeat("zz", 32), "must name the image by its digest"},
@@ -505,6 +531,7 @@ func TestK8sRefused(t *testing.T) {
 		"K8S_SERVICE_TYPE=LoadBalancer\nK8S_S3_ALLOW_FROM=any\nK8S_ADMIN_SERVICE_TYPE=NodePort\nK8S_ADMIN_ALLOW_FROM=192.0.2.0/28\nK8S_ADMIN_NODE_PORT=30901\n",
 		"K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm" + digest + "\n",
 		"K8S_S3_ALLOW_FROM=any\nKMS=vault\nVAULT_ADDR=https://192.0.2.20\nVAULT_KEY=k\nVAULT_TOKEN_FILE=~/token\n",
+		"K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,465\n",
 	}
 	tableShells(t, func(t *testing.T, r *rig, all bool) {
 		for i, c := range cases {

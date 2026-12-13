@@ -223,7 +223,9 @@ networkPolicy:
         matchLabels: {k8s-app: kube-dns}
   # What else the pods may reach - Vault, a collector of traces, the
   # notification targets (ADR-0025: each webhook and NATS server the
-  # deployment sends to): peers in the same form, and TCP ports. Each rule is
+  # deployment sends to), the mail relay of Settings > Email (port 587 or
+  # 465; a provider such as Gmail answers from addresses that change, so
+  # every address on that port only): peers in the same form, and TCP ports. Each rule is
   # rendered as one egress rule, and adds to the default deny; it takes away
   # nothing. With kms.type=vault this must say where Vault is, or the nodes
   # could not open their keys. A target is reached by its address, not its

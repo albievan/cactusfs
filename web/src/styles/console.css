@@ -4340,8 +4340,11 @@ details[open] > summary .node-card-mark {
   border-color: var(--dune);
 }
 
-/* The round chevron at the top right of a panel that folds it. */
-.fold-chevron {
+/* The round chevron at the top right of a panel that folds it. Written
+   .btn.fold-chevron: it has a hint, and "[title].btn" (position: relative,
+   for the hint) would otherwise put it back in the flow of the panel, over
+   the words beside it. */
+.btn.fold-chevron {
   position: absolute;
   top: -0.7rem;
   right: 1.25rem;

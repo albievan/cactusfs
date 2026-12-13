@@ -1547,8 +1547,11 @@ Defaults are applied until answered; the threat model has each, numbered 72 to 8
 7. **The acceptance hosts** (78). Default: standalone left running on both; purge tried
    on a second deployment name only.
 8. **Vault by a host name on Kubernetes** (79, PLAN 10.9). Default: `VAULT_ADDR` must
-   name Vault by its IPv4 address there, which becomes the NetworkPolicy's one egress
-   rule; a host name is refused.
+   name Vault by its IPv4 address there, which becomes an egress rule of the
+   NetworkPolicy; a host name is refused. Since Goal AF (2026-12-13) `K8S_EGRESS_TO`
+   (address ranges, or `any`) and `K8S_EGRESS_PORTS` add one more rule, for what else
+   the pods must reach - a mail relay, a webhook or NATS target; each is refused without
+   the other, so no rule opens every address or every port by accident.
 9. **The group `docker` on a server Docker CE is installed on** (80, PLAN 10.7).
    Default: `CE_INSTALL_DOCKER=yes` with a user other than root is refused unless
    `CE_DOCKER_GROUP=yes` says to add that user to the group, which is root there.

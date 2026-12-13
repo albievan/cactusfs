@@ -971,7 +971,11 @@ every address of the machine at `S3_PORT`, `+10`, `+20` and `+30`, the admin por
 `helm template` and applies it with `kubectl apply --server-side`; there is **no Helm
 release**. S3 is a NodePort by default, and a NodePort or LoadBalancer needs
 `K8S_S3_ALLOW_FROM` (address ranges, or `any`); the admin Service stays a ClusterIP
-unless `K8S_ADMIN_SERVICE_TYPE` and `K8S_ADMIN_ALLOW_FROM` are both set. The image
+unless `K8S_ADMIN_SERVICE_TYPE` and `K8S_ADMIN_ALLOW_FROM` are both set. The pods reach
+nothing outside the cluster but DNS (and Vault, with `KMS=vault`) unless
+`K8S_EGRESS_TO` (address ranges, or `any`) and `K8S_EGRESS_PORTS` (ports) say where
+else - a mail relay for Settings > Email, a webhook or NATS target; each needs the other,
+and they become one more rule of the NetworkPolicy's egress. The image
 reaches a cluster by a push to `K8S_REGISTRY`; by an import into k3s's containerd
 (`K3S_SSH`, the command `K3S_IMPORT`, or the k3s of this machine; a cluster of one node
 only); for the contexts `docker-desktop` and `rancher-desktop`, from the engine on this
@@ -2223,7 +2227,14 @@ TLS from the first byte - `none` only to a relay on `127.0.0.1` - a user name an
 (sealed through the KMS, never shown again), the From address, the console's address that
 every link points at, and optionally the relay's CA. **Use this server for all e-mail**,
 switched off and saved, turns email off: the settings are removed. **Send test** sends a
-test message. The strip and the server fold with their chevrons. A changed host, port, security, user name or CA needs the
+test message; when the relay does not take it the console says what to look at - the relay
+could not be reached (the host, the port, or a network that does not let the node out),
+TLS failed, the user name and password were refused (Gmail and Microsoft 365 take an app
+password), or the message was refused (often **Send as**) - in words of CactusFS, never
+the relay's own, which stay in the node's log. On Kubernetes the pods reach no mail relay
+until the NetworkPolicy lets them: `K8S_EGRESS_TO` and `K8S_EGRESS_PORTS` with the
+deployment script (for Gmail, `any` and `587`), `networkPolicy.egressTo` with the chart.
+The strip and the server fold with their chevrons. A changed host, port, security, user name or CA needs the
 password again. The same through the API: `GET`, `PUT` and
 `DELETE /api/v1/mail/settings` and `POST /api/v1/mail/settings/test`
 (`admin:GetMailSettings`, `admin:PutMailSettings`).

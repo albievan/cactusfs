@@ -1,0 +1,10 @@
+# A profile of deploy/deploy.sh on Kubernetes (PLAN Goal AF): one node whose
+# pods may reach a mail relay whose addresses change - every address, on the
+# ports of SMTP with STARTTLS and with TLS only.
+# nodes: 1
+DEPLOY_TARGET=k8s
+K8S_CONTEXT=profile
+KMS=local
+K8S_S3_ALLOW_FROM=192.0.2.0/24
+K8S_EGRESS_TO=any
+K8S_EGRESS_PORTS=587,465

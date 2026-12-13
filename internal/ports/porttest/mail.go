@@ -133,6 +133,13 @@ type Mailer struct {
 
 var _ ports.Mailer = (*Mailer)(nil)
 
+// FailWith makes every send from now on return err (nil: send again).
+func (m *Mailer) FailWith(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Fail = err
+}
+
 // Send implements ports.Mailer.
 func (m *Mailer) Send(_ context.Context, settings mail.Settings, message mail.Message) error {
 	if err := settings.Validate(); err != nil {

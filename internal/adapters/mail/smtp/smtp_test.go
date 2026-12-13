@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/adapters/egress"
+	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/mail"
 )
 
@@ -34,6 +35,11 @@ type relay struct {
 	caPEM    string
 	starttls bool
 	implicit bool
+	// authReply and fromReply, when set, are the relay's answer to AUTH and
+	// to MAIL: Gmail refuses a wrong password with 535, a sender it does
+	// not send for with 553; 454 and 451 are for now only.
+	authReply string
+	fromReply string
 
 	mu       sync.Mutex
 	messages []string
@@ -59,7 +65,7 @@ func certificate(t *testing.T) (tls.Certificate, string) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
-func newRelay(ctx context.Context, t *testing.T, starttls, implicit bool) *relay {
+func newRelay(ctx context.Context, t *testing.T, starttls, implicit bool, options ...func(*relay)) *relay {
 	t.Helper()
 	cert, caPEM := certificate(t)
 	var listen net.ListenConfig
@@ -68,6 +74,9 @@ func newRelay(ctx context.Context, t *testing.T, starttls, implicit bool) *relay
 		t.Fatal(err)
 	}
 	r := &relay{ctx: ctx, listener: listener, cert: cert, caPEM: caPEM, starttls: starttls, implicit: implicit}
+	for _, option := range options {
+		option(r)
+	}
 	t.Cleanup(func() { _ = listener.Close() })
 	go r.serve()
 	return r
@@ -129,8 +138,18 @@ func (r *relay) session(conn net.Conn) {
 				r.auth = string(decoded)
 				r.mu.Unlock()
 			}
+			if r.authReply != "" {
+				say(r.authReply)
+				continue
+			}
 			say("235 ok")
-		case "MAIL", "RCPT":
+		case "MAIL":
+			if r.fromReply != "" {
+				say(r.fromReply)
+				continue
+			}
+			say("250 ok")
+		case "RCPT":
 			say("250 ok")
 		case "DATA":
 			say("354 go on")
@@ -212,6 +231,104 @@ func TestSendingThroughEachMode(t *testing.T) {
 			r.mu.Unlock()
 			if auth != "\x00relay\x00relay-secret-1" {
 				t.Errorf("the relay was told %q", auth)
+			}
+		})
+	}
+}
+
+// TestWhyARelayDidNotTakeIt (PLAN Goal AF): each failure is marked with its
+// kind, which a test email tells its sender; the error never holds the
+// password.
+func TestWhyARelayDidNotTakeIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	// A port of this machine nothing listens on.
+	var listen net.ListenConfig
+	closed, err := listen.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, ok := closed.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("a listener on %v", closed.Addr())
+	}
+	closedPort := addr.Port
+	_ = closed.Close()
+
+	for _, c := range []struct {
+		name string
+		send func(t *testing.T) (*relay, error)
+		want mail.Failure
+	}{
+		{"nothing listens", func(t *testing.T) (*relay, error) {
+			s := mail.Settings{
+				Host: "127.0.0.1", Port: closedPort, TLS: mail.TLSStartTLS, Username: "relay", Password: "relay-secret-1",
+				From: "cactusfs@example.com", ConsoleURL: "https://console.example.com",
+			}
+			return nil, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureUnreachable},
+		{"no STARTTLS", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, false, false)
+			s := settingsFor(r, mail.TLSStartTLS)
+			return r, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureTLS},
+		{"an untrusted certificate, STARTTLS", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, true, false)
+			s := settingsFor(r, mail.TLSStartTLS)
+			_, s.CAPEM = certificate(t)
+			return r, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureTLS},
+		{"an untrusted certificate, TLS", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, false, true)
+			s := settingsFor(r, mail.TLSImplicit)
+			_, s.CAPEM = certificate(t)
+			return r, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureTLS},
+		{"a wrong password", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, true, false, func(r *relay) { r.authReply = "535 5.7.8 Username and Password not accepted" })
+			s := settingsFor(r, mail.TLSStartTLS)
+			return r, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureAuthentication},
+		// A temporary refusal did not judge the password.
+		{"authentication not now", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, true, false, func(r *relay) { r.authReply = "454 4.7.0 Temporary authentication failure" })
+			s := settingsFor(r, mail.TLSStartTLS)
+			return r, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureOther},
+		{"a sender refused", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, true, false, func(r *relay) { r.fromReply = "553 5.7.1 sender not allowed" })
+			s := settingsFor(r, mail.TLSStartTLS)
+			return r, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureRefused},
+		// Greylisting is no fault of the sender.
+		{"a sender greylisted", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, true, false, func(r *relay) { r.fromReply = "451 4.7.1 try again later" })
+			s := settingsFor(r, mail.TLSStartTLS)
+			return r, New(loopback).Send(ctx, s, message(t, s))
+		}, mail.FailureOther},
+		// This node's own rules: loopback over TLS needs --egress-allow.
+		{"an address this node does not connect to", func(t *testing.T) (*relay, error) {
+			r := newRelay(ctx, t, true, false)
+			s := settingsFor(r, mail.TLSStartTLS)
+			return r, New(egress.Policy{}).Send(ctx, s, message(t, s))
+		}, mail.FailureNotAllowed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, err := c.send(t)
+			if err == nil {
+				t.Fatal("Send succeeded")
+			}
+			if got := mail.FailureOf(err); got != c.want {
+				t.Errorf("FailureOf(%v) = %d, want %d", err, got, c.want)
+			}
+			if !errors.Is(err, domain.ErrUnavailable) {
+				t.Errorf("%v is not ErrUnavailable", err)
+			}
+			if strings.Contains(err.Error(), "relay-secret-1") {
+				t.Error("the password is in the error")
+			}
+			if r != nil && len(r.taken()) != 0 {
+				t.Error("the relay took a message")
 			}
 		})
 	}

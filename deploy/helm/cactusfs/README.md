@@ -180,7 +180,7 @@ gets through, and by default nobody does:
 | `networkPolicy.clientsFrom` | Port 9000 (S3) to the peers listed: `podSelector`, `namespaceSelector`, `ipBlock`. Empty: nobody |
 | `networkPolicy.adminFrom` | Port 9001 (admin API, console) to the peers listed, apart from S3. Empty: nobody |
 | `networkPolicy.dns` | Where the pods may ask for names (port 53) |
-| `networkPolicy.egressTo` | What else the pods may reach, as rules of peers and TCP ports, each rendered as one egress rule: Vault, a collector of traces (`otlpEndpoint`), the release source, and the webhooks and NATS servers of notification targets (below). A rule adds to the default deny and takes nothing from it; the chart refuses a rule without peers or without ports - either would open every address or every port - a port outside 1 to 65535 or given by name, an `ipBlock` that is not an address range, and any field but `to` and `ports` |
+| `networkPolicy.egressTo` | What else the pods may reach, as rules of peers and TCP ports, each rendered as one egress rule: Vault, a collector of traces (`otlpEndpoint`), the release source, the webhooks and NATS servers of notification targets (below), and the mail relay of Settings > Email (its port, 587 or 465; for a provider whose addresses change, such as Gmail, every address on that port only). A rule adds to the default deny and takes nothing from it; the chart refuses a rule without peers or without ports - either would open every address or every port - a port outside 1 to 65535 or given by name, an `ipBlock` that is not an address range, and any field but `to` and `ports` |
 
 Ports 9002 and 9003 are open between the chart's own pods and to nobody else. Three
 things to know:

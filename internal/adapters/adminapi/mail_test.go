@@ -1,11 +1,65 @@
 package adminapi_test
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/mail"
 )
+
+// TestATestEmailThatFailsSaysWhy (PLAN Goal AF): a test message the relay
+// did not take is answered 503 with what to look at, in fixed words for each
+// kind of failure - never the relay's reply, an address or the password.
+func TestATestEmailThatFailsSaysWhy(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusOK, call{method: "PUT", path: "/mail/settings", body: map[string]any{
+		"host": "smtp.example.com", "port": 587, "tls": "starttls", "username": "relay", "password": "relay-secret-1",
+		"from": "cactusfs@example.com", "console_url": "https://console.example.com",
+	}})
+	test := call{method: "POST", path: "/mail/settings/test", body: map[string]any{"to": "albie@example.com"}}
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"cannot be reached", &mail.SendError{Failure: mail.FailureUnreachable, Err: errors.New("dial 203.0.113.9:587: connect")}, "could not be reached from this node"},
+		{"not allowed here", &mail.SendError{Failure: mail.FailureNotAllowed, Err: errors.New("egress: address refused 127.0.0.1")}, "--egress-allow"},
+		{"TLS", &mail.SendError{Failure: mail.FailureTLS, Err: errors.New("x509: unknown authority")}, "TLS with the mail relay failed"},
+		{"the password", &mail.SendError{Failure: mail.FailureAuthentication, Err: errors.New("535 5.7.8 relay@example.com not accepted")}, "refused the user name and password"},
+		{"the message", &mail.SendError{Failure: mail.FailureRefused, Err: errors.New("553 cactusfs@example.com not allowed")}, "refused the message: check Send as"},
+		{"something else", errors.New("EOF"), "The node's log says why"},
+	} {
+		f.mailer.FailWith(fmt.Errorf("%w: %w", domain.ErrUnavailable, c.err))
+		f.clock.Advance(time.Minute) // at most five tests a minute
+		r := f.must(http.StatusServiceUnavailable, test)
+		problem := r.problem(t)
+		detail, _ := problem["detail"].(string)
+		title, _ := problem["title"].(string)
+		if !strings.Contains(detail, c.want) {
+			t.Errorf("%s: the detail is %q, want %q in it", c.name, detail, c.want)
+		}
+		// Nothing of the relay's reply, no address, no password - in the
+		// words of the answer (its request ID is random hex).
+		for _, secret := range []string{"relay-secret-1", "203.0.113.9", "127.0.0.1", "example.com", "5.7.8", "not accepted", "not allowed", "x509"} {
+			if strings.Contains(detail+title, secret) {
+				t.Errorf("%s: the answer holds %q: %s %s", c.name, secret, title, detail)
+			}
+		}
+		// What fixes it is a change of the settings, not a moment's wait.
+		if retry := r.header.Get("Retry-After"); retry != "" {
+			t.Errorf("%s: Retry-After %q", c.name, retry)
+		}
+	}
+	f.mailer.FailWith(nil)
+	f.must(http.StatusNoContent, call{method: "POST", path: "/mail/settings/test", body: map[string]any{"to": "albie@example.com"}})
+}
 
 // TestResettingAPasswordOverHTTP (PLAN Goal W, ADR-0036): the settings of
 // email never give the relay's password back; a request to reset a
@@ -79,5 +133,13 @@ func TestResettingAPasswordOverHTTP(t *testing.T) {
 	f.must(http.StatusOK, call{method: "POST", path: "/session", client: f.Client(), body: map[string]any{
 		"username": "carol", "password": "a brand new password",
 	}})
+	// A relay that refuses the password says nothing to whoever asked for
+	// a link (PLAN Goal AF): the answer is the same 202.
+	f.mailer.FailWith(fmt.Errorf("%w: %w", domain.ErrUnavailable, &mail.SendError{Failure: mail.FailureAuthentication, Err: errors.New("535")}))
+	if r := f.do(call{method: "POST", path: "/password-reset", body: map[string]any{"login": "carol"}}); r.status != http.StatusAccepted || len(r.body) != 0 {
+		t.Errorf("a request the relay did not take = %d %s", r.status, r.body)
+	}
+	f.resets.Drain(t.Context())
+	f.mailer.FailWith(nil)
 	f.must(http.StatusNoContent, call{method: "DELETE", path: "/mail/settings"})
 }

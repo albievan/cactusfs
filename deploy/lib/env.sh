@@ -103,6 +103,8 @@ K8S_S3_ALLOW_FROM=
 K8S_ADMIN_SERVICE_TYPE=ClusterIP
 K8S_ADMIN_NODE_PORT=
 K8S_ADMIN_ALLOW_FROM=
+K8S_EGRESS_TO=
+K8S_EGRESS_PORTS=
 HELM_IMAGE=
 HELM=
 WAIT_TIMEOUT=600
@@ -841,6 +843,8 @@ env_validate() {
 	one_of K8S_ADMIN_SERVICE_TYPE ClusterIP NodePort LoadBalancer
 	number K8S_ADMIN_NODE_PORT 30000 32767 empty
 	allow_from K8S_ADMIN_ALLOW_FROM
+	allow_from K8S_EGRESS_TO
+	chars K8S_EGRESS_PORTS '0123456789,' "port numbers separated by commas"
 	image_ref HELM_IMAGE
 	word HELM
 	no_equals HELM

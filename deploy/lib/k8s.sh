@@ -119,6 +119,17 @@ k8s_ranges_valid() {
 	[ -z "$_k_bad" ] || bad "$1" "'$_k_bad' is not an address or an address range (192.0.2.0/24, 2001:db8::/32): write ranges separated by commas, or 'any'"
 }
 
+# k8s_ports_valid <key>: empty, or ports 1 to 65535 separated by commas.
+k8s_ports_valid() {
+	_k_list=$(setting "$1")
+	case $_k_list in
+	'') return 0 ;;
+	,* | *, | *,,*) bad "$1" "has an empty entry: write ports separated by single commas, such as 587,465" ;;
+	esac
+	_k_bad=$(printf '%s\n' "$_k_list" | tr ',' '\n' | awk '$0 !~ /^[1-9][0-9]?[0-9]?[0-9]?[0-9]?$/ || $0 + 0 > 65535 { print; exit }')
+	[ -z "$_k_bad" ] || bad "$1" "'$_k_bad' is not a port, 1 to 65535"
+}
+
 # k8s_vault_endpoint: "<IPv4 address> <port>" of VAULT_ADDR, for the
 # NetworkPolicy, which lets the pods reach an address, never a name. Fails
 # when VAULT_ADDR names a host.
@@ -189,6 +200,14 @@ k8s_validate() {
 	fi
 	k8s_ranges_valid K8S_S3_ALLOW_FROM
 	k8s_ranges_valid K8S_ADMIN_ALLOW_FROM
+	k8s_ranges_valid K8S_EGRESS_TO
+	k8s_ports_valid K8S_EGRESS_PORTS
+	if [ -n "$(setting K8S_EGRESS_TO)" ] && [ -z "$(setting K8S_EGRESS_PORTS)" ]; then
+		refuse "K8S_EGRESS_TO without K8S_EGRESS_PORTS: say which ports the pods may reach there, such as 587 for a mail relay - without them the rule would open every port"
+	fi
+	if [ -n "$(setting K8S_EGRESS_PORTS)" ] && [ -z "$(setting K8S_EGRESS_TO)" ]; then
+		refuse "K8S_EGRESS_PORTS without K8S_EGRESS_TO: say which addresses the pods may reach on those ports - address ranges separated by commas, or 'any'"
+	fi
 	if [ -n "$(setting HELM)" ] && [ -n "$(setting HELM_IMAGE)" ]; then
 		refuse "HELM and HELM_IMAGE are both set: say one - a helm program here, or the image helm renders in"
 	fi
@@ -359,13 +378,24 @@ k8s_values() {
 		k8s_peers K8S_S3_ALLOW_FROM
 		printf '  adminFrom:'
 		k8s_peers K8S_ADMIN_ALLOW_FROM
-		if [ "$(setting KMS)" = vault ]; then
-			_k_vault=$(k8s_vault_endpoint "$(setting VAULT_ADDR)") || fail "internal: VAULT_ADDR names no address"
+		# Where else the pods may go: Vault, and what K8S_EGRESS_TO and
+		# K8S_EGRESS_PORTS name - a mail relay for Settings > Email, a
+		# webhook or NATS target, a collector of traces. Nothing else: the
+		# chart's policy denies the rest.
+		if [ "$(setting KMS)" = vault ] || [ -n "$(setting K8S_EGRESS_TO)" ]; then
 			printf '  egressTo:\n'
-			printf '    - to: [{ipBlock: {cidr: %s}}]\n' "$(k8s_q "${_k_vault% *}/32")"
-			printf '      ports: [%s]\n' "${_k_vault#* }"
 		else
 			printf '  egressTo: []\n'
+		fi
+		if [ "$(setting KMS)" = vault ]; then
+			_k_vault=$(k8s_vault_endpoint "$(setting VAULT_ADDR)") || fail "internal: VAULT_ADDR names no address"
+			printf '    - to: [{ipBlock: {cidr: %s}}]\n' "$(k8s_q "${_k_vault% *}/32")"
+			printf '      ports: [%s]\n' "${_k_vault#* }"
+		fi
+		if [ -n "$(setting K8S_EGRESS_TO)" ]; then
+			printf '    - to:'
+			k8s_peers K8S_EGRESS_TO | sed 's/^    - /        - /'
+			printf '      ports: [%s]\n' "$(setting K8S_EGRESS_PORTS)"
 		fi
 		printf 'upgrade:\n  fromConsole: {enabled: false}\n'
 	} >"$_k_file"
@@ -2317,6 +2347,9 @@ k8s_reach_said() {
 	say "a new deployment has the console user admin with the password admin (ADR-0014): change its password or delete the user before the admin Service is reachable from anywhere but this machine"
 	if k8s_published "$(setting K8S_ADMIN_SERVICE_TYPE)"; then
 		warn "K8S_ADMIN_SERVICE_TYPE=$(setting K8S_ADMIN_SERVICE_TYPE) publishes the admin API and console to $(setting K8S_ADMIN_ALLOW_FROM): change the password of the console user admin, or delete it, now (ADR-0014)"
+	fi
+	if [ "$(setting K8S_EGRESS_TO)" = any ]; then
+		warn "K8S_EGRESS_TO=any lets the pods reach every address, inside the cluster too, on port $(setting K8S_EGRESS_PORTS): name the relay's address ranges instead where they do not change"
 	fi
 }
 

@@ -189,6 +189,22 @@ func (s *MailSettingsService) Opened(ctx context.Context) (mail.Settings, error)
 	return settings, nil
 }
 
+// MailTestError is a test message the relay did not take, and the kind of
+// failure: whoever sends a test may set the relay up, and is told what to
+// look at (PLAN Goal AF). Password-reset mail is never answered with it.
+type MailTestError struct {
+	// Failure is why the relay did not take the message.
+	Failure mail.Failure
+	// Err is what failed, for the log; it holds domain.ErrUnavailable.
+	Err error
+}
+
+// Error implements error.
+func (e *MailTestError) Error() string { return e.Err.Error() }
+
+// Unwrap returns what failed.
+func (e *MailTestError) Unwrap() error { return e.Err }
+
 // SendTest sends a test message to an address with the settings kept, at
 // most MostTestsAMinute a minute on this node. The address is not recorded.
 func (s *MailSettingsService) SendTest(ctx context.Context, p iam.Principal, to string) error {
@@ -227,7 +243,7 @@ func (s *MailSettingsService) SendTest(ctx context.Context, p iam.Principal, to 
 	if err := s.mailer.Send(ctx, settings, message); err != nil {
 		s.auditor.Succeeded(ctx, s.auditor.Record(p, iam.ActionPutMailSettings, iam.Resource{Admin: "mail-settings"}, audit.Failed,
 			map[string]string{"change": "test", "reason": "the relay did not take the message"}))
-		return fmt.Errorf("mail.SendTest: %w: %w", domain.ErrUnavailable, err)
+		return fmt.Errorf("mail.SendTest: %w", &MailTestError{Failure: mail.FailureOf(err), Err: fmt.Errorf("%w: %w", domain.ErrUnavailable, err)})
 	}
 	s.auditor.Succeeded(ctx, s.auditor.Record(p, iam.ActionPutMailSettings, iam.Resource{Admin: "mail-settings"}, audit.Succeeded,
 		map[string]string{"change": "test"}))

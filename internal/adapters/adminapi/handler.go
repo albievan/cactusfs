@@ -34,6 +34,7 @@ import (
 	"github.com/albievan/cactusfs/internal/buildinfo"
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/mail"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -719,6 +720,29 @@ const codeTooManyRequests = "TooManyRequests"
 // a denial by its code, so that a console asks for the token anew.
 const codeCSRFTokenInvalid = "CSRFTokenInvalid"
 
+// mailTestDetail says why a test email failed, by the kind of failure the
+// SMTP adapter saw (PLAN Goal AF): fixed words, never the relay's reply,
+// which may echo an address, nor an address or a secret. Whoever sends a
+// test may change the relay, and needs to know what to look at.
+func mailTestDetail(why mail.Failure) string {
+	switch why {
+	case mail.FailureUnreachable:
+		return "The mail relay could not be reached from this node: check the host and the port, and that the node may connect out to them - " +
+			"on Kubernetes the deployment's NetworkPolicy lets the pods out only where it says (deploy/deploy.sh: K8S_EGRESS_TO and K8S_EGRESS_PORTS; the chart: networkPolicy.egressTo)."
+	case mail.FailureNotAllowed:
+		return "This node does not connect to the address of the mail relay: an address on this machine or a link-local one is reached only when --egress-allow (CACTUSFS_EGRESS_ALLOW) names its range."
+	case mail.FailureTLS:
+		return "TLS with the mail relay failed: check Security - STARTTLS on port 587, TLS on port 465 - and, for a relay with a certificate of its own, the CA certificate."
+	case mail.FailureAuthentication:
+		return "The mail relay refused the user name and password. Gmail and Microsoft 365 take an app password here, not the password of the account; " +
+			"a password changed or revoked at the provider needs to be typed again."
+	case mail.FailureRefused:
+		return "The mail relay refused the message: check Send as - many relays send only from the address of the user who signs in - and the address the test was sent to."
+	default:
+		return "The mail relay did not take the message. The node's log says why, under the request ID."
+	}
+}
+
 // detailTooManyBuckets is what a caller is told when a search or the list of
 // buckets could not decide in its time which buckets are theirs. It is said in so many words
 // because the answer is a 503 with Retry-After like any other, and unlike
@@ -933,11 +957,18 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		default:
 			h.cfg.Logger.ErrorContext(ctx, "request failed", slog.String("request_id", info.id), slog.Any("error", err))
 		}
-		if p.status == http.StatusServiceUnavailable {
+		var mailTest *app.MailTestError
+		isMailTest := errors.As(err, &mailTest)
+		if p.status == http.StatusServiceUnavailable && !isMailTest {
+			// Not for a failed test email: what fixes it is a change of the
+			// settings, not a moment's wait.
 			w.Header().Set("Retry-After", "1")
 		}
+		if isMailTest {
+			p.detail = mailTestDetail(mailTest.Failure)
+		}
 		if errors.Is(err, domain.ErrTooManyBuckets) {
-			// The one failure of this kind a caller is told about, in
+			// One of the two failures of this kind a caller is told about, in
 			// words of this adapter: it tells nothing of what is inside,
 			// and without it the caller would wait for what does not pass.
 			p.detail = detailTooManyBuckets

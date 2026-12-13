@@ -2,6 +2,7 @@ package mail
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -112,4 +113,29 @@ func FuzzResetMessage(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestFailureOf (PLAN Goal AF): the kind of a failure is found through any
+// wrapping, and an error that names none is FailureOther.
+func TestFailureOf(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("535 not accepted")
+	sent := &SendError{Failure: FailureAuthentication, Err: cause}
+	for _, c := range []struct {
+		name string
+		err  error
+		want Failure
+	}{
+		{"as it is", sent, FailureAuthentication},
+		{"wrapped", fmt.Errorf("smtp.Send: %w", sent), FailureAuthentication},
+		{"none", errors.New("EOF"), FailureOther},
+		{"nil", nil, FailureOther},
+	} {
+		if got := FailureOf(c.err); got != c.want {
+			t.Errorf("%s: FailureOf = %d, want %d", c.name, got, c.want)
+		}
+	}
+	if sent.Error() != cause.Error() || !errors.Is(sent, cause) {
+		t.Errorf("a SendError reads %q and unwraps to %v", sent.Error(), errors.Unwrap(sent))
+	}
 }

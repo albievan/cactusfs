@@ -6,6 +6,7 @@
 package mail
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -208,4 +209,52 @@ func isHex(s string) bool {
 		}
 	}
 	return true
+}
+
+// Failure is why a relay did not take a message, as far as the sender can
+// tell. It names a kind, never the relay's own words: those may echo an
+// address, and are for the log.
+type Failure int
+
+const (
+	// FailureOther is any failure not named below.
+	FailureOther Failure = iota
+	// FailureUnreachable means no connection could be made to the relay - a
+	// wrong host or port, or a network that does not let this node out.
+	FailureUnreachable
+	// FailureTLS means TLS with the relay failed, or the relay did not offer
+	// STARTTLS when the settings require it.
+	FailureTLS
+	// FailureAuthentication means the relay refused the user name and password.
+	FailureAuthentication
+	// FailureNotAllowed means this node's own rules of where it may connect
+	// (--egress-allow) do not admit the relay's address.
+	FailureNotAllowed
+	// FailureRefused means the relay refused the sender, the recipient or the
+	// message.
+	FailureRefused
+)
+
+// SendError is a message a relay did not take, and why.
+type SendError struct {
+	// Failure is the kind of failure.
+	Failure Failure
+	// Err is what failed, for the log.
+	Err error
+}
+
+// Error implements error.
+func (e *SendError) Error() string { return e.Err.Error() }
+
+// Unwrap returns what failed.
+func (e *SendError) Unwrap() error { return e.Err }
+
+// FailureOf is the kind of failure an error from sending holds, or
+// FailureOther when it holds none.
+func FailureOf(err error) Failure {
+	var sent *SendError
+	if errors.As(err, &sent) {
+		return sent.Failure
+	}
+	return FailureOther
 }
