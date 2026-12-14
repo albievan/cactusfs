@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { fakeApi, json } from '../test/fakeApi';
-import { ApiError, uploadObjectWithProgress } from './client';
+import { ApiError, uploadObjectWithProgress, uploadsCarried } from './client';
 
 // Uploads carried by the browser's Background Fetch (PLAN Goal AG): they go
 // on after the tab is closed. jsdom has none: a fake stands for it.
@@ -94,10 +94,13 @@ describe('an upload carried by Background Fetch', () => {
     expect(sent?.request.headers.get('X-CactusFS-Tagging')).toBe('team=a');
     expect(sent?.options.uploadTotal).toBe(5);
     expect(sent?.options.title).toBe('Uploading hello.txt to CactusFS');
+    // Carried by the browser: nothing is lost if the tab is closed.
+    expect(uploadsCarried()).toBe(1);
     registration.step(2);
     registration.step(5, 'success');
     await expect(done).resolves.toEqual(METADATA);
     expect(seen).toEqual([2, 5, 5]);
+    expect(uploadsCarried()).toBe(0);
   });
 
   it('is refused as the API refuses it', async () => {
@@ -117,6 +120,8 @@ describe('an upload carried by Background Fetch', () => {
     refuse = true;
     await expect(uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), () => undefined)).resolves.toEqual(METADATA);
     expect(api.xhrs).toHaveLength(1);
+    // Sent from the page: never counted as carried.
+    expect(uploadsCarried()).toBe(0);
   });
 
   it('is stopped in the browser when it is cancelled', async () => {

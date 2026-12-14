@@ -1,9 +1,10 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 
+import { uploadsCarried } from '../api/client';
 import { useNoticeActions } from '../notices/context';
 import { UploadsContext } from './context';
 import { createUploads } from './engine';
-import { batchesInFlight, NO_RUN, ofBatches, runAfter, totalsOf, type UploadTotals } from './state';
+import { batchesInFlight, inFlight, NO_RUN, ofBatches, runAfter, totalsOf, type UploadTotals } from './state';
 
 interface UploadsProviderProps {
   /**
@@ -61,10 +62,18 @@ export function UploadsProvider({ tally, children }: UploadsProviderProps) {
   // when the last of them ends, not as they progress.
   const busy = useSyncExternalStore(engine.subscribe, engine.busy);
   useEffect(() => {
+    // An upload Background Fetch carries goes on after the tab is closed
+    // (PLAN Goal AG). Any other on its way - waiting for its turn, pausing
+    // before a retry, sent from the page (Firefox, Safari, or a browser that
+    // would not take it) - stops: then the browser asks first. It is
+    // counted at the moment of leaving.
     if (!busy) {
       return undefined;
     }
     const ask = (event: BeforeUnloadEvent) => {
+      if (engine.getState().uploads.filter(inFlight).length <= uploadsCarried()) {
+        return;
+      }
       event.preventDefault();
       // What browsers older than the standard go by.
       event.returnValue = true;
@@ -73,7 +82,12 @@ export function UploadsProvider({ tally, children }: UploadsProviderProps) {
     return () => {
       window.removeEventListener('beforeunload', ask);
     };
-  }, [busy]);
+  }, [busy, engine]);
 
   return <UploadsContext.Provider value={engine}>{children}</UploadsContext.Provider>;
+}
+
+/** Whether this browser carries an upload on after its tab is closed: it has Background Fetch. */
+export function carriesUploads(): boolean {
+  return typeof window !== 'undefined' && 'BackgroundFetchManager' in window && 'serviceWorker' in navigator;
 }

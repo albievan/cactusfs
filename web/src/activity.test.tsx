@@ -625,6 +625,79 @@ describe('uploads that belong to the console', () => {
     expect(api.callsTo('PUT', '/buckets/photos/object')).toHaveLength(2);
   });
 
+  it('asks before the page is left where the browser has Background Fetch but the page sends the file itself', async () => {
+    // A browser with Background Fetch (PLAN Goal AG) whose worker is not
+    // registered: the page sends the file, which closing the tab would stop.
+    Object.defineProperty(window, 'BackgroundFetchManager', { configurable: true, value: EventTarget });
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { getRegistration: () => Promise.resolve(undefined) },
+    });
+    try {
+      const add = vi.spyOn(window, 'addEventListener');
+      const api = signedIn(bucketRoutes('photos'));
+      hold('PUT');
+      window.location.hash = '#/buckets/photos';
+      render(<App />);
+      await screen.findByText('There is nothing here.');
+      chooseAndUpload(['a.txt']);
+      await waitFor(() => {
+        expect(api.xhrs).toHaveLength(1);
+      });
+      const ask = add.mock.calls.filter(([type]) => type === 'beforeunload')[0]?.[1];
+      if (typeof ask !== 'function') {
+        throw new Error('no beforeunload listener was registered');
+      }
+      const leaving = new Event('beforeunload', { cancelable: true });
+      ask.call(window, leaving);
+      expect(leaving.defaultPrevented).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, 'BackgroundFetchManager');
+      Reflect.deleteProperty(navigator, 'serviceWorker');
+    }
+  });
+
+  it.each([
+    { files: 1, asks: false },
+    { files: 6, asks: true },
+  ])('where Background Fetch carries the uploads, asks before leaving only for those it does not ($files files)', async ({ files, asks }) => {
+    // Background Fetch takes what it is given and never finishes here; four
+    // go at once, so of six, two wait for their turn in the page.
+    const taken: string[] = [];
+    const backgroundFetch = {
+      fetch: (id: string) => {
+        taken.push(id);
+        return Promise.resolve(Object.assign(new EventTarget(), { uploaded: 0, uploadTotal: 0, result: '', failureReason: '', abort: () => Promise.resolve(true), match: () => Promise.resolve(undefined) }));
+      },
+    };
+    Object.defineProperty(window, 'BackgroundFetchManager', { configurable: true, value: EventTarget });
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { getRegistration: () => Promise.resolve({ active: {}, backgroundFetch }) },
+    });
+    try {
+      const add = vi.spyOn(window, 'addEventListener');
+      signedIn(bucketRoutes('photos'));
+      window.location.hash = '#/buckets/photos';
+      render(<App />);
+      await screen.findByText('There is nothing here.');
+      chooseAndUpload(Array.from({ length: files }, (_, i) => `f${String(i)}.txt`));
+      await waitFor(() => {
+        expect(taken).toHaveLength(Math.min(files, 4));
+      });
+      const ask = add.mock.calls.filter(([type]) => type === 'beforeunload')[0]?.[1];
+      if (typeof ask !== 'function') {
+        throw new Error('no beforeunload listener was registered');
+      }
+      const leaving = new Event('beforeunload', { cancelable: true });
+      ask.call(window, leaving);
+      expect(leaving.defaultPrevented).toBe(asks);
+    } finally {
+      Reflect.deleteProperty(window, 'BackgroundFetchManager');
+      Reflect.deleteProperty(navigator, 'serviceWorker');
+    }
+  });
+
   it('asks before signing out while files are on their way, and stops them when the answer is yes', async () => {
     const api = signedIn({ ...bucketRoutes('photos'), 'DELETE /session': () => noContent() });
     hold('PUT');

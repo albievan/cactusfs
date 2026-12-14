@@ -837,6 +837,19 @@ export function uploadObjectWithProgress(
   return unlocking === null ? send() : unlocking.then(send);
 }
 
+// How many uploads Background Fetch has taken and not yet finished: those go
+// on when the tab is closed. Any other upload on its way - waiting for its
+// turn, pausing before a retry, sent from the page - does not.
+let carried = 0;
+
+/**
+ * How many uploads the browser carries now through Background Fetch, which
+ * go on after the tab is closed.
+ */
+export function uploadsCarried(): number {
+  return carried;
+}
+
 /** What the console uses of the Background Fetch API, which lib.dom does not describe. */
 interface BackgroundFetchRecordLike {
   responseReady: Promise<Response>;
@@ -916,7 +929,8 @@ async function sendInBackground(
   }
   const stopped = () =>
     new ApiError({ type: 'about:blank', title: 'The upload was stopped', status: 0, code: 'UnexpectedResponse' });
-  return new Promise<ObjectMetadata>((resolve, reject) => {
+  carried += 1;
+  const carriedUpload = new Promise<ObjectMetadata>((resolve, reject) => {
     let settled = false;
     const stop = () => {
       void registration.abort();
@@ -970,6 +984,9 @@ async function sendInBackground(
     if (registration.result !== '') {
       void finish();
     }
+  });
+  return carriedUpload.finally(() => {
+    carried -= 1;
   });
 }
 
