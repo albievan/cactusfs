@@ -825,9 +825,192 @@ export function uploadObjectWithProgress(
   const query = new URLSearchParams({ key });
   const url = `${API_BASE}${path.replace('{bucket}', encodeURIComponent(bucket))}?${query.toString()}`;
   // The request is made at once, as it always was - unless an unlock is on
-  // its way: then once that is over, with the tokens it left.
-  const send = () => sendObject(url, file, onProgress, idempotencyKey, signal, tagging);
+  // its way: then once that is over, with the tokens it left. Where the
+  // browser offers Background Fetch it carries the upload, which then goes
+  // on when the tab is closed (PLAN Goal AG); where it does not, or refuses
+  // this request, it is sent from the page.
+  const fromPage = () => sendObject(url, file, onProgress, idempotencyKey, signal, tagging);
+  const send = () =>
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+      ? sendInBackground(url, file, onProgress, idempotencyKey, signal, tagging).then((sent) => sent ?? fromPage())
+      : fromPage();
   return unlocking === null ? send() : unlocking.then(send);
+}
+
+/** What the console uses of the Background Fetch API, which lib.dom does not describe. */
+interface BackgroundFetchRecordLike {
+  responseReady: Promise<Response>;
+}
+interface BackgroundFetchRegistrationLike extends EventTarget {
+  uploaded: number;
+  uploadTotal: number;
+  result: '' | 'success' | 'failure';
+  failureReason: string;
+  abort: () => Promise<boolean>;
+  match: (request: Request) => Promise<BackgroundFetchRecordLike | undefined>;
+}
+interface BackgroundFetchManagerLike {
+  fetch: (
+    id: string,
+    requests: Request[],
+    options: { title: string; uploadTotal: number; downloadTotal: number },
+  ) => Promise<BackgroundFetchRegistrationLike>;
+}
+
+/** The Background Fetch of the console's service worker, or null where there is none. */
+async function backgroundFetch(): Promise<BackgroundFetchManagerLike | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    if (registration?.active == null || !('backgroundFetch' in registration)) {
+      return null;
+    }
+    return (registration as unknown as { backgroundFetch: BackgroundFetchManagerLike }).backgroundFetch;
+  } catch {
+    return null;
+  }
+}
+
+// Makes the request of uploadObjectWithProgress through Background Fetch:
+// the browser carries it, also after the tab is closed. It resolves to null
+// where there is no Background Fetch or the browser will not take the
+// request - then it is sent from the page; otherwise as sendObject does.
+async function sendInBackground(
+  url: string,
+  file: File,
+  onProgress: UploadProgress,
+  idempotencyKey: string,
+  signal: AbortSignal | undefined,
+  tagging: string | undefined,
+): Promise<ObjectMetadata | null> {
+  const manager = await backgroundFetch();
+  if (manager === null || signal?.aborted === true) {
+    return null;
+  }
+  const headers = new Headers({
+    'Content-Type': file.type === '' ? 'application/octet-stream' : file.type,
+    'Idempotency-Key': idempotencyKey,
+  });
+  if (tagging !== undefined && tagging !== '') {
+    headers.set('X-CactusFS-Tagging', tagging);
+  }
+  const token = readCsrfToken();
+  if (token !== null) {
+    headers.set('X-CSRF-Token', token);
+  }
+  const sent = generation;
+  const request = new Request(url, { method: 'PUT', body: file, headers, credentials: 'same-origin' });
+  let registration: BackgroundFetchRegistrationLike;
+  try {
+    registration = await manager.fetch(`cactusfs-upload-${crypto.randomUUID()}`, [request], {
+      title: `Uploading ${file.name} to CactusFS`,
+      uploadTotal: file.size,
+      downloadTotal: 0,
+    });
+  } catch {
+    // This browser will not carry it (a method or a body it does not take,
+    // no room): the page sends it.
+    return null;
+  }
+  const stopped = () =>
+    new ApiError({ type: 'about:blank', title: 'The upload was stopped', status: 0, code: 'UnexpectedResponse' });
+  return new Promise<ObjectMetadata>((resolve, reject) => {
+    let settled = false;
+    const stop = () => {
+      void registration.abort();
+      if (!settled) {
+        settled = true;
+        reject(stopped());
+      }
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+    const finish = async () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      signal?.removeEventListener('abort', stop);
+      registration.removeEventListener('progress', progress);
+      if (registration.result !== 'success') {
+        reject(
+          new ApiError({
+            type: 'about:blank',
+            title: registration.failureReason === 'aborted' ? 'The upload was stopped' : 'The upload did not reach the server',
+            status: 0,
+            code: 'UnexpectedResponse',
+          }),
+        );
+        return;
+      }
+      try {
+        const record = await registration.match(request);
+        const response = await record?.responseReady;
+        if (response === undefined) {
+          throw new Error('no answer');
+        }
+        resolve(await judgeUpload(response, file, onProgress, sent));
+      } catch (error) {
+        reject(
+          error instanceof ApiError
+            ? error
+            : new ApiError({ type: 'about:blank', title: 'The upload did not reach the server', status: 0, code: 'UnexpectedResponse' }),
+        );
+      }
+    };
+    const progress = () => {
+      onProgress(registration.uploaded, registration.uploadTotal > 0 ? registration.uploadTotal : file.size);
+      if (registration.result !== '') {
+        void finish();
+      }
+    };
+    registration.addEventListener('progress', progress);
+    // It may have ended before anybody listened.
+    if (registration.result !== '') {
+      void finish();
+    }
+  });
+}
+
+// Takes the answer to an upload carried by Background Fetch as sendObject
+// takes the answer to its own request.
+async function judgeUpload(response: Response, file: File, onProgress: UploadProgress, sent: number): Promise<ObjectMetadata> {
+  if (response.status === 401 && sent !== generation) {
+    throw new ApiError(
+      { type: 'about:blank', title: 'The upload was sent before the session was unlocked', status: 0, code: 'UnexpectedResponse' },
+      false,
+      true,
+    );
+  }
+  if (response.status === 401) {
+    tellUnauthorized('/buckets/{bucket}/object', 'PUT');
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(await response.text()) as unknown;
+  } catch {
+    body = undefined;
+  }
+  if (response.status === 423) {
+    tellIfLocked(body);
+  }
+  if (response.status === 403) {
+    tellIfCsrfRefused(body);
+  }
+  if (response.status >= 200 && response.status < 300) {
+    onProgress(file.size, file.size);
+    return body as ObjectMetadata;
+  }
+  if (isProblem(body)) {
+    throw new ApiError(body, response.headers.get(REPLAYED_HEADER) === 'true');
+  }
+  throw new ApiError({
+    type: 'about:blank',
+    title: `The server answered ${String(response.status)} ${response.statusText}`.trim(),
+    status: response.status,
+    code: 'UnexpectedResponse',
+  });
 }
 
 // Makes the request of uploadObjectWithProgress, now.

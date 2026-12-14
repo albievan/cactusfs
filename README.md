@@ -1497,9 +1497,12 @@ them - delete again what is left.
 
 Activities are not only deletions. **Every upload in flight** - a put or a part, from the
 console or an S3 client - is one, with who sends it and its bytes received of its size;
-**Kill** stops it, and nothing is stored. The server commits an upload once all its bytes
-have arrived, even when the client has gone by then; bytes still in a browser that is
-closed never reach the server, so such an upload is not stored, and is sent again. And
+**Kill** stops it at once, and nothing is stored. The server commits an upload once all its
+bytes have arrived, even when the client has gone by then. The console hands each upload
+to the browser's **Background Fetch** where the browser has it (Chrome, Edge and other
+Chromium browsers): the browser then goes on sending it after the tab is closed, and shows
+it in its own downloads line. Where the browser has none (Firefox, Safari), the page sends
+it, and closing the tab stops what it had not sent. And
 **every pass of the node's own work** - the scrubber, the healer, the lifecycle rules, the
 garbage collector and replication resync - is one, started by "the node": it shows the
 objects it dealt with, its thread and the object in flight, and waits before each object
@@ -1510,8 +1513,8 @@ again at its interval, a heal's object in hand is queued again and the next obje
 another pass, a resync walks on at its next round. Only `admin:GetActivity` and
 `admin:CancelActivity` see and stop the node's own work. An upload refused or failed for
 its client's reasons is not kept among the finished ones; one stopped, or failed for the
-server's, is. The S3 API's kill of an upload whose client has stopped sending ends the
-read at once; the admin API's ends at its 15 s I/O timeout.
+server's, is. The kill of an upload whose client has stopped sending ends the read at once,
+on the S3 API and the admin API alike.
 
 ### Who uploaded an object, and who downloaded it
 

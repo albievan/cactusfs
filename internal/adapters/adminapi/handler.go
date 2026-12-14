@@ -305,8 +305,12 @@ func writeBytes(w http.ResponseWriter, contentType string, data []byte) {
 
 // requestInfo is what the adapter knows about the request being served.
 type requestInfo struct {
-	id      string
-	session iam.Session
+	id string
+	// abortRead ends a read of the request's body that waits for a client
+	// that has stopped sending: what the kill switch of an upload calls
+	// (PLAN Goal AG).
+	abortRead func()
+	session   iam.Session
 	// principal is who makes the request, once authenticated.
 	principal iam.Principal
 	// token is the session token the request came with, when it was
@@ -379,6 +383,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Cache-Control", "no-store")
 
 	sw := &statusWriter{ResponseWriter: w, info: info}
+	info.abortRead = func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()) }
 	ctx := context.WithValue(r.Context(), infoKey{}, info)
 	r = r.WithContext(ctx)
 	h.mux.ServeHTTP(sw, r)

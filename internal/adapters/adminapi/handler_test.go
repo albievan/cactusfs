@@ -335,6 +335,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		}
 	})
 	config.Activities = f.activities
+	objects.TrackWith(f.activities)
 	f.mailer = &porttest.Mailer{}
 	f.store.Now = f.clock.Now
 	config.MailSettings = app.NewMailSettingsService(app.MailSettingsServiceConfig{

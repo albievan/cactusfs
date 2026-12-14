@@ -87,7 +87,10 @@ stop it.
    interval; a heal queues its object in hand again and the next begins another pass; a
    resync walks on at its next round. Only administrators see and stop them. The kill of
    an upload ends a read waiting for its client through the adapter's abort (the
-   connection's read deadline, on the S3 API). Finished deletions and the rest have
+   connection's read deadline, on the S3 API and the admin API). The console hands each
+   upload to the browser's Background Fetch, through its service worker (`/sw.js`), where
+   the browser has it: the browser goes on sending it after the tab is closed; elsewhere
+   the page sends it, as before. Finished deletions and the rest have
    budgets of their own (200 and 100); an upload refused or failed for its client's
    reasons is not kept.
 
@@ -95,9 +98,10 @@ stop it.
 
 - A deletion of 50 000 objects goes as fast as the node can spare and no faster, and no
   longer depends on a browser tab.
-- An upload's bytes are in its client until they are sent: what a closed browser had not
-  sent never reaches the server, and that upload is not stored. Everything the server
-  holds is finished by the server.
+- An upload's bytes are in its client until they are sent. Chromium browsers carry a
+  console upload on after the tab is closed (Background Fetch); in a browser without it,
+  what a closed tab had not sent never reaches the server, and that upload is not stored.
+  Everything the server holds is finished by the server.
 - An activity does not survive a restart. Making it survive needs a new Raft entry schema,
   an irreversible change for Albie to decide.
 - The node's own work slows down under load by design: a scrub pass takes longer while

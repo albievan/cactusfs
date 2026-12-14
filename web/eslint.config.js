@@ -125,4 +125,9 @@ export default tseslint.config(
     files: ['*.config.{js,ts}'],
     languageOptions: { globals: globals.node },
   },
+  // The console's service worker runs in a ServiceWorkerGlobalScope (PLAN Goal AG).
+  {
+    files: ['public/sw.js'],
+    languageOptions: { globals: globals.serviceworker },
+  },
 );

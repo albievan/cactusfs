@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -28,12 +29,31 @@ type clusterActivity struct {
 		AccessKeyID string `json:"access_key_id"`
 		Via         string `json:"via"`
 	} `json:"initiator"`
-	Listed    int64 `json:"listed"`
-	Deleted   int64 `json:"deleted"`
-	Failed    int64 `json:"failed"`
-	Skipped   int64 `json:"skipped"`
-	Threads   int   `json:"threads"`
-	MayCancel bool  `json:"may_cancel"`
+	Listed     int64  `json:"listed"`
+	Deleted    int64  `json:"deleted"`
+	Failed     int64  `json:"failed"`
+	Skipped    int64  `json:"skipped"`
+	Threads    int    `json:"threads"`
+	MayCancel  bool   `json:"may_cancel"`
+	Kind       string `json:"kind"`
+	Bucket     string `json:"bucket"`
+	Bytes      int64  `json:"bytes"`
+	BytesTotal int64  `json:"bytes_total"`
+}
+
+// clusterActivities lists the activities a node reports of the cluster.
+func clusterActivities(ctx context.Context, c *clustertest.Cluster, id string, headers map[string]string, query string) []clusterActivity {
+	status, _, body, err := gridCall(ctx, c, id, headers, http.MethodGet, "/activities"+query, nil)
+	if err != nil || status != http.StatusOK {
+		return nil
+	}
+	var list struct {
+		Activities []clusterActivity `json:"activities"`
+	}
+	if json.Unmarshal(body, &list) != nil {
+		return nil
+	}
+	return list.Activities
 }
 
 // TestActivitiesAcrossTheCluster (PLAN Goal AG): a bulk deletion started on
@@ -173,5 +193,74 @@ func TestActivitiesAcrossTheCluster(t *testing.T) {
 	}
 	if int64(left) != objects-ended.Deleted {
 		t.Errorf("%d objects left, after %d of %d were deleted", left, ended.Deleted, objects)
+	}
+
+	// An upload is an activity of its uploader too: one whose client has
+	// stopped sending, on node1, is listed from node2 and killed from
+	// node3, and nothing of it is stored.
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	go func() { _, _ = writer.Write([]byte("the first bytes of a stalled upload")) }()
+	stalled, err := http.NewRequestWithContext(ctx, http.MethodPut, "https://node1:9001/api/v1/buckets/sweep/object?key=stalled", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalled.ContentLength = 1 << 20
+	stalled.Header.Set("Content-Type", "application/octet-stream")
+	for name, value := range cleaner {
+		stalled.Header.Set(name, value)
+	}
+	answered := make(chan int, 1)
+	go func() {
+		resp, err := c.Admin("node1").Do(stalled)
+		if err != nil {
+			answered <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		answered <- resp.StatusCode
+	}()
+	var upload clusterActivity
+	c.Eventually("node2 lists the upload", time.Minute, func() bool {
+		for _, a := range clusterActivities(ctx, c, "node2", root, "?state=running") {
+			if a.Kind == "upload" && a.Bucket == "sweep" && a.Initiator.User == "cleaner" && a.BytesTotal == 1<<20 && a.Bytes > 0 {
+				upload = a
+				return true
+			}
+		}
+		return false
+	})
+	if upload.Node != started.Node || upload.Threads != 1 {
+		t.Errorf("the upload as node2 lists it: %+v", upload)
+	}
+	status, _, body, err = gridCall(ctx, c, "node3", root, http.MethodPost, "/activities/"+upload.ID+"/cancel", map[string]any{})
+	if err != nil || status != http.StatusAccepted {
+		t.Fatalf("the kill of the upload from node3 = %d %s (%v)", status, body, err)
+	}
+	select {
+	case code := <-answered:
+		if code >= 200 && code < 300 {
+			t.Errorf("a killed upload was answered %d", code)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the killed upload was never answered")
+	}
+	if _, err := store.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String("sweep"), Key: aws.String("stalled")}); err == nil {
+		t.Error("a killed upload was stored")
+	}
+
+	// The nodes' own work is listed too, as the node's.
+	c.Eventually("a pass of a node's own work is listed", 3*time.Minute, func() bool {
+		for _, a := range clusterActivities(ctx, c, "node4", root, "") {
+			if a.Initiator.Via == "service" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, a := range clusterActivities(ctx, c, "node4", other, "") {
+		if a.Initiator.Via == "service" {
+			t.Errorf("another user sees the node's own work: %+v", a)
+		}
 	}
 }

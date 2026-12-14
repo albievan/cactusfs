@@ -14,6 +14,13 @@ if (container === null) {
   throw new Error('CactusFS console: #root element is missing from index.html');
 }
 
+// The service worker lets an upload go on after the tab is closed, where the
+// browser offers Background Fetch (PLAN Goal AG). Where there is none, or it
+// cannot be registered, uploads are sent as they always were.
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
+}
+
 createRoot(container).render(
   <StrictMode>
     <App />

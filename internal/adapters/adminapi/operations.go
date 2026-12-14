@@ -541,7 +541,7 @@ func (o *operations) PutObject(ctx context.Context, request api.PutObjectRequest
 	}
 	sum := sha256.New()
 	v, err := o.h.cfg.Objects.Put(ctx, who(ctx), app.PutInput{
-		Bucket: request.Bucket, Key: request.Params.Key, Body: io.TeeReader(request.Body, sum), Size: size,
+		Bucket: request.Bucket, Key: request.Params.Key, Body: io.TeeReader(request.Body, sum), Size: size, Abort: infoOf(ctx).abortRead,
 		ContentType: contentType, Tags: tags,
 		Verify: func() (string, error) { return contentTag(sum), nil },
 	})

@@ -2,11 +2,14 @@ package adminapi_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/albievan/cactusfs/internal/adapters/adminapi"
 )
 
 // activityReply is an activity as the API answers it.
@@ -148,4 +151,70 @@ func TestBulkDeletionsOverHTTP(t *testing.T) {
 	if !startedAudit || !endedAudit {
 		t.Errorf("audited: start %v, end %v", startedAudit, endedAudit)
 	}
+}
+
+// TestAStalledUploadIsKilledOverHTTP (PLAN Goal AG): an upload whose client
+// has stopped sending is an activity of its uploader; its kill switch ends
+// the read at once - not at the listener's timeout - and nothing is stored.
+func TestAStalledUploadIsKilledOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "media"}})
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	go func() { _, _ = writer.Write([]byte("the first bytes")) }()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPut, f.URL+adminapi.BasePath+"/buckets/media/object?key=stalled", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ContentLength = 1 << 20
+	request.Header.Set("Authorization", "Bearer "+f.root)
+	request.Header.Set("Content-Type", "application/octet-stream")
+	answered := make(chan int, 1)
+	go func() {
+		resp, err := f.Client().Do(request)
+		if err != nil {
+			answered <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		answered <- resp.StatusCode
+	}()
+	var upload activityReply
+	deadline := time.Now().Add(10 * time.Second)
+	for upload.ID == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload never showed among the activities")
+		}
+		var list struct {
+			Activities []activityReply `json:"activities"`
+		}
+		f.must(http.StatusOK, call{method: "GET", path: "/activities?state=running"}).decode(t, &list)
+		for _, a := range list.Activities {
+			if a.Kind == "upload" && a.Bucket == "media" {
+				upload = a
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.must(http.StatusAccepted, call{method: "POST", path: "/activities/" + upload.ID + "/cancel", headers: map[string]string{"Content-Type": "application/json"}})
+	// The server has stopped reading at once: the upload has ended, well
+	// before the listener's timeout. (The client's answer may follow a few
+	// seconds later, once its transport gives up the rest of its body.)
+	var after activityReply
+	for deadline := time.Now().Add(2 * time.Second); after.State != "cancelled"; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the kill did not end the upload: %+v", after)
+		}
+		f.must(http.StatusOK, call{method: "GET", path: "/activities/" + upload.ID}).decode(t, &after)
+	}
+	select {
+	case status := <-answered:
+		if status >= 200 && status < 300 {
+			t.Errorf("a killed upload was answered %d", status)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the client of the killed upload was never answered")
+	}
+	f.must(http.StatusNotFound, call{method: "GET", path: "/buckets/media/object/metadata?key=stalled"})
 }
