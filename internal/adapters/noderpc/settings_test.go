@@ -517,6 +517,10 @@ func TestSettingsOfANodeThatLies(t *testing.T) {
 		Metadata: &nodev1.Volume{
 			Directory: strings.Repeat("d", 3*cluster.MaxSettingValueBytes) + settingsWireMark, Label: long,
 			Filesystem: &nodev1.Filesystem{Type: long, Device: "//user:" + settingsWireMark + "@files/share", MountPoint: "/m"},
+			Host: &nodev1.HostLocation{
+				Source: long, Server: long, Path: strings.Repeat("p", 3*cluster.MaxSettingValueBytes) + settingsWireMark,
+				Device: "https://user:" + settingsWireMark + "@nas/share",
+			},
 		},
 		Settings: []*nodev1.Setting{
 			{Name: "a-passphrase", Kind: "secret", Scope: "cluster", Value: settingsWireMark},

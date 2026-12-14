@@ -1508,11 +1508,15 @@ func localSettings(context.Context) (cluster.NodeSettings, error) {
 				Volume: cluster.Volume{
 					Directory: "/data/1", Label: "node-a-data1", TotalBytes: 1000, FreeBytes: math.MaxUint64,
 					Filesystem: cluster.Filesystem{Type: "ext4", Device: "/dev/sdb1", MountPoint: "/data"},
+					Host:       cluster.HostLocation{Source: cluster.HostFromDeployment, Server: "k3s-1", Path: "/data/k3s/local.volumes/pvc-1"},
 				},
 			},
 			{ID: "drive-unknown", Volume: cluster.Volume{Directory: "/data/9"}},
 		},
-		Metadata: cluster.Volume{Directory: "/data/1/meta", TotalBytes: 1000, FreeBytes: 10},
+		Metadata: cluster.Volume{
+			Directory: "/data/1/meta", TotalBytes: 1000, FreeBytes: 10,
+			Host: cluster.HostLocation{Source: cluster.HostFromMount, Path: "/k3s/meta", Device: "/dev/sdb1"},
+		},
 		Certificates: []cluster.Certificate{{
 			Use: cluster.CertificateNode, Subject: "CN=node-a", Issuer: "CN=node CA", DNSNames: []string{"node-a"},
 			NotBefore: testNow, NotAfter: testNow.Add(time.Hour),
@@ -1562,10 +1566,14 @@ func TestSettings(t *testing.T) {
 					map[string]any{
 						"id": "drive-a", "directory": "/data/1", "label": "node-a-data1", "total_bytes": 1000.0, "free_bytes": float64(math.MaxInt64),
 						"filesystem": map[string]any{"type": "ext4", "device": "/dev/sdb1", "mount_point": "/data"}, "online": true, "erasure_set": 0.0,
+						"host": map[string]any{"source": "deployment", "server": "k3s-1", "path": "/data/k3s/local.volumes/pvc-1"},
 					},
 					map[string]any{"id": "drive-unknown", "directory": "/data/9", "total_bytes": 0.0, "free_bytes": 0.0, "online": false},
 				},
-				"metadata": map[string]any{"directory": "/data/1/meta", "total_bytes": 1000.0, "free_bytes": 10.0},
+				"metadata": map[string]any{
+					"directory": "/data/1/meta", "total_bytes": 1000.0, "free_bytes": 10.0,
+					"host": map[string]any{"source": "mount", "path": "/k3s/meta", "device": "/dev/sdb1"},
+				},
 				"certificates": []any{map[string]any{
 					"use": "node", "subject": "CN=node-a", "issuer": "CN=node CA", "dns_names": []any{"node-a"}, "ip_addresses": []any{},
 					"not_before": testNow.Format(time.RFC3339), "not_after": testNow.Add(time.Hour).Format(time.RFC3339),

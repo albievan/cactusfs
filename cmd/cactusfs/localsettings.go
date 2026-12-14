@@ -149,6 +149,9 @@ type localSettings struct {
 	metaDir   string
 	meta      volumeProbe
 	served    servedCertificates
+	// hosts is what the deployment told of where the directories are on
+	// the server (ADR-0042).
+	hosts *hostLocations
 }
 
 // newLocalSettings works out what the node says of itself from its
@@ -163,6 +166,7 @@ func newLocalSettings(cfg serverConfig, drives []*disk.Drive, kmsKeyID string, s
 		kmsKeyID:  kmsKeyID,
 		settings:  shownSettings(cfg),
 		metaDir:   cfg.MetaDir,
+		hosts:     newHostLocations(cfg.HostLocationsFile, cfg.Labels.Host),
 	}
 	local.setNodeID(cfg.NodeID)
 	for _, role := range cfg.Roles {
@@ -233,6 +237,7 @@ func (l *localSettings) Local(ctx context.Context) (cluster.NodeSettings, error)
 	meta := l.meta.start()
 	expired, cancel := context.WithTimeout(ctx, volumeProbeTimeout)
 	defer cancel()
+	told := l.hosts.read()
 	for i, drive := range l.drives {
 		facts, _ := answers[i].wait(expired)
 		settings.Drives[i] = cluster.DriveSettings{
@@ -240,11 +245,13 @@ func (l *localSettings) Local(ctx context.Context) (cluster.NodeSettings, error)
 			Volume: cluster.Volume{
 				Directory: drive.dir, Label: drive.label, Filesystem: facts.filesystem,
 				TotalBytes: facts.total, FreeBytes: facts.free,
+				Host: l.hosts.locate(drive.dir, facts.filesystem, told),
 			},
 		}
 	}
 	facts, _ := meta.wait(expired)
 	settings.Metadata.Filesystem, settings.Metadata.TotalBytes, settings.Metadata.FreeBytes = facts.filesystem, facts.total, facts.free
+	settings.Metadata.Host = l.hosts.locate(l.metaDir, facts.filesystem, told)
 	if err := ctx.Err(); err != nil {
 		return cluster.NodeSettings{}, fmt.Errorf("settings.Local: %w", err)
 	}

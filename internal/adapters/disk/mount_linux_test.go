@@ -4,6 +4,7 @@ package disk_test
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -33,7 +34,17 @@ func checkFilesystem(t *testing.T, dir string, fs cluster.Filesystem) {
 	}
 	// A directory that is not there has no links to resolve, and is looked
 	// up as it is named.
-	if absent, err := disk.FilesystemOf(filepath.Join(resolved, "absent", "deeper")); err != nil || absent != fs {
-		t.Errorf("a directory that is not there: %+v, %v; want %+v", absent, err, fs)
+	// Where it lies in what is mounted follows the path (PLAN Goal AI).
+	absent, err := disk.FilesystemOf(filepath.Join(resolved, "absent", "deeper"))
+	wantSource := fs.SourcePath
+	if wantSource != "" {
+		wantSource = path.Join(wantSource, "absent", "deeper")
+	}
+	if got := absent.SourcePath; err != nil || got != wantSource {
+		t.Errorf("a directory that is not there lies at %q in what is mounted, %v; want %q", got, err, wantSource)
+	}
+	absent.SourcePath, fs.SourcePath = "", ""
+	if absent != fs {
+		t.Errorf("a directory that is not there: %+v; want %+v", absent, fs)
 	}
 }

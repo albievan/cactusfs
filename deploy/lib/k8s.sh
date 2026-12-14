@@ -1903,6 +1903,110 @@ k8s_upgrade() {
 	fi
 }
 
+# --- where the data is on the servers (PLAN Goal AI, ADR-0042) ---------------------
+
+# k8s_host_locations: the ConfigMap <name>-host-locations, written from the
+# deployment's bound claims once its pods are Ready: for each node, a key of
+# its ID holding a line for its metadata directory and one for each drive -
+# the directory in the pod, the Kubernetes node its pod runs on, and the
+# directory on that node, the hostPath or local path of the claim's
+# PersistentVolume. The nodes read it at every question of their settings
+# (--host-locations-file); the chart mounts it, optional, and renders none,
+# so the apply never overwrites it. A claim on another kind of volume (CSI:
+# no directory on a server) is left out and said; a cluster whose
+# PersistentVolumes this user may not read is said, and the nodes then say
+# what their mounts tell - the install goes on. _k8_locations holds the
+# lines "<node ID> <directory> <server>:<path>". With "show" (--status) it
+# writes nothing and only says where the data is.
+k8s_host_locations() {
+	_k8_locations=
+	if [ "$DRY_RUN" = 1 ] && [ "${1:-}" != show ]; then
+		say "dry run: would write the ConfigMap $_k8_name-host-locations from the claims' PersistentVolumes: where each node's directories are on its server"
+		return 0
+	fi
+	_k_hl_pvc=$(k8s_cmd query get persistentvolumeclaims -n "$_k8_ns" -l "$_k8_sel" -o json </dev/null) || {
+		say "host locations: listing the claims of $_k8_name failed (kubectl's message is above); the nodes say what their mounts tell"
+		return 0
+	}
+	_k_hl_pv=$(k8s_cmd query get persistentvolumes -o json </dev/null) || {
+		say "host locations: this user may not read the cluster's PersistentVolumes (grant get and list on persistentvolumes to see where the data is on the servers); the nodes say what their mounts tell"
+		return 0
+	}
+	_k_hl_pods=$(k8s_cmd query get pods -n "$_k8_ns" -l "$_k8_sel" -o json </dev/null) || {
+		say "host locations: listing the pods of $_k8_name failed (kubectl's message is above); the nodes say what their mounts tell"
+		return 0
+	}
+	_k_hl_w=$(mktemp -d "${TMPDIR:-/tmp}/cactusfs-hostloc.XXXXXX") || fail "making a working directory failed"
+	printf '%s\n' "$_k_hl_pvc" | printable | k8s_flat | k8s_items .metadata.name .spec.volumeName >"$_k_hl_w/claims"
+	printf '%s\n' "$_k_hl_pv" | printable | k8s_flat | k8s_items .metadata.name .spec.hostPath.path .spec.local.path >"$_k_hl_w/volumes"
+	printf '%s\n' "$_k_hl_pods" | printable | k8s_flat | k8s_items .metadata.name .spec.nodeName >"$_k_hl_w/pods"
+	k8s_node_ids >"$_k_hl_w/ids"
+	# One line a directory: "<node ID>\t<directory>\t<server>\t<path>", and
+	# "-" for the path of a claim whose volume has no directory on a node.
+	awk -F '|' -v drives="$(setting DRIVES)" -v mode="$_k8_mode" '
+		FILENAME ~ /claims$/ { vol[$1] = $2; next }
+		FILENAME ~ /volumes$/ { path[$1] = ($2 != "" ? $2 : $3); next }
+		FILENAME ~ /pods$/ { node[$1] = $2; next }
+		FILENAME ~ /ids$/ {
+			id = $0
+			n = (mode == "cluster") ? 2 : drives + 0
+			line(id, "meta", "/var/lib/cactusfs/meta")
+			for (d = 1; d <= n; d++) line(id, "data" d, "/var/lib/cactusfs/data" d)
+		}
+		function line(id, claim, dir,   c, v, p, at) {
+			c = claim "-" id "-0"
+			if (!(c in vol)) return
+			v = vol[c]
+			# Not bound yet: "?"; bound to a volume with no directory on a
+			# node (CSI): "-". A pod not scheduled yet has no node: "-".
+			p = (v == "") ? "?" : ((v in path && path[v] != "") ? path[v] : "-")
+			at = node[id "-0"]
+			printf "%s\t%s\t%s\t%s\n", id, dir, (at == "" ? "-" : at), p
+		}' "$_k_hl_w/claims" "$_k_hl_w/volumes" "$_k_hl_w/pods" "$_k_hl_w/ids" >"$_k_hl_w/lines"
+	# The ConfigMap, as JSON: a key a node, its lines its value.
+	awk -F '\t' -v name="$_k8_name-host-locations" -v inst="$_k8_name" -v deploy="$LABEL_NAME" '
+		function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
+		# The server and the path come from kubectl as JSON has them, escaped
+		# already (k8s_flat keeps the escapes); the directory is made here.
+		$4 != "-" && $4 != "?" { data[$1] = data[$1] esc($2) "\\t" $3 "\\t" $4 "\\n"; if (!($1 in seen)) { seen[$1] = 1; order[++n] = $1 } }
+		END {
+			printf "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"%s\",\"labels\":{\"app.kubernetes.io/instance\":\"%s\",\"app.kubernetes.io/managed-by\":\"cactusfs-deploy\",\"%s\":\"%s\"}},\"data\":{", esc(name), esc(inst), esc(deploy), esc(inst)
+			for (i = 1; i <= n; i++) printf "%s\"%s\":\"# where this node'"'"'s directories are on its server: directory, server, path (deploy/deploy.sh)\\n%s\"", (i > 1 ? "," : ""), esc(order[i]), data[order[i]]
+			printf "}}\n"
+		}' "$_k_hl_w/lines" >"$_k_hl_w/configmap.json"
+	_k_hl_ap=0
+	if [ ! -s "$_k_hl_w/lines" ]; then
+		say "host locations: no claim of $_k8_name is bound to a volume yet; the nodes say what their mounts tell"
+		rm -rf "$_k_hl_w"
+		return 0
+	fi
+	if [ "${1:-}" = show ]; then
+		:
+	elif ! k8s_cmd run apply --server-side --field-manager=cactusfs-deploy -n "$_k8_ns" -o name -f - <"$_k_hl_w/configmap.json" >/dev/null; then
+		_k_hl_ap=1
+	fi
+	if [ "${1:-}" = show ]; then
+		:
+	elif [ "$_k_hl_ap" != 0 ]; then
+		say "host locations: writing the ConfigMap $_k8_name-host-locations failed (kubectl's message is above); the nodes say what their mounts tell"
+	else
+		say "host locations: written to the ConfigMap $_k8_name-host-locations; the nodes show them within a minute (Settings > CactusFS Nodes > Mapping)"
+	fi
+	while IFS="$(printf '\t')" read -r _k_hl_id _k_hl_dir _k_hl_server _k_hl_path; do
+		if [ "$_k_hl_path" = '?' ]; then
+			say "data: $_k_hl_id $_k_hl_dir is on a claim not bound to a volume yet"
+		elif [ "$_k_hl_path" = - ]; then
+			say "data: $_k_hl_id $_k_hl_dir is on a volume with no directory on a server (a CSI volume): back it up by a snapshot of the volume, or through S3"
+		else
+			[ "$_k_hl_server" != - ] || _k_hl_server="the node of its pod, not scheduled yet"
+			say "data: $_k_hl_id $_k_hl_dir is $_k_hl_server:$_k_hl_path"
+			_k8_locations="$_k8_locations$_k_hl_id $_k_hl_dir $_k_hl_server:$_k_hl_path
+"
+		fi
+	done <"$_k_hl_w/lines"
+	rm -rf "$_k_hl_w"
+}
+
 # --- the install (PLAN 10.10) --------------------------------------------------------
 
 # k8s_kinds <render file>: "<Kind>/<name>" of each document of the render,
@@ -2326,6 +2430,8 @@ k8s_install() {
 	else
 		k8s_wait_all
 	fi
+	# Once the claims are bound: where they are on the servers.
+	k8s_host_locations
 	k8s_reach_said
 }
 
@@ -2572,6 +2678,8 @@ SERVICES
 			fi
 		done
 	fi
+	# Where each node's data is on its server: what a backup copies.
+	k8s_host_locations show
 	if [ "$_k_st_ok" = 0 ]; then
 		say "not ready: $(k8s_kubectl_said) get pods -n $_k8_ns -l $_k8_sel, then describe pod and logs"
 		exit 1
@@ -2670,6 +2778,16 @@ k8s_uninstall() {
 	else
 		say "no workload of $_k8_name in the namespace $_k8_ns that the script applied"
 	fi
+	# Where the data was on the servers: the claims, and their data, are
+	# kept, and an install writes it again. Kept, as the Secrets are, while
+	# a StatefulSet another manager applied is left.
+	case " $_k8_others " in
+	*" statefulset.apps/"*) say "kept: the ConfigMap $_k8_name-host-locations, as a StatefulSet carrying the release's labels that the script did not apply is left" ;;
+	*)
+		k8s_cmd run delete configmap "$_k8_name-host-locations" -n "$_k8_ns" --ignore-not-found </dev/null ||
+			say "left: the ConfigMap $_k8_name-host-locations, whose delete failed (kubectl's message is above)"
+		;;
+	esac
 	if [ "$PURGE" = 1 ]; then
 		k8s_purge
 		return 0
@@ -2919,7 +3037,7 @@ k8s_ns_delete() {
 # <work dir>/own-prefixes the beginnings of the names Kubernetes gives what
 # it makes of them (EndpointSlices, ControllerRevisions), as grep patterns.
 k8s_ns_own() {
-	printf '%s\n' configmap/kube-root-ca.crt serviceaccount/default
+	printf '%s\n' configmap/kube-root-ca.crt serviceaccount/default "configmap/$_k8_name-host-locations"
 	for _k_no_id in $(k8s_node_ids); do
 		printf '%s\n' "pod/$_k_no_id-0" "statefulset.apps/$_k_no_id"
 	done

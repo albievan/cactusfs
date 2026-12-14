@@ -185,6 +185,7 @@ test. The binary reads no file of variables: what starts it hands it its environ
 | `--data` | `CACTUSFS_DATA` | required on a node that stores | drive directory; repeat the flag or separate directories with commas |
 | `--drive-labels` | `CACTUSFS_DRIVE_LABELS` | — | what the deployment calls the volume behind each drive directory - a compose volume, a claim - as labels separated by commas, one for each --data entry in the same order, or none; shown with the node's settings and used for nothing else |
 | `--meta-dir` | `CACTUSFS_META_DIR` | `<first data directory>/meta` | metadata directory; default \<first data directory>/meta |
+| `--host-locations-file` | `CACTUSFS_HOST_LOCATIONS_FILE` | — | file in which the deployment tells where this node's directories are on its server - lines of directory, server and path, separated by tabs - read whenever the settings are asked for; deploy/deploy.sh writes it |
 | `--allow-drive-replacement` | `CACTUSFS_ALLOW_DRIVE_REPLACEMENT` | `false` | confirm that one empty drive replaces one missing drive at this start; permanent: the missing drive is refused afterwards |
 
 **Cluster: the node among its peers**
@@ -1252,6 +1253,12 @@ four at a time.
   The contract is served at `/api/v1/openapi.json` and
   `.yaml`, and Swagger UI at `/docs` from embedded assets under a Content-Security-Policy
   that allows nothing from another host.
+- **Where the data is on the server (implemented, ADR-0042).** Each drive and metadata
+  directory of `GET /api/v1/settings` carries `host` {source, server, path, device}: what
+  the deployment told the node in `--host-locations-file` (on Kubernetes, the ConfigMap
+  `<name>-host-locations` that `deploy/deploy.sh` writes from the claims' PersistentVolumes),
+  else the device and the path on it from the node's table of mounts. Shown to
+  `admin:GetSettings` only, never in a metric, span or log line; the node never opens it.
 - **Search (implemented).** `GET /api/v1/search?q=` and the field
   at the top of the console's navigation find buckets by name and objects by key; the
   Objects table of a bucket searches its folder (`bucket=` and `prefix=`, PLAN Goal AH):

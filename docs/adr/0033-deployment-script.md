@@ -714,6 +714,13 @@ routes `import`, `local` and `kind` of section 5, and the image by digest or by 
 never both.
 
 
+**Amended by ADR-0042 (2026-12-14):** once the pods are Ready, the script also writes the
+ConfigMap `<name>-host-locations` (field manager `cactusfs-deploy`, outside the render, so
+neither the apply nor its prune touches it) from the claims' PersistentVolumes - a
+cluster-scoped read; a user without it is told what to grant and the install goes on - and
+`--uninstall` deletes it. On Docker targets the script prints each volume's `Mountpoint`
+(§4's volumes are unchanged; the config volume gets no new file).
+
 ### 7. Namespace isolation on shared clusters
 
 The script writes only namespaced objects, in its own namespace. It creates the

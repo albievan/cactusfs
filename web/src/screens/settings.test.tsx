@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { fakeApi, json, problem } from '../test/fakeApi';
 import { SettingsScreen } from './SettingsScreen';
@@ -151,6 +151,114 @@ function rowOf(table: HTMLElement, text: string): HTMLElement {
   return within(table).getByText(text).closest('tr') as HTMLElement;
 }
 
+
+describe('the Mapping of a node (PLAN Goal AI)', () => {
+  const located = (extra: object = {}) =>
+    answer({
+      nodes: [
+        answeringNode('node-1', {
+          settings: [setting('data', { group: 'storage', kind: 'path', value: '/var/lib/cactusfs/data1' }), ...SETTINGS],
+          drives: [
+            {
+              id: 'd1',
+              directory: '/var/lib/cactusfs/data1',
+              label: 'data1-cactusfs-only-node-0-0',
+              total_bytes: 0,
+              free_bytes: 0,
+              online: true,
+              host: { source: 'deployment', server: 'k3s-1', path: '/data/k3s/local.volumes/pvc-1_ns_data1' },
+            },
+            {
+              id: 'd2',
+              directory: '/var/lib/cactusfs/data2',
+              total_bytes: 0,
+              free_bytes: 0,
+              online: true,
+              host: { source: 'mount', server: 'k3s-1', path: '/k3s/local.volumes/pvc-2', device: '/dev/sdb1' },
+            },
+            {
+              id: 'd3',
+              directory: '/var/lib/cactusfs/data3',
+              total_bytes: 0,
+              free_bytes: 0,
+              online: true,
+              host: { source: 'container-layer', device: 'overlay' },
+            },
+          ],
+          metadata: { directory: '/var/lib/cactusfs/meta', total_bytes: 0, free_bytes: 0, host: { source: 'directory', path: 'C:\\cactusfs\\meta' } },
+          ...extra,
+        }),
+      ],
+    });
+
+  it('shows below Storage where each directory of the node is on its server, and whose word that is', async () => {
+    fakeApi({ 'GET /settings': () => json(200, located()) });
+    render(<SettingsScreen />);
+    const card = within(await cardOf('node-1'));
+    // Storage, then the Mapping as a table of its own, then the rest.
+    expect(groupsIn(card.getByRole('table', { name: 'Settings of node-1' }))).toEqual(['storage']);
+    expect(groupsIn(card.getByRole('table', { name: 'More settings of node-1' }))).toEqual(['Logging', 'Listeners', 'Telemetry', 'Keys', 'Placement']);
+    const tables = card.getAllByRole('table').map((t) => t.getAttribute('aria-label'));
+    expect(tables.slice(-3)).toEqual(['Settings of node-1', 'Mapping of node-1', 'More settings of node-1']);
+    const table = card.getByRole('table', { name: 'Mapping of node-1' });
+
+    const told = within(rowOf(table, 'data1-cactusfs-only-node-0-0'));
+    expect(told.getByText('/var/lib/cactusfs/data1')).toBeDefined();
+    expect(told.getByText('k3s-1:/data/k3s/local.volumes/pvc-1_ns_data1')).toBeDefined();
+    expect(told.getByText('deployment')).toBeDefined();
+    const mounted = within(rowOf(table, 'data2'));
+    expect(mounted.getByText('on /dev/sdb1 at /k3s/local.volumes/pvc-2')).toBeDefined();
+    expect(mounted.getByText(/where the device is mounted on the server is not known/)).toBeDefined();
+    expect(within(rowOf(table, 'data3')).getByText(/the container's own layer/)).toBeDefined();
+    expect(within(rowOf(table, 'data3')).queryByRole('button')).toBeNull();
+    // The path on a device is not the server's: no copy is offered.
+    expect(mounted.queryByRole('button')).toBeNull();
+    expect(within(rowOf(table, 'metadata')).getByText('C:\\cactusfs\\meta')).toBeDefined();
+  });
+
+  it('copies the path a backup copies', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      fakeApi({ 'GET /settings': () => json(200, located()) });
+      render(<SettingsScreen />);
+      const table = within(await cardOf('node-1')).getByRole('table', { name: 'Mapping of node-1' });
+      fireEvent.click(within(table).getByRole('button', { name: 'Copy the path of data1-cactusfs-only-node-0-0' }));
+      expect(writeText).toHaveBeenCalledWith('/data/k3s/local.volumes/pvc-1_ns_data1');
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('is not hidden by "overridden only", which leaves no setting of the node', async () => {
+    fakeApi({ 'GET /settings': () => json(200, located()) });
+    render(<SettingsScreen />);
+    const card = await cardOf('node-1');
+    // Every setting of the fixture is at its default but a few: tick it.
+    fireEvent.click(screen.getByRole('checkbox', { name: /overridden/i }));
+    expect(within(card).getByRole('table', { name: 'Mapping of node-1' })).toBeDefined();
+  });
+
+  it('is shown for a node that listed no settings', async () => {
+    fakeApi({ 'GET /settings': () => json(200, located({ settings: [] })) });
+    render(<SettingsScreen />);
+    const card = within(await cardOf('node-1'));
+    expect(card.getByText('This node listed no settings.')).toBeDefined();
+    expect(card.getByRole('table', { name: 'Mapping of node-1' })).toBeDefined();
+  });
+
+  it('is narrowed by the filter, by directory and location, and not hidden by "overridden only"', async () => {
+    fakeApi({ 'GET /settings': () => json(200, located()) });
+    render(<SettingsScreen />);
+    const card = await cardOf('node-1');
+    fireEvent.change(screen.getByLabelText('Filter settings'), { target: { value: 'pvc-1' } });
+    expect(within(card).queryByRole('table', { name: 'Settings of node-1' })).toBeNull();
+    const table = within(card).getByRole('table', { name: 'Mapping of node-1' });
+    expect(within(table).getByText('data1-cactusfs-only-node-0-0')).toBeDefined();
+    expect(within(table).queryByText('data2')).toBeNull();
+  });
+});
+
 describe('settings', () => {
   it('asks for the settings once and shows what holds for the deployment', async () => {
     const api = fakeApi({ 'GET /settings': () => json(200, answer()) });
@@ -207,7 +315,8 @@ describe('settings', () => {
     expect(within(second).getByText('drive-b')).toBeDefined();
     expect(within(second).getAllByText('-')).toHaveLength(3);
 
-    expect(card.getByText('/meta')).toBeDefined();
+    // In the facts of the metadata, and in the Mapping below Storage.
+    expect(card.getAllByText('/meta')).toHaveLength(2);
     expect(card.getByText('xfs · /dev/sdc1 · /meta')).toBeDefined();
     expect(card.getByText('16.0 GiB')).toBeDefined();
     expect(card.getByText('12.0 GiB')).toBeDefined();
@@ -565,10 +674,15 @@ describe('settings', () => {
     const table = second.getByRole('table', { name: 'Settings of node-2' });
     // A setting without a group stands under a heading of its own.
     expect(groupsIn(table)).toEqual(['Other']);
+    // A drive and a metadata volume that say nothing of their server are
+    // in the Mapping as not reported.
+    const mapping = second.getByRole('table', { name: 'Mapping of node-2' });
+    expect(within(mapping).getAllByText('not reported')).toHaveLength(2);
     expect(within(rowOf(table, 'bare')).getByText('set')).toBeDefined();
     expect(within(rowOf(table, 'bare')).getAllByText('-')).toHaveLength(2);
     expect(second.getByRole('table', { name: 'Drives of node-2' })).toBeDefined();
-    expect(second.getByText('/m')).toBeDefined();
+    // In the facts of the metadata and in the Mapping.
+    expect(second.getAllByText('/m')).toHaveLength(2);
     const certificate = rowOf(second.getByRole('table', { name: 'Certificates of node-2' }), 'CN=bare');
     expect(within(certificate).queryByText('expired')).toBeNull();
     expect(within(certificate).queryByText('expires soon')).toBeNull();

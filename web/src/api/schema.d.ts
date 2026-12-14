@@ -3515,11 +3515,38 @@ export interface components {
             /** @description Where it is mounted, as the node sees it. */
             mount_point: string;
         };
+        /**
+         * @description Where a directory of a node is on the server that holds it - what a backup of that server copies
+         *     (PLAN Goal AI, ADR-0042). It is operator configuration, shown only to a caller allowed
+         *     `admin:GetSettings`, and the node never opens it.
+         *
+         *     `source` says whose word it is:
+         *     - `deployment`: the deployment told the node (`--host-locations-file`: on Kubernetes written by
+         *       `deploy/deploy.sh` from the claims' volumes, elsewhere by the operator): `path` is the directory on
+         *       `server`.
+         *     - `mount`: the node's own table of mounts. `path` is where the directory lies on `device`, which the
+         *       node cannot place on the server: it is the path on the server only where `device` is mounted at
+         *       the server's `/`.
+         *     - `directory`: the node runs on the server itself, in no container: `path` is the directory.
+         *     - `container-layer`: the directory is on no volume, in the container's own layer - it goes with the
+         *       container.
+         *
+         *     A newer release may add to the list.
+         */
+        SettingsHostLocation: {
+            source: string;
+            /** @description The machine - the Kubernetes node, the engine, the host label - when it is known. */
+            server?: string;
+            path?: string;
+            /** @description What is mounted, for `mount` and `container-layer`, without any credential it names. */
+            device?: string;
+        };
         /** @description A directory a node stores in. */
         SettingsVolume: {
             /** @description The directory as the node sees it - inside a container, the path in the container. */
             directory: string;
             filesystem?: components["schemas"]["SettingsFilesystem"];
+            host?: components["schemas"]["SettingsHostLocation"];
             /** Format: int64 */
             total_bytes: number;
             /** Format: int64 */
@@ -3533,6 +3560,7 @@ export interface components {
             /** @description What the deployment calls the volume, as the node was told. Absent when it was told nothing. */
             label?: string;
             filesystem?: components["schemas"]["SettingsFilesystem"];
+            host?: components["schemas"]["SettingsHostLocation"];
             /** Format: int64 */
             total_bytes: number;
             /** Format: int64 */

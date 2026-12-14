@@ -254,6 +254,18 @@ message Volume {
   Filesystem filesystem = 3;
   uint64 total_bytes = 4;
   uint64 free_bytes = 5;
+  // Where the directory is on the server that holds it (ADR-0042); absent
+  // when nothing is known of it, and from a node of an older release.
+  HostLocation host = 6;
+}
+
+// HostLocation is where a directory of a node is on its server, and whose
+// word that is: deployment, mount, directory, container-layer.
+message HostLocation {
+  string source = 1;
+  string server = 2;
+  string path = 3;
+  string device = 4;
 }
 
 // DriveSettings is one drive of a node and where it is.

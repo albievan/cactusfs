@@ -858,6 +858,7 @@ docker_install() {
 	fi
 	docker_reach
 	say "ready: $_dk_ctr runs $_dk_image"
+	docker_host_locations
 	docker_admin_notice
 	if [ "$TARGET" = podman ]; then
 		say "Podman starts containers again after a reboot only through its podman-restart service, which starts those with the restart policy always - the node has it: systemctl --user enable podman-restart.service, and for a rootless user loginctl enable-linger \"\$USER\" (as root: systemctl enable podman-restart.service)"
@@ -897,6 +898,37 @@ docker_cli() {
 	else
 		printf 'docker --context %s' "$_s_context"
 	fi
+}
+
+# docker_host_locations: where the node's directories are on the machine of
+# the engine - each volume's Mountpoint (PLAN Goal AI, ADR-0042), read-only:
+# what a backup of that machine copies. On Docker Desktop, Podman machine and
+# Rancher Desktop the engine runs in a virtual machine, and the path is
+# inside it. A volume the engine does not say of is passed over.
+docker_host_locations() {
+	_hl_vm=
+	case $TARGET in
+	ce) ;;
+	*) [ "$(uname -s 2>/dev/null)" = Linux ] && [ "$TARGET" = podman ] || _hl_vm=1 ;;
+	esac
+	_hl_ls=$(target_engine query volume ls --filter "label=$LABEL_NAME=$_s_name" --format '{{.Name}}|{{.Mountpoint}}' </dev/null 2>/dev/null) || _hl_ls=
+	_hl_ls=$(printf '%s\n' "$_hl_ls" | printable)
+	_hl_i=0
+	while [ "$_hl_i" -le "$_dk_drives" ]; do
+		if [ "$_hl_i" = 0 ]; then
+			_hl_vol=$_s_name-meta
+			_hl_dir=/var/lib/cactusfs/meta
+		else
+			_hl_vol=$_s_name-data$_hl_i
+			_hl_dir=/var/lib/cactusfs/data$_hl_i
+		fi
+		_hl_i=$((_hl_i + 1))
+		_hl_at=$(printf '%s\n' "$_hl_ls" | awk -F '|' -v v="$_hl_vol" '$1 == v { print substr($0, length($1) + 2); exit }')
+		[ -n "$_hl_at" ] || continue
+		say "data: $_hl_dir is the volume $_hl_vol, at $_hl_at on the machine of $(engine)"
+	done
+	[ -z "$_hl_vm" ] ||
+		say "data: $(engine) keeps its volumes in its own virtual machine: a backup copies them through the engine (a container that mounts them read-only, the nodes stopped) or through S3"
 }
 
 # docker_reach: where the deployment is reached, and where its CA and root
@@ -1013,6 +1045,7 @@ EOF
 	fi
 	say "node: $_st_name, $_st_state, image $_st_image, version ${_st_version:-unknown}"
 	say "volumes: ${_dk_labelled:-none}"
+	docker_host_locations
 	docker_reach
 	docker_cert_expiry
 	docker_readyz

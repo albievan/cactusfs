@@ -112,6 +112,7 @@ export type Setting = Schemas['Setting'];
 export type DriveSettings = Schemas['DriveSettings'];
 /** A directory a node stores in. */
 export type SettingsVolume = Schemas['SettingsVolume'];
+export type SettingsHostLocation = Schemas['SettingsHostLocation'];
 /** The file system behind a directory, where the node can tell. */
 export type SettingsFilesystem = Schemas['SettingsFilesystem'];
 /** What may be said of a certificate a node serves. */

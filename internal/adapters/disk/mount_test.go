@@ -79,6 +79,8 @@ func TestParseMountInfo(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := disk.ParseMountInfo(strings.NewReader(mountTable()), tt.path)
+			// Where the path lies in what is mounted is the next test's.
+			got.SourcePath = ""
 			if err != nil || got != tt.want {
 				t.Errorf("ParseMountInfo(%q) = %+v, %v; want %+v", tt.path, got, err, tt.want)
 			}
@@ -104,7 +106,7 @@ func TestParseMountInfo(t *testing.T) {
 	t.Run("a table without a last newline, and with lines of Windows", func(t *testing.T) {
 		t.Parallel()
 		got, err := disk.ParseMountInfo(strings.NewReader("1 0 8:1 / /data rw - ext4 /dev/sda1 rw\r\n2 0 8:2 / /data/1 rw - xfs /dev/sdb1 rw"), "/data/1/x")
-		if want := (cluster.Filesystem{Type: "xfs", Device: "/dev/sdb1", MountPoint: "/data/1"}); err != nil || got != want {
+		if want := (cluster.Filesystem{Type: "xfs", Device: "/dev/sdb1", MountPoint: "/data/1", SourcePath: "/x"}); err != nil || got != want {
 			t.Errorf("ParseMountInfo = %+v, %v; want %+v", got, err, want)
 		}
 	})
@@ -246,5 +248,35 @@ func TestDriveSaysWhereItIs(t *testing.T) {
 	}
 	if after, err := drive.Filesystem(); err != nil || after != fromDrive || drive.Dir() != dir {
 		t.Errorf("after Close: %+v, %v", after, err)
+	}
+}
+
+// TestParseMountInfoSourcePath: where a path lies within what is mounted - a
+// named volume of an engine, a claim of a provisioner on a disk of its own,
+// a subvolume - from the root of its mount and the rest of the path (PLAN
+// Goal AI).
+func TestParseMountInfoSourcePath(t *testing.T) {
+	t.Parallel()
+	table := mountTable() + `1440 1418 8:17 /k3s/local.volumes/pvc-1_ns_data1-node-0 /var/lib/cactusfs/data1 rw - xfs /dev/sdb1 rw
+1441 1418 8:18 /@data/cactusfs /srv/sub rw - btrfs /dev/sdj1 rw,subvol=/@data
+1442 1418 8:19 /gone//deleted /srv/gone rw - ext4 /dev/sdk1 rw
+1443 1418 0:320 net:[4026532] /srv/ns rw - nsfs nsfs rw
+`
+	for path, want := range map[string]string{
+		"/data/2/shards":                 "/volumes/cactusfs_node1-data2/_data/shards",
+		"/data/1":                        "/",
+		"/var/lib/cactusfs/data1":        "/k3s/local.volumes/pvc-1_ns_data1-node-0",
+		"/var/lib/cactusfs/data1/shards": "/k3s/local.volumes/pvc-1_ns_data1-node-0/shards",
+		"/srv/sub/x":                     "/@data/cactusfs/x",
+		"/srv/gone":                      "/gone",
+		"/srv/ns":                        "",
+	} {
+		got, err := disk.ParseMountInfo(strings.NewReader(table), path)
+		if err != nil || got.SourcePath != want {
+			t.Errorf("ParseMountInfo(%q).SourcePath = %q, %v; want %q", path, got.SourcePath, err, want)
+		}
+		if strings.Contains(got.SourcePath, mountMark) {
+			t.Errorf("ParseMountInfo(%q).SourcePath holds an option: %q", path, got.SourcePath)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import {
   type Settings,
   type SettingsCertificate,
   type SettingsFilesystem,
+  type SettingsHostLocation,
   type SettingsMismatch,
   type SettingsVolume,
 } from '../api/client';
@@ -477,7 +478,13 @@ function NodeBody({ node, sought, overriddenOnly, now }: NodeBodyProps) {
       )}
 
       <h3>Settings</h3>
-      <SettingsGrid nodeID={id} settings={node.settings ?? []} sought={sought} overriddenOnly={overriddenOnly} />
+      <SettingsGrid
+        nodeID={id}
+        settings={node.settings ?? []}
+        mapping={mappingOf(drives, node.metadata)}
+        sought={sought}
+        overriddenOnly={overriddenOnly}
+      />
     </div>
   );
 }
@@ -642,22 +649,171 @@ function Expiry({ notAfter, now }: { notAfter: string; now: number }) {
 interface SettingsGridProps {
   nodeID: string;
   settings: Setting[];
+  /** Where the node's directories are on its server, shown below Storage. */
+  mapping: MappingRow[];
   sought: string;
   overriddenOnly: boolean;
 }
 
-/** The settings of a node under their headings, as far as the filter lists them. */
-function SettingsGrid({ nodeID, settings, sought, overriddenOnly }: SettingsGridProps) {
-  if (settings.length === 0) {
-    return <p>This node listed no settings.</p>;
+/** One directory of a node and where it is on the server (PLAN Goal AI, ADR-0042). */
+interface MappingRow {
+  /** What the deployment calls it, else what it is: data1, metadata. */
+  name: string;
+  directory: string;
+  host: SettingsHostLocation | undefined;
+}
+
+/** The drives and the metadata directory of a node, as rows of the Mapping. */
+function mappingOf(drives: DriveSettings[], metadata: SettingsVolume | undefined): MappingRow[] {
+  const rows = drives.map((drive) => ({
+    // Not by its place: the drives come by ID, not in the order of --data.
+    name: drive.label ?? (drive.directory.split(/[\\/]/).filter((part) => part !== '').at(-1) ?? drive.id),
+    directory: drive.directory,
+    host: drive.host,
+  }));
+  if (metadata !== undefined) {
+    rows.push({ name: 'metadata', directory: metadata.directory, host: metadata.host });
   }
-  const listed = settings.filter((setting) => isListed(setting, sought, overriddenOnly));
-  if (listed.length === 0) {
-    return <p>No setting of this node matches the filter.</p>;
+  return rows;
+}
+
+/** Where a directory is on its server, in words, and the path a backup copies when there is one. */
+function locationOf(host: SettingsHostLocation | undefined): { text: string; path?: string; hint?: string; copy?: boolean } {
+  if (host === undefined) {
+    return { text: 'not reported - the node is of an older release, or cannot tell' };
   }
+  const path = host.path ?? '';
+  switch (host.source) {
+    case 'deployment':
+      return { text: host.server === undefined ? path : `${host.server}:${path}`, path, copy: path !== '' };
+    case 'directory':
+      return { text: path, path, copy: path !== '' };
+    case 'mount':
+      return {
+        text: `on ${host.device ?? 'a device'} at ${path}`,
+        path,
+        hint: 'the path on that device; where the device is mounted on the server is not known to the node',
+      };
+    case 'container-layer':
+      return { text: "the container's own layer - on no volume, gone with the container" };
+    default:
+      return { text: path === '' ? `said as ${host.source}` : path, path: path === '' ? undefined : path };
+  }
+}
+
+/** Whether a row of the Mapping is listed under the filter: by its name, directory or location. */
+function isMapped(row: MappingRow, sought: string): boolean {
+  if (sought === '') {
+    return true;
+  }
+  const needle = sought.toLowerCase();
+  return [row.name, row.directory, locationOf(row.host).text].some((text) => text.toLowerCase().includes(needle));
+}
+
+/** The Mapping: below Storage, each directory of the node and where it is on the server. */
+function MappingTable({ nodeID, rows }: { nodeID: string; rows: MappingRow[] }) {
   return (
     <div className="table-responsive grid-scroll">
-      <table className="table table-hover align-middle grid grid-keep grid-wide" aria-label={`Settings of ${nodeID}`}>
+      <table className="table table-hover align-middle grid grid-keep grid-wide settings-mapping" aria-label={`Mapping of ${nodeID}`}>
+        <caption className="settings-mapping-caption">Mapping: where the data is on the server</caption>
+        <thead>
+          <tr>
+            <th scope="col" className="grid-name">
+              Volume
+            </th>
+            <th scope="col">In the node</th>
+            <th scope="col">On the server</th>
+            <th scope="col">Source</th>
+            <th scope="col">
+              <span className="visually-hidden">Copy</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const where = locationOf(row.host);
+            return (
+              <tr key={`${row.name}\n${row.directory}`}>
+                <th scope="row" className="settings-mapping-name">
+                  {row.name}
+                </th>
+                <td>
+                  <code>{row.directory}</code>
+                </td>
+                <td title={where.hint}>
+                  {where.path === undefined ? where.text : <code>{where.text}</code>}
+                  {where.hint === undefined ? null : <span className="settings-mapping-hint"> ({where.hint})</span>}
+                </td>
+                <td>
+                  <span className="badge text-bg-light">{row.host?.source ?? 'not reported'}</span>
+                </td>
+                <td>
+                  {where.copy !== true ? null : (
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary btn-sm"
+                      title="Copy the path on the server"
+                      aria-label={`Copy the path of ${row.name}`}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(where.path ?? '').catch(() => undefined);
+                      }}
+                    >
+                      <i className="bi bi-clipboard" aria-hidden="true" />
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The settings of a node under their headings, as far as the filter lists them. */
+function SettingsGrid({ nodeID, settings, mapping, sought, overriddenOnly }: SettingsGridProps) {
+  const listed = settings.filter((setting) => isListed(setting, sought, overriddenOnly));
+  // The Mapping holds no setting: "overridden only" does not hide it, the
+  // text filter reads its names, directories and locations. It is a table of
+  // its own, right after the settings of Storage.
+  const mapped = mapping.filter((row) => isMapped(row, sought));
+  const groups = groupSettings(listed);
+  const storageAt = groups.findIndex((group) => group.name.toLowerCase().startsWith('storage'));
+  const mappingTable = mapped.length === 0 ? null : <MappingTable nodeID={nodeID} rows={mapped} />;
+  if (settings.length === 0) {
+    return (
+      <>
+        <p>This node listed no settings.</p>
+        {mappingTable}
+      </>
+    );
+  }
+  if (listed.length === 0) {
+    return (
+      <>
+        {mapped.length === 0 ? <p>No setting of this node matches the filter.</p> : null}
+        {mappingTable}
+      </>
+    );
+  }
+  const split = storageAt < 0 ? groups.length : storageAt + 1;
+  const before = groups.slice(0, split);
+  const after = groups.slice(split);
+  return (
+    <>
+      <SettingsTable nodeID={nodeID} groups={before} label={`Settings of ${nodeID}`} />
+      {mappingTable}
+      {after.length === 0 ? null : <SettingsTable nodeID={nodeID} groups={after} label={`More settings of ${nodeID}`} />}
+    </>
+  );
+}
+
+/** Settings under their headings, in one table. */
+function SettingsTable({ groups, label }: { nodeID: string; groups: SettingGroup[]; label: string }) {
+  return (
+    <div className="table-responsive grid-scroll">
+      <table className="table table-hover align-middle grid grid-keep grid-wide" aria-label={label}>
         <thead>
           <tr>
             <th scope="col" className="grid-name">
@@ -669,7 +825,7 @@ function SettingsGrid({ nodeID, settings, sought, overriddenOnly }: SettingsGrid
             <th scope="col">Flag</th>
           </tr>
         </thead>
-        {groupSettings(listed).map((group) => (
+        {groups.map((group) => (
           <tbody key={group.name}>
             <tr className="grid-group">
               <th scope="rowgroup" colSpan={5}>

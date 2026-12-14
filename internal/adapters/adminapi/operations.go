@@ -1417,6 +1417,15 @@ func filesystemOf(fs cluster.Filesystem) *api.SettingsFilesystem {
 	return &api.SettingsFilesystem{Type: fs.Type, Device: fs.Device, MountPoint: fs.MountPoint}
 }
 
+// hostOf is where a directory is on its server, or nil when nothing is known
+// of it - a node of an older release says nothing.
+func hostOf(h cluster.HostLocation) *api.SettingsHostLocation {
+	if !h.Known() {
+		return nil
+	}
+	return &api.SettingsHostLocation{Source: h.Source, Server: stringOrNil(h.Server), Path: stringOrNil(h.Path), Device: stringOrNil(h.Device)}
+}
+
 // stringsOf returns list as an array of the contract, which is never null.
 func stringsOf(list []string) []string {
 	return append([]string{}, list...)
@@ -1456,7 +1465,7 @@ func nodeSettingsOf(answer cluster.NodeAnswer) api.NodeSettings {
 	for i, drive := range n.Drives {
 		drives[i] = api.DriveSettings{
 			Id: drive.ID, Directory: drive.Directory, Label: stringOrNil(drive.Label), Filesystem: filesystemOf(drive.Filesystem),
-			TotalBytes: bytesOf(drive.TotalBytes), FreeBytes: bytesOf(drive.FreeBytes), Online: drive.Online,
+			TotalBytes: bytesOf(drive.TotalBytes), FreeBytes: bytesOf(drive.FreeBytes), Online: drive.Online, Host: hostOf(drive.Host),
 		}
 		if set := drive.ErasureSet; set >= 0 {
 			drives[i].ErasureSet = &set
@@ -1480,7 +1489,7 @@ func nodeSettingsOf(answer cluster.NodeAnswer) api.NodeSettings {
 	}
 	if n.Metadata != (cluster.Volume{}) {
 		out.Metadata = &api.SettingsVolume{
-			Directory: n.Metadata.Directory, Filesystem: filesystemOf(n.Metadata.Filesystem),
+			Directory: n.Metadata.Directory, Filesystem: filesystemOf(n.Metadata.Filesystem), Host: hostOf(n.Metadata.Host),
 			TotalBytes: bytesOf(n.Metadata.TotalBytes), FreeBytes: bytesOf(n.Metadata.FreeBytes),
 		}
 	}

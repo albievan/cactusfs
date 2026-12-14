@@ -29,6 +29,8 @@ Usage of cactusfs server:
     	minimum age of an unreferenced shard before it is removed ($CACTUSFS_GC_GRACE) (default 24h0m0s)
   -gc-interval duration
     	pause between two passes of the garbage collector for unreferenced shards; 0 disables it ($CACTUSFS_GC_INTERVAL) (default 1h0m0s)
+  -host-locations-file file
+    	file in which the deployment tells where this node's directories are on its server - lines of directory, server and path, separated by tabs - read whenever the settings are asked for; deploy/deploy.sh writes it ($CACTUSFS_HOST_LOCATIONS_FILE)
   -kms service
     	key management service: "vault" for HashiCorp Vault Transit, "local" for a sealed local key file; there is no default ($CACTUSFS_KMS)
   -kms-key-file path

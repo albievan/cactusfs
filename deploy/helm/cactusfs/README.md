@@ -477,3 +477,22 @@ the `restricted` standard, and holds the running cluster to this document - an u
 the console included: turned on with `helm upgrade`, four nodes moved to a second image one
 at a time, and an image that cannot be pulled put back. It is a CI job of its own and no
 part of `make check`.
+
+## Where the data is on the servers
+
+Each node mounts the ConfigMap `<fullname>-host-locations` (optional; the chart renders
+none) at `/etc/cactusfs/host-locations` and reads its own key - its node ID - as lines of
+`directory<TAB>server<TAB>path` (ADR-0042): where its directories are on the Kubernetes
+node, shown in the console's Mapping. `deploy/deploy.sh` writes it from the claims'
+PersistentVolumes. A Helm user can write it by hand, for example for the node
+`cactusfs-node-0` of a release `cactusfs`:
+
+```sh
+for claim in meta data1 data2 data3 data4; do
+  pv=$(kubectl get pvc "$claim-cactusfs-node-0-0" -o jsonpath='{.spec.volumeName}')
+  printf '/var/lib/cactusfs/%s\t%s\t%s\n' "$claim" \
+    "$(kubectl get pod cactusfs-node-0-0 -o jsonpath='{.spec.nodeName}')" \
+    "$(kubectl get pv "$pv" -o jsonpath='{.spec.hostPath.path}{.spec.local.path}')"
+done > cactusfs-node-0
+kubectl create configmap cactusfs-host-locations --from-file=cactusfs-node-0
+```

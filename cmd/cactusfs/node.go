@@ -221,6 +221,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	// the nodes that ask. It is there before node RPC is, and redacted from
 	// the start: the name of the KMS key is a name, not key material.
 	n.local = newLocalSettings(cfg, n.drives, opened.KeyID(), n.clock.Now())
+	n.local.hosts.logger = logger
 
 	// Events are derived from applied metadata entries and delivered inside
 	// the process.

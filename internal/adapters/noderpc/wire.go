@@ -229,6 +229,17 @@ func boundVolume(v cluster.Volume) cluster.Volume {
 		// here, on both sides of the wire.
 		Device: clipLong(cluster.RedactDevice(v.Filesystem.Device)),
 	}
+	// Where the directory is on its server (ADR-0042): a source is a word,
+	// a server a name, a path as long as a value, and what is mounted is
+	// redacted again, as above.
+	if v.Host.Known() {
+		v.Host = cluster.HostLocation{
+			Source: clipName(v.Host.Source), Server: clipName(v.Host.Server), Path: clipLong(v.Host.Path),
+			Device: clipLong(cluster.RedactDevice(v.Host.Device)),
+		}
+	} else {
+		v.Host = cluster.HostLocation{}
+	}
 	return v
 }
 
@@ -313,6 +324,9 @@ func volumeToWire(v cluster.Volume) *nodev1.Volume {
 	if fs := v.Filesystem; fs != (cluster.Filesystem{}) {
 		out.Filesystem = &nodev1.Filesystem{Type: fs.Type, Device: fs.Device, MountPoint: fs.MountPoint}
 	}
+	if h := v.Host; h.Known() {
+		out.Host = &nodev1.HostLocation{Source: h.Source, Server: h.Server, Path: h.Path, Device: h.Device}
+	}
 	return out
 }
 
@@ -321,6 +335,9 @@ func volumeFromWire(v *nodev1.Volume) cluster.Volume {
 	return cluster.Volume{
 		Directory: v.GetDirectory(), Label: v.GetLabel(), TotalBytes: v.GetTotalBytes(), FreeBytes: v.GetFreeBytes(),
 		Filesystem: cluster.Filesystem{Type: fs.GetType(), Device: fs.GetDevice(), MountPoint: fs.GetMountPoint()},
+		Host: cluster.HostLocation{
+			Source: v.GetHost().GetSource(), Server: v.GetHost().GetServer(), Path: v.GetHost().GetPath(), Device: v.GetHost().GetDevice(),
+		},
 	}
 }
 

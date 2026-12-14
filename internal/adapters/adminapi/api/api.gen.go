@@ -1538,7 +1538,25 @@ type DriveSettings struct {
 	// Filesystem The file system behind a directory, where the node can tell - on Linux. Mount options are never given.
 	Filesystem *SettingsFilesystem `json:"filesystem,omitempty"`
 	FreeBytes  int64               `json:"free_bytes"`
-	Id         string              `json:"id"`
+
+	// Host Where a directory of a node is on the server that holds it - what a backup of that server copies
+	// (PLAN Goal AI, ADR-0042). It is operator configuration, shown only to a caller allowed
+	// `admin:GetSettings`, and the node never opens it.
+	//
+	// `source` says whose word it is:
+	// - `deployment`: the deployment told the node (`--host-locations-file`: on Kubernetes written by
+	//   `deploy/deploy.sh` from the claims' volumes, elsewhere by the operator): `path` is the directory on
+	//   `server`.
+	// - `mount`: the node's own table of mounts. `path` is where the directory lies on `device`, which the
+	//   node cannot place on the server: it is the path on the server only where `device` is mounted at
+	//   the server's `/`.
+	// - `directory`: the node runs on the server itself, in no container: `path` is the directory.
+	// - `container-layer`: the directory is on no volume, in the container's own layer - it goes with the
+	//   container.
+	//
+	// A newer release may add to the list.
+	Host *SettingsHostLocation `json:"host,omitempty"`
+	Id   string                `json:"id"`
 
 	// Label What the deployment calls the volume, as the node was told. Absent when it was told nothing.
 	Label *string `json:"label,omitempty"`
@@ -2492,6 +2510,32 @@ type SettingsFilesystem struct {
 	Type       string `json:"type"`
 }
 
+// SettingsHostLocation Where a directory of a node is on the server that holds it - what a backup of that server copies
+// (PLAN Goal AI, ADR-0042). It is operator configuration, shown only to a caller allowed
+// `admin:GetSettings`, and the node never opens it.
+//
+// `source` says whose word it is:
+//   - `deployment`: the deployment told the node (`--host-locations-file`: on Kubernetes written by
+//     `deploy/deploy.sh` from the claims' volumes, elsewhere by the operator): `path` is the directory on
+//     `server`.
+//   - `mount`: the node's own table of mounts. `path` is where the directory lies on `device`, which the
+//     node cannot place on the server: it is the path on the server only where `device` is mounted at
+//     the server's `/`.
+//   - `directory`: the node runs on the server itself, in no container: `path` is the directory.
+//   - `container-layer`: the directory is on no volume, in the container's own layer - it goes with the
+//     container.
+//
+// A newer release may add to the list.
+type SettingsHostLocation struct {
+	// Device What is mounted, for `mount` and `container-layer`, without any credential it names.
+	Device *string `json:"device,omitempty"`
+	Path   *string `json:"path,omitempty"`
+
+	// Server The machine - the Kubernetes node, the engine, the host label - when it is known.
+	Server *string `json:"server,omitempty"`
+	Source string  `json:"source"`
+}
+
 // SettingsMismatch A setting that should be the same on every node and is not.
 type SettingsMismatch struct {
 	// Setting The name of the setting, or `kms-key-id` or `version`.
@@ -2518,7 +2562,25 @@ type SettingsVolume struct {
 	// Filesystem The file system behind a directory, where the node can tell - on Linux. Mount options are never given.
 	Filesystem *SettingsFilesystem `json:"filesystem,omitempty"`
 	FreeBytes  int64               `json:"free_bytes"`
-	TotalBytes int64               `json:"total_bytes"`
+
+	// Host Where a directory of a node is on the server that holds it - what a backup of that server copies
+	// (PLAN Goal AI, ADR-0042). It is operator configuration, shown only to a caller allowed
+	// `admin:GetSettings`, and the node never opens it.
+	//
+	// `source` says whose word it is:
+	// - `deployment`: the deployment told the node (`--host-locations-file`: on Kubernetes written by
+	//   `deploy/deploy.sh` from the claims' volumes, elsewhere by the operator): `path` is the directory on
+	//   `server`.
+	// - `mount`: the node's own table of mounts. `path` is where the directory lies on `device`, which the
+	//   node cannot place on the server: it is the path on the server only where `device` is mounted at
+	//   the server's `/`.
+	// - `directory`: the node runs on the server itself, in no container: `path` is the directory.
+	// - `container-layer`: the directory is on no volume, in the container's own layer - it goes with the
+	//   container.
+	//
+	// A newer release may add to the list.
+	Host       *SettingsHostLocation `json:"host,omitempty"`
+	TotalBytes int64                 `json:"total_bytes"`
 }
 
 // SignInRequest defines model for SignInRequest.

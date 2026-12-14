@@ -306,6 +306,12 @@ type Filesystem struct {
 	Device string
 	// MountPoint is where, as the node sees it.
 	MountPoint string
+	// SourcePath is where the directory lies within what is mounted: the
+	// root of the mount in it and the rest of the path below MountPoint. It
+	// is the path on the server only where Device is mounted at the
+	// server's "/". It is the node's own and not sent between nodes: the
+	// node says it as its Host.
+	SourcePath string
 }
 
 // Volume is a directory a node stores in, and what is known of what lies
@@ -321,6 +327,9 @@ type Volume struct {
 	Filesystem Filesystem
 	TotalBytes uint64
 	FreeBytes  uint64
+	// Host is where the directory is on the server that holds it (PLAN
+	// Goal AI): the zero value when nothing is known of it.
+	Host HostLocation
 }
 
 // ErasureSetUnknown is the erasure set of a drive whose set is not known:

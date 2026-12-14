@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	pathpkg "path"
 	"strings"
 
 	"github.com/albievan/cactusfs/internal/domain/cluster"
@@ -60,9 +61,11 @@ const maxMountLine = 1 << 20
 //
 //	36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue
 //
-// of which only the mount point (the fifth field), and after the separator
-// "-" the type and the source, are used; the options before and after are
-// not looked at. Space, tab, newline and backslash in a name are written as
+// of which only the root of the mount within its source (the fourth field),
+// the mount point (the fifth), and after the separator "-" the type and the
+// source, are used; the options before and after are not looked at. The
+// root and the rest of path below the mount point make SourcePath: where
+// path lies within what is mounted. Space, tab, newline and backslash in a name are written as
 // a backslash and three octal digits. A line that does not have these fields
 // is passed over.
 //
@@ -79,7 +82,7 @@ func ParseMountInfo(r io.Reader, path string) (cluster.Filesystem, error) {
 		fields := strings.Split(scanner.Text(), " ")
 		// Six fields, any number of optional ones, the separator, and
 		// three more of which the last is not needed.
-		const mountPointField, firstOptional = 4, 6
+		const rootField, mountPointField, firstOptional = 3, 4, 6
 		separator := -1
 		for i := firstOptional; i < len(fields); i++ {
 			if fields[i] == "-" {
@@ -96,12 +99,25 @@ func ParseMountInfo(r io.Reader, path string) (cluster.Filesystem, error) {
 		}
 		found = cluster.Filesystem{
 			Type: unescapeMount(fields[separator+1]), Device: cluster.RedactDevice(unescapeMount(fields[separator+2])), MountPoint: mountPoint,
+			SourcePath: sourcePath(unescapeMount(fields[rootField]), mountPoint, path),
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return cluster.Filesystem{}, fmt.Errorf("reading the table of mounts: %w", err)
 	}
 	return found, nil
+}
+
+// sourcePath is where path, under mountPoint, lies within what is mounted
+// there: the root of the mount in its source and the rest of path. A root
+// that is not absolute - a mount of something else than a file system's
+// directory - gives none; the mark of a deleted root is not part of it.
+func sourcePath(root, mountPoint, path string) string {
+	root = strings.TrimSuffix(root, "//deleted")
+	if !strings.HasPrefix(root, "/") {
+		return ""
+	}
+	return pathpkg.Join(root, strings.TrimPrefix(path, mountPoint))
 }
 
 // holds reports whether path is the mount point or lies under it, by whole

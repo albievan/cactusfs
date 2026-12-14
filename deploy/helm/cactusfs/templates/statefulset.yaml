@@ -155,6 +155,11 @@ spec:
             - name: CACTUSFS_DRIVE_LABELS
               value: "{{- range $d := until (int $root.Values.drives.count) }}{{ if $d }},{{ end }}data{{ add $d 1 }}-{{ $id }}-0{{- end }}"
             {{- end }}
+            # Where this node's directories are on its server (ADR-0042):
+            # written by deploy/deploy.sh from the bound claims, read at
+            # every question of the settings. The chart renders no such
+            # ConfigMap; without it the node says what its mounts tell.
+            - {name: CACTUSFS_HOST_LOCATIONS_FILE, value: /etc/cactusfs/host-locations/locations}
             - {name: CACTUSFS_TLS_CERT, value: /etc/cactusfs/tls/tls.crt}
             - {name: CACTUSFS_TLS_KEY, value: /etc/cactusfs/tls/tls.key}
             - {name: CACTUSFS_REGION, value: {{ $root.Values.s3.region | quote }}}
@@ -235,6 +240,7 @@ spec:
             {{- end }}
             {{- end }}
             - {name: tls, mountPath: /etc/cactusfs/tls, readOnly: true}
+            - {name: host-locations, mountPath: /etc/cactusfs/host-locations, readOnly: true}
             - {name: root-credentials, mountPath: /etc/cactusfs/root, readOnly: true}
             {{- if $clustered }}
             - {name: node-ca, mountPath: /etc/cactusfs/node-ca, readOnly: true}
@@ -261,6 +267,15 @@ spec:
       volumes:
         - name: tls
           secret: {secretName: {{ $root.Values.secrets.tls | quote }}, defaultMode: 0440}
+        # Optional, the ConfigMap and this node's key in it: a pod starts
+        # before deploy/deploy.sh has written them, and the kubelet brings
+        # them in when it has.
+        - name: host-locations
+          configMap:
+            name: "{{ include "cactusfs.fullname" $root }}-host-locations"
+            optional: true
+            defaultMode: 0444
+            items: [{key: {{ $id | quote }}, path: locations}]
         - name: root-credentials
           secret:
             secretName: {{ $root.Values.secrets.root | quote }}

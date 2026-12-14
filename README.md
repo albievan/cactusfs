@@ -455,6 +455,32 @@ what they are mounted on, the certificates served - under **Settings** in the co
 at `GET /api/v1/settings`, to a caller allowed `admin:GetSettings`; a secret is shown
 there as "set" or "not set" and nothing else.
 
+**Where the data is on the server.** Below Storage, the **Mapping** of a node lists each
+drive and its metadata directory: the directory in the node, where it is on its server,
+and whose word that is (ADR-0042). On Kubernetes `deploy/deploy.sh` tells the nodes the
+directory of each claim's volume on the Kubernetes node (`deployment`:
+`k3s-1:/data/k3s/local.volumes/pvc-…`); `deploy/deploy.sh --status` prints the same. Where
+nothing was told, a node says what its mounts tell (`mount`: the device and the path on
+that device - the path on the server only where that device is mounted at the server's
+`/`), and a directory on no volume as such (`container-layer`). On Docker targets
+`deploy/deploy.sh` prints each volume's location on the engine's machine.
+
+### Backing up
+
+A copy of the files is a backup of the whole deployment, at one moment, or of nothing:
+- **What:** every node's metadata directory and all of its drives, together - an object's
+  shards are on several drives and nodes, and its record in the metadata. The Mapping and
+  `deploy/deploy.sh --status` say where they are.
+- **When:** with every node stopped, or from snapshots of every volume taken at one
+  moment (an LVM, ZFS or storage-array snapshot). Files copied from a running node are not
+  a consistent copy: shards, the metadata store and the Raft log change while they are
+  read. Restore the whole deployment, never one node from an older copy.
+- **And the key:** objects are encrypted; a copy is useless without the KMS key - the
+  local key file and its passphrase (kept by `deploy/deploy.sh` in `STATE_DIR`), or Vault's
+  Transit key. Keep it apart from the copy.
+- **Online:** replication to another site (ADR-0026), or an S3-level copy with a read-only
+  key (`aws s3 sync`), needs no node stopped.
+
 <!-- settings:begin -->
 
 **Listeners: where clients reach the node**
@@ -475,6 +501,7 @@ there as "set" or "not set" and nothing else.
 | `--data` | `CACTUSFS_DATA` | required on a node that stores | drive directory; repeat the flag or separate directories with commas |
 | `--drive-labels` | `CACTUSFS_DRIVE_LABELS` | — | what the deployment calls the volume behind each drive directory - a compose volume, a claim - as labels separated by commas, one for each --data entry in the same order, or none; shown with the node's settings and used for nothing else |
 | `--meta-dir` | `CACTUSFS_META_DIR` | `<first data directory>/meta` | metadata directory; default \<first data directory>/meta |
+| `--host-locations-file` | `CACTUSFS_HOST_LOCATIONS_FILE` | — | file in which the deployment tells where this node's directories are on its server - lines of directory, server and path, separated by tabs - read whenever the settings are asked for; deploy/deploy.sh writes it |
 | `--allow-drive-replacement` | `CACTUSFS_ALLOW_DRIVE_REPLACEMENT` | `false` | confirm that one empty drive replaces one missing drive at this start; permanent: the missing drive is refused afterwards |
 
 **Cluster: the node among its peers**

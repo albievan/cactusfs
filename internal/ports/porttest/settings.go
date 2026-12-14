@@ -160,6 +160,8 @@ func scriptedSettings() cluster.NodeSettings {
 				Volume: cluster.Volume{
 					Directory: "/data/2", Label: "cactusfs_node1-data2", TotalBytes: 1 << 40, FreeBytes: 1 << 39,
 					Filesystem: cluster.Filesystem{Type: "ext4", Device: "/dev/sdb1", MountPoint: "/data/2"},
+					// Where it is on its server crosses the wire (ADR-0042).
+					Host: cluster.HostLocation{Source: cluster.HostFromDeployment, Server: "k3s-1", Path: "/data/k3s/local.volumes/pvc-2"},
 				},
 			},
 			{ID: "d1", ErasureSet: cluster.ErasureSetUnknown, Volume: cluster.Volume{Directory: "/data/1"}},
@@ -167,6 +169,7 @@ func scriptedSettings() cluster.NodeSettings {
 		Metadata: cluster.Volume{
 			Directory: "/data/1/.cactusfs/meta", TotalBytes: 1 << 30, FreeBytes: 1 << 29,
 			Filesystem: cluster.Filesystem{Type: "xfs", Device: "/dev/sda1", MountPoint: "/data/1"},
+			Host:       cluster.HostLocation{Source: cluster.HostFromMount, Server: "k3s-1", Path: "/k3s/meta", Device: "/dev/sda1"},
 		},
 		Certificates: []cluster.Certificate{
 			{

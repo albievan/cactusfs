@@ -34,6 +34,7 @@ const (
 	envData            = "CACTUSFS_DATA"
 	envDriveLabels     = "CACTUSFS_DRIVE_LABELS"
 	envMetaDir         = "CACTUSFS_META_DIR"
+	envHostLocations   = "CACTUSFS_HOST_LOCATIONS_FILE"
 	envKMS             = "CACTUSFS_KMS"
 	envKMSKeyFile      = "CACTUSFS_KMS_KEY_FILE"
 	envKMSPhraseFile   = "CACTUSFS_KMS_PASSPHRASE_FILE"
@@ -186,6 +187,11 @@ type serverConfig struct {
 	// drive directory, by position: one for each entry of Data, or none.
 	// They are shown with the node's settings and used for nothing else.
 	DriveLabels []string
+	// HostLocationsFile names the file in which the deployment tells where
+	// the node's directories are on its server (ADR-0042); read at every
+	// question of the settings, so that it can be written after the node
+	// started. Empty: nothing is told.
+	HostLocationsFile string
 	// MetaDir is the metadata directory.
 	MetaDir string
 	// KMS names the key management service; KMSKeyFile and

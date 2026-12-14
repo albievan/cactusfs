@@ -3031,6 +3031,27 @@ func TestK8sStatus(t *testing.T) {
 	pods := func(t *testing.T, image string, ready bool) rule {
 		return rule{Tool: "kubectl", Contains: []string{"get", "pods"}, Stdout: kjson(t, kubeList(podOf("cactusfs-node-0-0", "u1", "r", image, ready, true)))}
 	}
+	// The claims of the node and their volumes (ADR-0042): one on a
+	// hostPath (local-path), one on a local volume, one on CSI.
+	located := func(t *testing.T, pvForbidden bool) []rule {
+		claim := func(name, volume string) obj {
+			return obj{"metadata": obj{"name": name}, "spec": obj{"volumeName": volume}}
+		}
+		rs := []rule{{Tool: "kubectl", Contains: []string{"get", "persistentvolumeclaims"}, Stdout: kjson(t, kubeList(
+			claim("meta-cactusfs-node-0-0", "pvc-m"), claim("data1-cactusfs-node-0-0", "pvc-1"), claim("data2-cactusfs-node-0-0", "pvc-2"),
+			claim("data3-cactusfs-node-0-0", "pvc-3"), claim("data4-cactusfs-node-0-0", "")))}}
+		if pvForbidden {
+			return append(rs, rule{
+				Tool: "kubectl", Contains: []string{"get", "persistentvolumes"}, Exit: 1,
+				Stderr: "Error from server (Forbidden): persistentvolumes is forbidden\n",
+			})
+		}
+		return append(rs, rule{Tool: "kubectl", Contains: []string{"get", "persistentvolumes"}, Stdout: kjson(t, kubeList(
+			obj{"metadata": obj{"name": "pvc-m"}, "spec": obj{"hostPath": obj{"path": "/data/k3s/local.volumes/pvc-m_cactusfs_meta-cactusfs-node-0-0"}}},
+			obj{"metadata": obj{"name": "pvc-1"}, "spec": obj{"hostPath": obj{"path": "/data/k3s/local.volumes/pvc-1_cactusfs_data1-cactusfs-node-0-0"}}},
+			obj{"metadata": obj{"name": "pvc-2"}, "spec": obj{"local": obj{"path": "/mnt/disks/ssd2"}}},
+			obj{"metadata": obj{"name": "pvc-3"}, "spec": obj{"csi": obj{"driver": "ebs.csi.aws.com"}}}))})
+	}
 	cases := []struct {
 		name  string
 		env   string
@@ -3060,6 +3081,30 @@ func TestK8sStatus(t *testing.T) {
 			},
 			want:  []string{"admin API and console: https://192.0.2.11:30901", "/healthz 200, /readyz 200"},
 			never: []string{"port-forward"},
+		},
+		{
+			name: "where the data is on the servers",
+			k: func(t *testing.T, k kube) kube {
+				k.extra = append(append(k.extra, located(t, false)...), services(""), pods(t, k.image, true))
+				return k
+			},
+			want: []string{
+				"data: cactusfs-node-0 /var/lib/cactusfs/meta is na:/data/k3s/local.volumes/pvc-m_cactusfs_meta-cactusfs-node-0-0",
+				"data: cactusfs-node-0 /var/lib/cactusfs/data1 is na:/data/k3s/local.volumes/pvc-1_cactusfs_data1-cactusfs-node-0-0",
+				"data: cactusfs-node-0 /var/lib/cactusfs/data2 is na:/mnt/disks/ssd2",
+				"data: cactusfs-node-0 /var/lib/cactusfs/data3 is on a volume with no directory on a server (a CSI volume)",
+				"data: cactusfs-node-0 /var/lib/cactusfs/data4 is on a claim not bound to a volume yet",
+			},
+			never: []string{"written to the ConfigMap"},
+		},
+		{
+			name: "where the data is, when the PersistentVolumes may not be read",
+			k: func(t *testing.T, k kube) kube {
+				k.extra = append(append(k.extra, located(t, true)...), services(""), pods(t, k.image, true))
+				return k
+			},
+			want:  []string{"this user may not read the cluster's PersistentVolumes (grant get and list on persistentvolumes"},
+			never: []string{"data: cactusfs-node-0"},
 		},
 		{
 			name: "a node not ready", code: 1,
@@ -3137,6 +3182,8 @@ func kjsonNoT(v any) string {
 func TestK8sUninstall(t *testing.T) {
 	deleteObjects := "delete networkpolicy.networking.k8s.io/cactusfs service/cactusfs service/cactusfs-admin service/cactusfs-nodes statefulset.apps/cactusfs-node-0 -n cactusfs"
 	deleteSecrets := "delete secret/cactusfs-root secret/cactusfs-tls -n cactusfs"
+	// Where the data was on the servers goes with the workload (ADR-0042).
+	deleteLocations := "delete configmap cactusfs-host-locations -n cactusfs --ignore-not-found"
 	cases := []struct {
 		name    string
 		entry   string
@@ -3146,7 +3193,7 @@ func TestK8sUninstall(t *testing.T) {
 		want    string
 		writes  []string
 	}{
-		{name: "removed, the claims kept", entry: clusterUID, want: "kept: the claims data1-cactusfs-node-0-0 meta-cactusfs-node-0-0, the namespace cactusfs", writes: []string{deleteObjects, deleteSecrets}},
+		{name: "removed, the claims kept", entry: clusterUID, want: "kept: the claims data1-cactusfs-node-0-0 meta-cactusfs-node-0-0, the namespace cactusfs", writes: []string{deleteObjects, deleteLocations, deleteSecrets}},
 		{name: "another cluster", entry: "another-uid-0000", code: 2, want: "now reach another"},
 		{name: "a namespace that is not the deployment's", entry: clusterUID, code: 2, want: "is not this deployment's", prepare: func(_ *testing.T, _ *rig, _ string, k kube) kube {
 			k.marker = strings.Repeat("f", 32)
@@ -3188,7 +3235,7 @@ func TestK8sUninstall(t *testing.T) {
 		{name: "an object another manager applied is left", entry: clusterUID, want: "left: service/cactusfs-admin carries the release's labels and was not applied by the script", prepare: func(_ *testing.T, _ *rig, _ string, k kube) kube {
 			k.foreign = []string{"service/cactusfs-admin"}
 			return k
-		}, writes: []string{"delete networkpolicy.networking.k8s.io/cactusfs service/cactusfs service/cactusfs-nodes statefulset.apps/cactusfs-node-0 -n cactusfs", deleteSecrets}},
+		}, writes: []string{"delete networkpolicy.networking.k8s.io/cactusfs service/cactusfs service/cactusfs-nodes statefulset.apps/cactusfs-node-0 -n cactusfs", deleteLocations, deleteSecrets}},
 	}
 	eachShell(t, func(t *testing.T, r *rig) {
 		for _, c := range cases {
@@ -3717,6 +3764,58 @@ func TestPrintNamespaceImport(t *testing.T) {
 		other := r.fresh(t).withEnv("KMS=local\nK8S_CONTEXT=team-a\n", "--docker", "k8s", "--print-namespace")
 		if strings.Contains(other.stdout, "persistentvolumes, pods") || strings.Contains(other.stdout, "daemonsets") {
 			t.Errorf("the ClusterRole lists pods or workloads without an import:\n%s", other.stdout)
+		}
+	})
+}
+
+// TestK8sHostLocations: once the pods are Ready, the install writes where
+// each node's directories are on its server into the ConfigMap the nodes
+// read (PLAN Goal AI, ADR-0042): a key of each node, a line of each
+// directory whose claim is on a hostPath or a local volume, none for CSI.
+func TestK8sHostLocations(t *testing.T) {
+	eachShell(t, func(t *testing.T, r *rig) {
+		r = r.fresh(t)
+		r.chart()
+		f := newImgFix(imgCommit)
+		image := registry + "@sha256:" + f.hex
+		claim := func(name, volume string) obj {
+			return obj{"metadata": obj{"name": name}, "spec": obj{"volumeName": volume}}
+		}
+		k := kube{mode: "standalone", f: f, image: image, devInit: k8sDevInit("standalone"), extra: []rule{
+			{Tool: "kubectl", Contains: []string{"apply", "-o", "name"}, SaveStdin: "hostlocations.json", Stdout: "configmap/cactusfs-host-locations\n"},
+			{Tool: "kubectl", Contains: []string{"get", "persistentvolumeclaims"}, Stdout: kjson(t, kubeList(
+				claim("meta-cactusfs-node-0-0", "pvc-m"), claim("data1-cactusfs-node-0-0", "pvc-1"), claim("data2-cactusfs-node-0-0", "pvc-2")))},
+			{Tool: "kubectl", Contains: []string{"get", "persistentvolumes"}, Stdout: kjson(t, kubeList(
+				obj{"metadata": obj{"name": "pvc-m"}, "spec": obj{"hostPath": obj{"path": "/data/k3s/local.volumes/pvc-m"}}},
+				obj{"metadata": obj{"name": "pvc-1"}, "spec": obj{"hostPath": obj{"path": `/data/with "quote" and \back`}}},
+				obj{"metadata": obj{"name": "pvc-2"}, "spec": obj{"csi": obj{"driver": "x"}}}))},
+		}}
+		r.rules(k.rules(t)...)
+		res := r.kubeRun(kubeEnv(f), "--install")
+		res.want(t, 0, "host locations: written to the ConfigMap cactusfs-host-locations",
+			"data: cactusfs-node-0 /var/lib/cactusfs/meta is na:/data/k3s/local.volumes/pvc-m",
+			"data: cactusfs-node-0 /var/lib/cactusfs/data2 is on a volume with no directory on a server")
+		noForce(t, res.calls)
+		insideNamespace(t, r, res.calls, "cactusfs")
+		var cm struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Data map[string]string `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(read(t, filepath.Join(r.dir, "hostlocations.json"))), &cm); err != nil {
+			t.Fatalf("what was applied is no JSON: %v", err)
+		}
+		if cm.Kind != "ConfigMap" || cm.Metadata.Name != "cactusfs-host-locations" || cm.Metadata.Labels["app.kubernetes.io/managed-by"] != "cactusfs-deploy" {
+			t.Errorf("the ConfigMap = %+v", cm)
+		}
+		want := "# where this node's directories are on its server: directory, server, path (deploy/deploy.sh)\n" +
+			"/var/lib/cactusfs/meta\tna\t/data/k3s/local.volumes/pvc-m\n" +
+			"/var/lib/cactusfs/data1\tna\t/data/with \"quote\" and \\back\n"
+		if got := cm.Data["cactusfs-node-0"]; got != want || len(cm.Data) != 1 {
+			t.Errorf("the lines of cactusfs-node-0 =\n%q\nwant\n%q", got, want)
 		}
 	})
 }

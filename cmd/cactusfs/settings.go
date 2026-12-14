@@ -183,6 +183,13 @@ func serverSettings() []settingSpec {
 			bind:        func(t *settingTargets) any { return &t.cfg.MetaDir },
 		},
 		{
+			Name: "host-locations-file", Env: envHostLocations, Flag: true, Group: groupStorage, Kind: path, Scope: node,
+			Usage: "`file` in which the deployment tells where this node's directories are on its server - lines of " +
+				"directory, server and path, separated by tabs - read whenever the settings are asked for; " +
+				"deploy/deploy.sh writes it",
+			bind: func(t *settingTargets) any { return &t.cfg.HostLocationsFile },
+		},
+		{
 			Name: "allow-drive-replacement", Env: envAllowReplace, Flag: true, Default: "false", Group: groupStorage, Kind: plain, Scope: node,
 			Usage: "confirm that one empty drive replaces one missing drive at this start; permanent: the missing drive is " +
 				"refused afterwards",

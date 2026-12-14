@@ -946,7 +946,13 @@ func TestDockerStatus(t *testing.T) {
 				t.Run(e.target+" "+c.name, func(t *testing.T) {
 					t.Parallel()
 					r := clone(t, base)
-					r.rules(c.state().rules(t)...)
+					// Where the volumes are on the engine's machine (ADR-0042),
+					// asked by the deployment's label.
+					located := rule{
+						Tool: e.tool, Contains: []string{"volume", "ls", "{{.Name}}|{{.Mountpoint}}"},
+						Stdout: "cactusfs-meta|/var/lib/docker/volumes/cactusfs-meta/_data\ncactusfs-data1|/var/lib/docker/volumes/cactusfs-data1/_data\n",
+					}
+					r.rules(append([]rule{located}, c.state().rules(t)...)...)
 					// A real certificate in the entry: --status says when it
 					// expires (ADR-0033 section 3), read by openssl.
 					cert := filepath.Join(r.stateOf(e.targetID), "config", "s3.pem")
@@ -954,6 +960,8 @@ func TestDockerStatus(t *testing.T) {
 					res := dockerRun(r, e, imageEnv, "--status")
 					res.want(t, c.code, c.want...)
 					if c.name == "ready" {
+						res.want(t, 0, "data: /var/lib/cactusfs/meta is the volume cactusfs-meta, at /var/lib/docker/volumes/cactusfs-meta/_data",
+							"data: /var/lib/cactusfs/data1 is the volume cactusfs-data1, at /var/lib/docker/volumes/cactusfs-data1/_data")
 						if systemTool("openssl") != "" {
 							res.want(t, 0, "certificate: "+cert+" expires Mar 12 03:04:05 2031 GMT")
 						} else {
