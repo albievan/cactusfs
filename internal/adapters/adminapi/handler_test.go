@@ -77,6 +77,8 @@ func (v view) Nodes(context.Context) ([]cluster.Node, error) {
 // fixture is the management API over real use cases and in-memory stores.
 type fixture struct {
 	t *testing.T
+	// activities runs the bulk deletions (PLAN Goal AG).
+	activities *app.ActivityService
 	*httptest.Server
 	store *porttest.MemIAM
 	// watched is the store as the session and the idempotency use cases
@@ -322,6 +324,17 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	f.explainTrail = &switchedTrail{AuditLog: f.store}
 	config.PolicyTools = app.NewPolicyToolsService(authz, f.auditor)
 	config.BucketLinks = app.NewBucketLinksService(f.store, meta, authz)
+	// Background work (PLAN Goal AG) deletes through the same objects.
+	f.activities = app.NewActivityService(app.ActivityServiceConfig{
+		NodeID: "node-a", Objects: objects, Authz: authz, IAM: f.store, Sessions: f.watched, Governor: app.NewGovernor(0),
+		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
+	})
+	t.Cleanup(func() {
+		if err := f.activities.Close(10 * time.Second); err != nil {
+			t.Errorf("closing the activities: %v", err)
+		}
+	})
+	config.Activities = f.activities
 	f.mailer = &porttest.Mailer{}
 	f.store.Now = f.clock.Now
 	config.MailSettings = app.NewMailSettingsService(app.MailSettingsServiceConfig{

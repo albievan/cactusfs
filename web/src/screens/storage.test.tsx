@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { App } from '../App';
 import { DeletionsProvider } from '../deletions/DeletionsProvider';
-import { fakeApi, json, noContent, problem, signedIn } from '../test/fakeApi';
+import { fakeApi, json, noContent, problem, serverDeletions, signedIn } from '../test/fakeApi';
 import { UploadsProvider } from '../uploads/UploadsProvider';
 import { BucketsScreen } from './BucketsScreen';
 import { ObjectsScreen } from './ObjectsScreen';
@@ -1023,12 +1023,14 @@ describe('object browser', () => {
 
   it('deletes the objects that are ticked, and only those', async () => {
     let objects = [object('a.txt'), object('b.txt'), object('c.txt')];
-    const api = fakeApi({
+    // The server deletes them (PLAN Goal AG), one by one, as it is asked to.
+    const server = serverDeletions('photos', (call) => {
+      objects = objects.filter((o) => o.key !== call.query.get('key'));
+      return noContent();
+    });
+    fakeApi({
       'GET /buckets/photos/objects': () => json(200, { objects, common_prefixes: ['dir/'], truncated: false, access_included: false }),
-      'DELETE /buckets/photos/object': (call) => {
-        objects = objects.filter((o) => o.key !== call.query.get('key'));
-        return noContent();
-      },
+      ...server.routes,
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
@@ -1046,10 +1048,7 @@ describe('object browser', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
 
     await waitFor(() => {
-      expect(api.callsTo('DELETE', '/buckets/photos/object').map((call) => call.query.get('key'))).toEqual([
-        'a.txt',
-        'c.txt',
-      ]);
+      expect(server.tried).toEqual(['a.txt', 'c.txt']);
     });
     await waitFor(() => {
       expect(screen.queryByLabelText('Select a.txt')).toBeNull();
@@ -1059,7 +1058,8 @@ describe('object browser', () => {
   });
 
   it('deletes nothing that was ticked on another page', async () => {
-    const api = fakeApi({
+    const server = serverDeletions('photos', () => noContent());
+    fakeApi({
       'GET /buckets/photos/objects': (call) =>
         call.query.get('continuation_token') === null
           ? json(200, {
@@ -1070,7 +1070,7 @@ describe('object browser', () => {
               next_continuation_token: 'b.txt',
             })
           : json(200, { objects: [object('z.txt')], common_prefixes: [], truncated: false, access_included: false }),
-      'DELETE /buckets/photos/object': () => noContent(),
+      ...server.routes,
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
@@ -1084,21 +1084,22 @@ describe('object browser', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
 
     await waitFor(() => {
-      expect(api.callsTo('DELETE', '/buckets/photos/object')).toHaveLength(1);
+      expect(server.tried).toEqual(['z.txt']);
     });
-    expect(api.callsTo('DELETE', '/buckets/photos/object')[0]?.query.get('key')).toBe('z.txt');
     // Back on the first page nothing is ticked any more.
     fireEvent.click(screen.getByRole('button', { name: 'First page' }));
     expect(((await screen.findByLabelText('Select a.txt')) as HTMLInputElement).checked).toBe(false);
-    expect(api.callsTo('DELETE', '/buckets/photos/object')).toHaveLength(1);
+    expect(server.tried).toEqual(['z.txt']);
   });
 
   it('ticks every object of the page at once, and counts a refusal with its reason while the rest go on', async () => {
     const objects = [object('a.txt'), object('b.txt')];
-    const api = fakeApi({
+    const server = serverDeletions('photos', (call) =>
+      call.query.get('key') === 'a.txt' ? noContent() : problem(403, 'Access denied', undefined, 'req-9'),
+    );
+    fakeApi({
       'GET /buckets/photos/objects': () => json(200, { objects, common_prefixes: [], truncated: false, access_included: false }),
-      'DELETE /buckets/photos/object': (call) =>
-        call.query.get('key') === 'a.txt' ? noContent() : problem(403, 'Access denied', undefined, 'req-9'),
+      ...server.routes,
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
@@ -1110,8 +1111,9 @@ describe('object browser', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Deleted 1 of 2 objects from photos: 1 not deleted');
-    expect(alert.textContent).toContain('Access denied');
-    expect(api.callsTo('DELETE', '/buckets/photos/object')).toHaveLength(2);
+    // In the server's words, which name no key.
+    expect(alert.textContent).toContain('access denied');
+    expect(server.tried).toEqual(['a.txt', 'b.txt']);
   });
 
   it('uploads several files at a time, each with a bar of its own, and tries every one of them', async () => {

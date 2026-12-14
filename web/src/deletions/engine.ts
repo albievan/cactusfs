@@ -1,59 +1,70 @@
-import { api, ApiError, SESSION_LOCKED, unwrap } from '../api/client';
+import { api, ApiError, SESSION_LOCKED, unwrap, type Activity } from '../api/client';
 import type { NoticeInput } from '../notices/state';
 import { routeHref } from '../router';
-import { limiter } from '../ui/limiter';
 import { reasonOf } from '../ui/reason';
-import { deletionsReducer, NO_DELETIONS, outcomeOf, type DeletionsAction, type DeletionsState, type Expected } from './state';
+import {
+  deletionsReducer,
+  NO_DELETIONS,
+  outcomeOf,
+  type DeletionsAction,
+  type DeletionsState,
+  type Expected,
+  type NewDeletion,
+} from './state';
 
 /**
- * How many objects are being deleted at once, whatever deletions and buckets
- * they are of: one queue for "Delete selected" and "Delete all" together, and
- * none shared with the uploads.
+ * How often the console asks how a deletion stands, in milliseconds. The
+ * deletion itself runs on the server (PLAN Goal AG): this is only how fresh
+ * its progress is.
  */
-export const DELETIONS_AT_ONCE = 8;
+export const POLL_MS = 1000;
 
-/** How many keys one page of the listing that "Delete all" walks holds: the most the API gives. */
-export const LISTING_PAGE = 1000;
+/** How many keys one request to the server names: the API's bound. */
+export const KEYS_PER_REQUEST = 1000;
 
-/** What a deletions engine can be made with. The console passes none of it. */
+/** What a deletions engine can be made with. */
 export interface DeletionsOptions {
+  /** How often to ask how a deletion stands: POLL_MS unless given. The tests give it. */
+  pollMs?: number;
   /**
-   * How many keys a page of the walk asks for: LISTING_PAGE unless given.
-   * Only the tests give it, to walk several pages of a few objects.
+   * The user signed in. Their console deletions still running on the server
+   * are picked up when the engine is made - after a reload, or when the
+   * console is opened again - and followed to their end.
    */
-  listingPage?: number;
+  user?: string;
 }
 
 /** What is told to whoever listens to the deletions. */
 export type DeletionEvent =
   | {
-      /** An object was deleted. */
-      type: 'deleted';
+      /** More objects were deleted: what is listed is behind. */
+      type: 'progress';
       id: string;
       bucket: string;
-      key: string;
     }
   | {
-      /** A deletion is over: everything it sent has been answered. */
+      /** A deletion is over. */
       type: 'settled';
       id: string;
       bucket: string;
       deleted: number;
       refused: number;
+      /** The keys asked for, of "Delete selected" of which none was left: they are gone. */
+      keys?: readonly string[];
     };
 
 /** What the console can do with deletions. None of it changes between renders. */
 export interface DeletionsActions {
-  /** Deletes these keys of a bucket, as many at once as there are turns; returns the deletion. */
+  /** Deletes these keys of a bucket, on the server; returns the deletion. */
   deleteKeys: (bucket: string, keys: readonly string[]) => string;
   /**
-   * Deletes every object of a bucket: the listing is walked page by page
-   * and each key deleted as it comes. `expected` is what the bucket's usage
-   * said, for the progress. The password, where one is asked for, is
-   * checked before this is called: this sends deletions and nothing else.
+   * Deletes every object of a bucket, on the server, which walks its
+   * listing. `expected` is what the bucket's usage said, for the progress.
+   * The password, where one is asked for, is checked before this is
+   * called: this starts the deletion and nothing else.
    */
   deleteAll: (bucket: string, expected?: Expected) => string;
-  /** Stops a deletion: what has not begun is not sent; what is on its way is answered and counted. */
+  /** Stops a deletion on the server: what has not begun is not; what is on its way finishes and is counted. */
   cancel: (id: string) => void;
   /** Stops every deletion that is on its way. */
   cancelAll: () => void;
@@ -61,7 +72,7 @@ export interface DeletionsActions {
   busy: () => boolean;
   /** Forgets the deletions that are over, of a bucket or all. */
   dismissFinished: (bucket?: string) => void;
-  /** Tells the listener when an object is deleted and when a deletion is over; returns what removes it. */
+  /** Tells the listener when objects were deleted and when a deletion is over; returns what removes it. */
   listen: (listener: (event: DeletionEvent) => void) => () => void;
 }
 
@@ -71,24 +82,34 @@ export interface DeletionsEngine extends DeletionsActions {
   getState: () => DeletionsState;
   /** Calls `onChange` whenever getState has another answer; returns what removes it. */
   subscribe: (onChange: () => void) => () => void;
-  /** Stops everything that has not begun, without a word: the console is going away. */
+  /**
+   * Stops following the deletions, without a word: the console is going
+   * away. They go on on the server, and are in Settings › Platform ›
+   * Activities.
+   */
   dispose: () => void;
 }
 
-// What running a deletion needs and its state does not show.
+// What following a deletion needs and its state does not show.
 interface Job {
   id: string;
   bucket: string;
-  /** Aborted when the deletion is cancelled or stopped: what waits for its turn is not begun. */
-  stop: AbortController;
+  /** The keys of "Delete selected", in requests of at most KEYS_PER_REQUEST not yet sent. */
+  waiting: string[][];
+  /** Every key of "Delete selected". */
+  keys?: readonly string[];
+  /** The activities of the server it is, newest last, as they were last answered. */
+  activities: Activity[];
+  /** Set once it is cancelled here, or it ended. */
+  stopping: boolean;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 /**
  * Makes a request, and once more should its answer be a 401 to tokens an
  * unlock replaced while it was on its way (`ApiError.staleTokens`): such a
  * request never reached the authorizer, and sent again it carries the new
- * tokens. Another unlock - "Delete all" of another bucket - may be what
- * replaced them. Once only: a second such answer is an answer.
+ * tokens. Once only: a second such answer is an answer.
  */
 async function withFreshTokens<T>(request: () => Promise<T>): Promise<T> {
   try {
@@ -101,61 +122,49 @@ async function withFreshTokens<T>(request: () => Promise<T>): Promise<T> {
   }
 }
 
-/**
- * Why an object was not deleted whose request was answered 401 twice, both
- * times to tokens a password had replaced while it was on its way: it never
- * reached the authorizer. The session did not end.
- */
-export const REPLACED_TOKENS =
-  'Not sent with the current tokens: the password was checked again twice while it was on its way. Delete it again.';
+/** Why a deletion could not be started, in words. */
+function refusalOf(error: unknown): string {
+  if (error instanceof ApiError && !error.staleTokens) {
+    if (error.problem.status === 401) {
+      return 'The session ended.';
+    }
+    if (error.problem.status === 423 && error.problem.code === SESSION_LOCKED) {
+      return 'The session was locked.';
+    }
+    if (error.problem.status === 429) {
+      return 'As many deletions of yours are under way as may be: wait for one to end, or stop one in Settings › Platform › Activities.';
+    }
+  }
+  return `It could not be started: ${reasonOf(error, 'the request failed')}.`;
+}
 
-/**
- * Why the deletion as a whole cannot go on, or null when the error is of the
- * one object: a session that has ended (401) or is locked (423) refuses every
- * request that follows, and sending them all to be refused says nothing more.
- */
-function stopsAll(error: unknown): string | null {
-  // A 401 to tokens an unlock replaced is of that request, not of the
-  // session: one that came again after it was sent once more is that
-  // object's failure (see REPLACED_TOKENS), and the rest go on.
-  if (!(error instanceof ApiError) || error.staleTokens) {
-    return null;
-  }
-  if (error.problem.status === 401) {
-    return 'The session ended.';
-  }
-  if (error.problem.status === 423 && error.problem.code === SESSION_LOCKED) {
-    return 'The session was locked.';
-  }
-  return null;
+/** Why the server says an activity stopped, where it did not end by itself or a kill. */
+const LOST = 'The node that ran it restarted or left: what it had not deleted is still there. Delete it again.';
+
+function isFinal(state: Activity['state']): boolean {
+  return state === 'cancelled' || state === 'done' || state === 'failed' || state === 'interrupted';
 }
 
 /**
- * Makes the deletions of one console: the state, and the sending. It belongs
- * to the console and to no screen, so that a deletion goes on whatever
- * screen is shown.
- *
- * Every object is one `DELETE` through the generated client, as the API has
- * it: the authorizer judges each for its own object, and nothing here
- * decides what may be deleted. At most DELETIONS_AT_ONCE are on their way,
- * counted over every deletion of every bucket. A refusal - Object Lock, no
- * right to it - is counted with its reason and the others go on; a session
- * that ended or was locked stops the rest. A 401 to tokens an unlock replaced
- * meanwhile is neither: that one request is sent again with the new tokens. A failure is not sent again: in a
- * bucket that keeps versions a second `DELETE` would be a second delete
- * marker, and running the deletion again does what a retry would.
+ * Makes the deletions of one console: the state, and following them. A
+ * deletion runs on the server as an activity (PLAN Goal AG, ADR-0040): it
+ * goes on when the console is closed and the session ends, as fast as the
+ * server can spare, and is in Settings › Platform › Activities with its kill
+ * switch. The console starts it, asks every POLL_MS how it stands, and can
+ * stop it. The server deletes each object as the user who started it: the
+ * authorizer judges each one, and nothing here decides what may be deleted.
  *
  * `notify` is told once what became of a deletion, not once an object.
  */
 export function createDeletions(
   notify: (notice: NoticeInput) => void,
-  { listingPage = LISTING_PAGE }: DeletionsOptions = {},
+  { pollMs = POLL_MS, user }: DeletionsOptions = {},
 ): DeletionsEngine {
   let state = NO_DELETIONS;
+  let disposed = false;
   const jobs = new Map<string, Job>();
   const subscribers = new Set<() => void>();
   const listeners = new Set<(event: DeletionEvent) => void>();
-  const turn = limiter(DELETIONS_AT_ONCE);
 
   const apply = (action: DeletionsAction) => {
     const next = deletionsReducer(state, action);
@@ -173,162 +182,232 @@ export function createDeletions(
     }
   };
 
-  const halt = (job: Job, reason: string) => {
-    apply({ type: 'stopped', id: job.id, reason });
-    job.stop.abort();
-  };
-
-  // Deletes one object, when its turn has come. It never rejects.
-  const deleteOne = async (job: Job, key: string) => {
-    try {
-      await withFreshTokens(() =>
-        unwrap(api.DELETE('/buckets/{bucket}/object', { params: { path: { bucket: job.bucket }, query: { key } } })),
-      );
-    } catch (error) {
-      const why = stopsAll(error);
-      if (why === null) {
-        apply({
-          type: 'refused',
-          id: job.id,
-          reason:
-            error instanceof ApiError && error.staleTokens ? REPLACED_TOKENS : reasonOf(error, 'The request failed'),
-        });
-      } else {
-        // The object is one of those the session stopped: not deleted, and
-        // not counted as refused for a reason of its own.
-        apply({ type: 'skipped', id: job.id, keys: 1 });
-        halt(job, why);
+  // The progress of a job: its activities summed, and the keys it has not
+  // sent yet counted as not begun once it has stopped.
+  const report = (job: Job) => {
+    const before = state.deletions.find((d) => d.id === job.id)?.deleted ?? 0;
+    let listed = 0;
+    let listedAll = true;
+    let deleted = 0;
+    let refused = 0;
+    let notBegun = 0;
+    const refusals = new Map<string, number>();
+    for (const a of job.activities) {
+      listed += a.listed;
+      listedAll &&= a.total >= 0;
+      deleted += a.deleted;
+      refused += a.failed;
+      notBegun += a.skipped;
+      for (const r of a.refusals) {
+        refusals.set(r.reason, (refusals.get(r.reason) ?? 0) + r.count);
       }
-      return;
     }
-    apply({ type: 'deleted', id: job.id });
-    tell({ type: 'deleted', id: job.id, bucket: job.bucket, key });
+    if (job.keys !== undefined) {
+      listed = job.keys.length;
+      listedAll = true;
+      if (job.stopping) {
+        notBegun += job.waiting.reduce((n, keys) => n + keys.length, 0);
+      }
+    }
+    apply({
+      type: 'progress',
+      id: job.id,
+      listed,
+      listedAll,
+      deleted,
+      refused,
+      notBegun,
+      refusals: [...refusals].map(([reason, count]) => ({ reason, count })),
+    });
+    if (deleted > before) {
+      tell({ type: 'progress', id: job.id, bucket: job.bucket });
+    }
   };
-
-  // Hands the keys to the queue; resolves when every one of them has been
-  // answered or was not begun.
-  const queueKeys = (job: Job, keys: readonly string[]): Promise<void> =>
-    Promise.all(
-      keys.map((key) =>
-        turn(() => deleteOne(job, key), job.stop.signal).catch(() => {
-          // Its turn came after the deletion was cancelled or stopped.
-          apply({ type: 'skipped', id: job.id, keys: 1 });
-        }),
-      ),
-    ).then(() => undefined);
 
   const settle = (job: Job) => {
+    if (job.timer !== undefined) {
+      clearTimeout(job.timer);
+    }
+    job.stopping = true;
+    report(job);
+    // How the server ended it: a kill from Activities is a cancel; a
+    // failure or an interruption is said with the server's reason.
+    for (const a of job.activities) {
+      if (a.state === 'cancelled') {
+        apply({ type: 'cancelled', id: job.id });
+      } else if ((a.state === 'failed' || a.state === 'interrupted') && a.stop_reason !== undefined) {
+        apply({ type: 'stopped', id: job.id, reason: `${a.stop_reason.charAt(0).toUpperCase()}${a.stop_reason.slice(1)}.` });
+      }
+    }
     apply({ type: 'over', id: job.id });
     jobs.delete(job.id);
     const deletion = state.deletions.find((d) => d.id === job.id);
-    if (deletion === undefined) {
+    if (deletion === undefined || disposed) {
       return;
     }
-    const outcome = outcomeOf(deletion);
     notify({
-      ...outcome,
+      ...outcomeOf(deletion),
       link: { href: routeHref(['buckets', job.bucket]), label: `Open ${job.bucket}` },
     });
-    tell({ type: 'settled', id: job.id, bucket: job.bucket, deleted: deletion.deleted, refused: deletion.refused });
+    tell({
+      type: 'settled',
+      id: job.id,
+      bucket: job.bucket,
+      deleted: deletion.deleted,
+      refused: deletion.refused,
+      keys: job.keys !== undefined && deletion.refused === 0 && deletion.notBegun === 0 ? job.keys : undefined,
+    });
   };
 
-  // Walks the listing of the whole bucket - no prefix, no folders - a page
-  // at a time, and deletes the keys of a page while the next is read: at
-  // most two pages are held. A page goes on from the last key of the page
-  // before, so a key that was deleted meanwhile moves nothing, and one that
-  // was refused is not found again. A key stored meanwhile behind where the
-  // walk is may be left: the outcome says so.
-  const walk = async (job: Job) => {
-    let token: string | undefined;
-    let previous: Promise<void> = Promise.resolve();
-    for (;;) {
-      if (job.stop.signal.aborted) {
-        break;
-      }
-      let page;
-      try {
-        page = await withFreshTokens(() =>
-          unwrap(
-            api.GET('/buckets/{bucket}/objects', {
-              params: { path: { bucket: job.bucket }, query: { continuation_token: token, limit: listingPage } },
-            }),
-          ),
-        );
-      } catch (error) {
-        if (!job.stop.signal.aborted) {
-          // The session is gone or locked: nothing more is sent. Otherwise
-          // the keys listed already are still deleted, and the walk stops.
-          const why = stopsAll(error);
-          if (why === null) {
-            const reason =
-              error instanceof ApiError && error.staleTokens
-                ? 'the password was checked again twice while the listing was on its way'
-                : reasonOf(error, 'the request failed');
-            apply({ type: 'stopped', id: job.id, reason: `The objects could not be listed: ${reason}.` });
-          } else {
-            halt(job, why);
-          }
-        }
-        break;
-      }
-      if (job.stop.signal.aborted) {
-        break;
-      }
-      const next = page.truncated ? page.next_continuation_token : undefined;
-      // A page that says there is more and does not say from where - or
-      // says from where it began - cannot be gone on from: the walk would
-      // end early, or never. What it holds is deleted; the walk stops, and
-      // says so: it is never "every object".
-      const stuck = page.truncated && (next === undefined || next === token);
-      const keys = page.objects.map((object) => object.key);
-      apply({ type: 'listed', id: job.id, keys: keys.length, last: !page.truncated });
-      const these = queueKeys(job, keys);
-      await previous;
-      previous = these;
-      if (stuck) {
-        apply({ type: 'stopped', id: job.id, reason: 'The listing could not go on.' });
-        break;
-      }
-      if (next === undefined) {
-        break;
-      }
-      token = next;
+  // Starts the next request of a job's keys, or its walk; false when it
+  // could not be started, and the job has stopped.
+  const start = async (job: Job, body: { keys: string[] } | { all: true }): Promise<boolean> => {
+    try {
+      const activity = await withFreshTokens(() =>
+        unwrap(api.POST('/buckets/{bucket}/deletions', { params: { path: { bucket: job.bucket } }, body })),
+      );
+      job.activities.push(activity);
+      return true;
+    } catch (error) {
+      apply({ type: 'stopped', id: job.id, reason: refusalOf(error) });
+      return false;
     }
-    await previous;
   };
 
-  const begin = (bucket: string): Job => {
-    const job: Job = { id: crypto.randomUUID(), bucket, stop: new AbortController() };
+  // Asks how the job's running activity stands, and goes on: the next
+  // request of keys when one ends, the end when the last does.
+  const poll = async (job: Job) => {
+    job.timer = undefined;
+    if (disposed) {
+      return;
+    }
+    const current = job.activities.at(-1);
+    if (current !== undefined && !isFinal(current.state)) {
+      try {
+        const now = await unwrap(api.GET('/activities/{id}', { params: { path: { id: current.id } } }));
+        job.activities[job.activities.length - 1] = now;
+      } catch (error) {
+        if (error instanceof ApiError && error.problem.status === 404) {
+          apply({ type: 'stopped', id: job.id, reason: LOST });
+          settle(job);
+          return;
+        }
+        // A locked session, a node that does not answer for a moment: the
+        // deletion goes on on the server, and is asked about again.
+      }
+    }
+    if (disposed) {
+      return;
+    }
+    const last = job.activities.at(-1);
+    if (last !== undefined && isFinal(last.state)) {
+      const next = job.waiting.shift();
+      if (next !== undefined && last.state === 'done' && !job.stopping) {
+        report(job);
+        if (!(await start(job, { keys: next }))) {
+          settle(job);
+          return;
+        }
+      } else {
+        settle(job);
+        return;
+      }
+    }
+    report(job);
+    job.timer = setTimeout(() => void poll(job), pollMs);
+  };
+
+  const begin = (bucket: string, deletion: Omit<NewDeletion, 'id' | 'bucket'>, keys?: readonly string[]): Job => {
+    const job: Job = { id: crypto.randomUUID(), bucket, waiting: [], keys, activities: [], stopping: false };
+    if (keys !== undefined) {
+      for (let i = 0; i < keys.length; i += KEYS_PER_REQUEST) {
+        job.waiting.push(keys.slice(i, i + KEYS_PER_REQUEST));
+      }
+    }
     jobs.set(job.id, job);
+    apply({ type: 'begun', deletion: { id: job.id, bucket, ...deletion } });
     return job;
   };
 
-  const deleteKeys = (bucket: string, keys: readonly string[]): string => {
-    const job = begin(bucket);
-    apply({ type: 'begun', deletion: { id: job.id, bucket, kind: 'selected', keys: keys.length } });
-    void queueKeys(job, keys).then(() => {
-      settle(job);
+  // Asks the server to stop the job's running activity.
+  const kill = (job: Job) => {
+    const current = job.activities.at(-1);
+    if (current !== undefined && !isFinal(current.state)) {
+      void unwrap(api.POST('/activities/{id}/cancel', { params: { path: { id: current.id } } })).then(
+        (now) => {
+          job.activities[job.activities.length - 1] = now;
+          // How it ended is asked at once, not at the next turn.
+          if (job.timer !== undefined) {
+            clearTimeout(job.timer);
+            void poll(job);
+          }
+        },
+        () => {
+          // Asked about at the next turn: the server says how it stands.
+        },
+      );
+    }
+  };
+
+  const run = (job: Job, body: { keys: string[] } | { all: true }) => {
+    void start(job, body).then((started) => {
+      if (!started) {
+        settle(job);
+        return;
+      }
+      // Cancelled while the server was being asked to start it.
+      if (job.stopping) {
+        kill(job);
+      }
+      void poll(job);
     });
+  };
+
+  const deleteKeys = (bucket: string, keys: readonly string[]): string => {
+    const job = begin(bucket, { kind: 'selected', keys: keys.length }, keys);
+    const first = job.waiting.shift() ?? [];
+    run(job, { keys: first });
     return job.id;
   };
 
   const deleteAll = (bucket: string, expected?: Expected): string => {
-    const job = begin(bucket);
-    apply({ type: 'begun', deletion: { id: job.id, bucket, kind: 'all', expected } });
-    void walk(job).then(() => {
-      settle(job);
-    });
+    const job = begin(bucket, { kind: 'all', expected });
+    run(job, { all: true });
     return job.id;
   };
 
   const cancel = (id: string) => {
     const job = jobs.get(id);
-    if (job === undefined || job.stop.signal.aborted) {
+    if (job === undefined || job.stopping) {
       return;
     }
+    job.stopping = true;
     apply({ type: 'cancelled', id });
-    job.stop.abort();
+    kill(job);
   };
+
+  // The user's console deletions that run on the server and are followed by
+  // nobody here: after a reload, or a console opened again.
+  const pickUp = async () => {
+    let list;
+    try {
+      list = await unwrap(api.GET('/activities', { params: { query: { state: 'running' } } }));
+    } catch {
+      return;
+    }
+    for (const a of [...list.activities].reverse()) {
+      const followed = [...jobs.values()].some((job) => job.activities.some((known) => known.id === a.id));
+      if (disposed || followed || a.initiator.user !== user || a.initiator.via !== 'console') {
+        continue;
+      }
+      const job = begin(a.bucket, a.kind === 'delete-all' ? { kind: 'all' } : { kind: 'selected', keys: a.total });
+      job.activities.push(a);
+      void poll(job);
+    }
+  };
+  if (user !== undefined) {
+    void pickUp();
+  }
 
   return {
     deleteKeys,
@@ -360,8 +439,11 @@ export function createDeletions(
       };
     },
     dispose: () => {
+      disposed = true;
       for (const job of jobs.values()) {
-        job.stop.abort();
+        if (job.timer !== undefined) {
+          clearTimeout(job.timer);
+        }
       }
       jobs.clear();
     },

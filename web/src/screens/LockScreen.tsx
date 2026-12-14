@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 
 import { ApiError, unlock, type Session } from '../api/client';
-import mark from '../assets/brand/cactusfs-mark.svg';
 import { ActivityBar } from '../ui/ActivityBar';
+import { BrandLockup } from '../ui/BrandLockup';
 import { reasonOf } from '../ui/reason';
 import { useUploadList, useUploads } from '../uploads/context';
 import { inFlight } from '../uploads/state';
@@ -175,7 +175,9 @@ export function LockScreen({ user, onUnlocked, onSignOut, onGivenUp }: LockScree
         aria-labelledby="lockscreen-title"
         aria-describedby="lockscreen-why"
       >
-        <img className="lockscreen-mark" src={mark} alt="CactusFS" />
+        <div className="lockscreen-brand">
+          <BrandLockup compact />
+        </div>
         <h1 id="lockscreen-title" className="lockscreen-title">
           <i className="bi bi-lock" aria-hidden="true" /> Session locked
         </h1>

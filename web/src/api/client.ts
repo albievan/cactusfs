@@ -56,6 +56,12 @@ export type ObjectMetadata = Schemas['ObjectMetadata'];
 export type ObjectAccess = Schemas['ObjectAccess'];
 /** What a listing says of who uploaded an object and how often it was downloaded. */
 export type ObjectAccessSummary = Schemas['ObjectAccessSummary'];
+/** Background work - a bulk deletion - that runs on a node after the request that started it (PLAN Goal AG). */
+export type Activity = Schemas['Activity'];
+/** The activities of every node, with each node's load. */
+export type ActivityList = Schemas['ActivityList'];
+/** How busy a node is: what its background work gives way to. */
+export type NodeLoad = Schemas['NodeLoad'];
 /** One page of what a search found. */
 export type SearchResults = Schemas['SearchResults'];
 /** A bucket or an object that a search found. */

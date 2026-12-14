@@ -103,8 +103,14 @@ type node struct {
 	cluster *app.ClusterService
 	// local is how this node was configured, as it says it when asked;
 	// settings gathers that of every node.
-	local       *localSettings
-	settings    *app.SettingsService
+	local    *localSettings
+	settings *app.SettingsService
+	// governor shares out what the node can spare for background work, and
+	// activities runs that work - bulk deletions (PLAN Goal AG). shared is
+	// activities as node RPC reads it: the RPC server starts first.
+	governor    *app.Governor
+	activities  *app.ActivityService
+	shared      atomic.Pointer[app.ActivityService]
 	idempotency *app.IdempotencyService
 	// targets defines the places outside the deployment that it sends to;
 	// delivery sends to them, while this node leads (ADR-0023).
@@ -327,6 +333,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	// How the buckets stand against their quotas, read when the metrics
 	// are scraped - and at most once every quotaGaugesReuse.
 	n.telemetry.ObserveQuotas(&quotaGauges{quotas: n.quotas, clock: n.clock})
+	n.governor = app.NewGovernor(cfg.BackgroundWorkers)
 	n.objects, err = app.NewObjectService(app.ObjectServiceConfig{
 		Index: meta, Buckets: meta, Uploads: meta, Drives: drives, Codec: erasurecodec.New(), KMS: kms,
 		TagDefinitions: tagDefinitions, Usage: usage, Quota: n.quotas,
@@ -336,7 +343,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		},
 		Authz: n.authorizer, Clock: n.clock, Entropy: rand.Reader, Logger: logger,
 		Auditor: n.auditor, Access: n.access, AccessStore: accessStore,
-		PreviewMaxSize: int64(cfg.PreviewMaxSizeMiB) << 20,
+		PreviewMaxSize: int64(cfg.PreviewMaxSizeMiB) << 20, Governor: n.governor,
 	})
 	if err != nil {
 		return err
@@ -525,6 +532,26 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	if err != nil {
 		return err
 	}
+	// Bulk deletions run here, as their initiators, and are listed and
+	// stopped from any node (PLAN Goal AG).
+	var peers ports.ActivityPeers
+	if n.rpc != nil {
+		peers = n.telemetry.InstrumentActivityPeers(n.rpc)
+	}
+	n.activities = app.NewActivityService(app.ActivityServiceConfig{
+		NodeID: n.id, Objects: n.objects, Authz: n.authorizer, IAM: identities, Sessions: sessionStore, Governor: n.governor,
+		Auditor: n.auditor, Clock: n.clock, Entropy: rand.Reader, Logger: logger, Peers: peers,
+		Nodes: func(ctx context.Context) ([]string, error) {
+			nodes, err := view.Nodes(ctx)
+			ids := make([]string, 0, len(nodes))
+			for _, node := range nodes {
+				ids = append(ids, node.ID)
+			}
+			return ids, err
+		},
+	})
+	n.shared.Store(n.activities)
+	n.telemetry.ObserveBackground(n.governor)
 	if err := n.openUpdates(ctx, cfg, view, others, logger); err != nil {
 		return err
 	}
@@ -948,6 +975,14 @@ func (n *node) startBackground(ctx context.Context, cfg serverConfig) {
 // they recorded as they stopped), then the metadata store, and releases the
 // drives.
 func (n *node) Close() error {
+	// What runs in the background for callers ends first, as interrupted,
+	// while the store its deletes go to is still open.
+	var stopping error
+	if n.activities != nil {
+		n.shared.Store(nil)
+		stopping = n.activities.Close(activitiesStopTimeout)
+		n.activities = nil
+	}
 	if n.stopBackground != nil {
 		n.stopBackground()
 		n.background.Wait()
@@ -973,7 +1008,8 @@ func (n *node) Close() error {
 	n.telemetry.ObserveNodeCertificate(nil)
 	n.telemetry.ObserveTLS(telemetry.TLSUseNode, nil)
 	n.telemetry.ObserveHandshakes(nil)
-	var errs []error
+	n.telemetry.ObserveBackground(nil)
+	errs := []error{stopping}
 	if n.meta != nil {
 		// Let the others carry on without waiting for an election timeout.
 		n.meta.HandOver()

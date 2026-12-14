@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import type { Identity, ServerVersion } from './api/client';
-import logo from './assets/brand/cactusfs-logo-reversed.svg';
-import mark from './assets/brand/cactusfs-mark.svg';
-import { useDeletions } from './deletions/context';
 import { navigate, routeHref, useRoute } from './router';
 import { ActivityBar } from './ui/ActivityBar';
+import { BrandLockup } from './ui/BrandLockup';
 import { UpdatesNoticeContext, useAskedUpdates } from './updates/context';
 import { useUploads } from './uploads/context';
 
@@ -29,12 +27,14 @@ interface Section {
 
 /**
  * The places under Settings (Albie, 2026-12-12): how the deployment sends
- * email, and - under Platform - what every node is configured with. The
- * first is where Settings itself leads.
+ * email, and - under Platform - what every node is configured with and the
+ * work the nodes do in the background (PLAN Goal AG). The first is where
+ * Settings itself leads.
  */
 export const SETTINGS_PAGES: SubSection[] = [
   { segment: 'email', label: 'Email', icon: 'bi-envelope' },
   { segment: 'nodes', label: 'CactusFS Nodes', icon: 'bi-hdd-stack', group: 'Platform' },
+  { segment: 'activities', label: 'Activities', icon: 'bi-activity', group: 'Platform' },
 ];
 
 /** The places in order, those of one group together under its heading. */
@@ -148,7 +148,6 @@ export function Layout({ identity, onSignOut, children }: LayoutProps) {
     }
   }
   const uploads = useUploads();
-  const deletions = useDeletions();
   // Whether the question "sign out and stop the uploads?" is being asked.
   const [leaving, setLeaving] = useState(false);
   // The control that asked it: the keyboard is back on it when the answer is "stay".
@@ -183,10 +182,10 @@ export function Layout({ identity, onSignOut, children }: LayoutProps) {
   }, [folded]);
 
   // Signing out with nothing on its way is done at once, as it always was.
-  // Uploads and deletions end with the session: with either on its way it
-  // asks first.
+  // Uploads end with the session: with one on its way it asks first. A
+  // deletion runs on the server and goes on (PLAN Goal AG).
   const signOut = () => {
-    if (uploads.busy() || deletions.busy()) {
+    if (uploads.busy()) {
       setLeaving(true);
     } else {
       onSignOut();
@@ -208,7 +207,9 @@ export function Layout({ identity, onSignOut, children }: LayoutProps) {
           <header className="sidebar">
             <div className="sidebar-head">
               <a className="sidebar-brand" href={routeHref(['buckets'])}>
-                <img className="sidebar-logo" src={folded ? mark : logo} alt="CactusFS" />
+                <span className="sidebar-logo">
+                  <BrandLockup markOnly={folded} compact />
+                </span>
               </a>
               {build !== null && (
                 <p className="sidebar-version" title={build.hint}>
@@ -354,7 +355,6 @@ export function Layout({ identity, onSignOut, children }: LayoutProps) {
                     onLeave: () => {
                       setLeaving(false);
                       uploads.cancelAll();
-                      deletions.cancelAll();
                       onSignOut();
                     },
                     onStay: () => {

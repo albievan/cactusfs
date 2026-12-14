@@ -209,7 +209,7 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 			Settings: n.settings, SubBuckets: n.subBuckets, Targets: n.targets, TagDefinitions: n.tagDefinitions, Updates: n.updates,
 			Quotas: n.quotas, Counter: n.counter, Notifications: n.notifications, Replication: n.replication,
 			PolicyTools: n.policyTools, Explain: n.explain, BucketLinks: n.bucketLinks,
-			MailSettings: n.mailSettings, PasswordResets: n.passwordResets,
+			MailSettings: n.mailSettings, PasswordResets: n.passwordResets, Activities: n.activities,
 			Idempotency: n.idempotency, Identities: n.identities,
 			Clock: n.clock, Logger: logger,
 			SpecYAML: openapi.AdminYAML(), SpecJSON: openapi.AdminJSON(), Observe: tel.ObserveAdmin,

@@ -1,0 +1,307 @@
+import { useCallback, useEffect, useState } from 'react';
+
+import { api, unwrap, type Activity, type ActivityList, type NodeLoad } from '../api/client';
+import { countOf } from '../deletions/state';
+import { ConfirmButton } from '../ui/ConfirmButton';
+import { formatTime } from '../ui/format';
+import { useAction, useLoad } from '../ui/hooks';
+import { Loading } from '../ui/Loading';
+import { ProblemNotice } from '../ui/ProblemNotice';
+
+/** How often the page asks how the activities stand, while it is shown. */
+export const ACTIVITIES_REFRESH_MS = 2000;
+
+/** What an activity does, in words. */
+const KINDS: Record<Activity['kind'], string> = {
+  'delete-keys': 'Delete selected',
+  'delete-all': 'Delete all',
+};
+
+/** Where an activity stands, in words, and how it is marked. */
+const STATES: Record<Activity['state'], { label: string; badge: string }> = {
+  queued: { label: 'Queued', badge: 'text-bg-secondary' },
+  running: { label: 'Running', badge: 'text-bg-primary' },
+  cancelling: { label: 'Stopping', badge: 'text-bg-warning' },
+  cancelled: { label: 'Stopped', badge: 'text-bg-warning' },
+  done: { label: 'Done', badge: 'text-bg-success' },
+  failed: { label: 'Failed', badge: 'text-bg-danger' },
+  interrupted: { label: 'Interrupted', badge: 'text-bg-danger' },
+};
+
+function isFinal(a: Activity): boolean {
+  return a.state === 'cancelled' || a.state === 'done' || a.state === 'failed' || a.state === 'interrupted';
+}
+
+/** Who started an activity: the user and how, or the root key. */
+function initiatorOf(a: Activity): { who: string; how: string } {
+  const { user, access_key_id: key, via } = a.initiator;
+  if (via === 'root') {
+    return { who: 'root', how: key === undefined ? 'root key' : `root key ${key}` };
+  }
+  return { who: user ?? '-', how: via === 'console' ? 'console' : `API key ${key ?? ''}`.trim() };
+}
+
+/** How far an activity is: what was answered, of how many. */
+function progressOf(a: Activity): { done: number; total: number | null; share: number } {
+  const done = a.deleted + a.failed;
+  const total = a.total >= 0 ? a.total : null;
+  const of = total ?? Math.max(a.listed, 1);
+  return { done, total, share: of === 0 ? 1 : Math.min(1, done / of) };
+}
+
+/** "Delete all of photos under 2024/", "Delete selected of photos". */
+function whatOf(a: Activity): string {
+  return `${KINDS[a.kind]} in ${a.bucket}${a.prefix === undefined ? '' : ` under ${a.prefix}`}`;
+}
+
+/**
+ * Settings › Platform › Activities (PLAN Goal AG): the work every node does
+ * in the background for its users - bulk deletions, which go on after the
+ * browser is closed - with who started each, how far it is, and the workers
+ * ("threads") and deletes in flight ("connections") it has; each node's load,
+ * which background work gives way to; and a kill switch. A user sees what
+ * they started; `admin:GetActivity` shows every one, `admin:CancelActivity`
+ * stops any. What may be done is the server's to say (`may_cancel`).
+ */
+export function ActivitiesScreen() {
+  const load = useCallback((signal: AbortSignal) => unwrap(api.GET('/activities', { signal })), []);
+  const loaded = useLoad(load);
+  const [showFinished, setShowFinished] = useState(true);
+  const stop = useAction();
+  const { reload } = loaded;
+
+  // Live while the page is shown and the tab is visible.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        reload();
+      }
+    }, ACTIVITIES_REFRESH_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [reload]);
+
+  const list: ActivityList | undefined = loaded.data;
+  const running = list?.activities.filter((a) => !isFinal(a)) ?? [];
+  const finished = list?.activities.filter(isFinal) ?? [];
+
+  const kill = (a: Activity) => {
+    void stop.run(
+      async () => {
+        await unwrap(api.POST('/activities/{id}/cancel', { params: { path: { id: a.id } } }));
+        reload();
+      },
+      { done: `Stopping: ${whatOf(a)}`, failed: `Could not stop: ${whatOf(a)}` },
+    );
+  };
+
+  return (
+    <>
+      <p className="page-trail text-body-secondary">Settings · Platform</p>
+      <h1>Activities</h1>
+      <p className="text-body-secondary activities-intro">
+        Work the nodes do in the background - bulk deletions. It goes on when the browser is closed. Uploads come first, then
+        downloads: a node gives its background work fewer workers while it serves them.
+      </p>
+      <p>
+        <button type="button" className="btn btn-outline-secondary" onClick={reload} title="Ask the nodes again now">
+          <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Reload</span>
+        </button>
+      </p>
+      <ProblemNotice error={stop.error ?? loaded.error} />
+      {loaded.loading && list === undefined ? <Loading /> : null}
+      {list === undefined ? null : (
+        <>
+          <NodeLoads nodes={list.nodes} unreachable={list.unreachable} />
+          <section className="card card-body panel" aria-labelledby="activities-running">
+            <h2 id="activities-running">Running</h2>
+            {running.length === 0 ? (
+              <p className="mb-0">Nothing is running.</p>
+            ) : (
+              <ActivityTable activities={running} onKill={kill} busy={stop.busy} />
+            )}
+          </section>
+          <section className="card card-body panel" aria-labelledby="activities-finished">
+            <div className="activities-head">
+              <h2 id="activities-finished">Finished</h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                aria-expanded={showFinished}
+                aria-controls="activities-finished-table"
+                onClick={() => {
+                  setShowFinished(!showFinished);
+                }}
+              >
+                <i className={showFinished ? 'bi bi-chevron-up' : 'bi bi-chevron-down'} aria-hidden="true" />{' '}
+                <span className="btn-text">{showFinished ? 'Hide' : `Show ${String(finished.length)}`}</span>
+              </button>
+            </div>
+            <div id="activities-finished-table" hidden={!showFinished}>
+              {finished.length === 0 ? (
+                <p className="mb-0">Nothing has finished in the last day.</p>
+              ) : (
+                <ActivityTable activities={finished} onKill={kill} busy={stop.busy} />
+              )}
+            </div>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+/** Each node's load: what it serves, and what it gives the background. */
+function NodeLoads({ nodes, unreachable }: { nodes: NodeLoad[]; unreachable: string[] }) {
+  return (
+    <section className="card card-body panel" aria-labelledby="activities-nodes">
+      <h2 id="activities-nodes">Nodes</h2>
+      <div className="table-responsive grid-scroll">
+        <table className="table align-middle grid" aria-label="The load of each node">
+          <thead>
+            <tr>
+              <th scope="col">Node</th>
+              <th scope="col" title="Objects being uploaded now: they come first">
+                Uploads
+              </th>
+              <th scope="col" title="Objects being downloaded now: they come next">
+                Downloads
+              </th>
+              <th scope="col" title="Background workers alive, of those the node allows now, of the most it allows">
+                Threads
+              </th>
+              <th scope="col" title="Deletes the background workers have in flight">
+                Connections
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {nodes.map((node) => (
+              <tr key={node.node}>
+                <td data-label="Node">
+                  <code>{node.node}</code>
+                </td>
+                <td data-label="Uploads">{countOf(node.uploads)}</td>
+                <td data-label="Downloads">{countOf(node.downloads)}</td>
+                <td data-label="Threads">
+                  {countOf(node.threads)} of {countOf(node.budget)}{' '}
+                  <span className="text-body-secondary">(most {countOf(node.max)})</span>
+                </td>
+                <td data-label="Connections">{countOf(node.connections)}</td>
+              </tr>
+            ))}
+            {unreachable.map((node) => (
+              <tr key={node} className="text-body-secondary">
+                <td data-label="Node">
+                  <code>{node}</code>
+                </td>
+                <td colSpan={4}>Did not answer: its activities are not shown.</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+interface ActivityTableProps {
+  activities: Activity[];
+  onKill: (a: Activity) => void;
+  busy: boolean;
+}
+
+function ActivityTable({ activities, onKill, busy }: ActivityTableProps) {
+  return (
+    <div className="table-responsive grid-scroll">
+      <table className="table table-hover align-middle grid activities-table">
+        <thead>
+          <tr>
+            <th scope="col">Started</th>
+            <th scope="col">Activity</th>
+            <th scope="col">Started by</th>
+            <th scope="col">Node</th>
+            <th scope="col">Progress</th>
+            <th scope="col" title="Workers it has alive now">
+              Threads
+            </th>
+            <th scope="col" title="Deletes it has in flight now">
+              Connections
+            </th>
+            <th scope="col">State</th>
+            <th scope="col">
+              <span className="visually-hidden">Kill switch</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {activities.map((a) => {
+            const by = initiatorOf(a);
+            const progress = progressOf(a);
+            const state = STATES[a.state];
+            return (
+              <tr key={a.id}>
+                <td data-label="Started">{formatTime(a.created_at)}</td>
+                <td data-label="Activity">
+                  {KINDS[a.kind]} <span className="text-body-secondary">in</span> <strong>{a.bucket}</strong>
+                  {a.prefix === undefined ? null : (
+                    <>
+                      {' '}
+                      <span className="text-body-secondary">under</span> <code>{a.prefix}</code>
+                    </>
+                  )}
+                </td>
+                <td data-label="Started by">
+                  {by.who}
+                  <br />
+                  <small className="text-body-secondary">{by.how}</small>
+                </td>
+                <td data-label="Node">
+                  <code>{a.node}</code>
+                </td>
+                <td data-label="Progress" className="activities-progress">
+                  <progress
+                    className="upload-bar"
+                    value={progress.share}
+                    max={1}
+                    aria-label={`Progress of ${whatOf(a)}`}
+                  />
+                  <small>
+                    {countOf(a.deleted)} deleted
+                    {a.failed > 0 ? ` · ${countOf(a.failed)} not deleted` : ''}
+                    {a.skipped > 0 ? ` · ${countOf(a.skipped)} not begun` : ''} · of{' '}
+                    {progress.total === null ? `at least ${countOf(a.listed)}` : countOf(progress.total)}
+                  </small>
+                  {a.refusals.length === 0 ? null : (
+                    <small className="d-block text-body-secondary">
+                      {a.refusals.map((r) => `${r.reason} (${countOf(r.count)})`).join('; ')}
+                    </small>
+                  )}
+                </td>
+                <td data-label="Threads">{countOf(a.threads)}</td>
+                <td data-label="Connections">{countOf(a.connections)}</td>
+                <td data-label="State">
+                  <span className={`badge ${state.badge}`}>{state.label}</span>
+                  {a.stop_reason === undefined ? null : <small className="d-block text-body-secondary">{a.stop_reason}</small>}
+                </td>
+                <td data-label="Kill switch">
+                  {a.may_cancel ? (
+                    <ConfirmButton
+                      label="Kill"
+                      question={`Stop ${whatOf(a)}? What is not deleted yet stays.`}
+                      disabled={busy}
+                      onConfirm={() => {
+                        onKill(a);
+                      }}
+                    />
+                  ) : null}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}

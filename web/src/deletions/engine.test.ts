@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { unlock } from '../api/client';
+import type { Activity } from '../api/client';
 import type { NoticeInput } from '../notices/state';
-import { CSRF_TOKEN, fakeApi, json, noContent, refusal, SERVER } from '../test/fakeApi';
-import { createDeletions, DELETIONS_AT_ONCE, LISTING_PAGE, REPLACED_TOKENS, type DeletionsEngine } from './engine';
+import { fakeApi, json, problem, refusal, type Call } from '../test/fakeApi';
+import { createDeletions, KEYS_PER_REQUEST, type DeletionEvent, type DeletionsEngine } from './engine';
 
-// The deletions by themselves: no screen, no React. The requests are real
-// promises through the client, as in the other tests.
+// The deletions by themselves: no screen, no React. A deletion runs on the
+// server (PLAN Goal AG); the engine starts it, asks how it stands and can
+// stop it. The requests are real promises through the client.
 
 /** Waits, by the real clock, until something is so. */
 async function until(what: () => boolean, said = 'what was waited for'): Promise<void> {
@@ -27,113 +28,155 @@ afterEach(() => {
   engine = null;
 });
 
-describe('the deletions engine', () => {
-  it('sends a deletion once more, and no more, when the tokens it went with were replaced while it was on its way', async () => {
-    window.sessionStorage.setItem('cactusfs.csrf', CSRF_TOKEN);
-    // The server's tokens: each accepted password replaces them.
-    let current = CSRF_TOKEN;
-    let unlocks = 0;
-    const api = fakeApi({
-      'POST /session/unlock': () => {
-        unlocks += 1;
-        current = `csrf-${String(unlocks)}`;
-        return json(200, { user: 'alice', csrf_token: current, expires_at: '2026-10-15T12:00:00Z', server: SERVER });
-      },
-      'DELETE /buckets/b/object': (call) =>
-        call.headers.get('X-CSRF-Token') === current ? noContent() : refusal(401, 'InvalidCredentials', 'Not signed in'),
-    });
-    // Every DELETE is held on its way until the test lets it go.
-    const waiting: (() => void)[] = [];
-    const answer = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'DELETE') {
-        await new Promise<void>((resolve) => {
-          waiting.push(resolve);
-        });
+/** An activity as the server answers it. */
+function activityOf(id: string, more: Partial<Activity> = {}): Activity {
+  return {
+    id,
+    node: 'node-a',
+    kind: 'delete-keys',
+    bucket: 'photos',
+    initiator: { user: 'alice', via: 'console' },
+    state: 'running',
+    created_at: '2026-12-13T10:00:00Z',
+    total: 0,
+    listed: 0,
+    deleted: 0,
+    failed: 0,
+    skipped: 0,
+    refusals: [],
+    threads: 1,
+    connections: 0,
+    may_cancel: true,
+    ...more,
+  };
+}
+
+/** A server that deletes at once every key it is asked to: each start is done when it is first asked about. */
+function server() {
+  const started: { keys?: string[]; all?: boolean }[] = [];
+  const activities = new Map<string, Activity>();
+  const api = fakeApi({
+    'POST /buckets/photos/deletions': (call: Call) => {
+      const body = JSON.parse(call.body) as { keys?: string[]; all?: boolean };
+      started.push(body);
+      const n = body.keys?.length ?? 0;
+      const a = activityOf(`a${String(started.length)}`, { total: n, listed: n });
+      activities.set(a.id, a);
+      return json(202, a);
+    },
+    'GET /activities/*': (call: Call) => {
+      const a = activities.get(call.path.split('/')[2] ?? '');
+      if (a === undefined) {
+        return problem(404, 'No such entity');
       }
-      return answer(request);
-    });
+      if (a.state === 'running') {
+        a.state = 'done';
+        a.deleted = a.listed;
+      }
+      return json(200, a);
+    },
+  });
+  return { api, started, activities };
+}
+
+describe('the deletions engine', () => {
+  it(`starts the keys in requests of at most ${String(KEYS_PER_REQUEST)}, one after the other, and adds up what they did`, async () => {
+    const { api, started } = server();
     const notices: NoticeInput[] = [];
-    engine = createDeletions((notice) => notices.push(notice));
+    const events: DeletionEvent[] = [];
+    engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+    engine.listen((event) => events.push(event));
+    const keys = Array.from({ length: KEYS_PER_REQUEST * 2 + 500 }, (_, i) => `k${String(i)}`);
+    engine.deleteKeys('photos', keys);
+    await until(() => notices.length === 1, 'the notice');
 
-    engine.deleteKeys('b', ['k']);
-    await until(() => waiting.length === 1, 'the deletion');
-    await unlock('the password');
-    // Answered 401 to the tokens the password replaced: sent once more.
-    waiting.shift()?.();
-    await until(() => waiting.length === 1, 'the deletion sent again');
-    await unlock('the password');
-    // The same again: it is not sent a third time.
-    waiting.shift()?.();
-    await until(() => notices.length === 1, 'the outcome');
-
-    expect(api.callsTo('DELETE', '/buckets/b/object')).toHaveLength(2);
-    expect(waiting).toHaveLength(0);
-    expect(notices[0]).toMatchObject({ kind: 'error', title: 'Deleted 0 of 1 object from b: 1 not deleted' });
-    expect(notices[0]?.detail).toContain(REPLACED_TOKENS);
-    // The session did not end, and nothing says it did.
-    expect(notices[0]?.detail).not.toMatch(/session ended/i);
-    expect(engine.getState().deletions[0]?.stopped).toBeUndefined();
+    expect(started.map((body) => body.keys?.length)).toEqual([KEYS_PER_REQUEST, KEYS_PER_REQUEST, 500]);
+    expect(started.flatMap((body) => body.keys)).toEqual(keys);
+    expect(notices[0]?.title).toBe(`Deleted 2 500 objects from photos`);
+    expect(engine.getState().deletions[0]).toMatchObject({ deleted: 2500, refused: 0, notBegun: 0, running: false });
+    // Every key is known gone: a screen that lists them leaves them out.
+    const settled = events.find((event) => event.type === 'settled');
+    expect(settled?.type === 'settled' ? settled.keys : undefined).toEqual(keys);
+    expect(api.callsTo('DELETE', '/buckets/photos/object')).toHaveLength(0);
   });
 
-  it(`walks the listing in pages of ${String(LISTING_PAGE)} unless told otherwise, beyond the first, never more than ${String(DELETIONS_AT_ONCE)} at once`, async () => {
-    window.sessionStorage.setItem('cactusfs.csrf', CSRF_TOKEN);
-    const keys = Array.from({ length: LISTING_PAGE + 5 }, (_, i) => `k${String(i + 1).padStart(5, '0')}`);
-    const held = new Set(keys);
+  it('says why it could not start, and starts nothing more', async () => {
     const api = fakeApi({
-      'GET /buckets/b/objects': (call) => {
-        const limit = Number(call.query.get('limit') ?? '200');
-        const after = call.query.get('continuation_token') ?? '';
-        const rest = [...held].sort().filter((key) => key > after);
-        const page = rest.slice(0, limit);
-        const truncated = rest.length > limit;
-        return json(200, {
-          objects: page.map((key) => ({ key, size: 1, etag: '"e"', last_modified: '2026-10-01T00:00:00Z' })),
-          common_prefixes: [],
-          truncated,
-          access_included: false,
-          next_continuation_token: truncated ? page.at(-1) : undefined,
-        });
-      },
-      'DELETE /buckets/b/object': (call) => {
-        held.delete(call.query.get('key') ?? '');
-        return noContent();
-      },
-    });
-    // How many DELETEs are on their way at once, in the browser.
-    let flying = 0;
-    let most = 0;
-    const answer = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method !== 'DELETE') {
-        return answer(request);
-      }
-      flying += 1;
-      most = Math.max(most, flying);
-      try {
-        // A turn of the event loop on the way, as a network would take.
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 0);
-        });
-        return await answer(request);
-      } finally {
-        flying -= 1;
-      }
+      'POST /buckets/photos/deletions': () => refusal(429, 'TooManyRequests', 'Too many requests at once'),
     });
     const notices: NoticeInput[] = [];
-    engine = createDeletions((notice) => notices.push(notice));
+    engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+    engine.deleteKeys('photos', Array.from({ length: KEYS_PER_REQUEST + 1 }, (_, i) => `k${String(i)}`));
+    await until(() => notices.length === 1, 'the notice');
+    expect(api.callsTo('POST', '/buckets/photos/deletions')).toHaveLength(1);
+    expect(notices[0]?.detail).toContain('As many deletions of yours are under way as may be');
+    expect(engine.busy()).toBe(false);
+  });
 
-    engine.deleteAll('b', { count: keys.length, atLeast: false });
-    await until(() => notices.length === 1, 'the outcome');
+  it('stops on the server a deletion cancelled before the server had answered its start', async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const a = activityOf('a1', { total: 3, listed: 3 });
+    const api = fakeApi({
+      'POST /buckets/photos/deletions': () => json(202, a),
+      'POST /activities/*': () => {
+        a.state = 'cancelled';
+        a.skipped = 3;
+        return json(202, a);
+      },
+      'GET /activities/*': () => json(200, a),
+    });
+    const notices: NoticeInput[] = [];
+    engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+    // The start is held on its way back.
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await inner(input, init);
+      if (String(input instanceof Request ? input.url : input).endsWith('/deletions')) {
+        await held;
+      }
+      return response;
+    });
+    const id = engine.deleteKeys('photos', ['x', 'y', 'z']);
+    await until(() => api.callsTo('POST', '/buckets/photos/deletions').length === 1);
+    engine.cancel(id);
+    answer();
+    await until(() => notices.length === 1, 'the notice');
+    expect(api.callsTo('POST', '/activities/a1/cancel')).toHaveLength(1);
+    expect(notices[0]?.title).toBe('The deletion from photos was cancelled: 0 objects deleted, 3 not begun');
+  });
 
-    expect(notices[0]).toMatchObject({ kind: 'success', title: 'Deleted every object of b: 1 005 objects' });
-    expect(held.size).toBe(0);
-    expect(api.callsTo('DELETE', '/buckets/b/object')).toHaveLength(keys.length);
-    const pages = api.callsTo('GET', '/buckets/b/objects');
-    expect(pages.map((call) => call.query.get('limit'))).toEqual([String(LISTING_PAGE), String(LISTING_PAGE)]);
-    expect(pages.map((call) => call.query.get('continuation_token'))).toEqual([null, keys[LISTING_PAGE - 1]]);
-    expect(most).toBe(DELETIONS_AT_ONCE);
+  it("follows again the user's own console deletions running on the server, and no one else's", async () => {
+    const mine = activityOf('mine', { kind: 'delete-all', total: -1, listed: 4, deleted: 2 });
+    const viaKey = activityOf('key', { initiator: { user: 'alice', access_key_id: 'AK', via: 'api-key' } });
+    const theirs = activityOf('theirs', { initiator: { user: 'bob', via: 'console' } });
+    const api = fakeApi({
+      'GET /activities': () => json(200, { nodes: [], unreachable: [], activities: [mine, viaKey, theirs] }),
+      'GET /activities/*': (call: Call) => json(200, call.path.endsWith('/mine') ? mine : theirs),
+    });
+    engine = createDeletions(() => undefined, { pollMs: 1, user: 'alice' });
+    const current = engine;
+    await until(() => current.getState().deletions.length === 1, 'the deletion picked up');
+    expect(api.callsTo('GET', '/activities')[0]?.query.get('state')).toBe('running');
+    await until(() => current.getState().deletions[0]?.deleted === 2, 'its progress');
+    expect(current.getState().deletions[0]).toMatchObject({ bucket: 'photos', kind: 'all', running: true });
+    expect(api.calls.some((call) => call.path === '/activities/theirs' || call.path === '/activities/key')).toBe(false);
+  });
+
+  it('stops asking when the console goes away; the server goes on', async () => {
+    const { api } = server();
+    engine = createDeletions(() => undefined, { pollMs: 1 });
+    engine.deleteAll('photos');
+    await until(() => api.callsTo('POST', '/buckets/photos/deletions').length === 1);
+    engine.dispose();
+    engine = null;
+    const asked = api.calls.length;
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 30);
+    });
+    expect(api.calls.length).toBeLessThanOrEqual(asked + 1);
+    expect(api.calls.some((call) => call.path.endsWith('/cancel'))).toBe(false);
   });
 });

@@ -181,6 +181,13 @@ const (
 	ActionGetMailSettings Action = "admin:GetMailSettings"
 	// ActionPutMailSettings allows setting, removing and testing them.
 	ActionPutMailSettings Action = "admin:PutMailSettings"
+	// ActionGetActivity allows seeing an activity - background work such
+	// as a bulk deletion - on "activity/<id>" (PLAN Goal AG). Who started
+	// one may see it without it (Request.Initiator).
+	ActionGetActivity Action = "admin:GetActivity"
+	// ActionCancelActivity allows stopping an activity: the kill switch.
+	// Who started one may stop it without it.
+	ActionCancelActivity Action = "admin:CancelActivity"
 )
 
 // The admin actions of quotas, targets and replication (ADR-0023 to
@@ -497,6 +504,14 @@ type Request struct {
 	// version it has resolved, never from what a caller sent, and is
 	// never stored or sent anywhere.
 	ObjectCreator string
+	// Initiator is who started the activity the request is about, as
+	// activity.Initiator.Owner names it ("user/alice"), or empty. Only
+	// ActionGetActivity and ActionCancelActivity look at it: the user it
+	// names owns the activity, and may see and stop it unless a policy
+	// denies it (PLAN Goal AG). It is set by the use case from the activity,
+	// only when the user is the one who started it (the same creation
+	// time), never from what a caller sent.
+	Initiator string
 	// SubBucketPolicy is the policy of the registered sub-bucket the
 	// request is in, if it has one (ADR-0017): the sub-bucket of
 	// Resource.Key, or of ListPrefix for a listing. Decide checks that the
@@ -727,13 +742,22 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 }
 
 // owns reports whether the request is the preview of an object version by
-// the user who committed it: what makes a policy's silence an Allow
-// (ADR-0028). Nothing but a user owns a version - a version committed with
+// the user who committed it (ADR-0028), or the sight or stop of an activity
+// by the user who started it (PLAN Goal AG): what makes a policy's silence
+// an Allow. Nothing but a user owns a version - a version committed with
 // the root identity or by a node names no user - and nothing but a preview
 // is decided by ownership.
 func owns(req Request) bool {
-	return req.Action == ActionPreviewObject && req.Principal.User != "" &&
-		req.ObjectCreator == "user/"+req.Principal.User
+	if req.Principal.User == "" {
+		return false
+	}
+	switch req.Action {
+	case ActionPreviewObject:
+		return req.ObjectCreator == "user/"+req.Principal.User
+	case ActionGetActivity, ActionCancelActivity:
+		return req.Initiator == "user/"+req.Principal.User
+	}
+	return false
 }
 
 // RootCredential is the deployment's root API key as it is stored: the secret

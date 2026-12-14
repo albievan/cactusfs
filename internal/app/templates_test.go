@@ -106,6 +106,17 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 	if err := f.buckets.Create(ctx, root, "photos"); err != nil {
 		t.Fatal(err)
 	}
+	// Bulk deletions (PLAN Goal AG), and one that is there to be seen and
+	// stopped by every caller of the walk.
+	activities := app.NewActivityService(app.ActivityServiceConfig{
+		NodeID: "n1", Objects: f.objects, Authz: f.authz, IAM: identities, Sessions: identities, Governor: app.NewGovernor(0),
+		Auditor: auditor, Clock: f.clock, Entropy: rand.Reader,
+	})
+	t.Cleanup(func() { _ = activities.Close(10 * time.Second) })
+	seen, err := activities.StartDeletion(ctx, root, app.DeletionInput{Bucket: "photos", Keys: []string{"gone/nothing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	version := f.put(t, "photos", "team/a.png", []byte("a picture"))
 	if _, err := services.iam.CreateUser(ctx, root, app.UserInput{Name: "alice"}); err != nil {
 		t.Fatal(err)
@@ -298,6 +309,12 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		ignore(services.tags.Create(ctx, p, app.TagDefinitionInput{Key: "team/x", Values: []string{"a"}}))
 		ignore(services.tags.Get(ctx, p, "team/x"))
 		ignore(services.tags.Delete(ctx, p, "team/x"))
+		// Activities: started, listed, shown and stopped.
+		ignore(activities.StartDeletion(ctx, p, app.DeletionInput{Bucket: "photos", Keys: []string{"gone/other"}}))
+		ignore(activities.StartDeletion(ctx, p, app.DeletionInput{Bucket: "photos", All: true, Prefix: "gone/"}))
+		ignore(activities.List(ctx, p, app.ActivitiesAll))
+		ignore(activities.Get(ctx, p, seen.ID))
+		ignore(activities.Cancel(ctx, p, seen.ID))
 	}
 	script(root)
 	nobody := iam.Principal{AccessKeyID: "AKIANOBODY0000000000", User: "nobody", Session: session("10.0.0.3")}

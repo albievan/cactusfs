@@ -270,6 +270,7 @@ test. The binary reads no file of variables: what starts it hands it its environ
 | `--scrub-interval` | `CACTUSFS_SCRUB_INTERVAL` | `24h` | pause between two passes of the scrubber, which verifies and heals every object; 0 disables it. The same on every node |
 | `--scrub-rate-mib` | `CACTUSFS_SCRUB_RATE_MIB` | `64` | limit on how fast the scrubber reads, in MiB per second; 0 is no limit. The same on every node |
 | `--lifecycle-interval` | `CACTUSFS_LIFECYCLE_INTERVAL` | `1h` | pause between two passes of the worker that carries out the lifecycle rules of buckets; 0 disables it. The same on every node |
+| `--background-workers` | `CACTUSFS_BACKGROUND_WORKERS` | `0` | the most workers this node gives background work - bulk deletions, which go on after the browser is closed - while it serves nothing else (`4` to `256`, or `0` for four for each processor). Uploads come first and downloads next: each upload in flight takes 4 of them and each download 2, and an activity always keeps one (PLAN Goal AG) |
 | `--gc-interval` | `CACTUSFS_GC_INTERVAL` | `1h` | pause between two passes of the garbage collector for unreferenced shards; 0 disables it |
 | `--gc-grace` | `CACTUSFS_GC_GRACE` | `24h` | minimum age of an unreferenced shard before it is removed (at least `1h`). The same on every node |
 | `--access-flush-interval` | `CACTUSFS_ACCESS_FLUSH_INTERVAL` | `30s` | how often the downloads this node counted are recorded with the objects, at least 5s; a node that crashes loses up to this much of the count |
@@ -506,6 +507,11 @@ Prometheus client and are not listed.
 | `cactusfs_delivery_targets` | gauge | `kind`, `state` | targets by kind and state of delivery: `ok`, `retrying`, `stalled`; every kind and state is a series, 0 where none is; exposed by the node that leads the metadata group and absent on every other, so aggregate with `max` (during a change of leader two nodes may expose it for one scrape); the state of one target is `GET /api/v1/targets/{name}/status` |
 | `cactusfs_delivery_oldest_pending_seconds` | gauge | `kind` | how long the oldest item of the outbox that waits for a target of the kind has waited, 0 when none waits; the leader's, absent elsewhere (aggregate with `max`) |
 | `cactusfs_outbox_rows` | gauge | - | rows the outbox holds, as the leader read them last (at most every 5 s); absent on every other node (aggregate with `max`) |
+| `cactusfs_foreground_inflight` | gauge | `class` | objects being uploaded (`upload`: puts, parts, copies) and downloaded (`download`, until the body is closed) on the node now - what its background work gives way to (PLAN Goal AG) |
+| `cactusfs_background_budget` | gauge | - | background workers the node allows now: `cactusfs_background_max` less 4 for each upload and 2 for each download in flight, at least one |
+| `cactusfs_background_max` | gauge | - | background workers the node allows while it serves nothing else (`--background-workers`) |
+| `cactusfs_background_threads` | gauge | - | background workers alive now, over every activity (Settings > Platform > Activities shows them by activity) |
+| `cactusfs_background_connections` | gauge | - | operations the background workers have in flight now: deletes, each a commit through Raft and the removal of its shards |
 | `cactusfs_outbox_dropped_total` | counter | - | rows pushed out of the outbox at its bound since the deployment began, a count the metadata keeps (`outboxdropped`) and the leader exposes: it does not begin again with a new leader, so aggregate with `max`, never `sum` |
 | `cactusfs_egress_refusals_total` | counter | `class` | requests to a place outside the deployment that got no answer, and connections to one (a NATS server) that could not be made, by class: `egress_refused` (an address the policy refuses), `redirect`, `tls`, `timeout`, `connect`, `internal`; every class a series from the start; no target and no URL is named; counted by the node that sent the request (sum over the nodes) |
 | `cactusfs_replication_bytes_total` | counter | - | bytes of versions and parts this node read into requests to other deployments (ADR-0026), whatever became of the request - the traffic `--replication-rate-mib` bounds; no bucket, key or target is named (sum over the nodes) |
@@ -1753,6 +1759,16 @@ The full analysis is in `docs/threat-model.md`. In brief:
   The console's "Delete all" asks for the password through the same unlock before it
   begins; each deletion is still judged by the authorizer, so that is a confirmation,
   not a permission (threat model, open question 32).
+- Bulk deletions are activities of the server **(implemented, ADR-0040, PLAN Goal AG)**:
+  `app.ActivityService` runs each in the background on the node that took it, deleting
+  every object as its initiator through `ObjectService.Delete` and finding the
+  initiator again every 5 s (a revoked key, a disabled user or ended sessions stop it);
+  `app.Governor` gives the background `max - 4 x uploads - 2 x downloads` workers (at
+  least one per activity) and never slows the foreground; `GET /activities`,
+  `GET /activities/{id}` and `POST /activities/{id}/cancel` reach every node over the
+  NodeService RPCs `Activities` and `CancelActivity`. Activities are held in memory: no
+  Raft entry. The console's Settings > Platform > Activities shows them with their
+  initiator, threads and connections, and a kill switch.
 - Versioning and Object Lock for ransomware resistance **(implemented, ADR-0008, 0009)**.
 - Replication between sites **(implemented, ADR-0026)**: the source is an S3 client of
   the other site over verified TLS, through the egress client, with a key of that site
@@ -1903,12 +1919,14 @@ The console (`web/`, React + TypeScript + Vite) is built by the `Dockerfile` and
 `make build`, embedded in the binary with the build tag `console` and served on the
 admin port by nodes with the `console` role (`internal/adapters/console`). Without the
 tag - plain `go build ./cmd/cactusfs` - the binary serves a page that says the console
-was not built into it. Logos come from the brand assets:
-masters in `docs/brand/`, the console's copies in `web/src/assets/brand/`, the tab icon
-in `web/public/favicon.svg`. They are used as they are and never redrawn. The sign-in
-screen is the one exception (Albie, 2026-12-12, PLAN Goal AE): its mark,
-`cactusfs-trace-mark.svg`, is cactusTrade's, taken from that project at his word, with
-the name and tagline set beside it as text, on that project's dark colours.
+was not built into it. There is one logo (Albie, 2026-12-13, PLAN Goal AG): the trace
+mark `cactusfs-trace-mark.svg` - cactusTrade's, taken from that project at his word (PLAN
+Goal AE) - with the name and tagline set beside it as text, drawn by
+`web/src/ui/BrandLockup.tsx` on the sidebar (the mark alone when it is folded), the lock
+screen and the sign-in screen. The tab icon `favicon.svg` is the same mark on its dark
+ground, served by the console (`web/public/`) and by Swagger UI at `/docs/favicon.svg`.
+Masters are in `docs/brand/` and are never redrawn; the logo files of 2026-10-07 are kept
+in `docs/brand/retired/` and used nowhere.
 
 ## 9. Deployment targets **(implemented: binary, compose and the Helm chart, ADR-0015; the deployment script, ADR-0033, but for Rancher Desktop's Kubernetes)**
 

@@ -184,3 +184,9 @@ func (r *Replicator) WithRememberedBounds(uploads, parts int) *Replicator {
 	r.maxUploads, r.maxParts = uploads, parts
 	return r
 }
+
+// PasswordChangeMarkKey is the key of the mark a change of password leaves
+// among the sessions.
+func PasswordChangeMarkKey(user string) string {
+	return passwordChangeKey(user)
+}

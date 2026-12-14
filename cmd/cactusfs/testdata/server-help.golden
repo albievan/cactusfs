@@ -11,6 +11,8 @@ Usage of cactusfs server:
     	confirm that one empty drive replaces one missing drive at this start; permanent: the missing drive is refused afterwards ($CACTUSFS_ALLOW_DRIVE_REPLACEMENT)
   -audit-export
     	write every audit record to standard output as a JSON line with "stream":"audit" ($CACTUSFS_AUDIT_EXPORT)
+  -background-workers int
+    	the most workers this node gives background work - bulk deletions - while it serves nothing else; each upload in flight takes 4 of them and each download 2, down to one per activity; 0: four for each processor ($CACTUSFS_BACKGROUND_WORKERS)
   -data directory
     	drive directory; repeat the flag or separate directories with commas ($CACTUSFS_DATA)
   -delivery-timeout duration

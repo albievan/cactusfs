@@ -82,7 +82,10 @@ describe('session', () => {
 
     expect(await screen.findByText('Signed in as alice')).toBeDefined();
     expect(await screen.findByRole('heading', { name: 'Buckets' })).toBeDefined();
-    expect(screen.getByAltText('CactusFS').getAttribute('src')).toContain('cactusfs-logo-reversed.svg');
+    // The sidebar's logo is the one of the sign-in screen: the trace mark, the name and the tagline.
+    const sidebarLogo = screen.getByRole('img', { name: 'CactusFS' });
+    expect(decodeURIComponent(sidebarLogo.querySelector('img')?.getAttribute('src') ?? '')).toContain('M160 295V145');
+    expect(sidebarLogo.textContent).toBe('cactusFSSecure object storage');
 
     const [signIn] = api.callsTo('POST', '/session');
     expect(JSON.parse(signIn?.body ?? '')).toEqual({
@@ -146,6 +149,7 @@ describe('session', () => {
       'Settings',
       'Email',
       'CactusFS Nodes',
+      'Activities',
       'Updates',
       'Audit log',
     ]);
@@ -166,7 +170,8 @@ describe('session', () => {
     expect(sections.getByRole('link', { name: 'Users' }).getAttribute('title')).toBe('Users');
     // A place under a section says, folded, the group it is in.
     expect(sections.getByRole('link', { name: 'CactusFS Nodes' }).getAttribute('title')).toBe('Platform: CactusFS Nodes');
-    expect(screen.getByAltText('CactusFS').getAttribute('src')).toContain('cactusfs-mark.svg');
+    // Folded, the logo is the trace mark alone.
+    expect(decodeURIComponent(screen.getByAltText('CactusFS').getAttribute('src') ?? '')).toContain('M160 295V145');
     expect(window.localStorage.getItem('cactusfs.nav.folded')).toBe('1');
 
     fireEvent.click(fold);
@@ -182,7 +187,7 @@ describe('session', () => {
     expect(line.getAttribute('title')).toBe('Version 0.7.0, build 412, commit 3300281abcde');
     expect(line.className).toBe('sidebar-version');
     // Right after the logo, inside the navigation's head.
-    const logo = screen.getByAltText('CactusFS');
+    const logo = screen.getByRole('img', { name: 'CactusFS' });
     expect(logo.closest('.sidebar-head')).toBe(line.parentElement);
     expect(logo.closest('a')?.nextElementSibling).toBe(line);
   });
@@ -509,12 +514,16 @@ describe('navigation', () => {
     expect(link.getAttribute('href')).toBe('#/settings');
     expect(link.querySelector('i.bi-gear')?.getAttribute('aria-hidden')).toBe('true');
 
-    // Under Settings: Email, then - under the heading Platform - the nodes.
+    // Under Settings: Email, then - under the heading Platform - the nodes and the activities.
     const pages = within(sections.getByRole('list', { name: 'Settings' }));
     expect(pages.getByRole('link', { name: 'Email' }).getAttribute('href')).toBe('#/settings/email');
     const platform = within(pages.getByRole('list', { name: 'Platform' }));
     const nodes = platform.getByRole('link', { name: 'CactusFS Nodes' });
     expect(nodes.getAttribute('href')).toBe('#/settings/nodes');
+    // And Activities, beside the nodes (PLAN Goal AG).
+    const activities = platform.getByRole('link', { name: 'Activities' });
+    expect(activities.getAttribute('href')).toBe('#/settings/activities');
+    expect(activities.querySelector('i.bi-activity')).not.toBeNull();
 
     // Settings itself leads to Email.
     window.location.hash = '#/settings';

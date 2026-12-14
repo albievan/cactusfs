@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-//go:embed index.html initializer.js dist/swagger-ui-bundle.js dist/swagger-ui.css dist/favicon-32x32.png
+//go:embed index.html initializer.js favicon.svg dist/swagger-ui-bundle.js dist/swagger-ui.css
 var assets embed.FS
 
 // Path is where the documentation is served.
@@ -31,11 +31,11 @@ func Register(mux *http.ServeMux) {
 		"/initializer.js":       "initializer.js",
 		"/swagger-ui-bundle.js": "dist/swagger-ui-bundle.js",
 		"/swagger-ui.css":       "dist/swagger-ui.css",
-		"/favicon-32x32.png":    "dist/favicon-32x32.png",
+		"/favicon.svg":          "favicon.svg",
 	}
 	types := map[string]string{
 		".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-		".css": "text/css; charset=utf-8", ".png": "image/png",
+		".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
 	}
 	for suffix, name := range files {
 		mux.HandleFunc("GET "+Path+suffix, func(w http.ResponseWriter, _ *http.Request) {

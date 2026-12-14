@@ -153,17 +153,18 @@ test/{integration,s3compat,chaos}/
   API through the generated client (`openapi-typescript` + `openapi-fetch`). No business
   or authorization logic in the frontend. Screens: buckets, object browser, users,
   groups, roles and policies, API keys, cluster/drive/heal status, audit log.
-- **Brand assets.** The logo files already exist — use them; never redraw or regenerate
-  them. Masters live in `docs/brand/`. The console imports from `web/src/assets/brand/`
-  (`cactusfs-logo.svg` on light backgrounds, `cactusfs-logo-reversed.svg` on dark,
-  `cactusfs-mark.svg` where space is tight, `cactusfs-trace-mark.svg` on the login
-  screen) and serves `web/public/favicon.svg` as the tab icon, linked from
-  `web/index.html`. Do not use the tagline versions below 64 px high. Colours: Saguaro
-  `#2E6B4E`, Night Green `#163B2C`, Sand `#F4ECDD`, Dune `#D9C39A`.
-  Exception (Albie, 2026-12-12, PLAN Goal AE): the login screen is laid out as
-  cactusTrade's, and its mark `cactusfs-trace-mark.svg` is that project's
-  `web/public/logo.svg`, taken from github.com/albievan/cactustrade at his word. Its
-  name and tagline are text beside the mark; the tagline logo files are no longer used.
+- **Brand assets.** One logo everywhere (Albie, 2026-12-13, PLAN Goal AG): the trace
+  mark `cactusfs-trace-mark.svg` with the name ("cactus" + "FS") and the tagline
+  "Secure object storage" set as text beside it - the component `web/src/ui/BrandLockup.tsx`,
+  used by the sidebar (the mark alone when folded), the lock screen and the sign-in
+  screen. The tab and app icon is `favicon.svg` (the same mark on its dark ground
+  `#1c201d`), served by the console (`web/public/`) and by Swagger UI. Masters live in
+  `docs/brand/`; never redraw them. The mark is cactusTrade's `web/public/logo.svg`,
+  taken from github.com/albievan/cactustrade at Albie's word (2026-12-12, PLAN Goal AE):
+  the one exception to "nothing from another project". The logo files of 2026-10-07
+  are in `docs/brand/retired/` and used nowhere. Colours: Saguaro `#2E6B4E`, Night
+  Green `#163B2C`, Sand `#F4ECDD`, Dune `#D9C39A`; the logo's greens `#9CC9B1` and
+  `#77BF89`.
 
 ## 3. Data-security rules (storage product)
 

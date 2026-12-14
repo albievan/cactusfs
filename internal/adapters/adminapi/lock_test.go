@@ -383,6 +383,10 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"getMaintenance":             {path: "/cluster/maintenance"},
 		"getSettings":                {path: "/settings"},
 		"getMailSettings":            {path: "/mail/settings"},
+		"startDeletion":              {path: "/buckets/some-bucket/deletions", body: map[string]any{"keys": []string{"k"}}},
+		"listActivities":             {path: "/activities"},
+		"getActivity":                {path: "/activities/0123456789abcdef0123456789abcdef"},
+		"cancelActivity":             {path: "/activities/0123456789abcdef0123456789abcdef/cancel", headers: media},
 		"putMailSettings": {path: "/mail/settings", body: map[string]any{
 			"host": "smtp.example.com", "port": 587, "tls": "starttls", "from": "cactusfs@example.com",
 			"console_url": "https://console.example.com", "password": "not-a-password-that-is-kept",

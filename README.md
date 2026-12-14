@@ -560,6 +560,7 @@ there as "set" or "not set" and nothing else.
 | `--scrub-interval` | `CACTUSFS_SCRUB_INTERVAL` | `24h` | pause between two passes of the scrubber, which verifies and heals every object; 0 disables it. The same on every node |
 | `--scrub-rate-mib` | `CACTUSFS_SCRUB_RATE_MIB` | `64` | limit on how fast the scrubber reads, in MiB per second; 0 is no limit. The same on every node |
 | `--lifecycle-interval` | `CACTUSFS_LIFECYCLE_INTERVAL` | `1h` | pause between two passes of the worker that carries out the lifecycle rules of buckets; 0 disables it. The same on every node |
+| `--background-workers` | `CACTUSFS_BACKGROUND_WORKERS` | `0` | the most workers this node gives background work - bulk deletions, which go on after the browser is closed - while it serves nothing else (`4` to `256`, or `0` for four for each processor). Uploads come first and downloads next: each upload in flight takes 4 of them and each download 2, and an activity always keeps one (PLAN Goal AG) |
 | `--gc-interval` | `CACTUSFS_GC_INTERVAL` | `1h` | pause between two passes of the garbage collector for unreferenced shards; 0 disables it |
 | `--gc-grace` | `CACTUSFS_GC_GRACE` | `24h` | minimum age of an unreferenced shard before it is removed (at least `1h`). The same on every node |
 | `--access-flush-interval` | `CACTUSFS_ACCESS_FLUSH_INTERVAL` | `30s` | how often the downloads this node counted are recorded with the objects, at least 5s; a node that crashes loses up to this much of the count |
@@ -1456,11 +1457,44 @@ build it runs are shown under the logo.
   bucket keeping versions keeps them and gets delete markers, that versions under Object
   Lock stay - and asks for your password, which the server checks (`POST /session/unlock`,
   the same throttle and audit as an unlock; five wrong passwords end the session)
-  before anything is deleted. Each object is still one `DELETE` judged by the
+  before anything is deleted. Each object is still deleted as you and judged by the
   authorizer, so the password guards against mistakes; it is not a permission
   ([threat model](docs/threat-model.md), open question 32). Deletions, of both kinds,
-  go eight at a time, go on across screens with their progress in the bar at the top,
-  can be cancelled, and end with a notice of what was deleted and what was not, and why.
+  run on the server (see [Activities](#activities-background-work-and-its-kill-switch)):
+  they go on when the tab is closed or you sign out, with their progress in the bar at
+  the top while the console is open, can be cancelled, and end with a notice of what
+  was deleted and what was not, and why.
+
+### Activities: background work and its kill switch
+
+A bulk deletion - "Delete selected", "Delete all", or `POST /api/v1/buckets/{bucket}/deletions`
+with `{"keys": [...]}` (1 to 1000 keys) or `{"all": true, "prefix": "..."}` - is an
+**activity** of the node that took it (ADR-0040). It is answered 202 at once and goes on
+in the background whatever the caller does next: closing the browser or signing out does
+not stop it, and a console opened again follows your own. Each object is deleted as you,
+judged by the authorizer; your key or user is checked again every 5 seconds, so a revoked
+or expired key or a disabled or removed user stops it - and, for one started from the
+console, a changed password or a revocation that ends your sessions.
+
+A node runs its activities with as many workers as it can spare, and never slows what it
+serves: **uploads come first, then downloads**. With `--background-workers` workers when
+it serves nothing else (`CACTUSFS_BACKGROUND_WORKERS`; 0, the default, is four for each
+processor, at most 256), each upload in flight takes 4 of them and each download 2, down
+to one per activity. At most 16 activities run on a node at once (more wait, queued), 8
+of one user's and 256 in all are under way (429 beyond).
+
+**Settings > Platform > Activities** in the console (`GET /api/v1/activities`, asked of
+every node) lists them with who started each - the user and "console", the ID of the API
+key, or the root key - its bucket and, for "Delete all" with a prefix, the prefix, its node, its progress, its **threads** (workers alive) and
+**connections** (deletes in flight), and its state, with each node's load: uploads,
+downloads, and the background workers of the budget. **Kill** (`POST /api/v1/activities/{id}/cancel`)
+stops one: nothing more is begun, the deletes in flight finish and are counted, and what
+was not deleted stays. You see and may stop what you started; `admin:GetActivity` shows
+every activity and `admin:CancelActivity` stops any (the auditor sees, the cluster-admin
+both). Finished activities are shown for a day. An activity lives in its node's memory: a
+node that stops ends its activities as interrupted, and one that restarts has forgotten
+them - delete again what is left. Uploads are not activities: their bytes are in the
+browser, and closing it stops them.
 
 ### Who uploaded an object, and who downloaded it
 

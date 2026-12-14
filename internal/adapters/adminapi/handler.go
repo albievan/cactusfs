@@ -238,10 +238,14 @@ type Config struct {
 	// nil in a test: its operations are then not yet available.
 	MailSettings   *app.MailSettingsService
 	PasswordResets *app.PasswordResetService
-	Idempotency    *app.IdempotencyService
-	Identities     Identities
-	Clock          ports.Clock
-	Logger         *slog.Logger
+	// Activities runs and stops background work - bulk deletions (PLAN
+	// Goal AG). It may be nil on a node that was not given the use case:
+	// its operations then answer 501.
+	Activities  *app.ActivityService
+	Idempotency *app.IdempotencyService
+	Identities  Identities
+	Clock       ports.Clock
+	Logger      *slog.Logger
 	// SpecYAML and SpecJSON are the contract, served as it is.
 	SpecYAML []byte
 	SpecJSON []byte

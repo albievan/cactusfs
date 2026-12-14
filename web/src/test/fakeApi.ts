@@ -18,7 +18,10 @@ export interface Call {
   signal: AbortSignal;
 }
 
-/** Answers one request; the key it is registered under is `METHOD /path`. */
+/**
+ * Answers one request; the key it is registered under is `METHOD /path`, or
+ * `METHOD /prefix*` for every path that begins with the prefix.
+ */
 export type Handler = (call: Call) => Response;
 
 /** The fake API: what it was asked, and a way to change its answers. */
@@ -129,7 +132,13 @@ export function fakeApi(routes: Record<string, Handler> = {}): FakeApi {
       signal: request.signal,
     };
     calls.push(call);
-    const handler = handlers.get(`${call.method} ${call.path}`);
+    // An exact route first; else one that ends in `*` and begins the path,
+    // as `GET /activities/*` answers `GET /activities/<id>`.
+    const handler =
+      handlers.get(`${call.method} ${call.path}`) ??
+      [...handlers].find(
+        ([key]) => key.endsWith('*') && `${call.method} ${call.path}`.startsWith(key.slice(0, -1)),
+      )?.[1];
     return handler === undefined
       ? problem(501, 'No answer registered', `${call.method} ${call.path}`)
       : handler(call);
@@ -411,3 +420,71 @@ export class FakeXHR {
   }
 }
 
+
+/**
+ * A server that runs deletions (PLAN Goal AG) with the test's own answer to
+ * the deletion of one object: `remove` is asked, in order, for each key a
+ * deletion names - or each key `list` gives, for every object of the bucket -
+ * as the API's DELETE of one object would be; an answer that is not 2xx is
+ * a refusal, counted by the reason the server gives (403: "access denied").
+ * The deletion has ended when the console first asks how it stands. `tried`
+ * holds every key asked for, in order.
+ */
+export function serverDeletions(
+  bucket: string,
+  remove: Handler,
+  list: () => string[] = () => [],
+): { routes: Record<string, Handler>; tried: string[] } {
+  const tried: string[] = [];
+  const activities = new Map<string, Record<string, unknown>>();
+  const routes: Record<string, Handler> = {
+    [`POST /buckets/${bucket}/deletions`]: (call) => {
+      const body = JSON.parse(call.body) as { keys?: string[]; all?: boolean };
+      const keys = body.all === true ? list() : (body.keys ?? []);
+      let deleted = 0;
+      const refusals = new Map<string, number>();
+      for (const key of keys) {
+        tried.push(key);
+        const answer = remove({ ...call, method: 'DELETE', path: `/buckets/${bucket}/object`, query: new URLSearchParams({ key }) });
+        if (answer.ok) {
+          deleted += 1;
+        } else {
+          const reason = answer.status === 403 ? 'access denied' : 'failed';
+          refusals.set(reason, (refusals.get(reason) ?? 0) + 1);
+        }
+      }
+      const id = `${bucket}-${String(activities.size + 1)}`;
+      const activity = {
+        id,
+        node: 'node-a',
+        kind: body.all === true ? 'delete-all' : 'delete-keys',
+        bucket,
+        initiator: { user: 'alice', via: 'console' },
+        state: 'running',
+        created_at: '2026-12-13T10:00:00Z',
+        total: keys.length,
+        listed: keys.length,
+        deleted,
+        failed: keys.length - deleted,
+        skipped: 0,
+        refusals: [...refusals].map(([reason, count]) => ({ reason, count })),
+        threads: 1,
+        connections: 0,
+        may_cancel: true,
+      };
+      activities.set(id, activity);
+      return json(202, activity);
+    },
+    'GET /activities/*': (call) => {
+      const activity = activities.get(call.path.split('/')[2] ?? '');
+      if (activity === undefined) {
+        return problem(404, 'No such entity');
+      }
+      activity.state = 'done';
+      activity.threads = 0;
+      activity.may_cancel = false;
+      return json(200, activity);
+    },
+  };
+  return { routes, tried };
+}

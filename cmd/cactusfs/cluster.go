@@ -16,6 +16,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/raftmeta"
 	"github.com/albievan/cactusfs/internal/adapters/telemetry"
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
@@ -25,6 +26,9 @@ const (
 	// rpcStopTimeout is how long node RPC calls in progress get to finish
 	// when the node stops.
 	rpcStopTimeout = 10 * time.Second
+	// activitiesStopTimeout bounds how long a stopping node waits for the
+	// deletes its activities have in flight.
+	activitiesStopTimeout = 30 * time.Second
 	// peerTimeout bounds one question to one peer while a cluster forms.
 	peerTimeout = 5 * time.Second
 	// formationPause is the wait between two attempts to form or join.
@@ -171,10 +175,12 @@ func (n *node) openCluster(ctx context.Context, cfg serverConfig, logger *slog.L
 		// How delivery to targets stands, when this node leads, for the
 		// node that is asked GET /targets/{name}/status.
 		Delivery: nodeDelivery{node: n},
-		Meta:     metaRPC{node: n},
-		Drive:    n.localDrive,
-		Clock:    n.clock,
-		Logger:   logger,
+		// This node's activities, for the node that lists or stops them.
+		Activities: nodeActivities{node: n},
+		Meta:       metaRPC{node: n},
+		Drive:      n.localDrive,
+		Clock:      n.clock,
+		Logger:     logger,
 
 		UnaryInterceptor: observed.UnaryServer(), StreamInterceptor: observed.StreamServer(),
 		OnHandshakeRefused: n.telemetry.ObserveHandshakeRefused,
@@ -278,6 +284,28 @@ func (n *node) resolver(cfg serverConfig) func(ctx context.Context, nodeID strin
 		address, ok := cfg.Peers[nodeID]
 		return address, ok
 	}
+}
+
+// nodeActivities is this node's activities as node RPC serves them: none
+// while the node is starting or stopping.
+type nodeActivities struct {
+	node *node
+}
+
+// Report implements noderpc.ActivitySource.
+func (a nodeActivities) Report() activity.NodeReport {
+	if s := a.node.shared.Load(); s != nil {
+		return s.Report()
+	}
+	return activity.NodeReport{Load: activity.Load{Node: a.node.id}}
+}
+
+// CancelLocal implements noderpc.ActivitySource.
+func (a nodeActivities) CancelLocal(id, by string) (activity.Activity, error) {
+	if s := a.node.shared.Load(); s != nil {
+		return s.CancelLocal(id, by)
+	}
+	return activity.Activity{}, fmt.Errorf("%w: the node is starting or stopping", domain.ErrUnavailable)
 }
 
 // nodeDelivery is this node's delivery to targets as node RPC asks it: it

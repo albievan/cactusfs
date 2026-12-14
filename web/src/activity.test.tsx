@@ -4,7 +4,18 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
-import { inProgress, json, noContent, problem, replayed, signedIn, type FakeApi, type Handler } from './test/fakeApi';
+import {
+  holdRequests,
+  inProgress,
+  json,
+  noContent,
+  problem,
+  replayed,
+  serverDeletions,
+  signedIn,
+  type FakeApi,
+  type Handler,
+} from './test/fakeApi';
 
 // Uploads that go on when another screen is shown, the bar at the top of
 // every screen that says how they stand, and the notices of what happened.
@@ -955,15 +966,20 @@ describe('notices of what happened', () => {
 
   it('says how deleting the ticked objects ended when their screen was left meanwhile', async () => {
     const held = ['a.txt', 'b.txt', 'c.txt'];
-    const api = signedIn({
+    // The server deletes them (PLAN Goal AG); its start is held until the screen is gone.
+    const server = serverDeletions('photos', (call) => {
+      held.splice(held.indexOf(call.query.get('key') ?? ''), 1);
+      return noContent();
+    });
+    signedIn({
       ...bucketRoutes('photos', held),
-      'DELETE /buckets/photos/object': (call) => {
-        held.splice(held.indexOf(call.query.get('key') ?? ''), 1);
-        return noContent();
-      },
+      ...server.routes,
       'GET /users': () => json(200, []),
     });
-    const deletes = hold('DELETE');
+    let release: () => void = () => undefined;
+    holdRequests('/buckets/photos/deletions', (letGo) => {
+      release = letGo;
+    });
     window.location.hash = '#/buckets/photos';
     render(<App />);
 
@@ -973,15 +989,13 @@ describe('notices of what happened', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
     await goTo('#/users', 'Users');
 
-    // One request an object, one after the other: they go on though the screen is gone.
-    deletes.release('photos/a.txt', 'photos/c.txt');
+    // It goes on though the screen is gone.
+    release();
     await waitFor(() => {
       expect(activity().getByRole('button', { name: 'Notices: 1' })).toBeDefined();
     });
-    expect(api.callsTo('DELETE', '/buckets/photos/object').map((call) => call.query.get('key'))).toEqual([
-      'a.txt',
-      'c.txt',
-    ]);
+    expect(server.tried).toEqual(['a.txt', 'c.txt']);
+    expect(held).toEqual(['b.txt']);
     const notices = openNotices();
     expect(notices.getByText(/Deleted 2 objects from photos/)).toBeDefined();
     expect(notices.getByRole('link', { name: 'Open photos' }).getAttribute('href')).toBe('#/buckets/photos');

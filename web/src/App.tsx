@@ -377,8 +377,9 @@ export function App() {
     case 'signed-in':
       // Uploads, deletions and notices are the console's, not a screen's:
       // they stand above the screens, so that an upload or a deletion goes on
-      // whichever is shown, and within the signed-in part, so that they end
-      // with the session. They stand above the lock as well: a locked session
+      // whichever is shown, and within the signed-in part, so that uploads end
+      // with the session. A deletion runs on the server and does not: the
+      // console that opens again follows the user's own (PLAN Goal AG). They stand above the lock as well: a locked session
       // has not ended, and its uploads go on. Nothing of a screen is there
       // while it is locked.
       //
@@ -388,7 +389,7 @@ export function App() {
       return (
         <NoticesProvider key={whoIs(session.identity)}>
           <UploadsProvider tally={tally}>
-            <DeletionsProvider>
+            <DeletionsProvider user={session.identity.via === 'session' ? session.identity.user : undefined}>
               {session.locked ? (
                 <LockScreen
                   user={session.identity.user ?? session.identity.kind}

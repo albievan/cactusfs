@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-35 77 460 460" role="img" aria-label="CactusFS">
+  <title>CactusFS</title>
+  <!-- The tab and app icon (Albie, 2026-12-13, PLAN Goal AG): the trace mark of cactusfs-trace-mark.svg,
+       its paths unchanged, on the dark it is drawn for, its lines heavier so it reads at 16 px. -->
+  <rect x="-35" y="77" width="460" height="460" rx="96" fill="#1c201d"/>
+  <g fill="none" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#8fcbb0">
+      <path d="M160 295V145a37 37 0 0 1 74 0V385l30-13q26-12 26-40V260"/>
+      <circle cx="290" cy="243" r="15"/>
+    </g>
+    <g stroke="#5a9174">
+      <path d="M97 209V280q0 22 22 31l20 9q23 10 23 34V475a37 37 0 0 0 74 0V430"/>
+      <circle cx="97" cy="192" r="15"/>
+    </g>
+  </g>
+</svg>

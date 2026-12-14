@@ -62,6 +62,10 @@
       "description": "The places outside the deployment that it sends to - webhooks, NATS servers, other deployments."
     },
     {
+      "name": "activities",
+      "description": "Background work - bulk deletions - that goes on after the request that started it, and its kill switch."
+    },
+    {
       "name": "cluster"
     },
     {
@@ -1685,6 +1689,60 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ObjectList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/buckets/{bucket}/deletions": {
+      "post": {
+        "operationId": "startDeletion",
+        "tags": [
+          "activities"
+        ],
+        "summary": "Delete objects in the background",
+        "description": "Starts an activity (PLAN Goal AG) that deletes the objects named in `keys` (1 to 1000), or with `all`\nevery object of the bucket - or every one under `prefix` - as a listing walks them. It is answered at\nonce with 202 and goes on in the node that took it after the caller has gone: the browser may be\nclosed and the session end. Each object is deleted as the caller, so what the caller may not delete\nis refused and counted, never deleted; a caller whose key is revoked or expires, whose user is\ndisabled or removed, or whose sessions are ended by a change of password stops it. It runs with as\nmany workers as the node can spare: fewer while it serves uploads, then downloads. Follow it in\n`GET /activities/{id}` and stop it with `POST /activities/{id}/cancel`.\n\nBefore anything is made the caller must be allowed `s3:DeleteObject` on the first key, or for `all`\n`s3:ListBucket` on the bucket (403 otherwise). 429 when the caller has 8 activities under way on\nthe node, or the node 256.\n",
+        "x-cactusfs-action": "s3:DeleteObject",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeletionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The deletion was started; `Location` is where it is followed.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activity"
                 }
               }
             }
@@ -4531,6 +4589,115 @@
         }
       }
     },
+    "/activities": {
+      "get": {
+        "operationId": "listActivities",
+        "tags": [
+          "activities"
+        ],
+        "summary": "List the activities of every node",
+        "description": "The background work of the deployment - bulk deletions - asked of every node, with each node's load:\nthe uploads and downloads it serves and the workers it gives the background. The caller sees the\nactivities they started and, with `admin:GetActivity`, every other one. A node that does not answer\nis named in `unreachable`.\n",
+        "x-cactusfs-action": "admin:GetActivity",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "`running` for those under way, `finished` for those that ended; both when absent.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "running",
+                "finished"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The activities, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/activities/{id}": {
+      "get": {
+        "operationId": "getActivity",
+        "tags": [
+          "activities"
+        ],
+        "summary": "Show an activity",
+        "description": "One activity, from whichever node runs it. 404 when no node knows it - its node restarted.",
+        "x-cactusfs-action": "admin:GetActivity",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActivityID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The activity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activity"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/activities/{id}/cancel": {
+      "post": {
+        "operationId": "cancelActivity",
+        "tags": [
+          "activities"
+        ],
+        "summary": "Stop an activity",
+        "description": "The kill switch: nothing more is begun, the deletes in flight are let finish - so none is left with\nan outcome nobody knows - and the activity ends `cancelled`. Stopping one that has ended changes\nnothing. Who started an activity may stop it; anybody else needs `admin:CancelActivity`.\n\nThe request has no body. Like every POST of this API it must still say\n`Content-Type: application/json`, and is refused with 415 otherwise.\n",
+        "x-cactusfs-action": "admin:CancelActivity",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ActivityID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The activity is stopping, or had ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activity"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/audit": {
       "get": {
         "operationId": "listAudit",
@@ -4669,6 +4836,15 @@
       }
     },
     "parameters": {
+      "ActivityID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
       "IfMatchVersion": {
         "name": "If-Match",
         "in": "header",
@@ -8851,6 +9027,258 @@
             "type": "integer",
             "format": "int64",
             "description": "With `order=desc` - the number of the newest record there is, 0 for an empty trail."
+          }
+        }
+      },
+      "DeletionRequest": {
+        "type": "object",
+        "description": "Exactly one of `keys` and `all`.",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Every object of the bucket, or under `prefix`."
+          },
+          "prefix": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "With `all`, only the keys that begin with it."
+          }
+        }
+      },
+      "ActivityInitiator": {
+        "type": "object",
+        "required": [
+          "via"
+        ],
+        "properties": {
+          "user": {
+            "type": "string",
+            "description": "The user who started it; absent for the root key."
+          },
+          "access_key_id": {
+            "type": "string",
+            "description": "The public ID of the API key, or the root key, it was started with."
+          },
+          "via": {
+            "type": "string",
+            "enum": [
+              "console",
+              "api-key",
+              "root"
+            ]
+          }
+        }
+      },
+      "ActivityRefusal": {
+        "type": "object",
+        "required": [
+          "reason",
+          "count"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Activity": {
+        "type": "object",
+        "required": [
+          "id",
+          "node",
+          "kind",
+          "bucket",
+          "initiator",
+          "state",
+          "created_at",
+          "total",
+          "listed",
+          "deleted",
+          "failed",
+          "skipped",
+          "refusals",
+          "threads",
+          "connections",
+          "may_cancel"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string",
+            "description": "The node that runs it."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "delete-keys",
+              "delete-all"
+            ]
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "initiator": {
+            "$ref": "#/components/schemas/ActivityInitiator"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "cancelling",
+              "cancelled",
+              "done",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many objects it has to delete; -1 while the listing has not reached its end."
+          },
+          "listed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deleted": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Never begun, because it was stopped."
+          },
+          "refusals": {
+            "type": "array",
+            "description": "Why objects were not deleted, by fixed reasons - never with their keys.",
+            "items": {
+              "$ref": "#/components/schemas/ActivityRefusal"
+            }
+          },
+          "stop_reason": {
+            "type": "string"
+          },
+          "cancelled_by": {
+            "type": "string"
+          },
+          "threads": {
+            "type": "integer",
+            "description": "The workers it has alive now."
+          },
+          "connections": {
+            "type": "integer",
+            "description": "The deletes it has in flight now."
+          },
+          "may_cancel": {
+            "type": "boolean",
+            "description": "Whether the caller may stop it."
+          }
+        }
+      },
+      "NodeLoad": {
+        "type": "object",
+        "required": [
+          "node",
+          "uploads",
+          "downloads",
+          "budget",
+          "max",
+          "threads",
+          "connections"
+        ],
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "uploads": {
+            "type": "integer",
+            "description": "Objects being written on the node now."
+          },
+          "downloads": {
+            "type": "integer",
+            "description": "Objects being read from the node now."
+          },
+          "budget": {
+            "type": "integer",
+            "description": "The background workers the node allows now - fewer while it serves uploads, then downloads."
+          },
+          "max": {
+            "type": "integer",
+            "description": "The background workers it allows when it serves nothing else."
+          },
+          "threads": {
+            "type": "integer",
+            "description": "The background workers alive, over every activity."
+          },
+          "connections": {
+            "type": "integer",
+            "description": "Their deletes in flight."
+          }
+        }
+      },
+      "ActivityList": {
+        "type": "object",
+        "required": [
+          "nodes",
+          "activities",
+          "unreachable"
+        ],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeLoad"
+            }
+          },
+          "activities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Activity"
+            }
+          },
+          "unreachable": {
+            "type": "array",
+            "description": "The nodes that did not answer.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

@@ -1,0 +1,171 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+
+import type { Activity } from '../api/client';
+import { NoticesProvider } from '../notices/NoticesProvider';
+import { fakeApi, json, problem } from '../test/fakeApi';
+import { ActivitiesScreen } from './ActivitiesScreen';
+
+// Settings › Platform › Activities (PLAN Goal AG): every node's background
+// work with who started it, its threads and connections, each node's load,
+// and the kill switch where the server says the caller may use it.
+
+function activity(id: string, more: Partial<Activity> = {}): Activity {
+  return {
+    id,
+    node: 'node-1',
+    kind: 'delete-all',
+    bucket: 'photos',
+    initiator: { user: 'alice', via: 'console' },
+    state: 'running',
+    created_at: '2026-12-13T10:00:00Z',
+    total: -1,
+    listed: 2000,
+    deleted: 1200,
+    failed: 3,
+    skipped: 0,
+    refusals: [{ reason: 'the object is locked', count: 3 }],
+    threads: 12,
+    connections: 9,
+    may_cancel: true,
+    ...more,
+  };
+}
+
+const RUNNING = activity('a-running');
+const BY_KEY = activity('a-key', {
+  kind: 'delete-keys',
+  bucket: 'docs',
+  initiator: { user: 'bob', access_key_id: 'AKBOB', via: 'api-key' },
+  total: 40,
+  listed: 40,
+  deleted: 10,
+  failed: 0,
+  refusals: [],
+  threads: 2,
+  connections: 2,
+  node: 'node-2',
+  may_cancel: false,
+});
+const FINISHED = activity('a-done', {
+  state: 'cancelled',
+  initiator: { access_key_id: 'ROOTKEY', via: 'root' },
+  prefix: '2024/',
+  total: 50,
+  listed: 50,
+  deleted: 20,
+  failed: 0,
+  skipped: 30,
+  refusals: [],
+  threads: 0,
+  connections: 0,
+  stop_reason: 'stopped by root',
+  may_cancel: false,
+});
+
+function list(activities: Activity[]) {
+  return {
+    nodes: [
+      { node: 'node-1', uploads: 2, downloads: 1, budget: 22, max: 32, threads: 12, connections: 9 },
+      { node: 'node-2', uploads: 0, downloads: 0, budget: 32, max: 32, threads: 2, connections: 2 },
+    ],
+    unreachable: ['node-3'],
+    activities,
+  };
+}
+
+function rows(table: HTMLElement) {
+  return within(table).getAllByRole('row').slice(1);
+}
+
+describe('the Activities page', () => {
+  it('shows who started each activity, how far it is, its threads and connections, and each node\'s load', async () => {
+    fakeApi({ 'GET /activities': () => json(200, list([RUNNING, BY_KEY, FINISHED])) });
+    render(
+      <NoticesProvider>
+        <ActivitiesScreen />
+      </NoticesProvider>,
+    );
+    expect(await screen.findByRole('heading', { name: 'Activities', level: 1 })).toBeDefined();
+    const running = within(await screen.findByRole('region', { name: 'Running' }));
+    const [first, second] = rows(running.getByRole('table'));
+    const cells = (row: HTMLElement | undefined) =>
+      Object.fromEntries(
+        within(row as HTMLElement)
+          .getAllByRole('cell')
+          .map((cell) => [cell.getAttribute('data-label'), cell.textContent]),
+      );
+    expect(cells(first)).toMatchObject({
+      Activity: 'Delete all in photos',
+      'Started by': 'aliceconsole',
+      Node: 'node-1',
+      Threads: '12',
+      Connections: '9',
+      State: 'Running',
+    });
+    expect(cells(first).Progress).toContain('1 200 deleted · 3 not deleted · of at least 2 000');
+    expect(cells(first).Progress).toContain('the object is locked (3)');
+    expect(cells(second)).toMatchObject({ 'Started by': 'bobAPI key AKBOB', Node: 'node-2', Threads: '2', Connections: '2' });
+    // The kill switch is where the server says the caller may stop it, and nowhere else.
+    expect(within(first as HTMLElement).getByRole('button', { name: 'Kill' })).toBeDefined();
+    expect(within(second as HTMLElement).queryByRole('button', { name: 'Kill' })).toBeNull();
+
+    const finished = within(screen.getByRole('region', { name: 'Finished' }));
+    const [done] = rows(finished.getByRole('table'));
+    expect(cells(done)).toMatchObject({ Activity: 'Delete all in photos under 2024/', 'Started by': 'rootroot key ROOTKEY' });
+    expect(cells(done).State).toBe('Stoppedstopped by root');
+    expect(cells(done).Progress).toContain('20 deleted · 30 not begun · of 50');
+
+    const nodes = within(screen.getByRole('table', { name: 'The load of each node' }));
+    expect(nodes.getByText('22', { exact: false })).toBeDefined();
+    const [one, , three] = rows(screen.getByRole('table', { name: 'The load of each node' }));
+    expect(one?.textContent).toBe('node-12112 of 22 (most 32)9');
+    expect(three?.textContent).toContain('Did not answer');
+  });
+
+  it('kills an activity after asking, and shows it as it then stands', async () => {
+    let state: Activity[] = [RUNNING];
+    const api = fakeApi({
+      'GET /activities': () => json(200, list(state)),
+      'POST /activities/a-running/cancel': () => {
+        state = [{ ...RUNNING, state: 'cancelling', may_cancel: false }];
+        return json(202, state[0]);
+      },
+    });
+    render(
+      <NoticesProvider>
+        <ActivitiesScreen />
+      </NoticesProvider>,
+    );
+    const running = within(await screen.findByRole('region', { name: 'Running' }));
+    fireEvent.click(running.getByRole('button', { name: 'Kill' }));
+    // It asks first: nothing is sent yet.
+    const question = running.getByRole('group', { name: 'Stop Delete all in photos? What is not deleted yet stays.' });
+    expect(api.callsTo('POST', '/activities/a-running/cancel')).toHaveLength(0);
+    fireEvent.click(within(question).getByRole('button', { name: 'Yes, kill' }));
+    await waitFor(() => {
+      expect(api.callsTo('POST', '/activities/a-running/cancel')).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(running.getByText('Stopping')).toBeDefined();
+    });
+    expect(running.queryByRole('button', { name: 'Kill' })).toBeNull();
+  });
+
+  it('says why when the activities cannot be read, and that nothing runs when nothing does', async () => {
+    let fail = true;
+    fakeApi({
+      'GET /activities': () => (fail ? problem(403, 'Access denied') : json(200, list([]))),
+    });
+    render(
+      <NoticesProvider>
+        <ActivitiesScreen />
+      </NoticesProvider>,
+    );
+    expect((await screen.findByRole('alert')).textContent).toContain('Access denied');
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(await screen.findByText('Nothing is running.')).toBeDefined();
+    expect(screen.getByText('Nothing has finished in the last day.')).toBeDefined();
+  });
+});

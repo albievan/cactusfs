@@ -60,6 +60,10 @@ type ObjectService struct {
 	// kinds; previews counts the previews being read (ADR-0028).
 	previewMaxSize int64
 	previews       previewLimiter
+
+	// governor counts the uploads and downloads in flight, which the
+	// background gives way to (PLAN Goal AG); nil counts nothing.
+	governor *Governor
 }
 
 // ObjectServiceConfig lists what an ObjectService depends on.
@@ -107,6 +111,10 @@ type ObjectServiceConfig struct {
 	// MinPreviewMaxSize to MaxPreviewMaxSize bytes, or 0 for
 	// DefaultPreviewMaxSize (ADR-0028).
 	PreviewMaxSize int64
+	// Governor, when not nil, counts every put, part and copy as an upload
+	// and every read as a download until its body is closed, so that the
+	// node's background work gives way to them (PLAN Goal AG).
+	Governor *Governor
 }
 
 // NewObjectService returns an ObjectService.
@@ -127,7 +135,8 @@ func NewObjectService(cfg ObjectServiceConfig) (*ObjectService, error) {
 		index: cfg.Index, buckets: cfg.Buckets, uploads: cfg.Uploads, storage: storage, kms: cfg.KMS,
 		authz: cfg.Authz, clock: cfg.Clock, logger: cfg.Logger, entropy: cfg.Entropy, auditor: cfg.Auditor,
 		access: cfg.Access, accessStore: cfg.AccessStore, tagDefinitions: cfg.TagDefinitions, counts: cfg.Usage, quota: cfg.Quota, previewMaxSize: previewMaxSize,
-		healer: newHealer(cfg.Index, cfg.Uploads, storage, cfg.Logger, cfg.OnHeal),
+		governor: cfg.Governor,
+		healer:   newHealer(cfg.Index, cfg.Uploads, storage, cfg.Logger, cfg.OnHeal),
 	}, nil
 }
 
@@ -194,6 +203,7 @@ type PutInput struct {
 // write path of the architecture: encrypt, write the shards and flush them to
 // stable storage, commit the version through Raft, and only then return.
 func (s *ObjectService) Put(ctx context.Context, principal iam.Principal, in PutInput) (object.Version, error) {
+	defer s.governor.Foreground(principal, LoadUpload)()
 	tags, err := object.TagMap(in.Tags)
 	if err != nil {
 		return object.Version{}, fmt.Errorf("object.Put: %w", err)
@@ -666,7 +676,13 @@ type GetOutput struct {
 // not be opened or that a condition answered (ADR-0016). Nothing the store
 // reads for itself comes this way.
 func (s *ObjectService) Get(ctx context.Context, principal iam.Principal, in GetInput) (GetOutput, error) {
+	release := s.governor.Foreground(principal, LoadDownload)
 	out, err := s.get(ctx, principal, in)
+	if err != nil || out.Body == nil {
+		release()
+	} else {
+		out.Body = &releasedBody{ReadCloser: out.Body, release: release}
+	}
 	if err != nil {
 		// With a verdict on a condition comes the version it was about,
 		// and nothing to read.
@@ -1611,6 +1627,7 @@ type CopyOutput struct {
 // writes it, under keys of its own. Reading the source and writing the
 // destination are each authorized as what they are.
 func (s *ObjectService) Copy(ctx context.Context, principal iam.Principal, in CopyInput) (CopyOutput, error) {
+	defer s.governor.Foreground(principal, LoadUpload)()
 	if in.Digest == nil {
 		return CopyOutput{}, fmt.Errorf("object.Copy: %w: no digest for the copy", domain.ErrInvalidArgument)
 	}
@@ -1681,6 +1698,7 @@ type CopyPartInput struct {
 
 // CopyPart stores a range of an object as a part of a multipart upload.
 func (s *ObjectService) CopyPart(ctx context.Context, principal iam.Principal, in CopyPartInput) (object.Part, error) {
+	defer s.governor.Foreground(principal, LoadUpload)()
 	if in.Digest == nil {
 		return object.Part{}, fmt.Errorf("object.CopyPart: %w: no digest for the copy", domain.ErrInvalidArgument)
 	}

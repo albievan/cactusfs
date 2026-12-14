@@ -70,6 +70,17 @@ export interface NewDeletion {
 export type DeletionsAction =
   | { type: 'begun'; deletion: NewDeletion }
   | { type: 'listed'; id: string; keys: number; last: boolean }
+  | {
+      /** How it stands, as the server counts it: absolute counts, which replace those before. */
+      type: 'progress';
+      id: string;
+      listed: number;
+      listedAll: boolean;
+      deleted: number;
+      refused: number;
+      notBegun: number;
+      refusals: Refusal[];
+    }
   | { type: 'deleted'; id: string }
   | { type: 'refused'; id: string; reason: string }
   | { type: 'skipped'; id: string; keys: number }
@@ -122,6 +133,16 @@ export function deletionsReducer(state: DeletionsState, action: DeletionsAction)
     }
     case 'listed':
       return changeOne(state, action.id, (d) => ({ ...d, listed: d.listed + action.keys, listedAll: action.last }));
+    case 'progress':
+      return changeOne(state, action.id, (d) => ({
+        ...d,
+        listed: action.listed,
+        listedAll: action.listedAll,
+        deleted: action.deleted,
+        refused: action.refused,
+        notBegun: action.notBegun,
+        refusals: action.refusals,
+      }));
     case 'deleted':
       return changeOne(state, action.id, (d) => ({ ...d, deleted: d.deleted + 1 }));
     case 'refused':

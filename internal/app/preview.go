@@ -115,7 +115,13 @@ type PreviewOutput struct {
 // of all, are read at once: beyond, domain.ErrTooManyRequests. A preview
 // counts as a download, once, when its body is closed (ADR-0016).
 func (s *ObjectService) Preview(ctx context.Context, principal iam.Principal, in PreviewInput) (PreviewOutput, error) {
+	release := s.governor.Foreground(principal, LoadDownload)
 	out, err := s.preview(ctx, principal, in)
+	if err != nil || out.Body == nil {
+		release()
+	} else {
+		out.Body = &releasedBody{ReadCloser: out.Body, release: release}
+	}
 	if err != nil {
 		return PreviewOutput{}, fmt.Errorf("object.Preview: %w", err)
 	}

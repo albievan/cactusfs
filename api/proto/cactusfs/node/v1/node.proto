@@ -57,6 +57,78 @@ service NodeService {
   // endpoint nor the text of an error is ever part of it. A node of a
   // release without this call answers the RPC with UNIMPLEMENTED.
   rpc DeliveryStatus(DeliveryStatusRequest) returns (DeliveryStatusResponse);
+  // Activities reports the node's load and the activities it runs or
+  // remembers - bulk deletions (PLAN Goal AG). The node that asked decides
+  // which of them its caller may see; key names are never part of it. A node
+  // of a release without this call answers the RPC with UNIMPLEMENTED.
+  rpc Activities(ActivitiesRequest) returns (ActivitiesResponse);
+  // CancelActivity stops an activity the node runs, by its ID. The node that
+  // asked has authorized its caller. "entity_not_found" when the node has
+  // no such activity. A node of a release without this call answers the RPC
+  // with UNIMPLEMENTED.
+  rpc CancelActivity(CancelActivityRequest) returns (CancelActivityResponse);
+}
+
+message ActivitiesRequest {}
+
+message ActivitiesResponse {
+  Error error = 1;
+  NodeLoad load = 2;
+  repeated Activity activities = 3;
+}
+
+// NodeLoad is how busy a node is: what its background work is weighed against.
+message NodeLoad {
+  string node_id = 1;
+  int32 uploads = 2;
+  int32 downloads = 3;
+  int32 budget = 4;
+  int32 max = 5;
+  int32 threads = 6;
+  int32 connections = 7;
+}
+
+// Activity is one piece of background work and how it stands.
+message Activity {
+  string id = 1;
+  string node_id = 2;
+  string kind = 3;
+  string bucket = 4;
+  string prefix = 5;
+  string initiator_user = 6;
+  int64 initiator_user_created_unix_nano = 7;
+  string initiator_access_key_id = 8;
+  string initiator_via = 9;
+  string state = 10;
+  int64 created_unix_nano = 11;
+  int64 started_unix_nano = 12;
+  int64 ended_unix_nano = 13;
+  int64 total = 14;
+  int64 listed = 15;
+  int64 deleted = 16;
+  int64 failed = 17;
+  int64 skipped = 18;
+  repeated ActivityRefusal refusals = 19;
+  string stop_reason = 20;
+  string cancelled_by = 21;
+  int32 threads = 22;
+  int32 connections = 23;
+}
+
+message ActivityRefusal {
+  string reason = 1;
+  int64 count = 2;
+}
+
+message CancelActivityRequest {
+  string id = 1;
+  // Who stops it, as a principal's name, for the record.
+  string by = 2;
+}
+
+message CancelActivityResponse {
+  Error error = 1;
+  Activity activity = 2;
 }
 
 message InfoRequest {}

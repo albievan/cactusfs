@@ -70,7 +70,11 @@ type ServerConfig struct {
 	// A nil one is a node that cannot be asked, and answers as a release
 	// without the call.
 	Delivery ports.DeliveryStatusReader
-	Meta     Meta
+	// Activities says what this node runs in the background and stops it
+	// (PLAN Goal AG). A nil one is a node that cannot be asked, and answers
+	// as a release without the calls.
+	Activities ActivitySource
+	Meta       Meta
 	// Drive returns one of this node's drives.
 	Drive  func(driveID string) (ports.ShardStore, bool)
 	Clock  ports.Clock

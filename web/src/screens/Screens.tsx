@@ -1,6 +1,7 @@
 import { SETTINGS_PAGES } from '../Layout';
 import { routeHref, useRoute } from '../router';
 import { AccessScreen } from './AccessScreen';
+import { ActivitiesScreen } from './ActivitiesScreen';
 import { AuditScreen } from './AuditScreen';
 import { BucketsScreen } from './BucketsScreen';
 import { ComposerScreen } from './ComposerScreen';
@@ -86,6 +87,13 @@ export function Screens({ passwordSession = false }: ScreensProps) {
             <>
               <SettingsTabs current="nodes" />
               <SettingsScreen />
+            </>
+          );
+        case 'activities':
+          return (
+            <>
+              <SettingsTabs current="activities" />
+              <ActivitiesScreen />
             </>
           );
         default:

@@ -133,21 +133,17 @@ function deletingAnnounced(running: Deletion[], withBucket: boolean): string {
 }
 
 /**
- * The question asked before signing out: of the files still on their way,
- * of the objects still being deleted, or of both - signing out stops them.
+ * The question asked before signing out, of the files still on their way:
+ * signing out stops them. Deletions run on the server and go on (PLAN Goal
+ * AG): the question says so when there are some.
  */
 function leavingQuestionOf(filesInFlight: number, deleting: boolean): string {
   const files = filesInFlight === 1 ? '1 file is' : `${String(filesInFlight)} files are`;
-  if (filesInFlight > 0 && deleting) {
-    return `${files} still being uploaded and objects are being deleted. Sign out and stop both?`;
-  }
+  const after = deleting ? ' The deletions go on on the server.' : '';
   if (filesInFlight > 0) {
-    return `${files} still being uploaded. Sign out and stop the uploads?`;
+    return `${files} still being uploaded. Sign out and stop the uploads?${after}`;
   }
-  if (deleting) {
-    return 'Objects are still being deleted. Sign out and stop the deletion?';
-  }
-  return 'The uploads are over. Sign out?';
+  return `The uploads are over. Sign out?${after}`;
 }
 
 const NOTICE_ICON: Record<NoticeKind, string> = {
@@ -356,7 +352,7 @@ export function ActivityBar({ leaving: asked = null, readOnly = false }: Activit
             <div
               className="confirm activitybar-leaving"
               role="group"
-              aria-label={deleting.length > 0 ? 'Sign out and stop what is on its way?' : 'Sign out and stop the uploads?'}
+              aria-label="Sign out and stop the uploads?"
             >
               <span className="confirm-question">{leavingQuestionOf(totals.inFlight, deleting.length > 0)}</span>
               <button

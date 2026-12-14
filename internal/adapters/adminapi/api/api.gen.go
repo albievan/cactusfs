@@ -86,6 +86,78 @@ func (e AccessExplanationRule) Valid() bool {
 	}
 }
 
+// Defines values for ActivityKind.
+const (
+	DeleteAll  ActivityKind = "delete-all"
+	DeleteKeys ActivityKind = "delete-keys"
+)
+
+// Valid indicates whether the value is a known member of the ActivityKind enum.
+func (e ActivityKind) Valid() bool {
+	switch e {
+	case DeleteAll:
+		return true
+	case DeleteKeys:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ActivityState.
+const (
+	ActivityStateCancelled   ActivityState = "cancelled"
+	ActivityStateCancelling  ActivityState = "cancelling"
+	ActivityStateDone        ActivityState = "done"
+	ActivityStateFailed      ActivityState = "failed"
+	ActivityStateInterrupted ActivityState = "interrupted"
+	ActivityStateQueued      ActivityState = "queued"
+	ActivityStateRunning     ActivityState = "running"
+)
+
+// Valid indicates whether the value is a known member of the ActivityState enum.
+func (e ActivityState) Valid() bool {
+	switch e {
+	case ActivityStateCancelled:
+		return true
+	case ActivityStateCancelling:
+		return true
+	case ActivityStateDone:
+		return true
+	case ActivityStateFailed:
+		return true
+	case ActivityStateInterrupted:
+		return true
+	case ActivityStateQueued:
+		return true
+	case ActivityStateRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ActivityInitiatorVia.
+const (
+	ActivityInitiatorViaApiKey  ActivityInitiatorVia = "api-key"
+	ActivityInitiatorViaConsole ActivityInitiatorVia = "console"
+	ActivityInitiatorViaRoot    ActivityInitiatorVia = "root"
+)
+
+// Valid indicates whether the value is a known member of the ActivityInitiatorVia enum.
+func (e ActivityInitiatorVia) Valid() bool {
+	switch e {
+	case ActivityInitiatorViaApiKey:
+		return true
+	case ActivityInitiatorViaConsole:
+		return true
+	case ActivityInitiatorViaRoot:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CatalogueConditionKeyValueKind.
 const (
 	Bool     CatalogueConditionKeyValueKind = "bool"
@@ -779,6 +851,24 @@ func (e UpgradeState) Valid() bool {
 	}
 }
 
+// Defines values for ListActivitiesParamsState.
+const (
+	ListActivitiesParamsStateFinished ListActivitiesParamsState = "finished"
+	ListActivitiesParamsStateRunning  ListActivitiesParamsState = "running"
+)
+
+// Valid indicates whether the value is a known member of the ListActivitiesParamsState enum.
+func (e ListActivitiesParamsState) Valid() bool {
+	switch e {
+	case ListActivitiesParamsStateFinished:
+		return true
+	case ListActivitiesParamsStateRunning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListAuditParamsOrder.
 const (
 	Asc  ListAuditParamsOrder = "asc"
@@ -897,6 +987,79 @@ type AccessExplanationNotConsidered string
 
 // AccessExplanationRule The rule that answered, when `source` is `rule`. Values are only ever added to.
 type AccessExplanationRule string
+
+// Activity defines model for Activity.
+type Activity struct {
+	Bucket      string  `json:"bucket"`
+	CancelledBy *string `json:"cancelled_by,omitempty"`
+
+	// Connections The deletes it has in flight now.
+	Connections int               `json:"connections"`
+	CreatedAt   time.Time         `json:"created_at"`
+	Deleted     int64             `json:"deleted"`
+	EndedAt     *time.Time        `json:"ended_at,omitempty"`
+	Failed      int64             `json:"failed"`
+	Id          string            `json:"id"`
+	Initiator   ActivityInitiator `json:"initiator"`
+	Kind        ActivityKind      `json:"kind"`
+	Listed      int64             `json:"listed"`
+
+	// MayCancel Whether the caller may stop it.
+	MayCancel bool `json:"may_cancel"`
+
+	// Node The node that runs it.
+	Node   string  `json:"node"`
+	Prefix *string `json:"prefix,omitempty"`
+
+	// Refusals Why objects were not deleted, by fixed reasons - never with their keys.
+	Refusals []ActivityRefusal `json:"refusals"`
+
+	// Skipped Never begun, because it was stopped.
+	Skipped    int64         `json:"skipped"`
+	StartedAt  *time.Time    `json:"started_at,omitempty"`
+	State      ActivityState `json:"state"`
+	StopReason *string       `json:"stop_reason,omitempty"`
+
+	// Threads The workers it has alive now.
+	Threads int `json:"threads"`
+
+	// Total How many objects it has to delete; -1 while the listing has not reached its end.
+	Total int64 `json:"total"`
+}
+
+// ActivityKind defines model for Activity.Kind.
+type ActivityKind string
+
+// ActivityState defines model for Activity.State.
+type ActivityState string
+
+// ActivityInitiator defines model for ActivityInitiator.
+type ActivityInitiator struct {
+	// AccessKeyId The public ID of the API key, or the root key, it was started with.
+	AccessKeyId *string `json:"access_key_id,omitempty"`
+
+	// User The user who started it; absent for the root key.
+	User *string              `json:"user,omitempty"`
+	Via  ActivityInitiatorVia `json:"via"`
+}
+
+// ActivityInitiatorVia defines model for ActivityInitiator.Via.
+type ActivityInitiatorVia string
+
+// ActivityList defines model for ActivityList.
+type ActivityList struct {
+	Activities []Activity `json:"activities"`
+	Nodes      []NodeLoad `json:"nodes"`
+
+	// Unreachable The nodes that did not answer.
+	Unreachable []string `json:"unreachable"`
+}
+
+// ActivityRefusal defines model for ActivityRefusal.
+type ActivityRefusal struct {
+	Count  int64  `json:"count"`
+	Reason string `json:"reason"`
+}
 
 // AuditPage defines model for AuditPage.
 type AuditPage struct {
@@ -1368,6 +1531,16 @@ type CollectionStatus struct {
 // is not considered. Values are only ever added to.
 type DecisionSource string
 
+// DeletionRequest Exactly one of `keys` and `all`.
+type DeletionRequest struct {
+	// All Every object of the bucket, or under `prefix`.
+	All  *bool     `json:"all,omitempty"`
+	Keys *[]string `json:"keys,omitempty"`
+
+	// Prefix With `all`, only the keys that begin with it.
+	Prefix *string `json:"prefix,omitempty"`
+}
+
 // Drive defines model for Drive.
 type Drive struct {
 	Id     string     `json:"id"`
@@ -1654,6 +1827,28 @@ type NodeLabels struct {
 	Rack   *string `json:"rack,omitempty"`
 	Region *string `json:"region,omitempty"`
 	Zone   *string `json:"zone,omitempty"`
+}
+
+// NodeLoad defines model for NodeLoad.
+type NodeLoad struct {
+	// Budget The background workers the node allows now - fewer while it serves uploads, then downloads.
+	Budget int `json:"budget"`
+
+	// Connections Their deletes in flight.
+	Connections int `json:"connections"`
+
+	// Downloads Objects being read from the node now.
+	Downloads int `json:"downloads"`
+
+	// Max The background workers it allows when it serves nothing else.
+	Max  int    `json:"max"`
+	Node string `json:"node"`
+
+	// Threads The background workers alive, over every activity.
+	Threads int `json:"threads"`
+
+	// Uploads Objects being written on the node now.
+	Uploads int `json:"uploads"`
 }
 
 // NodeSettings What one node says of itself. A node that did not answer has `node_id`, `answered: false` and `reason`
@@ -2894,6 +3089,9 @@ type UserUpdate struct {
 	Roles    []Name  `json:"roles"`
 }
 
+// ActivityID defines model for ActivityID.
+type ActivityID = string
+
 // BucketName defines model for BucketName.
 type BucketName = string
 
@@ -2966,6 +3164,24 @@ type ExplainAccessParams struct {
 	SecureTransport *bool `form:"secure_transport,omitempty" json:"secure_transport,omitempty"`
 }
 
+// ListActivitiesParams defines parameters for ListActivities.
+type ListActivitiesParams struct {
+	// State `running` for those under way, `finished` for those that ended; both when absent.
+	State *ListActivitiesParamsState `form:"state,omitempty" json:"state,omitempty"`
+}
+
+// ListActivitiesParamsState defines parameters for ListActivities.
+type ListActivitiesParamsState string
+
+// CancelActivityParams defines parameters for CancelActivity.
+type CancelActivityParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // ListAuditParams defines parameters for ListAudit.
 type ListAuditParams struct {
 	// After Return records with a sequence number greater than this. Oldest first only.
@@ -3000,6 +3216,15 @@ type CreateBucketParams struct {
 
 // DeleteBucketParams defines parameters for DeleteBucket.
 type DeleteBucketParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// StartDeletionParams defines parameters for StartDeletion.
+type StartDeletionParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 
@@ -3609,6 +3834,9 @@ type RevokeUserParams struct {
 // CreateBucketJSONRequestBody defines body for CreateBucket for application/json ContentType.
 type CreateBucketJSONRequestBody = BucketCreate
 
+// StartDeletionJSONRequestBody defines body for StartDeletion for application/json ContentType.
+type StartDeletionJSONRequestBody = DeletionRequest
+
 // PutBucketNotificationsJSONRequestBody defines body for PutBucketNotifications for application/json ContentType.
 type PutBucketNotificationsJSONRequestBody = BucketNotificationsPut
 
@@ -3707,6 +3935,15 @@ type ServerInterface interface {
 	// ExplainAccess Who may do this? What the authorizer decides for a subject, and why
 	// (GET /access/explain)
 	ExplainAccess(w http.ResponseWriter, r *http.Request, params ExplainAccessParams)
+	// ListActivities List the activities of every node
+	// (GET /activities)
+	ListActivities(w http.ResponseWriter, r *http.Request, params ListActivitiesParams)
+	// GetActivity Show an activity
+	// (GET /activities/{id})
+	GetActivity(w http.ResponseWriter, r *http.Request, id ActivityID)
+	// CancelActivity Stop an activity
+	// (POST /activities/{id}/cancel)
+	CancelActivity(w http.ResponseWriter, r *http.Request, id ActivityID, params CancelActivityParams)
 	// ListAudit Read the audit trail
 	// (GET /audit)
 	ListAudit(w http.ResponseWriter, r *http.Request, params ListAuditParams)
@@ -3722,6 +3959,9 @@ type ServerInterface interface {
 	// GetBucket Get a bucket
 	// (GET /buckets/{bucket})
 	GetBucket(w http.ResponseWriter, r *http.Request, bucket BucketName)
+	// StartDeletion Delete objects in the background
+	// (POST /buckets/{bucket}/deletions)
+	StartDeletion(w http.ResponseWriter, r *http.Request, bucket BucketName, params StartDeletionParams)
 	// GetBucketLinks What is linked to a bucket - policies, roles, groups and users - and its full resource names
 	// (GET /buckets/{bucket}/links)
 	GetBucketLinks(w http.ResponseWriter, r *http.Request, bucket BucketName)
@@ -4178,6 +4418,155 @@ func (siw *ServerInterfaceWrapper) ExplainAccess(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// ListActivities operation middleware
+func (siw *ServerInterfaceWrapper) ListActivities(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListActivitiesParams
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListActivities(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetActivity operation middleware
+func (siw *ServerInterfaceWrapper) GetActivity(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ActivityID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetActivity(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelActivity operation middleware
+func (siw *ServerInterfaceWrapper) CancelActivity(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ActivityID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelActivityParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelActivity(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListAudit operation middleware
 func (siw *ServerInterfaceWrapper) ListAudit(w http.ResponseWriter, r *http.Request) {
 	var err error
@@ -4464,6 +4853,82 @@ func (siw *ServerInterfaceWrapper) GetBucket(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetBucket(w, r, bucket)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartDeletion operation middleware
+func (siw *ServerInterfaceWrapper) StartDeletion(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartDeletionParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartDeletion(w, r, bucket, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -10150,6 +10615,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/replica", wrapper.GetBucketReplicaMode)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/replica", wrapper.PutBucketReplicaMode)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/objects", wrapper.ListObjects)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/deletions", wrapper.StartDeletion)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/object", wrapper.DeleteObject)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/object", wrapper.GetObject)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/object", wrapper.PutObject)
@@ -10211,6 +10677,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/targets/{name}", wrapper.GetTarget)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/targets/{name}", wrapper.PutTarget)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/targets/{name}/status", wrapper.GetTargetStatus)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activities", wrapper.ListActivities)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activities/{id}", wrapper.GetActivity)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/activities/{id}/cancel", wrapper.CancelActivity)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit", wrapper.ListAudit)
 
 	return m
@@ -10307,6 +10776,118 @@ type ExplainAccessdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ExplainAccessdefaultApplicationProblemPlusJSONResponse) VisitExplainAccessResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListActivitiesRequestObject struct {
+	Params ListActivitiesParams
+}
+
+type ListActivitiesResponseObject interface {
+	VisitListActivitiesResponse(w http.ResponseWriter) error
+}
+
+type ListActivities200JSONResponse ActivityList
+
+func (response ListActivities200JSONResponse) VisitListActivitiesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListActivitiesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListActivitiesdefaultApplicationProblemPlusJSONResponse) VisitListActivitiesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetActivityRequestObject struct {
+	Id ActivityID `json:"id"`
+}
+
+type GetActivityResponseObject interface {
+	VisitGetActivityResponse(w http.ResponseWriter) error
+}
+
+type GetActivity200JSONResponse Activity
+
+func (response GetActivity200JSONResponse) VisitGetActivityResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetActivitydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetActivitydefaultApplicationProblemPlusJSONResponse) VisitGetActivityResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelActivityRequestObject struct {
+	Id     ActivityID `json:"id"`
+	Params CancelActivityParams
+}
+
+type CancelActivityResponseObject interface {
+	VisitCancelActivityResponse(w http.ResponseWriter) error
+}
+
+type CancelActivity202JSONResponse Activity
+
+func (response CancelActivity202JSONResponse) VisitCancelActivityResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelActivitydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CancelActivitydefaultApplicationProblemPlusJSONResponse) VisitCancelActivityResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -10488,6 +11069,55 @@ type GetBucketdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetBucketdefaultApplicationProblemPlusJSONResponse) VisitGetBucketResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartDeletionRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params StartDeletionParams
+	Body   *StartDeletionJSONRequestBody
+}
+
+type StartDeletionResponseObject interface {
+	VisitStartDeletionResponse(w http.ResponseWriter) error
+}
+
+type StartDeletion202ResponseHeaders struct {
+	Location *string
+}
+
+type StartDeletion202JSONResponse struct {
+	Body    Activity
+	Headers StartDeletion202ResponseHeaders
+}
+
+func (response StartDeletion202JSONResponse) VisitStartDeletionResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Location != nil {
+		w.Header().Set("Location", fmt.Sprint(*response.Headers.Location))
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartDeletiondefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response StartDeletiondefaultApplicationProblemPlusJSONResponse) VisitStartDeletionResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -14821,6 +15451,15 @@ type StrictServerInterface interface {
 	// ExplainAccess Who may do this? What the authorizer decides for a subject, and why
 	// (GET /access/explain)
 	ExplainAccess(ctx context.Context, request ExplainAccessRequestObject) (ExplainAccessResponseObject, error)
+	// ListActivities List the activities of every node
+	// (GET /activities)
+	ListActivities(ctx context.Context, request ListActivitiesRequestObject) (ListActivitiesResponseObject, error)
+	// GetActivity Show an activity
+	// (GET /activities/{id})
+	GetActivity(ctx context.Context, request GetActivityRequestObject) (GetActivityResponseObject, error)
+	// CancelActivity Stop an activity
+	// (POST /activities/{id}/cancel)
+	CancelActivity(ctx context.Context, request CancelActivityRequestObject) (CancelActivityResponseObject, error)
 	// ListAudit Read the audit trail
 	// (GET /audit)
 	ListAudit(ctx context.Context, request ListAuditRequestObject) (ListAuditResponseObject, error)
@@ -14836,6 +15475,9 @@ type StrictServerInterface interface {
 	// GetBucket Get a bucket
 	// (GET /buckets/{bucket})
 	GetBucket(ctx context.Context, request GetBucketRequestObject) (GetBucketResponseObject, error)
+	// StartDeletion Delete objects in the background
+	// (POST /buckets/{bucket}/deletions)
+	StartDeletion(ctx context.Context, request StartDeletionRequestObject) (StartDeletionResponseObject, error)
 	// GetBucketLinks What is linked to a bucket - policies, roles, groups and users - and its full resource names
 	// (GET /buckets/{bucket}/links)
 	GetBucketLinks(ctx context.Context, request GetBucketLinksRequestObject) (GetBucketLinksResponseObject, error)
@@ -15193,6 +15835,85 @@ func (sh *strictHandler) ExplainAccess(w http.ResponseWriter, r *http.Request, p
 	}
 }
 
+// ListActivities operation middleware
+func (sh *strictHandler) ListActivities(w http.ResponseWriter, r *http.Request, params ListActivitiesParams) {
+	var request ListActivitiesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListActivities(ctx, request.(ListActivitiesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListActivities")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListActivitiesResponseObject); ok {
+		if err := validResponse.VisitListActivitiesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetActivity operation middleware
+func (sh *strictHandler) GetActivity(w http.ResponseWriter, r *http.Request, id ActivityID) {
+	var request GetActivityRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetActivity(ctx, request.(GetActivityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetActivity")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetActivityResponseObject); ok {
+		if err := validResponse.VisitGetActivityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelActivity operation middleware
+func (sh *strictHandler) CancelActivity(w http.ResponseWriter, r *http.Request, id ActivityID, params CancelActivityParams) {
+	var request CancelActivityRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CancelActivity(ctx, request.(CancelActivityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelActivity")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelActivityResponseObject); ok {
+		if err := validResponse.VisitCancelActivityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListAudit operation middleware
 func (sh *strictHandler) ListAudit(w http.ResponseWriter, r *http.Request, params ListAuditParams) {
 	var request ListAuditRequestObject
@@ -15324,6 +16045,40 @@ func (sh *strictHandler) GetBucket(w http.ResponseWriter, r *http.Request, bucke
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetBucketResponseObject); ok {
 		if err := validResponse.VisitGetBucketResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartDeletion operation middleware
+func (sh *strictHandler) StartDeletion(w http.ResponseWriter, r *http.Request, bucket BucketName, params StartDeletionParams) {
+	var request StartDeletionRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	var body StartDeletionJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.StartDeletion(ctx, request.(StartDeletionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartDeletion")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartDeletionResponseObject); ok {
+		if err := validResponse.VisitStartDeletionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

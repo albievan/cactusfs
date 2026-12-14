@@ -1,12 +1,11 @@
 import { File as NodeFile } from 'node:buffer';
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { UNLOCK_TIMEOUT_MS } from './api/client';
+import type { Activity } from './api/client';
 import { App } from './App';
 import { DeletionsProvider } from './deletions/DeletionsProvider';
-import { DELETIONS_AT_ONCE, LISTING_PAGE } from './deletions/engine';
 import { NoticesProvider } from './notices/NoticesProvider';
 import { BEGAN_MEANWHILE, DeleteAll } from './screens/DeleteAll';
 import { ObjectsScreen } from './screens/ObjectsScreen';
@@ -22,16 +21,16 @@ import {
   signedIn,
   tooManyAttempts,
   wrongPassword,
-  type FakeApi,
   type Handler,
 } from './test/fakeApi';
 
 // A bucket's details on its page, and "Delete all" behind the password: the
-// password judged by the server before anything is deleted, the deletions
-// several at once and never more than DELETIONS_AT_ONCE, every page of the
-// listing walked, refusals counted with their reasons, a cancel that stops
-// what has not begun, and a deletion that goes on when another screen is
-// shown. "Delete selected" goes through the same queue.
+// password judged by the server before anything is deleted; the deletion
+// started on the server (PLAN Goal AG), which walks the bucket and deletes,
+// and followed from the console - refusals counted with their reasons, a
+// kill that stops what has not begun, a deletion that goes on when another
+// screen is shown, when the page is left and when the user signs out.
+// "Delete selected" is started on the server the same way.
 
 const CREATED = '2026-10-01T00:00:00Z';
 const PASSWORD = 'correct horse battery staple';
@@ -57,24 +56,125 @@ function exactUsage(count: number, size = count * 10): UsageAnswer {
   return { object_count: count, total_size: size, complete: true, exact: true, versions: count, stored_bytes: size, upload_bytes: 0 };
 }
 
+/** A deletion as the fake server runs it: its activity, and the keys it has still to delete. */
+interface FakeActivity {
+  bucket: FakeBucket;
+  activity: Activity;
+  pending: string[];
+}
+
+/** Every deletion the fake servers of the test started, by ID: each test has a server of its own. */
+const fakeActivities = new Map<string, FakeActivity>();
+let fakeActivityCount = 0;
+afterEach(() => {
+  fakeActivities.clear();
+  fakeActivityCount = 0;
+});
+
 /**
  * A bucket the fake API keeps: it lists its keys in name order, a page of
- * `limit` at a time after `continuation_token` - as the API does - and
- * deletes them; a key in `locked` is refused as Object Lock refuses it.
+ * `limit` at a time after `continuation_token` - as the API does - and runs
+ * the deletions started on it as the server does (PLAN Goal AG): each time
+ * the console asks how one stands it has deleted `step` more keys, unless
+ * `paused`; a key in `locked` is refused as Object Lock refuses it, and with
+ * `listingFails` the walk stops after that many keys, as a listing that
+ * cannot be read stops it.
  */
 interface FakeBucket {
   name: string;
   held: Set<string>;
   locked: Set<string>;
   routes: Record<string, Handler>;
+  /** The bodies of the deletions started, in order. */
+  started: { keys?: string[]; all?: boolean }[];
+  step: number;
+  paused: boolean;
+  listingFails?: number;
 }
+
+/** Moves a deletion of the fake server on by its bucket's step. */
+function advance(run: FakeActivity) {
+  const { bucket, activity, pending } = run;
+  if (activity.state !== 'running' || bucket.paused) {
+    return;
+  }
+  const all = activity.kind === 'delete-all';
+  for (let n = 0; n < bucket.step && pending.length > 0; n += 1) {
+    if (all && bucket.listingFails !== undefined && activity.listed >= bucket.listingFails) {
+      activity.state = 'failed';
+      activity.stop_reason = 'the bucket could not be listed: the store was unavailable';
+      activity.skipped = activity.listed - activity.deleted - activity.failed;
+      activity.threads = 0;
+      return;
+    }
+    const key = pending.shift() ?? '';
+    if (all) {
+      activity.listed += 1;
+    }
+    if (bucket.locked.has(key)) {
+      activity.failed += 1;
+      const reason = activity.refusals.find((r) => r.reason === 'the object is locked');
+      if (reason === undefined) {
+        activity.refusals.push({ reason: 'the object is locked', count: 1 });
+      } else {
+        reason.count += 1;
+      }
+    } else {
+      bucket.held.delete(key);
+      activity.deleted += 1;
+    }
+  }
+  activity.threads = pending.length > 0 ? 4 : 0;
+  if (pending.length === 0) {
+    activity.state = 'done';
+    activity.total = activity.listed;
+  }
+}
+
+/** The routes of the fake server's activities, shared by every bucket: an activity names its bucket. */
+const activityRoutes: Record<string, Handler> = {
+  'GET /activities': () =>
+    json(200, {
+      nodes: [],
+      unreachable: [],
+      activities: [...fakeActivities.values()].filter((run) => run.activity.state === 'running').map((run) => run.activity),
+    }),
+  'POST /activities/*': (call) => {
+    const run = fakeActivities.get(call.path.split('/')[2] ?? '');
+    if (run === undefined || !call.path.endsWith('/cancel')) {
+      return problem(404, 'No such entity');
+    }
+    const { activity } = run;
+    if (activity.state === 'running') {
+      activity.state = 'cancelled';
+      activity.skipped = activity.listed - activity.deleted - activity.failed;
+      activity.stop_reason = 'stopped by user/alice';
+      activity.cancelled_by = 'user/alice';
+      activity.threads = 0;
+      activity.may_cancel = false;
+    }
+    return json(202, activity);
+  },
+  'GET /activities/*': (call) => {
+    const run = fakeActivities.get(call.path.split('/')[2] ?? '');
+    if (run === undefined) {
+      return problem(404, 'No such entity');
+    }
+    advance(run);
+    return json(200, run.activity);
+  },
+};
 
 function fakeBucket(name: string, keys: string[], usage: () => Response = () => json(200, exactUsage(keys.length))): FakeBucket {
   const bucket: FakeBucket = {
     name,
     held: new Set(keys),
     locked: new Set(),
+    started: [],
+    step: Number.POSITIVE_INFINITY,
+    paused: false,
     routes: {
+      ...activityRoutes,
       [`GET /buckets/${name}/objects`]: (call) => {
         const limit = Number(call.query.get('limit') ?? '200');
         const after = call.query.get('continuation_token') ?? '';
@@ -96,6 +196,33 @@ function fakeBucket(name: string, keys: string[], usage: () => Response = () => 
         }
         bucket.held.delete(key);
         return noContent();
+      },
+      [`POST /buckets/${name}/deletions`]: (call) => {
+        const body = JSON.parse(call.body) as { keys?: string[]; all?: boolean };
+        bucket.started.push(body);
+        fakeActivityCount += 1;
+        const all = body.all === true;
+        const pending = all ? [...bucket.held].sort() : [...(body.keys ?? [])];
+        const activity: Activity = {
+          id: `activity-${String(fakeActivityCount)}`,
+          node: 'node-a',
+          kind: all ? 'delete-all' : 'delete-keys',
+          bucket: name,
+          initiator: { user: 'alice', via: 'console' },
+          state: 'running',
+          created_at: CREATED,
+          total: all ? -1 : pending.length,
+          listed: all ? 0 : pending.length,
+          deleted: 0,
+          failed: 0,
+          skipped: 0,
+          refusals: [],
+          threads: 4,
+          connections: 0,
+          may_cancel: true,
+        };
+        fakeActivities.set(activity.id, { bucket, activity, pending });
+        return json(202, activity);
       },
       [`GET /buckets/${name}/usage`]: usage,
     },
@@ -158,32 +285,6 @@ function tokens() {
 }
 
 /**
- * Holds the next check of the password before it reaches the API, for good:
- * it is never answered, and fails as fetch fails when the console aborts it.
- */
-function holdUnlockForever() {
-  let reached = false;
-  const answer = globalThis.fetch;
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (!reached && new URL(request.url).pathname.endsWith('/session/unlock')) {
-      reached = true;
-      return new Promise<Response>((_, reject) => {
-        request.signal.addEventListener(
-          'abort',
-          () => {
-            reject(new DOMException('The request was aborted', 'AbortError'));
-          },
-          { once: true },
-        );
-      });
-    }
-    return answer(request);
-  });
-  return { reached: () => reached };
-}
-
-/**
  * Holds the answer to the next check of the password on its way back: the
  * server has carried it out, the console does not know yet. The checks
  * after it pass.
@@ -215,31 +316,19 @@ function holdPasswordAnswer() {
   };
 }
 
-/** The deletions sent, whatever became of them, in the order they were sent. */
-function deletesOf(api: FakeApi, bucket = 'photos'): string[] {
-  return api.callsTo('DELETE', `/buckets/${bucket}/object`).map((call) => call.query.get('key') ?? '');
-}
-
-/** The pages of the listing "Delete all" walked: the ones asked for with the size of its pages. */
-function walkedPages(api: FakeApi, bucket = 'photos', page = LISTING_PAGE) {
-  return api.callsTo('GET', `/buckets/${bucket}/objects`).filter((call) => call.query.get('limit') === String(page));
-}
-
-/** A page of the walk small enough that a few objects make several pages. */
-const SMALL_PAGE = 5;
+/** How often the console asks how a deletion stands, in the tests that follow one step by step. */
+const QUICK_POLL = 5;
 
 /**
  * The page of a bucket as the console shows it - beneath its notices, its
- * uploads and its deletions, with the activity bar above it - but with the
- * walk of "Delete all" asking for pages of SMALL_PAGE: walking several pages
- * then takes a dozen objects, not thousands. That the console asks for pages
- * of LISTING_PAGE is shown in deletions/engine.test.ts.
+ * uploads and its deletions, with the activity bar above it - asking every
+ * QUICK_POLL ms how a deletion stands, not every POLL_MS.
  */
-async function openBucketWithSmallPages(bucket = 'photos') {
+async function openBucketQuickly(bucket = 'photos') {
   render(
     <NoticesProvider>
       <UploadsProvider>
-        <DeletionsProvider listingPage={SMALL_PAGE}>
+        <DeletionsProvider pollMs={QUICK_POLL}>
           <ActivityBar />
           <ObjectsScreen bucket={bucket} prefix="" passwordSession />
         </DeletionsProvider>
@@ -247,56 +336,6 @@ async function openBucketWithSmallPages(bucket = 'photos') {
     </NoticesProvider>,
   );
   await screen.findByRole('heading', { name: bucket, level: 1 });
-}
-
-/**
- * Holds every DELETE on its way to the fake API until the test lets it go,
- * and counts how many are on their way at once - in the browser, held or
- * not. A request that is held has not reached the API.
- */
-function holdDeletes() {
-  const waiting: (() => void)[] = [];
-  let open = false;
-  let flying = 0;
-  let most = 0;
-  const answer = globalThis.fetch;
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (request.method !== 'DELETE' || !new URL(request.url).pathname.endsWith('/object')) {
-      return answer(request);
-    }
-    flying += 1;
-    most = Math.max(most, flying);
-    try {
-      if (!open) {
-        await new Promise<void>((resolve) => {
-          waiting.push(resolve);
-        });
-      }
-      return await answer(request);
-    } finally {
-      flying -= 1;
-    }
-  });
-  return {
-    /** How many are held now. */
-    held: () => waiting.length,
-    /** The most that were on their way at once. */
-    most: () => most,
-    /** Lets the `n` that waited longest go. */
-    release: (n: number) => {
-      for (const resolve of waiting.splice(0, n)) {
-        resolve();
-      }
-    },
-    /** Lets every one go, and whatever comes from now on. */
-    open: () => {
-      open = true;
-      for (const resolve of waiting.splice(0)) {
-        resolve();
-      }
-    },
-  };
 }
 
 /** Lets the promises and timers of the moment run, by the real clock. */
@@ -684,8 +723,7 @@ describe('"Delete all"', () => {
     expect(alert.textContent).toBe(said);
     await settle();
     expect(api.callsTo('POST', '/session/unlock')).toHaveLength(1);
-    expect(deletesOf(api)).toEqual([]);
-    expect(walkedPages(api)).toHaveLength(0);
+    expect(photos.started).toEqual([]);
     expect(photos.held.size).toBe(5);
     // The field is empty, and the password is nowhere in the page.
     const field = screen.getByLabelText('Your password') as HTMLInputElement;
@@ -696,7 +734,7 @@ describe('"Delete all"', () => {
 
   it('deletes nothing when the session has ended, and the console signs out', async () => {
     const photos = fakeBucket('photos', keysOf(5));
-    const api = signedIn({
+    signedIn({
       ...bucketList('photos'),
       ...photos.routes,
       ...passwordCheck(() => refusal(401, 'InvalidCredentials', 'Not signed in')),
@@ -707,20 +745,16 @@ describe('"Delete all"', () => {
 
     expect(await screen.findByRole('heading', { name: 'Sign in', level: 1 })).toBeDefined();
     await settle();
-    expect(deletesOf(api)).toEqual([]);
-    expect(walkedPages(api)).toHaveLength(0);
+    expect(photos.started).toEqual([]);
     expect(photos.held.size).toBe(5);
     expect(document.body.innerHTML).not.toContain(PASSWORD);
   });
 
-  it('checks the password on the server before the first deletion, then walks every page and deletes every object', async () => {
-    const keys = keysOf(SMALL_PAGE * 2 + 2);
+  it('checks the password on the server first, then has the server delete every object', async () => {
+    const keys = keysOf(12);
     const photos = fakeBucket('photos', keys);
     const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
-    // Counted, not held: how many are on their way at once.
-    const deletes = holdDeletes();
-    deletes.open();
-    await openBucketWithSmallPages();
+    await openBucket();
     await waitFor(() => {
       expect(facts().Objects).toBe('12');
     });
@@ -731,30 +765,25 @@ describe('"Delete all"', () => {
       expect(noticeTitles()).toContain('Done: Deleted every object of photos: 12 objects');
     });
     expect(photos.held.size).toBe(0);
-    expect(deletes.most()).toBeGreaterThan(1);
-    expect(deletes.most()).toBeLessThanOrEqual(DELETIONS_AT_ONCE);
-    // The password went first, and once.
+    // The password went first, and once; then one request started it all,
+    // with the tokens the server gave for the password - no object is
+    // deleted by the console itself.
     const unlockAt = api.calls.findIndex((call) => call.method === 'POST' && call.path === '/session/unlock');
-    const firstDelete = api.calls.findIndex((call) => call.method === 'DELETE');
+    const startAt = api.calls.findIndex((call) => call.method === 'POST' && call.path === '/buckets/photos/deletions');
     expect(unlockAt).toBeGreaterThanOrEqual(0);
-    expect(unlockAt).toBeLessThan(firstDelete);
+    expect(unlockAt).toBeLessThan(startAt);
     expect(api.callsTo('POST', '/session/unlock')).toHaveLength(1);
-    // Every deletion is one request of its own, sent with the tokens the server gave for the password.
-    expect(new Set(deletesOf(api))).toEqual(new Set(keys));
-    expect(deletesOf(api)).toHaveLength(keys.length);
-    expect(api.callsTo('DELETE', '/buckets/photos/object').every((call) => call.headers.get('X-CSRF-Token') === NEW_CSRF)).toBe(true);
-    // Three pages, each going on from the last key of the one before.
-    const pages = walkedPages(api, 'photos', SMALL_PAGE);
-    expect(pages.map((call) => call.query.get('continuation_token'))).toEqual([null, keys[4], keys[9]]);
-    expect(pages.every((call) => call.query.get('delimiter') === null && call.query.get('prefix') === null)).toBe(true);
+    expect(photos.started).toEqual([{ all: true }]);
+    expect(api.callsTo('POST', '/buckets/photos/deletions')[0]?.headers.get('X-CSRF-Token')).toBe(NEW_CSRF);
+    expect(api.callsTo('DELETE', '/buckets/photos/object')).toHaveLength(0);
   });
 
-  it('counts a refusal with its reason and goes on with the rest', async () => {
+  it('counts a refusal with the reason the server gives', async () => {
     const keys = keysOf(10);
     const photos = fakeBucket('photos', keys);
     photos.locked.add('k0003');
     photos.locked.add('k0007');
-    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
+    signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
     await openBucket();
     await askDeleteAll();
     deleteAllWith(PASSWORD);
@@ -762,21 +791,19 @@ describe('"Delete all"', () => {
     await waitFor(() => {
       expect(noticeTitles()).toContain('Not done: Deleted 8 of 10 objects from photos: 2 not deleted');
     });
-    expect(deletesOf(api)).toHaveLength(10);
     expect([...photos.held]).toEqual(['k0003', 'k0007']);
     const notices = openNotices();
-    expect(
-      notices.getByText(/Not deleted: Access denied: The object is under Object Lock\. \(2 objects\)/),
-    ).toBeDefined();
+    expect(notices.getByText(/Not deleted: the object is locked \(2 objects\)/)).toBeDefined();
     // The screen says it as well, while it is shown.
     expect(screen.getAllByRole('alert').some((alert) => alert.textContent.includes('2 not deleted'))).toBe(true);
   });
 
-  it(`never has more than ${String(DELETIONS_AT_ONCE)} deletions on their way, and says how far it is in the bar`, async () => {
+  it('says how far the server is, in the bar and on the page', async () => {
     const photos = fakeBucket('photos', keysOf(30));
-    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
-    const deletes = holdDeletes();
-    await openBucket();
+    photos.step = 10;
+    photos.paused = true;
+    signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
+    await openBucketQuickly();
     await waitFor(() => {
       expect(facts().Objects).toBe('30');
     });
@@ -784,11 +811,8 @@ describe('"Delete all"', () => {
     deleteAllWith(PASSWORD);
 
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(summary()).toBe('Deleting 0 of 30 from photos');
     });
-    await settle(50);
-    expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
-    expect(summary()).toBe('Deleting 0 of 30 from photos');
     // The keyboard went from the question to the progress of what it began.
     expect(document.activeElement).toBe(
       within(screen.getByRole('region', { name: 'Objects' })).getByRole('button', { name: 'Cancel deletion' }),
@@ -796,231 +820,229 @@ describe('"Delete all"', () => {
     // Disabled while it runs.
     expect((screen.getByRole('button', { name: 'Delete all' }) as HTMLButtonElement).disabled).toBe(true);
 
-    // Each that is answered makes room for one more, and for no more.
-    deletes.release(3);
-    await waitFor(() => {
-      expect(summary()).toBe('Deleting 3 of 30 from photos');
-    });
-    await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
-    });
-    for (let round = 0; round < 10; round += 1) {
-      deletes.release(2);
-      await settle(5);
-    }
-    deletes.open();
+    photos.paused = false;
     await waitFor(() => {
       expect(noticeTitles()).toContain('Done: Deleted every object of photos: 30 objects');
     });
-    expect(deletes.most()).toBe(DELETIONS_AT_ONCE);
-    expect(deletesOf(api)).toHaveLength(30);
+    expect(photos.held.size).toBe(0);
     expect(summary()).toBe('No uploads in progress');
   });
 
-  it('cancels: what has not begun is not sent, what was on its way is counted', async () => {
+  it('is killed on the server: what it has not reached is not deleted', async () => {
     const photos = fakeBucket('photos', keysOf(20));
-    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
-    const deletes = holdDeletes();
-    await openBucket();
+    photos.step = 8;
+    signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
+    await openBucketQuickly();
     await askDeleteAll();
     deleteAllWith(PASSWORD);
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(photos.held.size).toBeLessThan(20);
     });
+    photos.paused = true;
+    await settle(20);
 
     fireEvent.click(activity().getByRole('button', { name: 'Cancel deletion' }));
-    deletes.open();
+    const left = photos.held.size;
+    // The server had listed only what it had deleted: what it had not
+    // reached is not counted as begun, and is still there.
     await waitFor(() => {
-      expect(noticeTitles()).toContain(
-        `Note: The deletion from photos was cancelled: ${String(DELETIONS_AT_ONCE)} objects deleted, 12 not begun`,
-      );
+      expect(noticeTitles()).toContain(`Note: The deletion from photos was cancelled: ${String(20 - left)} objects deleted`);
     });
-    await settle();
-    expect(deletesOf(api)).toHaveLength(DELETIONS_AT_ONCE);
-    expect(photos.held.size).toBe(20 - DELETIONS_AT_ONCE);
+    expect(photos.held.size).toBe(left);
+    expect(left).toBeGreaterThan(0);
   });
 
   it('goes on when another screen is opened, and says how it ended', async () => {
     const photos = fakeBucket('photos', keysOf(12));
-    const api = signedIn({
+    photos.paused = true;
+    signedIn({
       ...bucketList('photos'),
       ...photos.routes,
       ...passwordCheck(),
       'GET /users': () => json(200, []),
     });
-    const deletes = holdDeletes();
     await openBucket();
     await askDeleteAll();
     deleteAllWith(PASSWORD);
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(summary()).toBe('Deleting 0 of 12 from photos');
     });
 
     window.location.hash = '#/users';
     await screen.findByRole('heading', { name: 'Users', level: 1 });
     expect(summary()).toBe('Deleting 0 of 12 from photos');
 
-    deletes.open();
-    await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted every object of photos: 12 objects');
-    });
-    expect(deletesOf(api)).toHaveLength(12);
+    photos.paused = false;
+    await waitFor(
+      () => {
+        expect(noticeTitles()).toContain('Done: Deleted every object of photos: 12 objects');
+      },
+      { timeout: 4000 },
+    );
     expect(photos.held.size).toBe(0);
     const notices = openNotices();
     expect(notices.getByRole('link', { name: 'Open photos' }).getAttribute('href')).toBe('#/buckets/photos');
   });
 
-  it('asks before the page is left while objects are being deleted', async () => {
+  it('does not hold the page: the server goes on when it is left', async () => {
     const add = vi.spyOn(window, 'addEventListener');
-    const asking = () => add.mock.calls.filter(([type]) => type === 'beforeunload');
     const photos = fakeBucket('photos', keysOf(3));
+    photos.paused = true;
     signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
-    const deletes = holdDeletes();
     await openBucket();
-    expect(asking()).toHaveLength(0);
     await askDeleteAll();
     deleteAllWith(PASSWORD);
     await waitFor(() => {
-      expect(asking()).toHaveLength(1);
+      expect(photos.started).toHaveLength(1);
     });
-    const ask = asking()[0]?.[1];
-    if (typeof ask !== 'function') {
-      throw new Error('no beforeunload listener was registered');
-    }
-    const leaving = new Event('beforeunload', { cancelable: true });
-    ask.call(window, leaving);
-    expect(leaving.defaultPrevented).toBe(true);
-    deletes.open();
+    await settle(50);
+    expect(add.mock.calls.filter(([type]) => type === 'beforeunload')).toHaveLength(0);
   });
 
-  it('stops when the session is locked, and deletes no more', async () => {
+  it('goes on while the session is locked, and says how it ended once it is asked again', async () => {
     const photos = fakeBucket('photos', keysOf(20));
+    photos.paused = true;
     let locked = false;
-    const api = signedIn({
-      ...bucketList('photos'),
-      ...photos.routes,
-      ...passwordCheck(),
-      'DELETE /buckets/photos/object': (call) => {
-        if (locked) {
-          return refusal(423, 'SessionLocked', 'The session is locked');
-        }
-        photos.held.delete(call.query.get('key') ?? '');
-        return noContent();
-      },
+    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
+    const answer = photos.routes['GET /activities/*'] as Handler;
+    api.on({ 'GET /activities/*': (call) => (locked ? refusal(423, 'SessionLocked', 'The session is locked') : answer(call)) });
+    await openBucketQuickly();
+    await askDeleteAll();
+    deleteAllWith(PASSWORD);
+    await waitFor(() => {
+      expect(photos.started).toHaveLength(1);
     });
-    const deletes = holdDeletes();
+    locked = true;
+    await settle(50);
+    // Asked about and refused: nothing is stopped, nothing is said yet.
+    expect(api.callsTo('POST', '/activities/activity-1/cancel')).toHaveLength(0);
+    expect(summary()).toBe('Deleting 0 of 20 from photos');
+    locked = false;
+    photos.paused = false;
+    await waitFor(() => {
+      expect(noticeTitles()).toContain('Done: Deleted every object of photos: 20 objects');
+    });
+  });
+
+  it('says why when the server could not walk the whole bucket', async () => {
+    const photos = fakeBucket('photos', keysOf(8));
+    photos.listingFails = 5;
+    signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
     await openBucket();
     await askDeleteAll();
     deleteAllWith(PASSWORD);
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(noticeTitles()).toContain('Not done: Deleted 5 objects from photos, and stopped');
     });
-    deletes.release(2);
+    expect(openNotices().getByText(/The bucket could not be listed: the store was unavailable\./)).toBeDefined();
+    expect(photos.held.size).toBe(3);
+  });
+
+  it('says that the server lost it when the node that ran it is gone', async () => {
+    const photos = fakeBucket('photos', keysOf(4));
+    photos.paused = true;
+    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
+    await openBucketQuickly();
+    await askDeleteAll();
+    deleteAllWith(PASSWORD);
     await waitFor(() => {
-      expect(photos.held.size).toBe(18);
+      expect(photos.started).toHaveLength(1);
     });
-    locked = true;
-    // The console asks how the session stands, and is told it is locked.
-    api.on({
-      'GET /session': () => json(200, { kind: 'user', via: 'session', user: 'alice', server: SERVER, locked: true }),
+    api.on({ 'GET /activities/*': () => problem(404, 'No such entity') });
+    await waitFor(() => {
+      expect(noticeTitles().some((title) => title.includes('from photos') && title.includes('stopped'))).toBe(true);
     });
-    deletes.open();
-    await screen.findByRole('dialog', { name: 'Session locked' });
-    await settle(50);
-    // What was on its way when the lock came was answered; nothing was sent after.
-    expect(deletesOf(api).length).toBeLessThanOrEqual(2 + DELETIONS_AT_ONCE);
-    expect(photos.held.size).toBe(18);
+    expect(openNotices().getByText(/The node that ran it restarted or left/)).toBeDefined();
   });
 });
 
 describe('"Delete selected"', () => {
-  it(`goes through the same queue: never more than ${String(DELETIONS_AT_ONCE)} at once, with "Delete all" of another bucket`, async () => {
+  it('starts one deletion on the server with the ticked keys, beside "Delete all" of another bucket', async () => {
     const photos = fakeBucket('photos', keysOf(20));
+    photos.paused = true;
     const docs = fakeBucket('docs', keysOf(6, 100));
-    const api = signedIn({ ...bucketList('photos', 'docs'), ...photos.routes, ...docs.routes, ...passwordCheck() });
-    const deletes = holdDeletes();
+    signedIn({ ...bucketList('photos', 'docs'), ...photos.routes, ...docs.routes, ...passwordCheck() });
     await openBucket('photos');
     await askDeleteAll();
     deleteAllWith(PASSWORD);
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(photos.started).toHaveLength(1);
     });
 
-    // Another bucket: its ticked objects wait their turn behind those of photos.
     window.location.hash = '#/buckets/docs';
     await screen.findByRole('heading', { name: 'docs', level: 1 });
     fireEvent.click(await screen.findByLabelText('Select all on this page'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
-    await settle(50);
-    expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
-    expect(deletesOf(api, 'docs')).toEqual([]);
-    expect(summary()).toBe('Deleting 0 of 20 from photos · Deleting 0 of 6 from docs');
-
-    for (let round = 0; round < 20; round += 1) {
-      deletes.release(1);
-      await settle(5);
-    }
-    deletes.open();
     await waitFor(() => {
       expect(noticeTitles()).toContain('Done: Deleted 6 objects from docs');
     });
-    await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted every object of photos: 20 objects');
-    });
-    expect(deletes.most()).toBe(DELETIONS_AT_ONCE);
+    expect(docs.started).toEqual([{ keys: keysOf(6, 100) }]);
     expect(docs.held.size).toBe(0);
-    expect(photos.held.size).toBe(0);
+    expect(summary()).toBe('Deleting 0 of 20 from photos');
+
+    photos.paused = false;
+    await waitFor(
+      () => {
+        expect(noticeTitles()).toContain('Done: Deleted every object of photos: 20 objects');
+      },
+      { timeout: 4000 },
+    );
   });
 
-  it(`sends at most ${String(DELETIONS_AT_ONCE)} at once of a page of ticked objects`, async () => {
+  it('asks for no password, and deletes what was ticked and nothing else', async () => {
     const photos = fakeBucket('photos', keysOf(15));
     const api = signedIn({ ...bucketList('photos'), ...photos.routes });
-    const deletes = holdDeletes();
     await openBucket();
-    fireEvent.click(await screen.findByLabelText('Select all on this page'));
+    fireEvent.click(await screen.findByLabelText('Select k0002'));
+    fireEvent.click(await screen.findByLabelText('Select k0005'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(noticeTitles()).toContain('Done: Deleted 2 objects from photos');
     });
-    await settle(50);
-    expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
-    expect(summary()).toBe('Deleting 0 of 15 from photos');
-    deletes.open();
-    await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted 15 objects from photos');
-    });
-    expect(deletes.most()).toBe(DELETIONS_AT_ONCE);
-    expect(deletesOf(api)).toHaveLength(15);
-    // No password is asked for, nor checked.
+    expect(photos.started).toEqual([{ keys: ['k0002', 'k0005'] }]);
+    expect(photos.held.size).toBe(13);
     expect(api.callsTo('POST', '/session/unlock')).toHaveLength(0);
   });
 });
 
 describe('deleting, and what else goes on', () => {
-  it('sends again, with the new tokens, a deletion of another job answered 401 because the password replaced its tokens', async () => {
+  it('starts again, with the new tokens, a deletion answered 401 because the password replaced its tokens', async () => {
     const photos = fakeBucket('photos', keysOf(4));
-    const docs = fakeBucket('docs', keysOf(20, 100));
+    const docs = fakeBucket('docs', keysOf(5, 100));
     const session = tokens();
+    let hold: Promise<void> | undefined;
+    let letGo: () => void = () => undefined;
     const api = signedIn({
       ...bucketList('photos', 'docs'),
       ...photos.routes,
       ...docs.routes,
-      'DELETE /buckets/docs/object': session.guard(docs.routes['DELETE /buckets/docs/object'] as Handler),
-      'DELETE /buckets/photos/object': session.guard(photos.routes['DELETE /buckets/photos/object'] as Handler),
       ...passwordCheck(undefined, session.accepted),
     });
-    const deletes = holdDeletes();
+    const startDocs = session.guard(docs.routes['POST /buckets/docs/deletions'] as Handler);
+    // The start of the deletion of docs is held on its way, with the tokens of before.
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (hold === undefined && new URL(request.url).pathname.endsWith('/buckets/docs/deletions')) {
+        hold = new Promise<void>((resolve) => {
+          letGo = resolve;
+        });
+        await hold;
+      }
+      return inner(request);
+    });
+    api.on({ 'POST /buckets/docs/deletions': startDocs });
     await openBucket('docs');
     fireEvent.click(await screen.findByLabelText('Select all on this page'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(hold).toBeDefined();
     });
 
-    // Those eight carry the tokens of before; the password replaces them.
+    // The password replaces the tokens while the start is on its way.
     window.location.hash = '#/buckets/photos';
     await screen.findByRole('heading', { name: 'photos', level: 1 });
     await askDeleteAll();
@@ -1029,43 +1051,53 @@ describe('deleting, and what else goes on', () => {
       expect(api.callsTo('POST', '/session/unlock')).toHaveLength(1);
     });
     await settle(50);
-    deletes.open();
+    letGo();
 
     await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted 20 objects from docs');
+      expect(noticeTitles()).toContain('Done: Deleted 5 objects from docs');
     });
     await waitFor(() => {
       expect(noticeTitles()).toContain('Done: Deleted every object of photos: 4 objects');
     });
-    expect(docs.held.size).toBe(0);
-    // Still signed in: a 401 to replaced tokens is not the end of the session.
+    // Still signed in, and the start was sent once more, with the new token.
     expect(screen.queryByRole('heading', { name: 'Sign in', level: 1 })).toBeNull();
-    // The eight refused were sent once more, with the new token, and no others twice.
-    const sent = api.callsTo('DELETE', '/buckets/docs/object');
-    expect(sent).toHaveLength(20 + DELETIONS_AT_ONCE);
-    expect(sent.filter((call) => call.headers.get('X-CSRF-Token') === CSRF_TOKEN)).toHaveLength(DELETIONS_AT_ONCE);
+    const sent = api.callsTo('POST', '/buckets/docs/deletions');
+    expect(sent.map((call) => call.headers.get('X-CSRF-Token'))).toEqual([CSRF_TOKEN, NEW_CSRF]);
+    expect(docs.started).toHaveLength(1);
   });
 
   it('does the same when the 401 comes before the console has heard that the password was accepted', async () => {
     const photos = fakeBucket('photos', keysOf(2));
-    const docs = fakeBucket('docs', keysOf(10, 100));
+    const docs = fakeBucket('docs', keysOf(5, 100));
     const session = tokens();
-    signedIn({
+    let hold: Promise<void> | undefined;
+    let letGo: () => void = () => undefined;
+    const api = signedIn({
       ...bucketList('photos', 'docs'),
       ...photos.routes,
       ...docs.routes,
-      'DELETE /buckets/docs/object': session.guard(docs.routes['DELETE /buckets/docs/object'] as Handler),
-      'DELETE /buckets/photos/object': session.guard(photos.routes['DELETE /buckets/photos/object'] as Handler),
       ...passwordCheck(undefined, session.accepted),
     });
-    const deletes = holdDeletes();
+    api.on({ 'POST /buckets/docs/deletions': session.guard(docs.routes['POST /buckets/docs/deletions'] as Handler) });
+    // The first start of the deletion of docs is held before it reaches the server.
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (hold === undefined && new URL(request.url).pathname.endsWith('/buckets/docs/deletions')) {
+        hold = new Promise<void>((resolve) => {
+          letGo = resolve;
+        });
+        await hold;
+      }
+      return inner(request);
+    });
     const check = holdPasswordAnswer();
     await openBucket('docs');
     fireEvent.click(await screen.findByLabelText('Select all on this page'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(hold).toBeDefined();
     });
     window.location.hash = '#/buckets/photos';
     await screen.findByRole('heading', { name: 'photos', level: 1 });
@@ -1075,16 +1107,21 @@ describe('deleting, and what else goes on', () => {
       expect(check.reached()).toBe(true);
     });
 
-    // The server has new tokens; the console not yet. The eight are answered 401 now.
-    deletes.open();
+    // The server has new tokens; the console not yet. The start is answered 401 now.
+    letGo();
     await settle(50);
     expect(screen.queryByRole('heading', { name: 'Sign in', level: 1 })).toBeNull();
     check.release();
 
     await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted 10 objects from docs');
+      expect(noticeTitles()).toContain('Done: Deleted 5 objects from docs');
     });
     expect(docs.held.size).toBe(0);
+    expect(docs.started).toHaveLength(1);
+    expect(api.callsTo('POST', '/buckets/docs/deletions').map((call) => call.headers.get('X-CSRF-Token'))).toEqual([
+      CSRF_TOKEN,
+      NEW_CSRF,
+    ]);
     expect(screen.queryByRole('heading', { name: 'Sign in', level: 1 })).toBeNull();
   });
 
@@ -1110,226 +1147,58 @@ describe('deleting, and what else goes on', () => {
     await screen.findByRole('heading', { name: 'Users', level: 1 });
     check.release();
     await settle(100);
-    expect(deletesOf(api)).toEqual([]);
-    expect(walkedPages(api)).toHaveLength(0);
+    expect(api.callsTo('POST', '/buckets/photos/deletions')).toHaveLength(0);
     expect(photos.held.size).toBe(5);
     expect(summary()).toBe('No uploads in progress');
   });
 
-  it('deletes what was listed, and stops, when a later page of the listing cannot be read', async () => {
-    const keys = keysOf(SMALL_PAGE + 3);
-    const photos = fakeBucket('photos', keys);
-    const list = photos.routes['GET /buckets/photos/objects'] as Handler;
-    signedIn({
-      ...bucketList('photos'),
-      ...photos.routes,
-      'GET /buckets/photos/objects': (call) =>
-        call.query.get('continuation_token') === null ? list(call) : problem(503, 'No metadata leader'),
-      ...passwordCheck(),
-    });
-    await openBucketWithSmallPages();
-    await askDeleteAll();
-    deleteAllWith(PASSWORD);
-
-    await waitFor(() => {
-      expect(noticeTitles()).toContain('Not done: Deleted 5 objects from photos, and stopped');
-    });
-    expect(photos.held.size).toBe(3);
-    expect(openNotices().getByText(/The objects could not be listed: No metadata leader\./)).toBeDefined();
-    expect(noticeTitles().some((title) => title.includes('every object'))).toBe(false);
-  });
-
-  it.each([
-    ['says there is more and not from where', undefined],
-    ['says to go on from where it began', 'same'],
-  ])('stops, never "every object", when a page %s', async (_, token) => {
-    const photos = fakeBucket('photos', keysOf(5));
-    signedIn({
-      ...bucketList('photos'),
-      ...photos.routes,
-      'GET /buckets/photos/objects': (call) =>
-        json(200, {
-          objects: [...photos.held].sort().map((key) => ({ key, size: 10, etag: '"e"', last_modified: CREATED })),
-          common_prefixes: [],
-          truncated: true,
-          access_included: false,
-          // The token it was asked with: none, the first time.
-          next_continuation_token: token === undefined ? undefined : (call.query.get('continuation_token') ?? undefined),
-        }),
-      ...passwordCheck(),
-    });
-    await openBucket();
-    await askDeleteAll();
-    deleteAllWith(PASSWORD);
-
-    await waitFor(() => {
-      expect(noticeTitles()).toContain('Not done: Deleted 5 objects from photos, and stopped');
-    });
-    expect(openNotices().getByText(/The listing could not go on\./)).toBeDefined();
-    expect(noticeTitles().some((title) => title.includes('every object'))).toBe(false);
-  });
-
-  it('sends no more once the session has ended partway through, and shows the sign-in screen', async () => {
-    const photos = fakeBucket('photos', keysOf(20));
-    let answered = 0;
-    const del = photos.routes['DELETE /buckets/photos/object'] as Handler;
-    const api = signedIn({
-      ...bucketList('photos'),
-      ...photos.routes,
-      'DELETE /buckets/photos/object': (call) => {
-        answered += 1;
-        return answered <= 3 ? del(call) : refusal(401, 'InvalidCredentials', 'Not signed in');
-      },
-      ...passwordCheck(),
-    });
-    await openBucket();
-    await askDeleteAll();
-    deleteAllWith(PASSWORD);
-
-    expect(await screen.findByRole('heading', { name: 'Sign in', level: 1 })).toBeDefined();
-    await settle(100);
-    expect(photos.held.size).toBe(17);
-    expect(deletesOf(api).length).toBeLessThan(20);
-    // A 401 that is the end of the session is never sent again: every key went once at most.
-    expect(new Set(deletesOf(api)).size).toBe(deletesOf(api).length);
-    expect(answered).toBe(deletesOf(api).length);
-  });
-
-  it.each([
-    ['is refused', false],
-    ['is not answered in time', true],
-  ])('signs out on a 401 that came while the password was checked, once the check %s', async (_, hangs) => {
-    if (hangs) {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-    }
-    try {
-      const photos = fakeBucket('photos', keysOf(2));
-      const docs = fakeBucket('docs', keysOf(1, 100));
-      const api = signedIn({
-        ...bucketList('photos', 'docs'),
-        ...photos.routes,
-        ...docs.routes,
-        // The session has ended at the API: whatever is asked is answered 401.
-        'DELETE /buckets/docs/object': () => refusal(401, 'InvalidCredentials', 'Not signed in'),
-        ...passwordCheck(() => wrongPassword()),
-      });
-      const deletes = holdDeletes();
-      // The check is held: on its way back (refused), or before it reaches the API (never answered).
-      const check: { reached: () => boolean; release?: () => void } = hangs ? holdUnlockForever() : holdPasswordAnswer();
-      await openBucket('docs');
-      fireEvent.click(await screen.findByLabelText('Select all on this page'));
-      fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
-      await waitFor(() => {
-        expect(deletes.held()).toBe(1);
-      });
-      window.location.hash = '#/buckets/photos';
-      await screen.findByRole('heading', { name: 'photos', level: 1 });
-      await askDeleteAll();
-      deleteAllWith(PASSWORD);
-      await waitFor(() => {
-        expect(check.reached()).toBe(true);
-      });
-
-      // Answered 401 while the check is on its way: not judged yet.
-      deletes.open();
-      await settle(50);
-      expect(screen.queryByRole('heading', { name: 'Sign in', level: 1 })).toBeNull();
-
-      if (hangs) {
-        await vi.advanceTimersByTimeAsync(UNLOCK_TIMEOUT_MS);
-      } else {
-        check.release?.();
-      }
-      expect(await screen.findByRole('heading', { name: 'Sign in', level: 1 })).toBeDefined();
-      // Not sent again: it was the end of the session.
-      expect(deletesOf(api, 'docs')).toHaveLength(1);
-      expect(deletesOf(api)).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('sends again a page of the listing answered 401 because another password check replaced its tokens', async () => {
-    const photos = fakeBucket('photos', keysOf(5));
-    const docs = fakeBucket('docs', keysOf(3, 100));
-    const list = photos.routes['GET /buckets/photos/objects'] as Handler;
-    let refuseOnce = false;
-    const api = signedIn({
-      ...bucketList('photos', 'docs'),
-      ...photos.routes,
-      ...docs.routes,
-      'GET /buckets/photos/objects': (call) => {
-        if (refuseOnce && call.query.get('limit') === String(LISTING_PAGE)) {
-          refuseOnce = false;
-          return refusal(401, 'InvalidCredentials', 'Not signed in');
-        }
-        return list(call);
-      },
-      ...passwordCheck(),
-    });
-    // The first page "Delete all" of photos asks for is held on its way.
-    let letGo: () => void = () => undefined;
-    let heldPage = false;
-    const answer = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      const url = new URL(request.url);
-      if (!heldPage && url.pathname.endsWith('/buckets/photos/objects') && url.searchParams.get('limit') === String(LISTING_PAGE)) {
-        heldPage = true;
-        await new Promise<void>((resolve) => {
-          letGo = resolve;
-        });
-      }
-      return answer(request);
-    });
-    await openBucket('photos');
-    await askDeleteAll();
-    deleteAllWith(PASSWORD);
-    await waitFor(() => {
-      expect(heldPage).toBe(true);
-    });
-
-    // Another bucket, another check of the password: the page held went with the tokens of before.
-    window.location.hash = '#/buckets/docs';
-    await screen.findByRole('heading', { name: 'docs', level: 1 });
-    await askDeleteAll();
-    deleteAllWith(PASSWORD);
-    await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted every object of docs: 3 objects');
-    });
-
-    refuseOnce = true;
-    letGo();
-    await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted every object of photos: 5 objects');
-    });
-    expect(walkedPages(api).map((call) => call.query.get('continuation_token'))).toEqual([null, null]);
-    expect(photos.held.size).toBe(0);
-    expect(screen.queryByRole('heading', { name: 'Sign in', level: 1 })).toBeNull();
-  });
-
-  it('asks before signing out while objects are being deleted', async () => {
+  it('signs out at once while objects are being deleted: they go on on the server', async () => {
     const photos = fakeBucket('photos', keysOf(10));
-    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
-    const deletes = holdDeletes();
+    photos.paused = true;
+    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck(), 'DELETE /session': () => noContent() });
     await openBucket();
     await askDeleteAll();
     deleteAllWith(PASSWORD);
     await waitFor(() => {
-      expect(deletes.held()).toBe(DELETIONS_AT_ONCE);
+      expect(photos.started).toHaveLength(1);
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    const question = within(activity().getByRole('group', { name: 'Sign out and stop what is on its way?' }));
-    expect(question.getByText('Objects are still being deleted. Sign out and stop the deletion?')).toBeDefined();
-    expect(api.callsTo('DELETE', '/session')).toHaveLength(0);
-    fireEvent.click(question.getByRole('button', { name: 'Stay signed in' }));
-    expect(api.callsTo('DELETE', '/session')).toHaveLength(0);
-    deletes.open();
     await waitFor(() => {
-      expect(noticeTitles()).toContain('Done: Deleted every object of photos: 10 objects');
+      expect(api.callsTo('DELETE', '/session')).toHaveLength(1);
     });
+    expect(await screen.findByRole('heading', { name: 'Sign in', level: 1 })).toBeDefined();
+    // Nothing asked the server to stop it.
+    expect(api.callsTo('POST', '/activities/activity-1/cancel')).toHaveLength(0);
+  });
+
+  it("follows the user's own deletion that runs on the server when the console opens again", async () => {
+    const photos = fakeBucket('photos', keysOf(6));
+    photos.paused = true;
+    const api = signedIn({ ...bucketList('photos'), ...photos.routes, ...passwordCheck() });
+    await openBucket();
+    await askDeleteAll();
+    deleteAllWith(PASSWORD);
+    await waitFor(() => {
+      expect(photos.started).toHaveLength(1);
+    });
+    // The page is loaded again: a new console, which knows of no deletion.
+    cleanup();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'photos', level: 1 });
+    await waitFor(() => {
+      expect(summary()).toBe('Deleting 0 of at least 0 from photos');
+    });
+    expect(api.callsTo('GET', '/activities').length).toBeGreaterThan(0);
+    photos.paused = false;
+    await waitFor(
+      () => {
+        expect(noticeTitles()).toContain('Done: Deleted every object of photos: 6 objects');
+      },
+      { timeout: 4000 },
+    );
+    // It was started once.
+    expect(photos.started).toHaveLength(1);
   });
 
   it('begins nothing when a deletion of the bucket began while the password was checked, and says why', async () => {

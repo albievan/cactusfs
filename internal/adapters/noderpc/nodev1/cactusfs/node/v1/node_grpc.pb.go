@@ -36,6 +36,8 @@ const (
 	NodeService_InFlight_FullMethodName       = "/cactusfs.node.v1.NodeService/InFlight"
 	NodeService_Settings_FullMethodName       = "/cactusfs.node.v1.NodeService/Settings"
 	NodeService_DeliveryStatus_FullMethodName = "/cactusfs.node.v1.NodeService/DeliveryStatus"
+	NodeService_Activities_FullMethodName     = "/cactusfs.node.v1.NodeService/Activities"
+	NodeService_CancelActivity_FullMethodName = "/cactusfs.node.v1.NodeService/CancelActivity"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -67,6 +69,16 @@ type NodeServiceClient interface {
 	// endpoint nor the text of an error is ever part of it. A node of a
 	// release without this call answers the RPC with UNIMPLEMENTED.
 	DeliveryStatus(ctx context.Context, in *DeliveryStatusRequest, opts ...grpc.CallOption) (*DeliveryStatusResponse, error)
+	// Activities reports the node's load and the activities it runs or
+	// remembers - bulk deletions (PLAN Goal AG). The node that asked decides
+	// which of them its caller may see; key names are never part of it. A node
+	// of a release without this call answers the RPC with UNIMPLEMENTED.
+	Activities(ctx context.Context, in *ActivitiesRequest, opts ...grpc.CallOption) (*ActivitiesResponse, error)
+	// CancelActivity stops an activity the node runs, by its ID. The node that
+	// asked has authorized its caller. "entity_not_found" when the node has
+	// no such activity. A node of a release without this call answers the RPC
+	// with UNIMPLEMENTED.
+	CancelActivity(ctx context.Context, in *CancelActivityRequest, opts ...grpc.CallOption) (*CancelActivityResponse, error)
 }
 
 type nodeServiceClient struct {
@@ -117,6 +129,26 @@ func (c *nodeServiceClient) DeliveryStatus(ctx context.Context, in *DeliveryStat
 	return out, nil
 }
 
+func (c *nodeServiceClient) Activities(ctx context.Context, in *ActivitiesRequest, opts ...grpc.CallOption) (*ActivitiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ActivitiesResponse)
+	err := c.cc.Invoke(ctx, NodeService_Activities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) CancelActivity(ctx context.Context, in *CancelActivityRequest, opts ...grpc.CallOption) (*CancelActivityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelActivityResponse)
+	err := c.cc.Invoke(ctx, NodeService_CancelActivity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -146,6 +178,16 @@ type NodeServiceServer interface {
 	// endpoint nor the text of an error is ever part of it. A node of a
 	// release without this call answers the RPC with UNIMPLEMENTED.
 	DeliveryStatus(context.Context, *DeliveryStatusRequest) (*DeliveryStatusResponse, error)
+	// Activities reports the node's load and the activities it runs or
+	// remembers - bulk deletions (PLAN Goal AG). The node that asked decides
+	// which of them its caller may see; key names are never part of it. A node
+	// of a release without this call answers the RPC with UNIMPLEMENTED.
+	Activities(context.Context, *ActivitiesRequest) (*ActivitiesResponse, error)
+	// CancelActivity stops an activity the node runs, by its ID. The node that
+	// asked has authorized its caller. "entity_not_found" when the node has
+	// no such activity. A node of a release without this call answers the RPC
+	// with UNIMPLEMENTED.
+	CancelActivity(context.Context, *CancelActivityRequest) (*CancelActivityResponse, error)
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -170,6 +212,14 @@ func (UnimplementedNodeServiceServer) Settings(context.Context, *SettingsRequest
 
 func (UnimplementedNodeServiceServer) DeliveryStatus(context.Context, *DeliveryStatusRequest) (*DeliveryStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeliveryStatus not implemented")
+}
+
+func (UnimplementedNodeServiceServer) Activities(context.Context, *ActivitiesRequest) (*ActivitiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Activities not implemented")
+}
+
+func (UnimplementedNodeServiceServer) CancelActivity(context.Context, *CancelActivityRequest) (*CancelActivityResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelActivity not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -264,6 +314,42 @@ func _NodeService_DeliveryStatus_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeService_Activities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ActivitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).Activities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_Activities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).Activities(ctx, req.(*ActivitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_CancelActivity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelActivityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).CancelActivity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_CancelActivity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).CancelActivity(ctx, req.(*CancelActivityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -286,6 +372,14 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeliveryStatus",
 			Handler:    _NodeService_DeliveryStatus_Handler,
+		},
+		{
+			MethodName: "Activities",
+			Handler:    _NodeService_Activities_Handler,
+		},
+		{
+			MethodName: "CancelActivity",
+			Handler:    _NodeService_CancelActivity_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

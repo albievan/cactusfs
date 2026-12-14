@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { api, unwrap } from '../api/client';
-import mark from '../assets/brand/cactusfs-trace-mark.svg';
 import { parseHash } from '../router';
+import { BrandLockup } from '../ui/BrandLockup';
 import { useAction } from '../ui/hooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { ForgotPassword, ResetPassword, useResetEnabled } from './PasswordReset';
@@ -51,25 +51,6 @@ function storedAndNot(stored: number, notStored: number): string {
 
 /** Where the source of CactusFS is published (CLAUDE.md §11). */
 const SOURCE = 'https://github.com/albievan/cactusfs';
-
-/**
- * The logo of the sign-in screen: the trace mark (PLAN Goal AE), the name in
- * two greens and what CactusFS is beneath it. The name is text, so it stays
- * sharp at any size; read out, the whole is "CactusFS".
- */
-function BrandLockup() {
-  return (
-    <div className="brand-lockup" role="img" aria-label="CactusFS">
-      <img className="brand-lockup-mark" src={mark} alt="" />
-      <span className="brand-lockup-words" aria-hidden="true">
-        <span className="brand-lockup-name">
-          cactus<span className="brand-lockup-fs">FS</span>
-        </span>
-        <span className="brand-lockup-tagline">Secure object storage</span>
-      </span>
-    </div>
-  );
-}
 
 /** What the panel shows: the sign-in form, the request for a link, or a link's new password. */
 type Panel = { kind: 'sign-in' } | { kind: 'forgot' } | { kind: 'reset'; token: string };

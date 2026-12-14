@@ -522,6 +522,17 @@ func serverSettings() []settingSpec {
 			bind:  func(t *settingTargets) any { return &t.cfg.LifecycleInterval },
 		},
 		{
+			Name: "background-workers", Env: envBackground, Flag: true, Default: "0",
+			Group: groupMaintenance, Kind: plain, Scope: node,
+			Usage: "the most workers this node gives background work - bulk deletions - while it serves nothing else; " +
+				"each upload in flight takes 4 of them and each download 2, down to one per activity; 0: four for each processor",
+			Doc: "the most workers this node gives background work - bulk deletions, which go on after the browser is closed - " +
+				"while it serves nothing else (`" + strconv.Itoa(app.MinBackgroundWorkers) + "` to `" + strconv.Itoa(app.MaxBackgroundWorkers) +
+				"`, or `0` for four for each processor). Uploads come first and downloads next: each upload in flight takes 4 of them and each " +
+				"download 2, and an activity always keeps one (PLAN Goal AG)",
+			bind: func(t *settingTargets) any { return &t.cfg.BackgroundWorkers },
+		},
+		{
 			Name: "gc-interval", Env: envGCInterval, Flag: true, Default: durationText(defaultGCInterval),
 			Group: groupMaintenance, Kind: plain, Scope: node,
 			Usage: "pause between two passes of the garbage collector for unreferenced shards; 0 disables it",

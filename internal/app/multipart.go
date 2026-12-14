@@ -191,6 +191,7 @@ type UploadPartInput struct {
 // that had its number. Like an object it is durable on a write quorum and
 // committed through Raft before it is acknowledged.
 func (s *ObjectService) UploadPart(ctx context.Context, principal iam.Principal, in UploadPartInput) (object.Part, error) {
+	defer s.governor.Foreground(principal, LoadUpload)()
 	part, err := s.uploadPart(ctx, principal, in)
 	if err != nil {
 		return object.Part{}, fmt.Errorf("object.UploadPart: %w", err)

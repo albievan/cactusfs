@@ -319,7 +319,7 @@ func (s *IdentityService) SecretFor(ctx context.Context, accessKeyID string) ([]
 		return nil, iam.Principal{}, fmt.Errorf("identity.SecretFor: %w", err)
 	}
 	return secret, iam.Principal{
-		AccessKeyID: identity.Key.AccessKeyID, User: identity.User.Name,
+		AccessKeyID: identity.Key.AccessKeyID, User: identity.User.Name, UserCreatedAt: identity.User.CreatedAt,
 		Policies: identity.Policies, PolicyNames: identity.PolicyNames, Boundary: identity.Key.InlinePolicy,
 	}, nil
 }

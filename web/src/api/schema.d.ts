@@ -733,6 +733,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/buckets/{bucket}/deletions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete objects in the background
+         * @description Starts an activity (PLAN Goal AG) that deletes the objects named in `keys` (1 to 1000), or with `all`
+         *     every object of the bucket - or every one under `prefix` - as a listing walks them. It is answered at
+         *     once with 202 and goes on in the node that took it after the caller has gone: the browser may be
+         *     closed and the session end. Each object is deleted as the caller, so what the caller may not delete
+         *     is refused and counted, never deleted; a caller whose key is revoked or expires, whose user is
+         *     disabled or removed, or whose sessions are ended by a change of password stops it. It runs with as
+         *     many workers as the node can spare: fewer while it serves uploads, then downloads. Follow it in
+         *     `GET /activities/{id}` and stop it with `POST /activities/{id}/cancel`.
+         *
+         *     Before anything is made the caller must be allowed `s3:DeleteObject` on the first key, or for `all`
+         *     `s3:ListBucket` on the bucket (403 otherwise). 429 when the caller has 8 activities under way on
+         *     the node, or the node 256.
+         */
+        post: operations["startDeletion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/buckets/{bucket}/object": {
         parameters: {
             query?: never;
@@ -1786,6 +1817,74 @@ export interface paths {
         get: operations["getTargetStatus"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/activities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the activities of every node
+         * @description The background work of the deployment - bulk deletions - asked of every node, with each node's load:
+         *     the uploads and downloads it serves and the workers it gives the background. The caller sees the
+         *     activities they started and, with `admin:GetActivity`, every other one. A node that does not answer
+         *     is named in `unreachable`.
+         */
+        get: operations["listActivities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/activities/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show an activity
+         * @description One activity, from whichever node runs it. 404 when no node knows it - its node restarted.
+         */
+        get: operations["getActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/activities/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop an activity
+         * @description The kill switch: nothing more is begun, the deletes in flight are let finish - so none is left with
+         *     an outcome nobody knows - and the activity ends `cancelled`. Stopping one that has ended changes
+         *     nothing. Who started an activity may stop it; anybody else needs `admin:CancelActivity`.
+         *
+         *     The request has no body. Like every POST of this API it must still say
+         *     `Content-Type: application/json`, and is refused with 415 otherwise.
+         */
+        post: operations["cancelActivity"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3697,6 +3796,92 @@ export interface components {
              */
             latest_sequence?: number;
         };
+        /** @description Exactly one of `keys` and `all`. */
+        DeletionRequest: {
+            keys?: string[];
+            /** @description Every object of the bucket, or under `prefix`. */
+            all?: boolean;
+            /** @description With `all`, only the keys that begin with it. */
+            prefix?: string;
+        };
+        ActivityInitiator: {
+            /** @description The user who started it; absent for the root key. */
+            user?: string;
+            /** @description The public ID of the API key, or the root key, it was started with. */
+            access_key_id?: string;
+            /** @enum {string} */
+            via: "console" | "api-key" | "root";
+        };
+        ActivityRefusal: {
+            reason: string;
+            /** Format: int64 */
+            count: number;
+        };
+        Activity: {
+            id: string;
+            /** @description The node that runs it. */
+            node: string;
+            /** @enum {string} */
+            kind: "delete-keys" | "delete-all";
+            bucket: string;
+            prefix?: string;
+            initiator: components["schemas"]["ActivityInitiator"];
+            /** @enum {string} */
+            state: "queued" | "running" | "cancelling" | "cancelled" | "done" | "failed" | "interrupted";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            ended_at?: string;
+            /**
+             * Format: int64
+             * @description How many objects it has to delete; -1 while the listing has not reached its end.
+             */
+            total: number;
+            /** Format: int64 */
+            listed: number;
+            /** Format: int64 */
+            deleted: number;
+            /** Format: int64 */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Never begun, because it was stopped.
+             */
+            skipped: number;
+            /** @description Why objects were not deleted, by fixed reasons - never with their keys. */
+            refusals: components["schemas"]["ActivityRefusal"][];
+            stop_reason?: string;
+            cancelled_by?: string;
+            /** @description The workers it has alive now. */
+            threads: number;
+            /** @description The deletes it has in flight now. */
+            connections: number;
+            /** @description Whether the caller may stop it. */
+            may_cancel: boolean;
+        };
+        NodeLoad: {
+            node: string;
+            /** @description Objects being written on the node now. */
+            uploads: number;
+            /** @description Objects being read from the node now. */
+            downloads: number;
+            /** @description The background workers the node allows now - fewer while it serves uploads, then downloads. */
+            budget: number;
+            /** @description The background workers it allows when it serves nothing else. */
+            max: number;
+            /** @description The background workers alive, over every activity. */
+            threads: number;
+            /** @description Their deletes in flight. */
+            connections: number;
+        };
+        ActivityList: {
+            nodes: components["schemas"]["NodeLoad"][];
+            activities: components["schemas"]["Activity"][];
+            /** @description The nodes that did not answer. */
+            unreachable: string[];
+        };
     };
     responses: {
         /** @description The request was not carried out. */
@@ -3710,6 +3895,7 @@ export interface components {
         };
     };
     parameters: {
+        ActivityID: string;
         /**
          * @description The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
          *     what is stored is still of that version; otherwise 412 `PreconditionFailed`, and nothing is changed.
@@ -4968,6 +5154,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObjectList"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    startDeletion: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeletionRequest"];
+            };
+        };
+        responses: {
+            /** @description The deletion was started; `Location` is where it is followed. */
+            202: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Activity"];
                 };
             };
             default: components["responses"]["Problem"];
@@ -7143,6 +7362,81 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TargetStatus"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listActivities: {
+        parameters: {
+            query?: {
+                /** @description `running` for those under way, `finished` for those that ended; both when absent. */
+                state?: "running" | "finished";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The activities, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityList"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getActivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ActivityID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The activity. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Activity"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    cancelActivity: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                id: components["parameters"]["ActivityID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The activity is stopping, or had ended. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Activity"];
                 };
             };
             default: components["responses"]["Problem"];

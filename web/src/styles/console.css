@@ -13,6 +13,11 @@
   --night-green: #163b2c;
   --sand: #f4ecdd;
   --dune: #d9c39a;
+  /* The logo's greens (PLAN Goals AE, AG): the name, and its "FS". */
+  --brand-sage: #9cc9b1;
+  --brand-green: #77bf89;
+  /* The dark the logo sits on where the page is light. */
+  --brand-ground: #1c201d;
 
   --ink: #1d2a24;
   --muted: #55645c;
@@ -341,9 +346,32 @@ code {
 
 .sidebar-logo {
   display: block;
-  height: 36px;
-  width: auto;
   max-width: 100%;
+}
+
+/* The logo, smaller: the sidebar and the lock screen. */
+.brand-lockup-compact {
+  gap: 0.45rem;
+}
+
+.brand-lockup-compact .brand-lockup-mark {
+  width: 2.4rem;
+  height: 2.4rem;
+}
+
+.brand-lockup-compact .brand-lockup-name {
+  font-size: 1.3rem;
+}
+
+.brand-lockup-compact .brand-lockup-tagline {
+  font-size: 0.55rem;
+  letter-spacing: 0.18em;
+}
+
+.brand-lockup-mark-only {
+  display: block;
+  width: 2.25rem;
+  height: 2.25rem;
 }
 
 .sections {
@@ -530,9 +558,6 @@ code {
   padding-inline: 0;
 }
 
-.layout-folded .sidebar-logo {
-  height: 32px;
-}
 
 /* Folded, there is no room for the version line: it is in the unfolded
    navigation. */
@@ -842,8 +867,8 @@ html {
   --signin-muted: #abb3ac;
   --signin-line: #313732;
   --signin-field-line: #6e766f;
-  --signin-sage: #9cc9b1;
-  --signin-green: #77bf89;
+  --signin-sage: var(--brand-sage);
+  --signin-green: var(--brand-green);
   --signin-button: #466953;
   --signin-cream: #f0eada;
 
@@ -1015,7 +1040,7 @@ html {
 }
 
 .brand-lockup-name {
-  color: var(--signin-sage);
+  color: var(--brand-sage);
   font-size: 1.65rem;
   font-weight: 800;
   letter-spacing: -0.01em;
@@ -1023,11 +1048,11 @@ html {
 }
 
 .brand-lockup-fs {
-  color: var(--signin-green);
+  color: var(--brand-green);
 }
 
 .brand-lockup-tagline {
-  color: var(--signin-sage);
+  color: var(--brand-sage);
   font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.22em;
@@ -1213,11 +1238,12 @@ html {
   box-shadow: var(--shadow);
 }
 
-.lockscreen-mark {
-  align-self: flex-start;
-  width: 2.75rem;
-  height: 2.75rem;
-  object-fit: contain;
+/* The logo is drawn for a dark ground: on the light dialog it has a band of its own. */
+.lockscreen-brand {
+  align-self: stretch;
+  padding: 0.75rem 1rem;
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--brand-ground);
 }
 
 .lockscreen-title {
@@ -2709,9 +2735,14 @@ details[open] > summary .node-card-mark {
     overflow: visible;
   }
 
-  .sidebar-logo,
-  .layout-folded .sidebar-logo {
-    height: 30px;
+  /* On a phone the logo is the mark and the name: the tagline would not fit. */
+  .sidebar-logo .brand-lockup-tagline {
+    display: none;
+  }
+
+  .sidebar-logo .brand-lockup-mark {
+    width: 1.9rem;
+    height: 1.9rem;
   }
 
   /* The version is beside the logo, in the room the bar has between the
@@ -4415,4 +4446,28 @@ details[open] > summary .node-card-mark {
   .mail-server .field-wide {
     grid-column: auto;
   }
+}
+
+/* Settings › Platform › Activities (PLAN Goal AG): the progress of each
+   activity in its cell, and the heading of the finished ones with its
+   fold. */
+.activities-intro {
+  max-width: 60rem;
+}
+
+.activities-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.activities-progress {
+  min-width: 12rem;
+}
+
+.activities-progress progress {
+  display: block;
+  width: 100%;
+  margin-bottom: 0.2rem;
 }

@@ -65,6 +65,7 @@ const (
 	envReplWorkers     = "CACTUSFS_REPLICATION_WORKERS"
 	envReplRate        = "CACTUSFS_REPLICATION_RATE_MIB"
 	envPreviewMaxSize  = "CACTUSFS_PREVIEW_MAX_SIZE"
+	envBackground      = "CACTUSFS_BACKGROUND_WORKERS"
 	envAllowReplace    = "CACTUSFS_ALLOW_DRIVE_REPLACEMENT"
 	envNodeID          = "CACTUSFS_NODE_ID"
 	envRoles           = "CACTUSFS_ROLES"
@@ -268,6 +269,11 @@ type serverConfig struct {
 	// is sent whatever their size (ADR-0028). Zero, in a configuration
 	// that was not parsed, is the default.
 	PreviewMaxSizeMiB int
+	// BackgroundWorkers is the most workers this node gives background
+	// work - bulk deletions - when it serves nothing else; uploads, then
+	// downloads, take them away (PLAN Goal AG). Zero is four for each
+	// processor.
+	BackgroundWorkers int
 	// AllowDriveReplacement confirms that one empty drive may take the place
 	// of one missing drive at this start.
 	AllowDriveReplacement bool
@@ -520,6 +526,10 @@ func (c *serverConfig) validateDelivery() error {
 	if c.DeliveryTimeout < minDeliveryTimeout || c.DeliveryTimeout > maxDeliveryTimeout {
 		return fmt.Errorf("delivery-timeout %s: must be between %s and %s",
 			durationText(c.DeliveryTimeout), durationText(minDeliveryTimeout), durationText(maxDeliveryTimeout))
+	}
+	if c.BackgroundWorkers != 0 && (c.BackgroundWorkers < app.MinBackgroundWorkers || c.BackgroundWorkers > app.MaxBackgroundWorkers) {
+		return fmt.Errorf("background-workers %d: must be 0 or between %d and %d",
+			c.BackgroundWorkers, app.MinBackgroundWorkers, app.MaxBackgroundWorkers)
 	}
 	if c.ReplicationWorkers < minReplicationWorkers || c.ReplicationWorkers > maxReplicationWorkers {
 		return fmt.Errorf("replication-workers %d: must be between %d and %d",

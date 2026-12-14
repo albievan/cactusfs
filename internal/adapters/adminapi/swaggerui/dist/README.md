@@ -7,7 +7,8 @@ integrity
 They are committed so that the binary builds from a fresh clone with Go alone
 and serves the documentation without fetching anything.
 
-`index.html` and `initializer.js` next to this directory are ours.
+`index.html`, `initializer.js` and `favicon.svg` (the CactusFS icon) next to this
+directory are ours; `favicon-32x32.png` is kept as the package has it but not served.
 
 To update: download the new tarball from the npm registry, verify its
 integrity, replace `swagger-ui-bundle.js`, `swagger-ui-bundle.js.LICENSE.txt`,

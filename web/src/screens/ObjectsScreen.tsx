@@ -292,15 +292,18 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
       if (event.bucket !== bucket) {
         return;
       }
-      if (event.type === 'deleted') {
-        setChosen((left) => left.filter((k) => k !== event.key));
-        setOpen((keys) => keys.filter((k) => k !== event.key));
-        setKnown((old) => new Map([...old].filter(([k]) => k !== event.key)));
-        if (event.key.startsWith(prefix)) {
-          behind = true;
-          later ??= setTimeout(catchUp, RELOAD_EVERY_MS);
-        }
+      // The server deletes; the listing is read again now and then while
+      // it does, and once it is over.
+      if (event.type === 'progress') {
+        behind = true;
+        later ??= setTimeout(catchUp, RELOAD_EVERY_MS);
         return;
+      }
+      const gone = event.keys;
+      if (gone !== undefined) {
+        setChosen((left) => left.filter((k) => !gone.includes(k)));
+        setOpen((keys) => keys.filter((k) => !gone.includes(k)));
+        setKnown((old) => new Map([...old].filter(([k]) => !gone.includes(k))));
       }
       behind = true;
       catchUp();
@@ -309,7 +312,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
       stopListening();
       clearTimeout(later);
     };
-  }, [deletions, bucket, prefix, reload]);
+  }, [deletions, bucket, reload]);
 
   // Hands the files over to the console's uploads: they are sent a few at a
   // time, and go on whatever screen is shown.

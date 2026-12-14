@@ -84,6 +84,7 @@ func observedTelemetry(t *testing.T) *telemetry.Telemetry {
 	tel.ObserveAccessDropped(1)
 	tel.ObserveQuotaRefusal()
 	tel.ObserveUsageDrift()
+	tel.ObserveBackground(app.NewGovernor(8))
 	tel.ObserveEvent(ctx, ports.Event{Type: "cactusfs.bucket.created.v1"})
 	kms, err := porttest.NewKMS("test:1")
 	if err != nil {
