@@ -24,8 +24,8 @@ enforced where entries are applied and checked before a write, the management AP
 metrics and alerts, and the console (PLAN 8A; "Usage and quotas", section 5); no
 published release has them yet. Sub-buckets (ADR-0017) and tag rules with a catalogue
 of tags (ADR-0018) are implemented end to end - domain, store, use cases, management
-API and console. The release is 0.7.0 (`internal/buildinfo/VERSION`, tagged
-`v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+API and console. This tree is 0.8.0 (`internal/buildinfo/VERSION`, from 2026-12-14; not
+yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no

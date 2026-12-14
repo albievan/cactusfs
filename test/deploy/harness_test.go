@@ -515,7 +515,11 @@ func newRigIn(t *testing.T, sh shell, base string) *rig {
 		if err := copyRoot.MkdirAll(filepath.Dir(f), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := copyRoot.WriteFile(f, repoFile(t, f), 0o600); err != nil {
+		data := repoFile(t, f)
+		if f == releaseFile {
+			data = []byte(fixtureRelease + "\n")
+		}
+		if err := copyRoot.WriteFile(f, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -572,6 +576,15 @@ func readRepoFile(t *testing.T, rel string) []byte {
 	return data
 }
 
+// releaseFile is where the release is set, and fixtureRelease the release
+// a rig's repository names in its place: the images, labels and versions the
+// fakes answer with are of this release, so that raising the real one before
+// a deploy (PLAN, Decisions 2026-12-14) changes none of them.
+const (
+	releaseFile    = "internal/buildinfo/VERSION"
+	fixtureRelease = "0.7.0"
+)
+
 // deployFiles are the files of the repository the script reads, relative
 // to it: deploy/ itself, the compose file a cluster on Docker runs (PLAN
 // 10.8), the Dockerfile (which pins the helm and runtime images, and builds
@@ -584,7 +597,7 @@ func deployFiles(t *testing.T) []string {
 	if err != nil || len(libs) == 0 {
 		t.Fatalf("no deploy/lib/*.sh: %v", err)
 	}
-	files := []string{"deploy/deploy.sh", "deploy/cactusfs.env.example", "deploy/.env.example", "deploy/compose/compose.yaml", "Dockerfile", "internal/buildinfo/VERSION"}
+	files := []string{"deploy/deploy.sh", "deploy/cactusfs.env.example", "deploy/.env.example", "deploy/compose/compose.yaml", "Dockerfile", releaseFile}
 	for _, l := range libs {
 		files = append(files, filepath.ToSlash(filepath.Join("deploy", "lib", filepath.Base(l))))
 	}
