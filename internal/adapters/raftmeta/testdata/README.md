@@ -45,3 +45,13 @@ schema 7.
 | `access-record.golden.json`, `bucket-activity-record.golden.json` | pinned when schema 3 and schema 4 were announced | `schema3_test.go`, `schema4_test.go` |
 
 None of these is written again by a later tree: each is what THAT code made.
+
+## Frozen: the bytes of entry schema 10
+
+`schema10.golden.txt` is **frozen from PLAN AG.11 on**, the step in which this release
+announced entry schema 10 (`MetadataVersion = 10`, ADR-0041): the five commands of a bulk
+deletion that survives its node (`activity.create`, `activity.claim`, `activity.progress`,
+`activity.cancel`, `activity.end`), with the record a create carries.
+`TestTheEntriesOfSchema10ArePinned` holds the code to it; the writer `TestWriteSchema10Golden`
+(`schema10_golden_gen_test.go`) is kept to show how it came to be. Entry schema 9 is
+reserved for PLAN Goal AC and never written: every binary refuses an entry of it.

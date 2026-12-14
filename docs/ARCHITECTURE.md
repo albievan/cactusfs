@@ -616,7 +616,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 6 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 10 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -626,6 +626,10 @@ The entry schema is at 6 (`MetadataVersion`, `internal/adapters/raftmeta/entry.g
 | 4 | who created a bucket; the record of a bucket's latest uploads and downloads | 0019 |
 | 5 | what every bucket holds, counted by every member, and its quota; targets, the outbox of what is to be delivered and its cursors; replica buckets (made and promoted through `app.ReplicationService`) and the record of a resync (started by `ReplicationService.Resync`, walked by `app.ResyncWorker`) | 0023 (with 0024, 0025, 0026) |
 | 6 | the revocation of a node that leaves (`node.revoke`, the bucket `revokednodes`); nothing old changes | 0030 |
+| 7 | the settings of email, a user's email address, the tokens that reset a password | 0036 |
+| 8 | changes made only from what was read: a sub-bucket created only if absent, removed only without a policy, a target put as it was read | 0038 |
+| 9 | reserved for PLAN Goal AC, never written: every binary refuses an entry of it (Goal AC moves to 11) | - |
+| 10 | bulk deletions that survive their node: `activity.create/claim/progress/cancel/end`, the buckets `activities` and `activitykeys`; a deletion of level 10 resumes from its cursor after its node stops | 0041 |
 
 Upgrades from schema 2, 3 and 4 are tested against fixtures written by the binaries of
 those schemas (`test/integration/testdata`), and rolling upgrades from 3 to 4 and from
@@ -1766,8 +1770,11 @@ The full analysis is in `docs/threat-model.md`. In brief:
   `app.Governor` gives the background `max - 4 x uploads - 2 x downloads` workers (at
   least one per activity) and never slows the foreground; `GET /activities`,
   `GET /activities/{id}` and `POST /activities/{id}/cancel` reach every node over the
-  NodeService RPCs `Activities` and `CancelActivity`. Activities are held in memory: no
-  Raft entry. The console's Settings > Platform > Activities shows them with their
+  NodeService RPCs `Activities` and `CancelActivity`. At metadata level 10 a bulk
+  deletion is a record of the replicated state (ADR-0041): its owner checkpoints it every
+  5 s, a node that restarts takes its own back, and another node claims it once its 60 s
+  lease has run out; below level 10, and for uploads and the node's own passes, an activity
+  is held in memory. The console's Settings > Platform > Activities shows them with their
   initiator, threads and connections, and a kill switch. Every upload in flight is an
   activity of its caller too (committed once its bytes have all arrived, whether or not
   its client is still there), and every pass of the scrubber, healer, lifecycle worker,

@@ -190,3 +190,9 @@ func (r *Replicator) WithRememberedBounds(uploads, parts int) *Replicator {
 func PasswordChangeMarkKey(user string) string {
 	return passwordChangeKey(user)
 }
+
+// SweepNow has the service look for stored deletions to take, as its
+// sweeper does every few seconds.
+func (s *ActivityService) SweepNow(ctx context.Context) {
+	s.sweep(ctx, false)
+}

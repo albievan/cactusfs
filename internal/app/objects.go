@@ -68,6 +68,22 @@ type ObjectService struct {
 	tracker  tracked
 }
 
+// Newest returns the newest version of a key, a delete marker included, as
+// the index has it. It is what a resumed bulk deletion asks of a key it may
+// have deleted before (ADR-0041), and is judged as the delete of that key
+// would be: only who may delete it learns whether it is there.
+func (s *ObjectService) Newest(ctx context.Context, principal iam.Principal, bucketName, key string) (object.Version, error) {
+	resource := iam.Resource{Bucket: bucketName, Key: key}
+	if err := s.authz.Authorize(ctx, iam.Request{Principal: principal, Action: iam.ActionDeleteObject, Resource: resource}); err != nil {
+		return object.Version{}, fmt.Errorf("object.Newest: %w", err)
+	}
+	v, err := s.index.GetObject(ctx, bucketName, key)
+	if err != nil {
+		return object.Version{}, fmt.Errorf("object.Newest: %w", err)
+	}
+	return v, nil
+}
+
 // TrackWith has every upload followed as an activity (PLAN Goal AG): the
 // activities are made after the objects they delete with, so they are given
 // here, before the node serves.

@@ -27,6 +27,12 @@ type activityObjects struct {
 	mu   sync.Mutex
 	keys []string
 	gate chan struct{}
+	// markers, when set, is a bucket that keeps versions: a key deleted
+	// leaves a delete marker, counted in markerCount.
+	markers     map[string]bool
+	markerCount map[string]int
+	// modified, when set, is when a key was last written.
+	modified map[string]time.Time
 
 	inFlight, peak atomic.Int64
 	principals     []iam.Principal
@@ -68,6 +74,10 @@ func (o *activityObjects) Delete(ctx context.Context, p iam.Principal, in app.De
 	}
 	o.mu.Lock()
 	o.keys = slices.DeleteFunc(o.keys, func(k string) bool { return k == in.Key })
+	if o.markers != nil {
+		o.markers[in.Key] = true
+		o.markerCount[in.Key]++
+	}
 	o.mu.Unlock()
 	return app.DeleteOutput{}, nil
 }
@@ -88,9 +98,21 @@ func (o *activityObjects) List(_ context.Context, _ iam.Principal, bucket string
 			page.NextContinuation = page.Objects[len(page.Objects)-1].Key
 			break
 		}
-		page.Objects = append(page.Objects, object.Version{Key: k})
+		page.Objects = append(page.Objects, object.Version{Key: k, ModifiedAt: o.modified[k]})
 	}
 	return page, nil
+}
+
+func (o *activityObjects) Newest(_ context.Context, _ iam.Principal, _, key string) (object.Version, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if slices.Contains(o.keys, key) {
+		return object.Version{Key: key}, nil
+	}
+	if o.markers[key] {
+		return object.Version{Key: key, DeleteMarker: true}, nil
+	}
+	return object.Version{}, fmt.Errorf("object.Newest: %w", domain.ErrObjectNotFound)
 }
 
 func (o *activityObjects) left() int {

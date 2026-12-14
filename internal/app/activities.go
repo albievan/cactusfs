@@ -25,6 +25,10 @@ import (
 type ActivityObjects interface {
 	Delete(ctx context.Context, principal iam.Principal, in DeleteInput) (DeleteOutput, error)
 	List(ctx context.Context, principal iam.Principal, bucketName string, opts object.ListOptions) (object.ListPage, error)
+	// Newest is how a resumed deletion tells a key it deleted before - its
+	// newest version gone, or a delete marker - from one still there. It is
+	// judged as the delete of the key is.
+	Newest(ctx context.Context, principal iam.Principal, bucketName, key string) (object.Version, error)
 }
 
 // ActivityIdentities finds the initiator of an activity again, as it is now.
@@ -77,6 +81,12 @@ type ActivityServiceConfig struct {
 	// Refresh is how often a running activity finds its initiator again;
 	// 0 is DefaultActivityRefresh.
 	Refresh time.Duration
+	// Store keeps the deletions that survive their node (ADR-0041); nil, or
+	// a cluster below level 10, keeps them in memory only. RootKey gives
+	// the access key ID of the root key, for a deletion of root's that is
+	// resumed.
+	Store   ports.ActivityStore
+	RootKey func(ctx context.Context) (string, error)
 }
 
 // ActivityService runs the background work callers start - bulk deletions -
@@ -118,6 +128,22 @@ type run struct {
 	cancel context.CancelFunc
 
 	threads, conns atomic.Int64
+
+	// Of a stored deletion (ADR-0041): durable says it is one, resumed that
+	// it was taken from the store, epoch the claim it holds; lost that
+	// another node took it over, closing that the node stops and leaves it
+	// to be resumed. mark follows the run of finished keys a checkpoint
+	// stores, and checkpointed when the last was taken (Unix nanoseconds).
+	// keysStart and listAfter are where a resumed run goes on from.
+	durable, resumed, lost, closing bool
+	epoch                           uint64
+	mark                            *watermark
+	checkpointed                    atomic.Int64
+	keysStart                       int
+	listAfter                       string
+	// notAfter, for a resumed delete-all, is when it started: what was
+	// written later is not its to delete.
+	notAfter time.Time
 }
 
 // NewActivityService returns an ActivityService.
@@ -192,6 +218,7 @@ func (s *ActivityService) startDeletion(ctx context.Context, principal iam.Princ
 			State: activity.StateQueued, CreatedAt: now, Total: -1,
 		},
 		principal: principal, keys: slices.Clone(in.Keys), turn: make(chan struct{}), done: make(chan struct{}),
+		mark: newWatermark(0, "", 0, 0, nil),
 	}
 	if !in.All {
 		r.a.Total, r.a.Listed = int64(len(in.Keys)), int64(len(in.Keys))
@@ -201,6 +228,8 @@ func (s *ActivityService) startDeletion(ctx context.Context, principal iam.Princ
 	base := context.WithoutCancel(ctx)
 	r.ctx, r.cancel = context.WithCancel(base)
 
+	// At level 10 it is stored, and resumes when this node stops (ADR-0041).
+	durable := s.durableNow(ctx)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -213,7 +242,7 @@ func (s *ActivityService) startDeletion(ctx context.Context, principal iam.Princ
 			continue
 		}
 		all++
-		if sameInitiator(other.a.Initiator, initiator) {
+		if activity.SameInitiator(other.a.Initiator, initiator) {
 			mine++
 		}
 	}
@@ -222,14 +251,49 @@ func (s *ActivityService) startDeletion(ctx context.Context, principal iam.Princ
 		r.cancel()
 		return activity.Activity{}, fmt.Errorf("%w: as many deletions are under way as may be", domain.ErrTooManyRequests)
 	}
+	// Its place is taken now, so that starts at once keep to the limits;
+	// it is given its turn once it is stored.
 	s.runs[id] = r
+	s.mu.Unlock()
+	if durable {
+		if err := s.store(ctx, r); err != nil {
+			s.mu.Lock()
+			delete(s.runs, id)
+			s.mu.Unlock()
+			r.cancel()
+			// Its record may yet be applied, asked to stop: the attempt is
+			// recorded either way.
+			s.audit(ctx, principal, iam.ActionDeleteObject, iam.Resource{Bucket: in.Bucket}, audit.Failed,
+				map[string]string{"operation": "StartDeletion", "activity": id, "reason": errorKind(err)})
+			return activity.Activity{}, err
+		}
+	}
+	s.mu.Lock()
+	if s.closed {
+		delete(s.runs, id)
+		s.mu.Unlock()
+		r.cancel()
+		if !r.durable {
+			return activity.Activity{}, fmt.Errorf("%w: the node is stopping", domain.ErrShuttingDown)
+		}
+		// Stored: this node resumes it when it starts again, or another
+		// once its lease runs out. It was started.
+		snapshot := r.snapshot()
+		s.auditStart(ctx, principal, in, id)
+		return snapshot, nil
+	}
 	s.prune(now)
 	snapshot := r.snapshot()
 	s.queue = append(s.queue, r)
 	s.wg.Go(func() { s.execute(base, r) })
 	s.startQueued()
 	s.mu.Unlock()
+	s.auditStart(ctx, principal, in, id)
+	return snapshot, nil
+}
 
+// auditStart records the start of a deletion.
+func (s *ActivityService) auditStart(ctx context.Context, principal iam.Principal, in DeletionInput, id string) {
 	details := map[string]string{"operation": "StartDeletion", "activity": id}
 	if in.All {
 		details["all"], details["prefix"] = "true", in.Prefix
@@ -237,7 +301,6 @@ func (s *ActivityService) startDeletion(ctx context.Context, principal iam.Princ
 		details["keys"] = strconv.Itoa(len(in.Keys))
 	}
 	s.audit(ctx, principal, iam.ActionDeleteObject, iam.Resource{Bucket: in.Bucket}, audit.Succeeded, details)
-	return snapshot, nil
 }
 
 // initiatorOf names who starts an activity.
@@ -256,15 +319,6 @@ func (s *ActivityService) initiatorOf(ctx context.Context, p iam.Principal) (act
 	default:
 		return activity.Initiator{User: p.User, UserCreatedAt: p.UserCreatedAt, Via: activity.ViaConsole}, nil
 	}
-}
-
-// sameInitiator reports whether two activities count against the same
-// initiator's limit: the same user, whatever key or session; the root key.
-func sameInitiator(a, b activity.Initiator) bool {
-	if a.User == "" || b.User == "" {
-		return a.User == b.User && a.Via == b.Via
-	}
-	return a.User == b.User
 }
 
 // startQueued gives their turn to what waits while fewer than
@@ -312,7 +366,7 @@ func (s *ActivityService) execute(ctx context.Context, r *run) {
 	r.a.State, r.a.StartedAt = activity.StateRunning, s.cfg.Clock.Now().UTC()
 	r.mu.Unlock()
 
-	items := make(chan string, activityQueue)
+	items := make(chan item, activityQueue)
 	produced := make(chan struct{})
 	go func() {
 		defer close(produced)
@@ -324,6 +378,14 @@ func (s *ActivityService) execute(ctx context.Context, r *run) {
 	var workers sync.WaitGroup
 	tick := time.NewTicker(s.cfg.Refresh)
 	defer tick.Stop()
+	// A stored deletion checkpoints every CheckpointEvery, or sooner once
+	// CheckpointObjects have finished; it is looked at every second.
+	var checkpoints <-chan time.Time
+	if r.durable {
+		every := time.NewTicker(time.Second)
+		defer every.Stop()
+		checkpoints = every.C
+	}
 	done, finished := r.ctx.Done(), produced
 	for {
 		// What wakes the loop when the budget changes is taken before the
@@ -349,6 +411,11 @@ func (s *ActivityService) execute(ctx context.Context, r *run) {
 			if err := s.refresh(ctx, r); err != nil {
 				r.stop(activity.StateFailed, err.Error(), "")
 			}
+		case <-checkpoints:
+			since := s.cfg.Clock.Now().Sub(time.Unix(0, r.checkpointed.Load()))
+			if since >= activity.CheckpointEvery || r.mark.pending() >= activity.CheckpointObjects {
+				s.checkpoint(ctx, r)
+			}
 		case <-done:
 			done = nil
 		case <-finished:
@@ -362,18 +429,23 @@ func (s *ActivityService) execute(ctx context.Context, r *run) {
 
 // produce hands the activity's keys to its workers: those it was given, or
 // those a listing walks, a page at a time as the initiator.
-func (s *ActivityService) produce(ctx context.Context, r *run, items chan<- string) {
+func (s *ActivityService) produce(ctx context.Context, r *run, items chan<- item) {
+	seq := r.mark.next
 	send := func(key string) bool {
+		it := item{seq: seq, key: key}
+		r.mark.hand(it)
 		select {
-		case items <- key:
+		case items <- it:
+			seq++
 			return true
 		case <-r.ctx.Done():
 			return false
 		}
 	}
 	if r.a.Kind == activity.KindDeleteKeys {
-		for _, key := range r.keys {
-			if !send(key) {
+		for i := r.keysStart; i < len(r.keys); i++ {
+			seq = i
+			if !send(r.keys[i]) {
 				return
 			}
 		}
@@ -398,6 +470,8 @@ func (s *ActivityService) produce(ctx context.Context, r *run, items chan<- stri
 		}
 		page, err := s.cfg.Objects.List(listCtx, r.current(), r.a.Bucket, object.ListOptions{
 			Prefix: r.a.Prefix, Continuation: continuation, MaxKeys: activity.MaxKeysPerRequest,
+			// A resumed walk goes on after the cursor.
+			StartAfter: r.listAfter,
 		})
 		if err != nil {
 			if r.ctx.Err() == nil {
@@ -411,21 +485,37 @@ func (s *ActivityService) produce(ctx context.Context, r *run, items chan<- stri
 			r.a.Total = r.a.Listed
 		}
 		r.mu.Unlock()
+		// A resumed walk deletes only what was there when the deletion
+		// started (ADR-0041): never what was written after it.
+		newer := int64(0)
 		for _, v := range page.Objects {
+			if !r.notAfter.IsZero() && v.ModifiedAt.After(r.notAfter) {
+				newer++
+				continue
+			}
 			if !send(v.Key) {
 				return
 			}
+		}
+		if !r.notAfter.IsZero() {
+			r.mu.Lock()
+			r.a.Listed -= newer
+			if !page.Truncated {
+				r.a.Total = r.a.Listed
+			}
+			r.mu.Unlock()
 		}
 		if !page.Truncated {
 			return
 		}
 		continuation = page.NextContinuation
+		r.listAfter = ""
 	}
 }
 
 // work deletes keys until there are none, the activity stops, or the
 // governor wants fewer workers.
-func (s *ActivityService) work(ctx context.Context, r *run, items <-chan string, exited chan<- struct{}) {
+func (s *ActivityService) work(ctx context.Context, r *run, items <-chan item, exited chan<- struct{}) {
 	defer func() {
 		select {
 		case exited <- struct{}{}:
@@ -449,13 +539,44 @@ func (s *ActivityService) work(ctx context.Context, r *run, items <-chan string,
 				return
 			}
 		}
-		var key string
+		var it item
 		var ok bool
 		select {
-		case key, ok = <-items:
+		case it, ok = <-items:
 		case <-r.ctx.Done():
 		}
 		if !ok || r.ctx.Err() != nil {
+			leave()
+			return
+		}
+		key := it.key
+		// A resumed delete-keys may meet a key it deleted before its node
+		// stopped: one whose newest version is gone - a delete marker in a
+		// bucket that keeps versions - is not deleted again.
+		if r.resumed && r.a.Kind == activity.KindDeleteKeys {
+			newestCtx, cancel := context.WithTimeout(ctx, activityNodeTimeout)
+			v, err := s.cfg.Objects.Newest(newestCtx, r.current(), r.a.Bucket, key)
+			cancel()
+			if errors.Is(err, domain.ErrObjectNotFound) || (err == nil && v.DeleteMarker) {
+				r.mu.Lock()
+				r.a.Deleted++
+				r.mu.Unlock()
+				r.mark.finish(it.seq, "")
+				continue
+			}
+		}
+		// Without a checkpoint for a while another node may soon claim the
+		// deletion: nothing new is begun until one is taken (ADR-0041). It
+		// is asked right before the delete, after anything that took time.
+		for s.fenced(r) && r.ctx.Err() == nil {
+			wait := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-wait.C:
+			case <-r.ctx.Done():
+				wait.Stop()
+			}
+		}
+		if r.ctx.Err() != nil {
 			leave()
 			return
 		}
@@ -469,12 +590,15 @@ func (s *ActivityService) work(ctx context.Context, r *run, items <-chan string,
 		s.cfg.Governor.connections.Add(-1)
 		r.conns.Add(-1)
 		r.mu.Lock()
+		refused := ""
 		if err != nil {
-			r.a.Refuse(reasonOf(err))
+			refused = reasonOf(err)
+			r.a.Refuse(refused)
 		} else {
 			r.a.Deleted++
 		}
 		r.mu.Unlock()
+		r.mark.finish(it.seq, refused)
 	}
 }
 
@@ -634,11 +758,24 @@ func (s *ActivityService) finish(ctx context.Context, r *run) {
 	if a.Kind == activity.KindUpload && (a.State == activity.StateDone || (a.State == activity.StateFailed && !r.keep)) {
 		delete(s.runs, a.ID)
 	}
+	r.mu.Lock()
+	lost := r.lost
+	r.mu.Unlock()
+	if lost {
+		// Another node holds it now, and shows it.
+		delete(s.runs, a.ID)
+	}
 	s.prune(a.EndedAt)
 	s.startQueued()
 	s.mu.Unlock()
 	if !a.Kind.Deletion() {
 		return
+	}
+	if r.durable {
+		s.endStored(ctx, r, a)
+		if lost {
+			return
+		}
 	}
 
 	details := map[string]string{
@@ -769,8 +906,19 @@ func (s *ActivityService) List(ctx context.Context, principal iam.Principal, fil
 	}
 	reports, unreachable := s.gather(ctx)
 	out := ActivityList{Unreachable: unreachable}
+	// The stored deletions no node reported - their node is down, and they
+	// wait to be resumed - are shown as the store has them (ADR-0041).
+	reported := map[string]bool{}
 	for _, report := range reports {
-		out.Nodes = append(out.Nodes, report.Load)
+		for _, a := range report.Activities {
+			reported[a.ID] = true
+		}
+	}
+	reports = append(reports, activity.NodeReport{Activities: s.stored(ctx, reported)})
+	for i, report := range reports {
+		if i < len(reports)-1 {
+			out.Nodes = append(out.Nodes, report.Load)
+		}
 		for _, a := range report.Activities {
 			if (filter == ActivitiesRunning && a.State.Final()) || (filter == ActivitiesFinished && !a.State.Final()) {
 				continue
@@ -833,12 +981,45 @@ func (s *ActivityService) Cancel(ctx context.Context, principal iam.Principal, i
 	if principal.Root {
 		by = "root"
 	}
+	// A stored deletion is asked to stop in the store first: whatever node
+	// holds it learns at its next checkpoint, and one no node holds ends at
+	// once (ADR-0041). The call to its node then stops it at once. Whether
+	// it is stored is the store's to say, not what a node reported.
+	if s.cfg.Store != nil {
+		if _, err := s.cfg.Store.GetActivity(ctx, id); err == nil {
+			a.Durable = true
+		}
+	}
+	if a.Durable && s.cfg.Store != nil {
+		rec, err := s.cfg.Store.CancelActivity(ctx, id, by)
+		switch {
+		case errors.Is(err, domain.ErrUnavailable), errors.Is(err, domain.ErrNotLeader):
+			// The store does not answer now: the node that runs it is still
+			// told, and stops it at once.
+		case err != nil:
+			return ActivityView{}, fmt.Errorf("activity.Cancel: %w", err)
+		case rec.State.Final():
+			s.audit(ctx, principal, iam.ActionCancelActivity, resource, audit.Succeeded, map[string]string{"node": rec.Owner, "bucket": rec.Bucket})
+			stored := rec.Activity
+			stored.Node, stored.Durable = rec.Owner, true
+			return ActivityView{Activity: stored}, nil
+		}
+	}
+	stored := a.Durable && s.cfg.Store != nil
 	if a.Node == s.cfg.NodeID || s.cfg.Peers == nil {
 		a, err = s.CancelLocal(id, by)
 	} else {
 		nodeCtx, cancel := context.WithTimeout(ctx, activityNodeTimeout)
 		a, err = s.cfg.Peers.CancelNodeActivity(nodeCtx, a.Node, id, by)
 		cancel()
+	}
+	if err != nil && stored {
+		// The store has the request: its holder, or whoever claims it,
+		// ends it.
+		if rec, getErr := s.cfg.Store.GetActivity(ctx, id); getErr == nil {
+			a, err = rec.Activity, nil
+			a.Node, a.Durable = rec.Owner, true
+		}
 	}
 	if err != nil {
 		return ActivityView{}, fmt.Errorf("activity.Cancel: %w", err)
@@ -888,6 +1069,13 @@ func (s *ActivityService) find(ctx context.Context, id string) (activity.Activit
 			if a.ID == id {
 				return a, nil
 			}
+		}
+	}
+	if s.cfg.Store != nil {
+		if rec, err := s.cfg.Store.GetActivity(ctx, id); err == nil {
+			a := rec.Activity
+			a.Node, a.Durable = rec.Owner, true
+			return a, nil
 		}
 	}
 	return activity.Activity{}, fmt.Errorf("%w: no such activity", domain.ErrEntityNotFound)
@@ -954,6 +1142,11 @@ func (s *ActivityService) Close(wait time.Duration) error {
 	s.queue = nil
 	s.mu.Unlock()
 	for _, r := range runs {
+		// A stored deletion is left to be resumed: by this node when it
+		// starts again, or by another once its lease runs out (ADR-0041).
+		r.mu.Lock()
+		r.closing = r.durable
+		r.mu.Unlock()
 		r.stop(activity.StateInterrupted, "the node was stopped", "")
 	}
 	done := make(chan struct{})

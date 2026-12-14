@@ -1,6 +1,6 @@
 # ADR-0040: Activities - bulk deletions run on the server, under a governor
 
-- **Status:** accepted (2026-12-13, PLAN Goal AG).
+- **Status:** accepted (2026-12-13, PLAN Goal AG). Item 5 amended by ADR-0041: at metadata level 10 a bulk deletion is stored through Raft and resumes when its node stops.
 - **Deciders:** Albie (the goal), Claude (the design).
 
 ## Context

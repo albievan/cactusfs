@@ -113,3 +113,92 @@ func (p *activityPeers) CancelNodeActivity(ctx context.Context, nodeID, id, by s
 	done(err)
 	return a, err
 }
+
+// InstrumentActivityStore returns next wrapped so that every call is traced
+// and counted. Neither an activity's ID nor its bucket is a label.
+func (t *Telemetry) InstrumentActivityStore(next ports.ActivityStore) ports.ActivityStore {
+	return &activityStore{t: t, next: next}
+}
+
+type activityStore struct {
+	t    *Telemetry
+	next ports.ActivityStore
+}
+
+const portActivityStore = "activity_store"
+
+func (*activityStore) instrumented() {}
+
+// ActivitiesStored implements ports.ActivityStore.
+func (s *activityStore) ActivitiesStored(ctx context.Context) (bool, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "ActivitiesStored")
+	stored, err := s.next.ActivitiesStored(ctx)
+	done(err)
+	return stored, err
+}
+
+// CreateActivity implements ports.ActivityStore.
+func (s *activityStore) CreateActivity(ctx context.Context, r activity.Record, keys []string) (activity.Record, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "CreateActivity")
+	out, err := s.next.CreateActivity(ctx, r, keys)
+	done(err)
+	return out, err
+}
+
+// ClaimActivity implements ports.ActivityStore.
+func (s *activityStore) ClaimActivity(ctx context.Context, id, node string, fromEpoch uint64) (activity.Record, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "ClaimActivity")
+	out, err := s.next.ClaimActivity(ctx, id, node, fromEpoch)
+	done(err)
+	return out, err
+}
+
+// CheckpointActivity implements ports.ActivityStore.
+func (s *activityStore) CheckpointActivity(ctx context.Context, id, node string, epoch uint64, p activity.Progress) (activity.Record, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "CheckpointActivity")
+	out, err := s.next.CheckpointActivity(ctx, id, node, epoch, p)
+	done(err)
+	return out, err
+}
+
+// CancelActivity implements ports.ActivityStore.
+func (s *activityStore) CancelActivity(ctx context.Context, id, by string) (activity.Record, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "CancelActivity")
+	out, err := s.next.CancelActivity(ctx, id, by)
+	done(err)
+	return out, err
+}
+
+// EndActivity implements ports.ActivityStore.
+func (s *activityStore) EndActivity(
+	ctx context.Context, id, node string, epoch uint64, final activity.State, reason string, p activity.Progress,
+) (activity.Record, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "EndActivity")
+	out, err := s.next.EndActivity(ctx, id, node, epoch, final, reason, p)
+	done(err)
+	return out, err
+}
+
+// GetActivity implements ports.ActivityStore.
+func (s *activityStore) GetActivity(ctx context.Context, id string) (activity.Record, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "GetActivity")
+	out, err := s.next.GetActivity(ctx, id)
+	done(err)
+	return out, err
+}
+
+// ListActivities implements ports.ActivityStore.
+func (s *activityStore) ListActivities(ctx context.Context) ([]activity.Record, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "ListActivities")
+	out, err := s.next.ListActivities(ctx)
+	done(err)
+	return out, err
+}
+
+// ActivityKeys implements ports.ActivityStore.
+func (s *activityStore) ActivityKeys(ctx context.Context, id string) ([]string, error) {
+	ctx, done := s.t.call(ctx, portActivityStore, "ActivityKeys")
+	out, err := s.next.ActivityKeys(ctx, id)
+	done(err)
+	return out, err
+}

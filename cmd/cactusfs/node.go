@@ -541,6 +541,13 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	n.activities = app.NewActivityService(app.ActivityServiceConfig{
 		NodeID: n.id, Objects: n.objects, Authz: n.authorizer, IAM: identities, Sessions: sessionStore, Governor: n.governor,
 		Auditor: n.auditor, Clock: n.clock, Entropy: rand.Reader, Logger: logger, Peers: peers,
+		// At metadata level 10 a deletion is stored and resumes when its
+		// node stops (ADR-0041).
+		Store: n.telemetry.InstrumentActivityStore(n.meta),
+		RootKey: func(ctx context.Context) (string, error) {
+			root, err := n.meta.GetRootCredential(ctx)
+			return root.AccessKeyID, err
+		},
 		Nodes: func(ctx context.Context) ([]string, error) {
 			nodes, err := view.Nodes(ctx)
 			ids := make([]string, 0, len(nodes))
@@ -949,6 +956,15 @@ func (n *node) startBackground(ctx context.Context, cfg serverConfig) {
 	n.stopAuditing = stopAuditing
 	n.auditing.Go(func() { n.auditor.Run(auditCtx) })
 	ctx, n.stopBackground = context.WithCancel(context.WithoutCancel(ctx))
+	if n.activities != nil {
+		// This node's own stored deletions are taken back at once, and every
+		// few seconds those whose node is gone (ADR-0041).
+		activities := n.activities
+		n.background.Go(func() {
+			activities.Resume(ctx)
+			activities.Run(ctx)
+		})
+	}
 	n.background.Go(func() { n.objects.Healer().Run(ctx) })
 	if cfg.ScrubInterval > 0 {
 		n.background.Go(func() { n.scrubber.Run(ctx, cfg.ScrubInterval) })

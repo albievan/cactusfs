@@ -56,6 +56,9 @@ endif
 # 84334a7 is the commit whose binary wrote the fixture of schema 4
 # (test/integration/testdata/schema-4); 0b7d825 is the last whose
 # MetadataVersion is 3. Both are handed to the builder, which runs the recipe.
+# The upgrade to entry schema 10 (ADR-0041) is from build 403, whose
+# MetadataVersion is 8:
+#   make test-rolling ROLLING_FROM_COMMIT=9546745 ROLLING_TEST=TestRollingUpgradeFromSchema8ToSchema10
 ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 

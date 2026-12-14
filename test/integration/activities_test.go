@@ -264,3 +264,117 @@ func TestActivitiesAcrossTheCluster(t *testing.T) {
 		}
 	}
 }
+
+// fillBucket stores n objects under prefix in a new bucket, as root.
+func fillBucket(ctx context.Context, t *testing.T, c *clustertest.Cluster, name, prefix string, n int) {
+	t.Helper()
+	root := gridS3(c, "node1", c.AccessKey, c.SecretKey)
+	if _, err := root.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(name)}); err != nil {
+		t.Fatal(err)
+	}
+	var (
+		puts    sync.WaitGroup
+		turn    = make(chan struct{}, 32)
+		failed  sync.Once
+		putFail error
+	)
+	for i := range n {
+		turn <- struct{}{}
+		puts.Go(func() {
+			defer func() { <-turn }()
+			if _, err := root.PutObject(ctx, &s3.PutObjectInput{
+				Bucket: aws.String(name), Key: aws.String(fmt.Sprintf("%s%05d", prefix, i)), Body: strings.NewReader("x"),
+			}); err != nil {
+				failed.Do(func() { putFail = err })
+			}
+		})
+	}
+	puts.Wait()
+	if putFail != nil {
+		t.Fatal(putFail)
+	}
+}
+
+// startAndWatch starts a delete-all of a bucket on a node as root and waits
+// until it has deleted at least min objects and had the time to checkpoint.
+func startAndWatch(ctx context.Context, t *testing.T, c *clustertest.Cluster, node, bucket string, least int64) clusterActivity {
+	t.Helper()
+	root := gridBearer(c.AccessKey, c.SecretKey)
+	status, _, body, err := gridCall(ctx, c, node, root, http.MethodPost, "/buckets/"+bucket+"/deletions", map[string]any{"all": true})
+	if err != nil || status != http.StatusAccepted {
+		t.Fatalf("POST /buckets/%s/deletions on %s = %d %s (%v)", bucket, node, status, body, err)
+	}
+	var started struct {
+		clusterActivity
+		Durable bool `json:"durable"`
+	}
+	if err := json.Unmarshal(body, &started); err != nil {
+		t.Fatal(err)
+	}
+	if !started.Durable {
+		t.Fatalf("a deletion on a cluster of schema 10 is not stored: %s", body)
+	}
+	begun := time.Now()
+	c.Eventually("the deletion to be well under way", 2*time.Minute, func() bool {
+		status, _, body, err := gridCall(ctx, c, node, root, http.MethodGet, "/activities/"+started.ID, nil)
+		var a clusterActivity
+		return err == nil && status == http.StatusOK && json.Unmarshal(body, &a) == nil && a.Deleted >= least && time.Since(begun) > 7*time.Second
+	})
+	return started.clusterActivity
+}
+
+// TestADeletionResumesAfterItsNodeStops (PLAN AG.11, ADR-0041): a stored
+// deletion whose node is killed is claimed by another once its lease runs
+// out and ends with nothing left; one whose node restarts is taken back by
+// that node.
+func TestADeletionResumesAfterItsNodeStops(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+	defer cancel()
+	c := clustertest.Start(t, clustertest.Options{})
+	root := gridBearer(c.AccessKey, c.SecretKey)
+	left := func(bucket string) int {
+		n := 0
+		paginator := s3.NewListObjectsV2Paginator(gridS3(c, "node1", c.AccessKey, c.SecretKey), &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += len(page.Contents)
+		}
+		return n
+	}
+	ended := func(node, id string, what string) clusterActivity {
+		var a clusterActivity
+		c.Eventually(what, 5*time.Minute, func() bool {
+			status, _, body, err := gridCall(ctx, c, node, root, http.MethodGet, "/activities/"+id, nil)
+			return err == nil && status == http.StatusOK && json.Unmarshal(body, &a) == nil && a.State == "done"
+		})
+		return a
+	}
+
+	// Killed: another node takes it over.
+	fillBucket(ctx, t, c, "killed", "k/", 8000)
+	a := startAndWatch(ctx, t, c, "node2", "killed", 1500)
+	c.Kill("node2")
+	done := ended("node1", a.ID, "another node to finish the deletion of the killed node")
+	if done.Node == "node2" || done.Deleted+done.Failed+done.Skipped != done.Listed {
+		t.Errorf("after the takeover: %+v", done)
+	}
+	if n := left("killed"); n != 0 {
+		t.Errorf("%d objects left after the takeover", n)
+	}
+
+	// Restarted: its own node takes it back.
+	fillBucket(ctx, t, c, "restarted", "r/", 8000)
+	b := startAndWatch(ctx, t, c, "node3", "restarted", 1500)
+	c.Restart("node3")
+	c.WaitReady("node3")
+	back := ended("node1", b.ID, "the restarted node to finish its own deletion")
+	if back.Node != "node3" || back.Deleted+back.Failed+back.Skipped != back.Listed {
+		t.Errorf("after the restart: %+v", back)
+	}
+	if n := left("restarted"); n != 0 {
+		t.Errorf("%d objects left after the restart", n)
+	}
+}

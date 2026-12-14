@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { api, unwrap, type Activity, type ActivityList, type NodeLoad } from '../api/client';
 import { countOf } from '../deletions/state';
+import { carriesUploads } from '../uploads/UploadsProvider';
 import { ConfirmButton } from '../ui/ConfirmButton';
 import { formatBytes, formatTime } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
@@ -169,6 +170,12 @@ export function ActivitiesScreen() {
         replication resync. Uploads come first, then downloads: the background is given fewer workers, and the nodes' own
         work waits before each object, while they are served.
       </p>
+      {carriesUploads() ? null : (
+        <p className="text-body-secondary activities-intro" role="note">
+          This browser cannot send an upload once its tab is closed: keep the tab open until your uploads are over. Chrome,
+          Edge and other Chromium browsers send them on after the tab is closed.
+        </p>
+      )}
       <p>
         <button type="button" className="btn btn-outline-secondary" onClick={reload} title="Ask the nodes again now">
           <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Reload</span>
@@ -184,7 +191,7 @@ export function ActivitiesScreen() {
             {running.length === 0 ? (
               <p className="mb-0">Nothing is running.</p>
             ) : (
-              <ActivityTable activities={running} onKill={kill} busy={stop.busy} />
+              <ActivityTable activities={running} onKill={kill} busy={stop.busy} silent={list.unreachable} />
             )}
           </section>
           <section className="card card-body panel" aria-labelledby="activities-finished">
@@ -207,7 +214,7 @@ export function ActivitiesScreen() {
               {finished.length === 0 ? (
                 <p className="mb-0">Nothing has finished in the last day.</p>
               ) : (
-                <ActivityTable activities={finished} onKill={kill} busy={stop.busy} />
+                <ActivityTable activities={finished} onKill={kill} busy={stop.busy} silent={list.unreachable} />
               )}
             </div>
           </section>
@@ -275,9 +282,19 @@ interface ActivityTableProps {
   activities: Activity[];
   onKill: (a: Activity) => void;
   busy: boolean;
+  /** The nodes that did not answer: a stored deletion of one waits to be resumed. */
+  silent: string[];
 }
 
-function ActivityTable({ activities, onKill, busy }: ActivityTableProps) {
+/** What is said under the state of a stored deletion that goes on (ADR-0041). */
+function durableNoteOf(a: Activity, silent: string[]): string | null {
+  if (a.durable !== true || isFinal(a)) {
+    return null;
+  }
+  return silent.includes(a.node) || a.threads === 0 ? 'Waiting to be resumed' : 'Resumes if its node stops';
+}
+
+function ActivityTable({ activities, onKill, busy, silent }: ActivityTableProps) {
   return (
     <div className="table-responsive grid-scroll">
       <table className="table table-hover align-middle grid activities-table">
@@ -350,6 +367,9 @@ function ActivityTable({ activities, onKill, busy }: ActivityTableProps) {
                 <td data-label="State">
                   <span className={`badge ${state.badge}`}>{state.label}</span>
                   {a.stop_reason === undefined ? null : <small className="d-block text-body-secondary">{a.stop_reason}</small>}
+                  {durableNoteOf(a, silent) === null ? null : (
+                    <small className="d-block text-body-secondary">{durableNoteOf(a, silent)}</small>
+                  )}
                 </td>
                 <td data-label="Kill switch">
                   {a.may_cancel ? (

@@ -75,6 +75,7 @@ An accepted ADR is never edited to change its meaning; it is superseded by a new
 | [0037](0037-user-policies-and-versions.md) | Policies of a user's own, and changes of users and groups at a version | accepted (2026-12-10, PLAN Goal AA); implemented by PLAN AA.1 to AA.5 (`User.Policies`, `User.Version`, `ReplaceUser`, `ReplaceGroup`, metadata schema 7) |
 | [0038](0038-sub-buckets-follow-their-bucket.md) | A sub-bucket follows its bucket | accepted (2026-12-12, PLAN Goal AB); amends ADR-0017; implemented by PLAN AB.2 (`iam.Request.Follows`, `SubBucketService`) |
 | [0040](0040-activities.md) | Activities: bulk deletions run on the server, under a governor | accepted (2026-12-13, PLAN Goal AG); implemented by PLAN AG.1-AG.7 (`app.ActivityService`, `app.Governor`) |
+| [0041](0041-durable-deletions-and-schema-10.md) | Bulk deletions that survive their node (entry schema 10) | accepted (2026-12-14, PLAN AG.11); amends ADR-0040; implemented by PLAN AG.11 (`activity.Record`, `ports.ActivityStore`, raftmeta schema 10) |
 
 "Implemented" is the state of the code when the row was last changed - each row names
 the PLAN step, or the date, it was written at (0001 to 0028 on 2026-10-16); `PLAN.md`

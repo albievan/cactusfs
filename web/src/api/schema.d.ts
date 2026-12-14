@@ -3880,6 +3880,11 @@ export interface components {
             bytes_total: number;
             /** @description Whether the caller may stop it. */
             may_cancel: boolean;
+            /**
+             * @description Kept in the replicated state (a bulk deletion at metadata level 10): it resumes from where it had come when
+             *     its node stops - on that node when it starts again, or on another a minute after its last checkpoint.
+             */
+            readonly durable?: boolean;
         };
         NodeLoad: {
             node: string;

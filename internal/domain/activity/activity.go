@@ -198,6 +198,9 @@ type Activity struct {
 	// Connections is how many operations it has in flight now: deletes, an
 	// upload's request, a service's object.
 	Connections int
+	// Durable says that it is a record of the replicated state: it resumes
+	// when its node stops (ADR-0041).
+	Durable bool
 	// Bytes is how many bytes it has moved: of an upload, those received;
 	// of a scrub, those verified. BytesTotal is how many there are to move,
 	// or -1 when it is not known.

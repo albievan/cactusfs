@@ -110,6 +110,21 @@ const SCRUB = activity('a-scrub', {
 });
 
 describe('the Activities page', () => {
+  it('says of a stored deletion that it resumes, and that one whose node is silent waits to be resumed', async () => {
+    const stored = activity('a-stored', { durable: true });
+    const orphan = activity('a-orphan', { durable: true, node: 'node-3', threads: 0, connections: 0 });
+    fakeApi({ 'GET /activities': () => json(200, list([stored, orphan])) });
+    render(
+      <NoticesProvider>
+        <ActivitiesScreen />
+      </NoticesProvider>,
+    );
+    const running = within(await screen.findByRole('region', { name: 'Running' }));
+    const [first, second] = rows(running.getByRole('table'));
+    expect(first?.querySelector('[data-label="State"]')?.textContent).toBe('RunningResumes if its node stops');
+    expect(second?.querySelector('[data-label="State"]')?.textContent).toBe('RunningWaiting to be resumed');
+  });
+
   it("shows uploads by their bytes and the node's own work by the objects it dealt with", async () => {
     fakeApi({ 'GET /activities': () => json(200, list([UPLOAD, SCRUB])) });
     render(
@@ -129,6 +144,8 @@ describe('the Activities page', () => {
     expect(text(scrub, 'Progress')).toContain('119 objects dealt with · 1 failed');
     expect(within(scrub as HTMLElement).getByRole('button', { name: 'Kill' })).toBeDefined();
     expect(screen.getByLabelText('Progress of Scrub of every bucket').getAttribute('value')).toBeNull();
+    // A browser without Background Fetch is told to keep its tab open while it uploads.
+    expect(screen.getByRole('note').textContent).toContain('keep the tab open until your uploads are over');
   });
 
   it('shows who started each activity, how far it is, its threads and connections, and each node\'s load', async () => {

@@ -96,6 +96,10 @@ func activityOf(v app.ActivityView) api.Activity {
 		Refusals: make([]api.ActivityRefusal, 0, len(a.Refusals)), Threads: a.Threads, Connections: a.Connections,
 		MayCancel: v.MayCancel && !a.State.Final(), Bytes: a.Bytes, BytesTotal: a.BytesTotal,
 	}
+	if a.Durable {
+		durable := true
+		out.Durable = &durable
+	}
 	for _, r := range a.Refusals {
 		out.Refusals = append(out.Refusals, api.ActivityRefusal{Reason: r.Reason, Count: r.Count})
 	}

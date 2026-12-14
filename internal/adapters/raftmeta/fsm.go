@@ -198,6 +198,8 @@ type applyResult struct {
 	// unrelated counts the results of an acknowledgement that were not its
 	// target's to give, and changed nothing (outbox.go).
 	unrelated int
+	// activity is the record a command of schema 10 left (activities.go).
+	activity []byte
 	// events describe what the entry changed; none when it was refused.
 	events []ports.Event
 	// fatal marks err as a failure to apply, as opposed to a refusal: the
@@ -624,6 +626,12 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema10 {
+			// And for the release of schema 8 (ADR-0041).
+			if err := raiseStateSchema(tx, stateSchema10); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -703,6 +711,8 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		return applyRemoveNode(tx, e.RemoveNode.ID)
 	case cmdRevokeNode:
 		return applyRevokeNode(tx, *e.RevokeNode, now)
+	case cmdCreateActivity, cmdClaimActivity, cmdProgressActivity, cmdCancelActivity, cmdEndActivity:
+		return applyActivity(tx, e, now)
 	case cmdAddReads:
 		return applyAddReads(tx, *e.AddReads, now)
 	case cmdPutSubBucket:

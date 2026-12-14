@@ -116,6 +116,8 @@ message Activity {
   string initiator_service = 24;
   int64 bytes = 25;
   int64 bytes_total = 26;
+  // Whether it is a record of the replicated state (ADR-0041).
+  bool durable = 27;
 }
 
 message ActivityRefusal {

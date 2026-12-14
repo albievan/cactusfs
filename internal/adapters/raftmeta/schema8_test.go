@@ -90,8 +90,8 @@ func TestTheEntriesOfSchema8ArePinned(t *testing.T) {
 	if got := versionOf(entry{Type: cmdPutSubBucket, PutSubBucket: &subBucketCmd{Bucket: "b"}}); got != entrySchema3 {
 		t.Errorf("a put of a sub-bucket without a condition is of schema %d", got)
 	}
-	if MetadataVersion != entrySchema8 {
-		t.Errorf("MetadataVersion = %d: this release announces schema 8", MetadataVersion)
+	if MetadataVersion != entrySchema10 {
+		t.Errorf("MetadataVersion = %d: this release announces schema 10 (ADR-0041)", MetadataVersion)
 	}
 }
 
@@ -211,10 +211,12 @@ func TestRollingUpgradeToSchema8(t *testing.T) {
 			refused(fmt.Sprintf("%d of %d nodes upgraded", i+1, len(nodes)))
 		}
 	}
+	// This binary is of schema 10 (ADR-0041): every member upgraded from 7
+	// is past 8.
 	for _, id := range nodes {
-		eventually(t, "node "+id+" to see every member on schema 8", func() bool {
+		eventually(t, "node "+id+" to see every member on schema 8 or later", func() bool {
 			level, err := c.store(id).entryVersion()
-			return err == nil && level == entrySchema8
+			return err == nil && level >= entrySchema8
 		})
 	}
 	if err := c.store("s4").CreateSubBucket(ctx, "b", sub, audit.Record{}); err != nil {

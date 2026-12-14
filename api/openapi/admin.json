@@ -9235,6 +9235,11 @@
           "may_cancel": {
             "type": "boolean",
             "description": "Whether the caller may stop it."
+          },
+          "durable": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "Kept in the replicated state (a bulk deletion at metadata level 10): it resumes from where it had come when\nits node stops - on that node when it starts again, or on another a minute after its last checkpoint.\n"
           }
         }
       },

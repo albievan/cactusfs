@@ -83,6 +83,13 @@ const (
 	// only from what was read - a sub-bucket created only if absent, removed
 	// only if it has no policy, a target put only as it was read.
 	entrySchema8 = 8
+	// entrySchema9 is reserved for PLAN Goal AC, which was not finished:
+	// no release writes it, and every binary refuses an entry of it
+	// (Albie, 2026-12-14: Goal AC moves to schema 11).
+	entrySchema9 = 9
+	// entrySchema10 is the schema of ADR-0041: bulk deletions that survive
+	// their node.
+	entrySchema10 = 10
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -94,8 +101,9 @@ const (
 // (testdata/schema5-entries.golden.txt, testdata/schema5-records.golden.txt),
 // and so are those of schema 6 (testdata/schema6.golden.txt), of schema 7
 // (testdata/schema7.golden.txt) and of schema 8 (testdata/schema8.golden.txt):
-// a change of any of them needs a new schema. It is 8 (ADR-0038).
-const MetadataVersion = entrySchema8
+// a change of any of them needs a new schema. It is 8 (ADR-0038), then 10
+// (ADR-0041; 9 is reserved, see entrySchema9).
+const MetadataVersion = entrySchema10
 
 // Command types.
 const (
@@ -164,6 +172,8 @@ type entry struct {
 	PutResync        *resyncCmd        `json:"put_resync,omitempty"`
 	// The record of a node taken out of the cluster (schema 6; revoked.go).
 	RevokeNode *revokeNodeCmd `json:"revoke_node,omitempty"`
+	// Schema 10 (ADR-0041): the commands of a stored deletion.
+	Activity *activityCmd `json:"activity,omitempty"`
 }
 
 // bucketConfigCmd replaces one configuration document of a bucket; without
@@ -503,6 +513,10 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	switch e.Type {
+	case cmdCreateActivity, cmdClaimActivity, cmdProgressActivity, cmdCancelActivity, cmdEndActivity:
+		return entrySchema10
+	}
 	// What only the eighth schema says: a binary of the seventh would apply
 	// the change without its condition.
 	switch {
@@ -615,6 +629,9 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 	if data[0] < entrySchemaVersion || data[0] > supported {
 		return entry{}, fmt.Errorf("%w: metadata entry schema version %d", domain.ErrUnsupportedFormat, data[0])
 	}
+	if data[0] == entrySchema9 {
+		return entry{}, fmt.Errorf("%w: metadata entry schema version 9 is reserved, and no release writes it", domain.ErrUnsupportedFormat)
+	}
 	var e entry
 	if err := json.Unmarshal(data[1:], &e); err != nil {
 		return entry{}, fmt.Errorf("%w: malformed metadata entry: %w", domain.ErrUnsupportedFormat, err)
@@ -633,6 +650,10 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// Nor does a binary of the fifth schema see this one.
 		e.RevokeNode = nil
 	}
+	if data[0] < entrySchema10 {
+		// Nor does a binary of the eighth see the commands of activities.
+		e.Activity = nil
+	}
 	set := 0
 	for _, present := range []bool{
 		e.CreateBucket != nil, e.DeleteBucket != nil, e.PutObject != nil, e.DeleteObject != nil, e.SetRoot != nil, e.SetTopology != nil,
@@ -643,7 +664,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		e.AddReads != nil, e.PutSubBucket != nil, e.DeleteSubBucket != nil, e.PutTagDefinition != nil, e.DeleteTagDefinition != nil,
 		e.SetBucketQuota != nil, e.WalkBucketUsage != nil, e.PutTarget != nil, e.DeleteTarget != nil,
 		e.AckOutbox != nil, e.SetBucketReplica != nil, e.PutResync != nil,
-		e.RevokeNode != nil,
+		e.RevokeNode != nil, e.Activity != nil,
 	} {
 		if present {
 			set++
@@ -716,6 +737,8 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		ok = ok && e.PutResync != nil && data[0] >= entrySchema5
 	case cmdRevokeNode:
 		ok = ok && e.RevokeNode != nil && data[0] >= entrySchema6
+	case cmdCreateActivity, cmdClaimActivity, cmdProgressActivity, cmdCancelActivity, cmdEndActivity:
+		ok = ok && e.Activity != nil && data[0] >= entrySchema10
 	default:
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)
@@ -873,13 +896,18 @@ type wireResult struct {
 	// recount which found other totals than were kept (schema 5).
 	Usage []byte `json:"usage,omitempty"`
 	Drift bool   `json:"drift,omitempty"`
+	// Activity is the record a command of schema 10 left (ADR-0041).
+	Activity json.RawMessage `json:"activity,omitempty"`
 	// Unrelated counts the results of an acknowledgement that were not its
 	// target's to give and changed nothing (schema 5); left out when none.
 	Unrelated int `json:"unrelated,omitempty"`
 }
 
 func encodeResult(r applyResult) ([]byte, error) {
-	w := wireResult{Previous: r.previous, Stored: r.stored, Marker: r.marker, Parts: r.parts, Usage: r.usage, Drift: r.drift, Unrelated: r.unrelated}
+	w := wireResult{
+		Previous: r.previous, Stored: r.stored, Marker: r.marker, Parts: r.parts, Usage: r.usage, Drift: r.drift, Unrelated: r.unrelated,
+		Activity: r.activity,
+	}
 	if r.err != nil {
 		w.Codes, w.Message = domain.Codes(r.err), r.err.Error()
 		if len(w.Codes) == 0 {
@@ -895,7 +923,10 @@ func decodeResult(data []byte) (applyResult, error) {
 	if err := json.Unmarshal(data, &w); err != nil {
 		return applyResult{}, fmt.Errorf("malformed answer from the metadata leader: %w", err)
 	}
-	r := applyResult{previous: w.Previous, stored: w.Stored, marker: w.Marker, parts: w.Parts, usage: w.Usage, drift: w.Drift, unrelated: w.Unrelated}
+	r := applyResult{
+		previous: w.Previous, stored: w.Stored, marker: w.Marker, parts: w.Parts, usage: w.Usage, drift: w.Drift, unrelated: w.Unrelated,
+		activity: w.Activity,
+	}
 	if len(w.Codes) > 0 {
 		r.err = domain.FromCodes(w.Codes, w.Message)
 	}

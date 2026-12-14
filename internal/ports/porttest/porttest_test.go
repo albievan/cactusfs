@@ -299,3 +299,9 @@ func TestNodeSettingsReaderContract(t *testing.T) {
 		return porttest.ScriptedNodeSettingsReader(script)
 	})
 }
+
+func TestMemActivitiesHonoursTheContract(t *testing.T) {
+	porttest.ActivityStoreContract(t, func(*testing.T) ports.ActivityStore {
+		return porttest.NewMemActivities(time.Now)
+	})
+}

@@ -407,6 +407,15 @@ func (s *Store) Subject(data []byte) (registers, removes, counts string, err err
 		return "", e.RevokeNode.ID, "", nil
 	case cmdAddReads:
 		return "", "", e.AddReads.Node, nil
+	case cmdClaimActivity, cmdProgressActivity, cmdEndActivity:
+		// A stored deletion is moved on by the node that holds it, or
+		// claims it, in its own name only (ADR-0041).
+		return e.Activity.Node, "", "", nil
+	case cmdCreateActivity:
+		if e.Activity.Record != nil {
+			return e.Activity.Record.Owner, "", "", nil
+		}
+		return "", "", "", nil
 	default:
 		return "", "", "", nil
 	}

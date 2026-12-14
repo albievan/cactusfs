@@ -962,13 +962,17 @@ type Activity struct {
 	CancelledBy *string `json:"cancelled_by,omitempty"`
 
 	// Connections The operations it has in flight now - deletes, an upload's request, an object a service deals with.
-	Connections int               `json:"connections"`
-	CreatedAt   time.Time         `json:"created_at"`
-	Deleted     int64             `json:"deleted"`
-	EndedAt     *time.Time        `json:"ended_at,omitempty"`
-	Failed      int64             `json:"failed"`
-	Id          string            `json:"id"`
-	Initiator   ActivityInitiator `json:"initiator"`
+	Connections int       `json:"connections"`
+	CreatedAt   time.Time `json:"created_at"`
+	Deleted     int64     `json:"deleted"`
+
+	// Durable Kept in the replicated state (a bulk deletion at metadata level 10): it resumes from where it had come when
+	// its node stops - on that node when it starts again, or on another a minute after its last checkpoint.
+	Durable   *bool             `json:"durable,omitempty"`
+	EndedAt   *time.Time        `json:"ended_at,omitempty"`
+	Failed    int64             `json:"failed"`
+	Id        string            `json:"id"`
+	Initiator ActivityInitiator `json:"initiator"`
 
 	// Kind A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own
 	// work (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads

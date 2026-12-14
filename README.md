@@ -1491,9 +1491,12 @@ downloads, and the background workers of the budget. **Kill** (`POST /api/v1/act
 stops one: nothing more is begun, the deletes in flight finish and are counted, and what
 was not deleted stays. You see and may stop what you started; `admin:GetActivity` shows
 every activity and `admin:CancelActivity` stops any (the auditor sees, the cluster-admin
-both). Finished activities are shown for a day. An activity lives in its node's memory: a
-node that stops ends its activities as interrupted, and one that restarts has forgotten
-them - delete again what is left.
+both). Finished activities are shown for a day. A bulk deletion is kept in the replicated
+state once every node runs this release (metadata level 10, ADR-0041): if its node stops
+it goes on from where it had come - on that node as soon as it starts again, or on another
+a minute after its last checkpoint - and the Activities page says "Resumes if its node
+stops", or "Waiting to be resumed" while its node is silent. Uploads and the node's own
+passes are held in their node's memory: a node that stops ends them as interrupted.
 
 Activities are not only deletions. **Every upload in flight** - a put or a part, from the
 console or an S3 client - is one, with who sends it and its bytes received of its size;
@@ -1502,7 +1505,8 @@ bytes have arrived, even when the client has gone by then. The console hands eac
 to the browser's **Background Fetch** where the browser has it (Chrome, Edge and other
 Chromium browsers): the browser then goes on sending it after the tab is closed, and shows
 it in its own downloads line. Where the browser has none (Firefox, Safari), the page sends
-it, and closing the tab stops what it had not sent. And
+it, and closing the tab stops what it had not sent: there the console asks before the tab
+is closed while files are on their way, and the Activities page says to keep it open. And
 **every pass of the node's own work** - the scrubber, the healer, the lifecycle rules, the
 garbage collector and replication resync - is one, started by "the node": it shows the
 objects it dealt with, its thread and the object in flight, and waits before each object
