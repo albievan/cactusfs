@@ -1669,3 +1669,161 @@ describe('object browser', () => {
     expect(alert.textContent).toContain('req-7');
   });
 });
+
+describe('searching the objects of a bucket (PLAN AH.4)', () => {
+  const listing = () =>
+    json(200, { objects: [object('2026/readme.txt')], common_prefixes: ['2026/january/'], truncated: false, access_included: false });
+  const searchOf = (field: HTMLElement, query: string) => {
+    fireEvent.change(field, { target: { value: query } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+  };
+
+  it('searches the folder shown, by wildcard, and shows what was found in the table, by its names below the folder', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': () =>
+        json(200, {
+          results: [
+            { kind: 'object', bucket: 'photos', key: '2026/january/beach.jpg', size: 2048, etag: '"e"', last_modified: CREATED },
+            { kind: 'object', bucket: 'photos', key: '2026/cover.jpg', size: 10, etag: '"e"', last_modified: CREATED },
+          ],
+          match: 'wildcard',
+          examined: 40,
+          complete: true,
+        }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="2026/" passwordSession />);
+    await screen.findByText('readme.txt');
+    expect(screen.getByRole('button', { name: 'Delete all' })).toBeDefined();
+
+    searchOf(screen.getByLabelText('Search objects under 2026/'), ' *.jpg ');
+    expect(await screen.findByText('january/beach.jpg')).toBeDefined();
+    expect(screen.getByText('cover.jpg')).toBeDefined();
+    // The folder is not listed with them, and neither is what was found before.
+    expect(screen.queryByText('readme.txt')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'january/' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('2 found on this page. Examined 40 keys, reading the search as a wildcard.');
+
+    const call = api.callsTo('GET', '/search')[0];
+    expect(call?.query.get('q')).toBe('*.jpg');
+    expect(call?.query.get('bucket')).toBe('photos');
+    expect(call?.query.get('prefix')).toBe('2026/');
+    expect(call?.query.has('continuation')).toBe(false);
+
+    // What was found is chosen and deleted as a page of the folder is, but
+    // everything under the folder is no choice made from a search.
+    expect(screen.queryByRole('button', { name: 'Delete all' })).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+    expect(screen.getByText('2 selected')).toBeDefined();
+
+    // Clear shows the folder again.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(await screen.findByText('readme.txt')).toBeDefined();
+    expect((screen.getByLabelText('Search objects under 2026/') as HTMLInputElement).value).toBe('');
+  });
+
+  it('searches on, a page at a time, until the search is complete', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': (call) =>
+        call.query.get('continuation') === 'more'
+          ? json(200, {
+              results: [{ kind: 'object', bucket: 'photos', key: 'z/late.log', size: 1, etag: '"e"', last_modified: CREATED }],
+              match: 'regex',
+              examined: 10,
+              complete: true,
+            })
+          : json(200, { results: [], match: 'regex', examined: 50000, complete: false, next_continuation: 'more' }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByText('2026/readme.txt');
+
+    searchOf(screen.getByLabelText('Search objects in photos'), 'rx:\\.log$');
+    expect(await screen.findByText('Nothing found on this page; Next page searches on. Examined 50,000 keys, reading the search as a regular expression.')).toBeDefined();
+    expect(screen.queryByText('There is nothing here.')).toBeNull();
+    expect(api.callsTo('GET', '/search')[0]?.query.has('prefix')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText('z/late.log')).toBeDefined();
+    expect(api.callsTo('GET', '/search').at(-1)?.query.get('continuation')).toBe('more');
+    expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('deletes what was found, by its whole key, and searches again once it is gone', async () => {
+    let keys = ['2026/january/beach.jpg', '2026/cover.jpg', '2026/notes.txt'];
+    const server = serverDeletions('photos', (call) => {
+      keys = keys.filter((k) => k !== call.query.get('key'));
+      return noContent();
+    });
+    const api = fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': () =>
+        json(200, {
+          results: keys
+            .filter((k) => k.endsWith('.jpg'))
+            .map((key) => ({ kind: 'object', bucket: 'photos', key, size: 1, etag: '"e"', last_modified: CREATED })),
+          match: 'wildcard',
+          examined: keys.length,
+          complete: true,
+        }),
+      ...server.routes,
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="2026/" />);
+    await screen.findByText('readme.txt');
+
+    searchOf(screen.getByLabelText('Search objects under 2026/'), '*.jpg');
+    await screen.findByText('january/beach.jpg');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
+
+    await waitFor(() => {
+      expect(server.tried).toEqual(['2026/january/beach.jpg', '2026/cover.jpg']);
+    });
+    expect(await screen.findByText('Nothing found. Examined 1 key, reading the search as a wildcard.')).toBeDefined();
+    expect(api.callsTo('GET', '/search').length).toBeGreaterThan(1);
+    // The folder is not what is shown meanwhile.
+    expect(screen.queryByText('readme.txt')).toBeNull();
+  });
+
+  it('asks once more when its own previous search still held its place', async () => {
+    let asked = 0;
+    fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': () => {
+        asked += 1;
+        return asked === 1
+          ? new Response(JSON.stringify({ type: 'about:blank', title: 'Too many requests', status: 429, code: 'TooManyRequests' }), {
+              status: 429,
+              headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '0' },
+            })
+          : json(200, {
+              results: [{ kind: 'object', bucket: 'photos', key: 'a.log', size: 1, etag: '"e"', last_modified: CREATED }],
+              match: 'substring',
+              examined: 2,
+              complete: true,
+            });
+      },
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByText('2026/readme.txt');
+
+    searchOf(screen.getByLabelText('Search objects in photos'), 'log');
+    expect(await screen.findByText('a.log', {}, { timeout: 4000 })).toBeDefined();
+    expect(asked).toBe(2);
+  });
+
+  it('says under the field why a search was refused, and shows nothing it found before', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': () => problem(400, 'Invalid request', 'regular expression: error parsing regexp: missing closing )'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByText('2026/readme.txt');
+
+    searchOf(screen.getByLabelText('Search objects in photos'), 'rx:(unclosed');
+    expect(await screen.findByText(/missing closing \)/)).toBeDefined();
+    expect(screen.queryByText('2026/readme.txt')).toBeNull();
+    expect(screen.queryByText(/The list could not be read again/)).toBeNull();
+  });
+});

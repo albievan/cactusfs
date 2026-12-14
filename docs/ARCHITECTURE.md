@@ -1253,7 +1253,11 @@ four at a time.
   `.yaml`, and Swagger UI at `/docs` from embedded assets under a Content-Security-Policy
   that allows nothing from another host.
 - **Search (implemented).** `GET /api/v1/search?q=` and the field
-  at the top of the console's navigation find buckets by name and objects by key. The
+  at the top of the console's navigation find buckets by name and objects by key; the
+  Objects table of a bucket searches its folder (`bucket=` and `prefix=`, PLAN Goal AH):
+  the walk is narrowed to the keys under the prefix - intersected with the sub-buckets the
+  caller may list - the query is matched against the key below it, and the continuation is
+  bound to the prefix as to the query. The
   query language is `internal/domain/search`: plain text is a case-insensitive
   substring, `*` and `?` make a wildcard over the whole name, `rx:` begins an RE2
   regular expression taken as written; every form compiles to one RE2 program, so

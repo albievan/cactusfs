@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
@@ -43,6 +44,9 @@ const (
 	// MaxSearchContinuation is the longest continuation token, in bytes:
 	// room for the longest key there is.
 	MaxSearchContinuation = 4096
+	// MaxSearchPrefix is the longest prefix a search is narrowed to, in
+	// bytes: that of the longest key there is.
+	MaxSearchPrefix = object.MaxKeyLength
 
 	// searchChunk is the most keys one walk of the index visits: about
 	// twenty milliseconds of the read lock at four microseconds a key.
@@ -73,8 +77,12 @@ type SearchInput struct {
 	// Bucket, when not empty, is the only bucket looked into. Its name is
 	// not itself a result.
 	Bucket string
+	// Prefix, only with Bucket, narrows the search to the keys that begin
+	// with it - a folder - and the query is matched against the key below
+	// it: the name the folder shows.
+	Prefix string
 	// Continuation is the NextContinuation of the call this one goes on
-	// from, with the same Query and Bucket.
+	// from, with the same Query, Bucket and Prefix.
 	Continuation string
 	// Limit is the most results wanted: 1 to MaxSearchLimit, or zero for
 	// DefaultSearchLimit.
@@ -295,13 +303,22 @@ func (s *SearchService) Search(ctx context.Context, principal iam.Principal, in 
 	case limit < 0 || limit > MaxSearchLimit:
 		return SearchOutput{}, fmt.Errorf("search.Search: %w: limit must be 1 to %d", domain.ErrInvalidArgument, MaxSearchLimit)
 	}
+	switch {
+	case in.Prefix != "" && in.Bucket == "":
+		return SearchOutput{}, fmt.Errorf("search.Search: %w: a prefix is searched in a bucket", domain.ErrInvalidArgument)
+	case len(in.Prefix) > MaxSearchPrefix || !utf8.ValidString(in.Prefix):
+		return SearchOutput{}, fmt.Errorf("search.Search: %w: a prefix is text of at most %d bytes", domain.ErrInvalidArgument, MaxSearchPrefix)
+	}
 	query, err := search.Parse(in.Query)
 	if err != nil {
 		return SearchOutput{}, fmt.Errorf("search.Search: %w", err)
 	}
+	// A continuation belongs to its query, and to its prefix: one of
+	// another folder is refused as one of another search.
+	bound := boundQuery(in.Query, in.Prefix)
 	var at searchToken
 	if in.Continuation != "" {
-		if at, err = decodeSearchToken(in.Continuation, in.Query, in.Bucket); err != nil {
+		if at, err = decodeSearchToken(in.Continuation, bound, in.Bucket); err != nil {
 			return SearchOutput{}, fmt.Errorf("search.Search: %w", err)
 		}
 	}
@@ -330,7 +347,12 @@ func (s *SearchService) Search(ctx context.Context, principal iam.Principal, in 
 		if into, err = w.mayList(ctx, in.Bucket); err != nil {
 			return SearchOutput{}, fmt.Errorf("search.Search: %w", err)
 		}
-		if !into.some() {
+		if in.Prefix != "" {
+			if into, err = w.mayListUnder(ctx, in.Bucket, in.Prefix, into); err != nil {
+				return SearchOutput{}, fmt.Errorf("search.Search: %w", err)
+			}
+			w.prefix = in.Prefix
+		} else if !into.some() {
 			if err = s.authz.Authorize(ctx, listRequest(principal, in.Bucket)); err != nil {
 				return SearchOutput{}, fmt.Errorf("search.Search: %w", err)
 			}
@@ -352,7 +374,7 @@ func (s *SearchService) Search(ctx context.Context, principal iam.Principal, in 
 	}
 	if stopped == nil {
 		w.out.Complete = true
-	} else if w.out.NextContinuation, err = encodeSearchToken(in.Query, stopped.bucket, stopped.key, stopped.named); err != nil {
+	} else if w.out.NextContinuation, err = encodeSearchToken(bound, stopped.bucket, stopped.key, stopped.named); err != nil {
 		return SearchOutput{}, fmt.Errorf("search.Search: %w", err)
 	}
 	// What was searched for is not said: a query can be as telling as a
@@ -384,6 +406,9 @@ type searchWalk struct {
 	// result.
 	listAll     bool
 	objectsOnly bool
+	// prefix is the folder searched in, cut from each key before it is
+	// matched.
+	prefix string
 	// may remembers what of each bucket the caller may list.
 	may map[string]searchScope
 	// visited counts the buckets looked at or into, chunks the walks of
@@ -403,6 +428,41 @@ type searchScope struct {
 
 // some reports whether the caller may see into the bucket at all.
 func (s searchScope) some() bool { return s.whole || len(s.prefixes) > 0 }
+
+// under narrows a scope to the keys that begin with prefix: of the whole
+// bucket, that prefix; of sub-buckets, those inside it, or the prefix
+// itself where it lies inside one. Nothing of it may be what is left.
+func (s searchScope) under(prefix string) searchScope {
+	if s.whole {
+		return searchScope{prefixes: []string{prefix}}
+	}
+	var narrowed []string
+	for _, p := range s.prefixes {
+		switch {
+		case strings.HasPrefix(p, prefix):
+			narrowed = append(narrowed, p)
+		case strings.HasPrefix(prefix, p):
+			// The prefixes of sub-buckets do not overlap: this is the one.
+			return searchScope{prefixes: []string{prefix}}
+		}
+	}
+	return searchScope{prefixes: narrowed}
+}
+
+// boundQuery is what a continuation is bound to: the query, and the prefix
+// searched in when there is one - each whole, the query trimmed as it is
+// read.
+func boundQuery(query, prefix string) string {
+	if prefix == "" {
+		return query
+	}
+	both, err := json.Marshal([2]string{strings.TrimSpace(query), prefix})
+	if err != nil {
+		// Two strings always marshal.
+		return query
+	}
+	return string(both)
+}
 
 // searchStop is where a walk stopped: at a bucket, having looked at its keys
 // up to and including key.
@@ -440,6 +500,39 @@ func (w *searchWalk) visible(ctx context.Context) ([]string, error) {
 // filters and does not gate.
 func (w *searchWalk) mayList(ctx context.Context, bucketName string) (searchScope, error) {
 	return w.s.visibility().mayList(ctx, w.principal, w.may, bucketName)
+}
+
+// mayListUnder decides what of a folder of a bucket the caller may search:
+// what a listing of that prefix may list (ObjectService.List asks with the
+// prefix, so that a sub-bucket's policy decides, and its Deny wins). Where
+// it may not, only the sub-buckets under the prefix the caller may list are
+// searched, and who may list none of them is refused through the gate, as
+// the listing is, and audited.
+func (w *searchWalk) mayListUnder(ctx context.Context, bucketName, prefix string, into searchScope) (searchScope, error) {
+	req := listRequest(w.principal, bucketName)
+	req.ListPrefix = prefix
+	allowed, err := w.s.authz.Allowed(ctx, req)
+	if err != nil {
+		return searchScope{}, err
+	}
+	switch {
+	case allowed:
+		return searchScope{prefixes: []string{prefix}}, nil
+	case into.whole:
+		// The bucket may be listed, the folder not: a sub-bucket's policy
+		// denies it.
+		into = searchScope{}
+	default:
+		into = into.under(prefix)
+	}
+	if !into.some() {
+		if err := w.s.authz.Authorize(ctx, req); err != nil {
+			return searchScope{}, err
+		}
+		// Allowed after all - the store changed between the two questions.
+		return searchScope{prefixes: []string{prefix}}, nil
+	}
+	return into, nil
 }
 
 // full reports whether the call has as many results as it was asked for.
@@ -567,7 +660,7 @@ func (w *searchWalk) objects(ctx context.Context, bucketName, after, prefix stri
 			w.out.Examined++
 			last = k.key
 			// A delete marker says that the object is gone: no result.
-			if k.marker || !w.query.Match(k.key) {
+			if k.marker || !w.query.Match(strings.TrimPrefix(k.key, w.prefix)) {
 				continue
 			}
 			w.out.Results = append(w.out.Results, SearchResult{

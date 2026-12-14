@@ -563,8 +563,12 @@ func (o *operations) DeleteObject(ctx context.Context, request api.DeleteObjectR
 
 // Search implements api.StrictServerInterface.
 func (o *operations) Search(ctx context.Context, request api.SearchRequestObject) (api.SearchResponseObject, error) {
+	if p := request.Params.Prefix; p != nil && *p == "" {
+		return nil, fmt.Errorf("%w: a prefix is not empty", domain.ErrInvalidArgument)
+	}
 	in := app.SearchInput{
-		Query: request.Params.Q, Bucket: optional(request.Params.Bucket), Continuation: optional(request.Params.Continuation),
+		Query: request.Params.Q, Bucket: optional(request.Params.Bucket), Prefix: optional(request.Params.Prefix),
+		Continuation: optional(request.Params.Continuation),
 	}
 	if l := request.Params.Limit; l != nil {
 		// Zero is the use case's word for "not said"; here it was said.

@@ -9,6 +9,7 @@ import {
   type ObjectList,
   type ObjectMetadata,
   type RequiredTag,
+  type SearchResults,
 } from '../api/client';
 import { useDeleting, useDeletionList, useDeletions } from '../deletions/context';
 import { doneOf, outcomeOf, progressLineOf, totalOf } from '../deletions/state';
@@ -30,6 +31,7 @@ import { BucketDetails, useBucketFacts } from './BucketDetails';
 import { NewSubBucket } from './SubBuckets';
 import { REPLICATION_STATUS_HINTS } from './BucketReplication';
 import { DeleteAll } from './DeleteAll';
+import { READ_AS, searchPage } from './searchPage';
 import { ObjectTags } from './ObjectTags';
 import { UploadTags } from './UploadTags';
 
@@ -119,6 +121,28 @@ interface KnownDetails {
   metadata: ObjectMetadata;
 }
 
+/** What the Objects table shows: a page of the folder, or of what a search found. */
+interface Shown {
+  page: ObjectList;
+  /** The search, when the page is what it found. */
+  found?: SearchResults;
+}
+
+/** The objects a search found, as a page of the table: no folders, no access columns. */
+function pageOfSearch(found: SearchResults): ObjectList {
+  return {
+    objects: found.results.flatMap((r) =>
+      r.kind === 'object' && r.key !== undefined
+        ? [{ key: r.key, size: r.size ?? 0, etag: r.etag ?? '', last_modified: r.last_modified ?? '' }]
+        : [],
+    ),
+    access_included: false,
+    common_prefixes: [],
+    truncated: !found.complete,
+    next_continuation_token: found.next_continuation,
+  };
+}
+
 /**
  * The object browser of one bucket: walks prefixes as if they were folders,
  * pages through long listings, uploads, downloads, deletes, and shows what is
@@ -139,10 +163,29 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // first page has none.
   const [tokens, setTokens] = useState<string[]>([]);
   const token = tokens.at(-1);
+  // What is typed into the search field, and the search shown - null while
+  // the folder is listed (PLAN AH.4).
+  const [typed, setTyped] = useState('');
+  const [sought, setSought] = useState<string | null>(null);
+  const searchId = useId();
+  // Whether a search is shown, for what deletions tell the screen.
+  const searchingNow = useRef(false);
+  useEffect(() => {
+    searchingNow.current = sought !== null;
+  }, [sought]);
 
+  // A search nobody waits for any more is given up: the API runs one search
+  // at a time for a caller.
   const load = useCallback(
-    () =>
-      unwrap(
+    async (signal: AbortSignal): Promise<Shown> => {
+      if (sought !== null) {
+        const found = await searchPage(
+          { q: sought, bucket, prefix: prefix === '' ? undefined : prefix, continuation: token },
+          signal,
+        );
+        return { page: pageOfSearch(found), found };
+      }
+      const page = await unwrap(
         api.GET('/buckets/{bucket}/objects', {
           params: {
             path: { bucket },
@@ -155,11 +198,18 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
               access: true,
             },
           },
+          signal,
         }),
-      ),
-    [bucket, prefix, token],
+      );
+      return { page };
+    },
+    [bucket, prefix, token, sought],
   );
   const listing = useLoad(load);
+  // A search the API would not run - a regular expression it cannot read -
+  // is said under the field, and what was shown before is not shown with it.
+  const searchRefused =
+    sought !== null && listing.error instanceof ApiError && listing.error.problem.status === 400;
   const listingRefused = listing.error instanceof ApiError && listing.error.problem.status === 403;
   const action = useAction();
   // The keys of the objects whose details are open, of this page. Several can
@@ -293,7 +343,11 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
         return;
       }
       // The server deletes; the listing is read again now and then while
-      // it does, and once it is over.
+      // it does, and once it is over. A search is read again only then:
+      // each would give up the one before, and could cost seconds.
+      if (event.type === 'progress' && searchingNow.current) {
+        return;
+      }
       if (event.type === 'progress') {
         behind = true;
         later ??= setTimeout(catchUp, RELOAD_EVERY_MS);
@@ -389,7 +443,12 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
     setKnown((old) => new Map(old).set(objectKey, { stamp, metadata }));
   }, []);
 
-  const page = listing.data;
+  // While a search is shown, only what it found is: never the folder's rows
+  // of before it, while it runs or after it failed.
+  const shown = searchRefused || (sought !== null && listing.data?.found === undefined) ? undefined : listing.data;
+  const page = shown?.page;
+  const found = shown?.found;
+  const searchPending = sought !== null && shown === undefined && listing.error === null;
   // When the list was read again: the details of an object that is still in
   // it stay open, those of one that is gone close - and stay closed should a
   // key of that name come back.
@@ -406,7 +465,8 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // counted no object to the end, or the top of it lists nothing.
   const bucketEmpty =
     (facts.usage.data?.complete === true && facts.usage.data.object_count === 0) || (prefix === '' && empty);
-  const withDeleteAll = passwordSession && page !== undefined && !bucketEmpty;
+  // Everything under the prefix is no choice made from what a search found.
+  const withDeleteAll = passwordSession && page !== undefined && !bucketEmpty && sought === null;
   const pageKeys = page?.objects.map((object) => object.key) ?? [];
   // Only what is still on the page counts as chosen.
   const selected = chosen.filter((k) => pageKeys.includes(k));
@@ -422,7 +482,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
       <h1>{bucket}</h1>
       <Breadcrumbs bucket={bucket} prefix={prefix} />
       {/* A listing refused is no failure: the caller may still upload, or make a sub-bucket (PLAN Goal U). */}
-      <ProblemNotice error={action.error ?? (listingRefused ? null : listing.error)} />
+      <ProblemNotice error={action.error ?? (listingRefused || searchRefused ? null : listing.error)} />
       {/* Folded each time a bucket is browsed to: a page of its own per bucket. */}
       <BucketDetails key={bucket} bucket={bucket} facts={facts} startFolded />
       <NewSubBucket bucket={bucket} prefix={prefix} />
@@ -490,8 +550,78 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
 
       <section className="card card-body panel" aria-labelledby="object-list">
         <h2 id="object-list">Objects</h2>
-        {listing.loading ? <Loading /> : null}
-        {listing.error !== null && page !== undefined ? (
+        <form
+          className="form-row object-search"
+          role="search"
+          aria-label="Object search"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            const q = typed.trim();
+            if (q === '') {
+              return;
+            }
+            turnTo([]);
+            if (q === sought) {
+              listing.reload();
+            }
+            setSought(q);
+          }}
+        >
+          <label className="field field-wide">
+            <span>{prefix === '' ? `Search objects in ${bucket}` : `Search objects under ${prefix}`}</span>
+            <input
+              className="form-control"
+              type="search"
+              name="q"
+              maxLength={256}
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={`${searchId}-hint`}
+              value={typed}
+              onChange={(event) => {
+                setTyped(event.target.value);
+              }}
+            />
+          </label>
+          <button type="submit" className="btn btn-primary" disabled={typed.trim() === ''} title="Search the objects of this folder and the folders in it">
+            <i className="bi bi-search" aria-hidden="true" /> <span className="btn-text">Search</span>
+          </button>
+          {sought === null ? null : (
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              title="Show the folder again"
+              onClick={() => {
+                turnTo([]);
+                setTyped('');
+                setSought(null);
+              }}
+            >
+              <i className="bi bi-x-lg" aria-hidden="true" /> <span className="btn-text">Clear search</span>
+            </button>
+          )}
+        </form>
+        <p className="search-hint" id={`${searchId}-hint`}>
+          <code>text</code> finds the names that contain it, whatever their case; <code>*.jpg</code> or{' '}
+          <code>photo?.png</code> is a pattern for a whole name, where <code>*</code> is any run of characters and{' '}
+          <code>?</code> exactly one; <code>rx:^2026-\d+</code> is a regular expression, case as written. Names are
+          read below {prefix === '' ? 'the top of the bucket' : prefix}, the folders in it included.
+        </p>
+        {searchRefused ? <ProblemNotice error={listing.error} /> : null}
+        {found === undefined ? null : (
+          <p className="search-figures" role="status">
+            {page === undefined || page.objects.length === 0
+              ? found.complete
+                ? 'Nothing found.'
+                : 'Nothing found on this page; Next page searches on.'
+              : `${page.objects.length.toLocaleString('en')} found on this page${found.complete ? '' : '; Next page searches on'}.`}{' '}
+            Examined {found.examined.toLocaleString('en')} {found.examined === 1 ? 'key' : 'keys'}, reading the search as{' '}
+            {READ_AS[found.match]}.
+          </p>
+        )}
+        {listing.loading || searchPending ? <Loading /> : null}
+        {listing.error !== null && page !== undefined && !searchRefused ? (
           <p className="list-stale" role="status">
             The list could not be read again: what is shown is the last one that could.{' '}
             <button type="button" className="btn btn-outline-secondary btn-sm" onClick={listing.reload} title="Read the list of objects again">
@@ -499,7 +629,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             </button>
           </p>
         ) : null}
-        {empty && listing.error === null ? <p>There is nothing here.</p> : null}
+        {empty && listing.error === null && sought === null ? <p>There is nothing here.</p> : null}
         {listingRefused && page === undefined ? (
           <p role="status">You may not list the objects of this bucket. You can still upload, and make a sub-bucket, where you are allowed to.</p>
         ) : null}

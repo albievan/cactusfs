@@ -196,3 +196,10 @@ func PasswordChangeMarkKey(user string) string {
 func (s *ActivityService) SweepNow(ctx context.Context) {
 	s.sweep(ctx, false)
 }
+
+// SearchScopeUnder narrows a search scope - the whole bucket, or the
+// prefixes of sub-buckets - to a prefix, for the property test of it.
+func SearchScopeUnder(whole bool, prefixes []string, prefix string) (bool, []string) {
+	narrowed := searchScope{whole: whole, prefixes: prefixes}.under(prefix)
+	return narrowed.whole, narrowed.prefixes
+}

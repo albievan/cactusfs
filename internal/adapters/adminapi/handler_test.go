@@ -2894,6 +2894,12 @@ func TestSearch(t *testing.T) {
 	if page.Match != "regex" || strings.Join(page.names(), " ") != "reports/2025/annual.pdf reports/2026/annual.pdf" || page.Examined != 3 {
 		t.Errorf("a regular expression in one bucket = %s", r.body)
 	}
+	// In a folder, the names below the prefix are matched (PLAN AH.3).
+	r = f.must(http.StatusOK, call{method: "GET", path: search("annual.???", "bucket=reports", "prefix=2026%2F")})
+	r.decode(t, &page)
+	if page.Match != "wildcard" || strings.Join(page.names(), " ") != "reports/2026/annual.pdf" || page.Examined != 1 {
+		t.Errorf("a wildcard in a folder = %s", r.body)
+	}
 	// Nothing found is an answer, with a list in it.
 	r = f.must(http.StatusOK, call{method: "GET", path: search("nothing-like-this")})
 	if !strings.Contains(string(r.body), `"results":[]`) {
@@ -2914,6 +2920,8 @@ func TestSearch(t *testing.T) {
 		"limit too large":                   {search("a", "limit=501"), "limit must be 1 to 500"},
 		"limit that is no number":           {search("a", "limit=many"), "limit"},
 		"a continuation that is none":       {search("a", "continuation=made-up"), "continuation"},
+		"a prefix without a bucket":         {search("a", "prefix=2026%2F"), "a prefix is searched in a bucket"},
+		"an empty prefix":                   {search("a", "bucket=reports", "prefix="), "a prefix is not empty"},
 	} {
 		r := f.do(call{method: "GET", path: tt.path, bearer: f.root})
 		if r.status != http.StatusBadRequest {

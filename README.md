@@ -1568,6 +1568,13 @@ case (`report`). Text with `*` or `?` is a pattern for the whole name, `*` for a
 characters and `?` for exactly one (`*.pdf`). Text that begins with `rx:` is a regular
 expression in the RE2 syntax, case as written (`rx:^logs/\d{4}/`).
 
+**In a bucket.** The Objects table of a bucket has a search field of its own: it searches
+the folder shown and every folder in it (`bucket=` and `prefix=`), and reads the names
+below that folder - in `2026/`, `*.jpg` finds `2026/cover.jpg` and `2026/june/beach.jpg`,
+and `rx:^june/` only the second. What it finds fills the table: tick objects and delete
+them as on any page; "Delete all" is not offered while a search is shown, and Clear search
+shows the folder again. A regular expression the API cannot read is said under the field.
+
 One request looks at a bounded number of keys for a bounded time; when it stops short it
 says so (`complete: false`) and "Search further" - the `next_continuation` of the
 answer - goes on from there. Every page decides again which buckets are yours to see,

@@ -3663,6 +3663,12 @@ type SearchParams struct {
 	// Bucket Search the keys of this bucket only. Its name is then no result.
 	Bucket *string `form:"bucket,omitempty" json:"bucket,omitempty"`
 
+	// Prefix With `bucket`: search only the keys that begin with this prefix - a folder of the bucket. The
+	// query is then matched against the key below the prefix, the name the folder shows: `*.jpg` and
+	// `photo?.png` read the names in it, and so does a regular expression anchored with `^`. A prefix
+	// without `bucket`, or an empty one, is refused (400).
+	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
+
 	// Continuation The `next_continuation` of the previous page.
 	Continuation *string `form:"continuation,omitempty" json:"continuation,omitempty"`
 
@@ -9011,6 +9017,19 @@ func (siw *ServerInterfaceWrapper) Search(w http.ResponseWriter, r *http.Request
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bucket"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "prefix" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "prefix", r.URL.Query(), &params.Prefix, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "prefix"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "prefix", Err: err})
 		}
 		return
 	}

@@ -948,6 +948,9 @@ export interface paths {
          *     (`s3:ListBucket`, the bucket's own policy included). Buckets the caller may not list are passed over
          *     without a word. Who may list neither the buckets nor any bucket is refused with 403, as is a `bucket`
          *     the caller may not list. Current versions are searched; an object that was deleted is not found.
+         *     With `prefix`, the folder is searched as a listing of that prefix would list it (a sub-bucket's own
+         *     policy decides, and its Deny wins): who may list it searches all of it; who may list only some
+         *     sub-buckets under it searches those; who may list none of it is refused with 403, as the listing is.
          *
          *     **The query** is read in one of three ways.
          *     Plain text is found anywhere in a name, whatever its case: `report` finds `2025/Annual-Report.pdf`.
@@ -959,7 +962,7 @@ export interface paths {
          *
          *     **Bounds.** One request looks at no more than 50 000 keys and 200 buckets, for no more than two
          *     seconds, and returns no more than `limit` results. When a bound stops it, `complete` is false and
-         *     `next_continuation` goes on from there: send it as `continuation` with the same `q` and `bucket`.
+         *     `next_continuation` goes on from there: send it as `continuation` with the same `q`, `bucket` and `prefix`.
          *     A page can be empty and still not be the last. Only buckets the caller may see count, and only such
          *     a bucket is where a page stops: `examined`, `complete` and the number of pages say nothing of the
          *     others. A caller runs one search at a time and a node eight; beyond that the answer is 429 with
@@ -986,7 +989,7 @@ export interface paths {
          *     The root identity is bound by no bucket policy, reads none, and is not subject to this.
          *
          *     A `continuation` says where to go on and grants nothing. It is refused with 400 when it is not one
-         *     this API gave out for the same `q` and `bucket`.
+         *     this API gave out for the same `q`, `bucket` and `prefix`.
          *
          *     Results come in order: buckets by name, each followed by its objects by key. A search is a read and
          *     leaves no audit record.
@@ -5707,6 +5710,13 @@ export interface operations {
                 q: string;
                 /** @description Search the keys of this bucket only. Its name is then no result. */
                 bucket?: string;
+                /**
+                 * @description With `bucket`: search only the keys that begin with this prefix - a folder of the bucket. The
+                 *     query is then matched against the key below the prefix, the name the folder shows: `*.jpg` and
+                 *     `photo?.png` read the names in it, and so does a regular expression anchored with `^`. A prefix
+                 *     without `bucket`, or an empty one, is refused (400).
+                 */
+                prefix?: string;
                 /** @description The `next_continuation` of the previous page. */
                 continuation?: string;
                 /** @description The most results to return. */

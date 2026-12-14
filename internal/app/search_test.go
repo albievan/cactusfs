@@ -1786,7 +1786,10 @@ func TestSearchNarrowedToSubBuckets(t *testing.T) {
 	tests := map[string]struct {
 		principal iam.Principal
 		bucket    string
-		limit     int
+		// prefix narrows the search to a folder; query is "q" when empty.
+		prefix string
+		query  string
+		limit  int
 		// want is what is found in the end; nil when the search is
 		// refused, and then once in the audit trail.
 		want []string
@@ -1804,6 +1807,16 @@ func TestSearchNarrowedToSubBuckets(t *testing.T) {
 		"theta, a result a page":                  {principal: bob, bucket: "theta", limit: 1, want: allOfBobs[5:]},
 		"theta, two results a page":               {principal: bob, bucket: "theta", limit: 2, want: allOfBobs[5:]},
 		"who may list nothing":                    {principal: carol},
+		// Under a prefix (PLAN AH.2): what of the folder the caller may
+		// list, matched against the names in it.
+		"alpha under reports/, bob's sub-bucket":        {principal: bob, bucket: "alpha", prefix: "reports/", want: allOfBobs[:3]},
+		"under reports/, a result a page":               {principal: bob, bucket: "alpha", prefix: "reports/", limit: 1, want: allOfBobs[:3]},
+		"a folder inside bob's sub-bucket":              {principal: bob, bucket: "alpha", prefix: "reports/deep/", want: allOfBobs[:1]},
+		"a folder bob may not list, in a bucket he may": {principal: bob, bucket: "alpha", prefix: "private/"},
+		"a prefix over three sub-buckets of theta":      {principal: bob, bucket: "theta", prefix: "a", limit: 1, want: allOfBobs[5:]},
+		"root, under reports":                           {principal: porttest.Root(), bucket: "alpha", prefix: "reports", limit: 1, want: []string{"o:alpha/reports-x/q5.csv", "o:alpha/reports/deep/q3.csv", "o:alpha/reports/q1.csv", "o:alpha/reports/q2.csv"}},
+		"a wildcard reads the names in the folder":      {principal: porttest.Root(), bucket: "alpha", prefix: "reports/", query: "q?.csv", want: []string{"o:alpha/reports/q1.csv", "o:alpha/reports/q2.csv"}},
+		"an anchored regex reads them too":              {principal: porttest.Root(), bucket: "alpha", prefix: "reports/", query: `rx:^deep/`, want: []string{"o:alpha/reports/deep/q3.csv"}},
 		"root": {principal: porttest.Root(), want: []string{
 			"o:alpha/private/q4.csv", "o:alpha/q-top.csv", "o:alpha/reports-x/q5.csv", "o:alpha/reports/deep/q3.csv", "o:alpha/reports/q1.csv",
 			"o:alpha/reports/q2.csv", "o:beta/q-beta.csv", "o:delta/reports/q-delta.csv", "o:eps/broken/q-broken.csv", "o:eps/ok/q-ok.csv",
@@ -1837,7 +1850,11 @@ func TestSearchNarrowedToSubBuckets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			in := app.SearchInput{Query: "q", Bucket: tt.bucket, Limit: tt.limit}
+			query := tt.query
+			if query == "" {
+				query = "q"
+			}
+			in := app.SearchInput{Query: query, Bucket: tt.bucket, Prefix: tt.prefix, Limit: tt.limit}
 			if tt.want == nil {
 				if _, err := s.Search(ctx, tt.principal, in); !errors.Is(err, domain.ErrAccessDenied) {
 					t.Fatalf("Search = %v, want it refused", err)
@@ -1942,5 +1959,125 @@ func TestSearchWhenTheSubBucketsCannotBeRead(t *testing.T) {
 				t.Errorf("the log says something cannot be read: %s", logs)
 			}
 		})
+	}
+}
+
+// TestSearchUnderAPrefixRefusesWhatIsNoSearch: a prefix without a bucket, one
+// too long or not text, and a continuation of another folder are invalid
+// arguments (PLAN AH.2).
+func TestSearchUnderAPrefixRefusesWhatIsNoSearch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSearchFixture(ctx, t, map[string][]string{"alpha": {"a/1.txt", "a/2.txt", "a/3.txt", "b/1.txt"}}, nil)
+	for name, in := range map[string]app.SearchInput{
+		"a prefix without a bucket": {Query: "1", Prefix: "a/"},
+		"a prefix too long":         {Query: "1", Bucket: "alpha", Prefix: strings.Repeat("p", app.MaxSearchPrefix+1)},
+		"a prefix that is no text":  {Query: "1", Bucket: "alpha", Prefix: "a\xff/"},
+	} {
+		if _, err := f.search.Search(ctx, porttest.Root(), in); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("%s: Search = %v, want an invalid argument", name, err)
+		}
+	}
+	first, err := f.search.Search(ctx, porttest.Root(), app.SearchInput{Query: "txt", Bucket: "alpha", Prefix: "a/", Limit: 1})
+	if err != nil || first.NextContinuation == "" {
+		t.Fatalf("the first page = %+v, %v", first, err)
+	}
+	for name, in := range map[string]app.SearchInput{
+		"of another folder":   {Query: "txt", Bucket: "alpha", Prefix: "b/", Continuation: first.NextContinuation},
+		"of no folder at all": {Query: "txt", Bucket: "alpha", Continuation: first.NextContinuation},
+	} {
+		if _, err := f.search.Search(ctx, porttest.Root(), in); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("a continuation %s: Search = %v, want an invalid argument", name, err)
+		}
+	}
+	next, err := f.search.Search(ctx, porttest.Root(), app.SearchInput{Query: "txt", Bucket: "alpha", Prefix: "a/", Limit: 1, Continuation: first.NextContinuation})
+	if err != nil || len(next.Results) != 1 || next.Results[0].Key != "a/2.txt" {
+		t.Errorf("the next page of the same folder = %+v, %v", next, err)
+	}
+}
+
+// TestSearchInAFolderAsAListingOfIt: a folder is searched as a listing of its
+// prefix would list it: who may list only a sub-bucket searches in it, and a
+// folder outside it is refused, audited, as its listing is (PLAN AH.2).
+func TestSearchInAFolderAsAListingOfIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSearchFixture(ctx, t, map[string][]string{"kappa": {"open/q1.csv", "open/deep/q3.csv", "secret/q2.csv"}}, nil)
+	alice := iam.Principal{AccessKeyID: "A", User: "alice"}
+	allowOpen := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/alice"},` +
+		`"Action":"s3:ListBucket","Resource":"arn:aws:s3:::kappa"}]}`
+	for name, policy := range map[string]string{"open": allowOpen, "secret": ""} {
+		if err := f.base.meta.PutSubBucket(ctx, "kappa", bucket.SubBucket{Name: name, Policy: []byte(policy), CreatedAt: testNow}, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.authz.WithSubBuckets(f.base.meta)
+	s, err := app.NewSearchService(app.SearchServiceConfig{
+		Buckets: f.base.meta, Index: f.base.meta, Policies: f.policies, SubBuckets: f.base.meta,
+		Authz: f.authz, Clock: f.base.clock, Logger: slog.New(slog.NewJSONHandler(f.base.logs, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for prefix, want := range map[string][]string{
+		"open/":      {"o:kappa/open/deep/q3.csv", "o:kappa/open/q1.csv"},
+		"open/deep/": {"o:kappa/open/deep/q3.csv"},
+		// Above her sub-bucket: only what is in it.
+		"o": {"o:kappa/open/deep/q3.csv", "o:kappa/open/q1.csv"},
+	} {
+		out, err := s.Search(ctx, alice, app.SearchInput{Query: "q", Bucket: "kappa", Prefix: prefix})
+		if err != nil || !slices.Equal(found(out.Results), want) || !out.Complete {
+			t.Errorf("the folder %s = %v, %v; want %v", prefix, found(out.Results), err, want)
+		}
+	}
+	// A folder outside what she may list is refused as its listing is,
+	// and the refusal is in the trail.
+	if _, err := s.Search(ctx, alice, app.SearchInput{Query: "*", Bucket: "kappa", Prefix: "secret/"}); !errors.Is(err, domain.ErrAccessDenied) {
+		t.Errorf("a search of secret/ = %v, want it refused", err)
+	}
+	if denied := f.denials(ctx, t); len(denied) != 1 {
+		t.Errorf("the refusals left %d records: %+v", len(denied), denied)
+	}
+}
+
+// TestSearchScopeUnderAdmitsWhatTheFolderAndTheScopeBothDo: whatever the
+// scope and the prefix, a key the narrowed scope admits is under the prefix
+// and in the scope, and every such key is admitted (PLAN AH.2).
+func TestSearchScopeUnderAdmitsWhatTheFolderAndTheScopeBothDo(t *testing.T) {
+	t.Parallel()
+	names := []string{"a", "a-b", "ab", "b", "reports", "reports-x"}
+	keys := []string{"", "a", "a/", "a/1", "a-b/1", "ab/1", "b/1", "b", "reports/q", "reports/deep/q", "reports-x/q", "z/1"}
+	prefixes := []string{"a", "a/", "a/1", "a-", "r", "reports", "reports/", "reports/deep/", "b/", "z", "q"}
+	admits := func(whole bool, scope []string, key string) bool {
+		if whole {
+			return true
+		}
+		return slices.ContainsFunc(scope, func(p string) bool { return strings.HasPrefix(key, p) })
+	}
+	// Every scope of sub-buckets: each subset of the names, in order.
+	for mask := 0; mask < 1<<len(names); mask++ {
+		var scope []string
+		for i, n := range names {
+			if mask&(1<<i) != 0 {
+				scope = append(scope, n+"/")
+			}
+		}
+		for _, whole := range []bool{false, true} {
+			if whole && mask != 0 {
+				continue
+			}
+			for _, prefix := range prefixes {
+				narrowedWhole, narrowed := app.SearchScopeUnder(whole, scope, prefix)
+				if narrowedWhole {
+					t.Fatalf("under(%q) of %v kept the whole bucket", prefix, scope)
+				}
+				for _, key := range keys {
+					want := strings.HasPrefix(key, prefix) && admits(whole, scope, key)
+					if got := admits(false, narrowed, key); got != want {
+						t.Errorf("scope %v (whole %v) under %q: %q admitted %v, want %v (narrowed to %v)", scope, whole, prefix, key, got, want, narrowed)
+					}
+				}
+			}
+		}
 	}
 }
