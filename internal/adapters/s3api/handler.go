@@ -197,6 +197,19 @@ type responseWriter struct {
 	bytes  int64
 }
 
+// Unwrap gives http.ResponseController the writer it wraps.
+func (w *responseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// abortRead ends a read of the request's body that waits for a client that
+// has stopped sending: the read deadline of the connection is now. It is
+// what the kill switch of an upload calls (PLAN Goal AG). Where the server
+// cannot set a deadline it does nothing.
+func (r *request) abortRead() {
+	_ = http.NewResponseController(r.w).SetReadDeadline(time.Now())
+}
+
 // WriteHeader implements http.ResponseWriter.
 func (w *responseWriter) WriteHeader(status int) {
 	if w.status == 0 {

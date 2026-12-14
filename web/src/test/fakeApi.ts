@@ -470,6 +470,8 @@ export function serverDeletions(
         refusals: [...refusals].map(([reason, count]) => ({ reason, count })),
         threads: 1,
         connections: 0,
+        bytes: 0,
+        bytes_total: -1,
         may_cancel: true,
       };
       activities.set(id, activity);

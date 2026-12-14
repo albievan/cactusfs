@@ -101,3 +101,15 @@ func TestIDsAndNames(t *testing.T) {
 		}
 	}
 }
+
+func TestKinds(t *testing.T) {
+	t.Parallel()
+	for kind, deletion := range map[activity.Kind]bool{
+		activity.KindDeleteKeys: true, activity.KindDeleteAll: true, activity.KindUpload: false, activity.KindScrub: false,
+		activity.KindHeal: false, activity.KindLifecycle: false, activity.KindGC: false, activity.KindResync: false,
+	} {
+		if kind.Deletion() != deletion {
+			t.Errorf("%s.Deletion() = %v", kind, kind.Deletion())
+		}
+	}
+}

@@ -24,7 +24,22 @@ const (
 	// KindDeleteAll deletes every object of a bucket, or every one under a
 	// prefix, as a listing walks them.
 	KindDeleteAll Kind = "delete-all"
+	// KindUpload is an object, or a part of one, being uploaded: foreground
+	// work, shown so that it can be seen and stopped.
+	KindUpload Kind = "upload"
+	// The node's own background work, one pass at a time.
+	KindScrub     Kind = "scrub"
+	KindHeal      Kind = "heal"
+	KindLifecycle Kind = "lifecycle"
+	KindGC        Kind = "gc"
+	KindResync    Kind = "replication-resync"
 )
+
+// Deletion reports whether the kind is a bulk deletion: what callers start,
+// what is queued and limited, and what is audited when it ends.
+func (k Kind) Deletion() bool {
+	return k == KindDeleteKeys || k == KindDeleteAll
+}
 
 // State is where an activity stands.
 type State string
@@ -82,6 +97,9 @@ const (
 	ViaAPIKey Via = "api-key"
 	// ViaRoot is the deployment's root key.
 	ViaRoot Via = "root"
+	// ViaService is the node itself: its scrubber, healer, lifecycle
+	// worker, garbage collector or replication resync.
+	ViaService Via = "service"
 )
 
 // Initiator is who started an activity. It names a user and, for an API key,
@@ -95,6 +113,8 @@ type Initiator struct {
 	AccessKeyID string
 	// Via is how the initiator was signed in.
 	Via Via
+	// Service names the node's service, for ViaService.
+	Service string
 }
 
 // Owner is the name the authorizer compares with the principal's: "user/<name>",
@@ -129,8 +149,12 @@ const (
 	MaxPerInitiator = 8
 	// MaxPerNode is how many activities a node holds under way.
 	MaxPerNode = 256
-	// MaxFinished is how many finished activities a node remembers.
-	MaxFinished = 200
+	// MaxFinished is how many finished deletions a node remembers, and
+	// MaxFinishedOther how many finished uploads and passes of its own work
+	// besides: each has a budget of its own, so that neither pushes the
+	// other out.
+	MaxFinished      = 200
+	MaxFinishedOther = 100
 	// KeepFinished is how long a node remembers a finished activity.
 	KeepFinished = 24 * time.Hour
 )
@@ -160,7 +184,8 @@ type Activity struct {
 	// Listed is how many objects it has been handed so far.
 	Listed int64
 	// Deleted, Failed and Skipped count the objects deleted, refused, and
-	// never begun because the activity was stopped.
+	// never begun because the activity was stopped - of a service, the
+	// objects it dealt with, failed on and did not reach.
 	Deleted, Failed, Skipped int64
 	// Refusals say why objects were refused, at most MaxRefusalReasons.
 	Refusals []Refusal
@@ -170,8 +195,13 @@ type Activity struct {
 	CancelledBy string
 	// Threads is how many workers it has alive now.
 	Threads int
-	// Connections is how many deletes it has in flight now.
+	// Connections is how many operations it has in flight now: deletes, an
+	// upload's request, a service's object.
 	Connections int
+	// Bytes is how many bytes it has moved: of an upload, those received;
+	// of a scrub, those verified. BytesTotal is how many there are to move,
+	// or -1 when it is not known.
+	Bytes, BytesTotal int64
 }
 
 // Refuse counts one object refused for a reason; past MaxRefusalReasons

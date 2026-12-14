@@ -70,16 +70,38 @@ stop it.
    threads and connections, and each node's load, with a Kill button where the server says
    the caller may use it.
 
+9. **Uploads and the node's own work are activities too** (Albie's "all operations"). Every
+   put and part in flight is one of its caller, with its bytes received of its size and a
+   kill switch (`Tracker.BeginUpload`); its context is the request's without the
+   request's end, so an upload whose bytes have all arrived is committed when the client
+   has gone, and one whose client leaves sooner fails on the body it cannot read. A
+   finished upload is forgotten at once unless it failed or was stopped. Every pass of
+   the scrubber, the healer, the lifecycle worker, the garbage collector and replication
+   resync is one started by the node (`Tracker.BeginService`, `Via: service`): before each
+   object it calls `Governor.Yield`, which returns at once while the node serves nothing
+   and otherwise waits up to 0.2 s, in proportion to what uploads and downloads take of
+   the budget - its deadline set when it is called and only ever brought forward - and a
+   pass waits at most half its time, so the node's own work gives way to them and still
+   goes on at half its speed or more (the collector yields once an object, not once a
+   shard). Its kill switch ends the pass: scrub, lifecycle and GC come again at their
+   interval; a heal queues its object in hand again and the next begins another pass; a
+   resync walks on at its next round. Only administrators see and stop them. The kill of
+   an upload ends a read waiting for its client through the adapter's abort (the
+   connection's read deadline, on the S3 API). Finished deletions and the rest have
+   budgets of their own (200 and 100); an upload refused or failed for its client's
+   reasons is not kept.
+
 ## Consequences
 
 - A deletion of 50 000 objects goes as fast as the node can spare and no faster, and no
   longer depends on a browser tab.
-- Uploads stay browser-driven: their bytes are in the browser and cannot outlive it. They
-  are not activities; they appear as each node's load.
+- An upload's bytes are in its client until they are sent: what a closed browser had not
+  sent never reaches the server, and that upload is not stored. Everything the server
+  holds is finished by the server.
 - An activity does not survive a restart. Making it survive needs a new Raft entry schema,
   an irreversible change for Albie to decide.
-- Scrub, heal, lifecycle and replication resync do not go through the governor yet; its API
-  is shaped so that they can.
+- The node's own work slows down under load by design: a scrub pass takes longer while
+  the node is busy, and a garbage collection with it.
 
 ## Alternatives considered
 

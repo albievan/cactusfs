@@ -219,6 +219,8 @@ function fakeBucket(name: string, keys: string[], usage: () => Response = () => 
           refusals: [],
           threads: 4,
           connections: 0,
+          bytes: 0,
+          bytes_total: -1,
           may_cancel: true,
         };
         fakeActivities.set(activity.id, { bucket, activity, pending });

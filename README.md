@@ -1493,8 +1493,25 @@ was not deleted stays. You see and may stop what you started; `admin:GetActivity
 every activity and `admin:CancelActivity` stops any (the auditor sees, the cluster-admin
 both). Finished activities are shown for a day. An activity lives in its node's memory: a
 node that stops ends its activities as interrupted, and one that restarts has forgotten
-them - delete again what is left. Uploads are not activities: their bytes are in the
-browser, and closing it stops them.
+them - delete again what is left.
+
+Activities are not only deletions. **Every upload in flight** - a put or a part, from the
+console or an S3 client - is one, with who sends it and its bytes received of its size;
+**Kill** stops it, and nothing is stored. The server commits an upload once all its bytes
+have arrived, even when the client has gone by then; bytes still in a browser that is
+closed never reach the server, so such an upload is not stored, and is sent again. And
+**every pass of the node's own work** - the scrubber, the healer, the lifecycle rules, the
+garbage collector and replication resync - is one, started by "the node": it shows the
+objects it dealt with, its thread and the object in flight, and waits before each object
+while uploads and downloads take the node (the more they take, the longer, up to 0.2 s,
+and never more than half of the pass's time, so that it goes on at half its speed or
+more); **Kill** stops the pass: a scrub, a lifecycle pass or a garbage collection comes
+again at its interval, a heal's object in hand is queued again and the next object begins
+another pass, a resync walks on at its next round. Only `admin:GetActivity` and
+`admin:CancelActivity` see and stop the node's own work. An upload refused or failed for
+its client's reasons is not kept among the finished ones; one stopped, or failed for the
+server's, is. The S3 API's kill of an upload whose client has stopped sending ends the
+read at once; the admin API's ends at its 15 s I/O timeout.
 
 ### Who uploaded an object, and who downloaded it
 

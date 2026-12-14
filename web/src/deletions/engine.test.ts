@@ -46,6 +46,8 @@ function activityOf(id: string, more: Partial<Activity> = {}): Activity {
     refusals: [],
     threads: 1,
     connections: 0,
+    bytes: 0,
+    bytes_total: -1,
     may_cancel: true,
     ...more,
   };

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/iam"
@@ -238,6 +239,15 @@ type ResyncWorker struct {
 	scannedAt time.Time
 	// warned are the conditions logged once, until they clear.
 	warned map[string]bool
+	// tracker shows its passes as activities (PLAN Goal AG), once given.
+	tracker tracked
+}
+
+// TrackWith has each pass shown as an activity, giving way to uploads and
+// downloads before each item, and stopped by its kill switch (PLAN Goal AG).
+// It is given before Run starts.
+func (w *ResyncWorker) TrackWith(t Tracker) {
+	w.tracker.set(t)
 }
 
 // resyncRun is a resync as the worker walks it.
@@ -745,6 +755,22 @@ func (w *ResyncWorker) pass(
 	if err != nil {
 		return err
 	}
+	if len(versions) == 0 {
+		return w.walkVersions(ctx, run, record, config, target, round, versions)
+	}
+	// A pass that sends something is an activity of the node (PLAN Goal
+	// AG), and ends as the walk does.
+	passCtx, pass := w.tracker.beginService(ctx, activity.KindResync, record.Bucket)
+	err = w.walkVersions(withPass(passCtx, pass), run, record, config, target, round, versions)
+	pass.End(passCtx, err)
+	return err
+}
+
+// walkVersions sends a page of versions and stores how far the walk came.
+func (w *ResyncWorker) walkVersions(
+	ctx context.Context, run *resyncRun, record bucket.Resync, config bucket.ReplicationConfig, target delivery.Target, round *resyncRound,
+	versions []object.Version,
+) error {
 	round.stats.Passes++
 	next := record
 	var (
@@ -758,7 +784,14 @@ func (w *ResyncWorker) pass(
 			// and what it finds there it does not send.
 			return fmt.Errorf("%w: the lead was lost", domain.ErrNotLeader)
 		}
+		done, err := passOf(ctx).Item(ctx)
+		if err != nil {
+			// Stopped by its kill switch, or the node stops: nothing of the
+			// pass is stored, and the next round walks it again.
+			return fmt.Errorf("resync: the walk was stopped: %w", err)
+		}
 		status, sent, err := w.send(ctx, config, target, v)
+		done(err != nil && !delivery.ClassOf(err).Passes())
 		switch {
 		case errors.Is(err, ErrResyncObjectBusy), errors.Is(err, ErrResyncConfiguration):
 			stopped = err

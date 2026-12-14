@@ -90,11 +90,11 @@ func (o *operations) CancelActivity(ctx context.Context, request api.CancelActiv
 func activityOf(v app.ActivityView) api.Activity {
 	a := v.Activity
 	out := api.Activity{
-		Id: a.ID, Node: a.Node, Kind: api.ActivityKind(a.Kind), Bucket: a.Bucket, State: api.ActivityState(a.State),
-		Initiator: api.ActivityInitiator{Via: api.ActivityInitiatorVia(a.Initiator.Via)},
+		Id: a.ID, Node: a.Node, Kind: string(a.Kind), Bucket: a.Bucket, State: api.ActivityState(a.State),
+		Initiator: api.ActivityInitiator{Via: string(a.Initiator.Via)},
 		CreatedAt: a.CreatedAt, Total: a.Total, Listed: a.Listed, Deleted: a.Deleted, Failed: a.Failed, Skipped: a.Skipped,
 		Refusals: make([]api.ActivityRefusal, 0, len(a.Refusals)), Threads: a.Threads, Connections: a.Connections,
-		MayCancel: v.MayCancel && !a.State.Final(),
+		MayCancel: v.MayCancel && !a.State.Final(), Bytes: a.Bytes, BytesTotal: a.BytesTotal,
 	}
 	for _, r := range a.Refusals {
 		out.Refusals = append(out.Refusals, api.ActivityRefusal{Reason: r.Reason, Count: r.Count})
@@ -113,6 +113,7 @@ func activityOf(v app.ActivityView) api.Activity {
 	}
 	out.Prefix, out.StopReason, out.CancelledBy = text(a.Prefix), text(a.StopReason), text(a.CancelledBy)
 	out.Initiator.User, out.Initiator.AccessKeyId = text(a.Initiator.User), text(a.Initiator.AccessKeyID)
+	out.Initiator.Service = text(a.Initiator.Service)
 	out.StartedAt, out.EndedAt = at(a.StartedAt), at(a.EndedAt)
 	return out
 }

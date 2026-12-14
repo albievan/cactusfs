@@ -86,24 +86,6 @@ func (e AccessExplanationRule) Valid() bool {
 	}
 }
 
-// Defines values for ActivityKind.
-const (
-	DeleteAll  ActivityKind = "delete-all"
-	DeleteKeys ActivityKind = "delete-keys"
-)
-
-// Valid indicates whether the value is a known member of the ActivityKind enum.
-func (e ActivityKind) Valid() bool {
-	switch e {
-	case DeleteAll:
-		return true
-	case DeleteKeys:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for ActivityState.
 const (
 	ActivityStateCancelled   ActivityState = "cancelled"
@@ -131,27 +113,6 @@ func (e ActivityState) Valid() bool {
 	case ActivityStateQueued:
 		return true
 	case ActivityStateRunning:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ActivityInitiatorVia.
-const (
-	ActivityInitiatorViaApiKey  ActivityInitiatorVia = "api-key"
-	ActivityInitiatorViaConsole ActivityInitiatorVia = "console"
-	ActivityInitiatorViaRoot    ActivityInitiatorVia = "root"
-)
-
-// Valid indicates whether the value is a known member of the ActivityInitiatorVia enum.
-func (e ActivityInitiatorVia) Valid() bool {
-	switch e {
-	case ActivityInitiatorViaApiKey:
-		return true
-	case ActivityInitiatorViaConsole:
-		return true
-	case ActivityInitiatorViaRoot:
 		return true
 	default:
 		return false
@@ -990,10 +951,17 @@ type AccessExplanationRule string
 
 // Activity defines model for Activity.
 type Activity struct {
-	Bucket      string  `json:"bucket"`
+	// Bucket The bucket it works in; empty for a pass over every bucket.
+	Bucket string `json:"bucket"`
+
+	// Bytes The bytes it has moved - of an upload, those received; of a scrub, those verified.
+	Bytes int64 `json:"bytes"`
+
+	// BytesTotal The bytes it has to move; -1 when it is not known.
+	BytesTotal  int64   `json:"bytes_total"`
 	CancelledBy *string `json:"cancelled_by,omitempty"`
 
-	// Connections The deletes it has in flight now.
+	// Connections The operations it has in flight now - deletes, an upload's request, an object a service deals with.
 	Connections int               `json:"connections"`
 	CreatedAt   time.Time         `json:"created_at"`
 	Deleted     int64             `json:"deleted"`
@@ -1001,8 +969,13 @@ type Activity struct {
 	Failed      int64             `json:"failed"`
 	Id          string            `json:"id"`
 	Initiator   ActivityInitiator `json:"initiator"`
-	Kind        ActivityKind      `json:"kind"`
-	Listed      int64             `json:"listed"`
+
+	// Kind A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own
+	// work (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads
+	// before each object. Of the last, `deleted` counts the objects dealt with. More kinds may be added; a client
+	// shows one it does not know as it is.
+	Kind   string `json:"kind"`
+	Listed int64  `json:"listed"`
 
 	// MayCancel Whether the caller may stop it.
 	MayCancel bool `json:"may_cancel"`
@@ -1027,9 +1000,6 @@ type Activity struct {
 	Total int64 `json:"total"`
 }
 
-// ActivityKind defines model for Activity.Kind.
-type ActivityKind string
-
 // ActivityState defines model for Activity.State.
 type ActivityState string
 
@@ -1038,13 +1008,15 @@ type ActivityInitiator struct {
 	// AccessKeyId The public ID of the API key, or the root key, it was started with.
 	AccessKeyId *string `json:"access_key_id,omitempty"`
 
-	// User The user who started it; absent for the root key.
-	User *string              `json:"user,omitempty"`
-	Via  ActivityInitiatorVia `json:"via"`
-}
+	// Service With `via` service, the node's service whose pass it is.
+	Service *string `json:"service,omitempty"`
 
-// ActivityInitiatorVia defines model for ActivityInitiator.Via.
-type ActivityInitiatorVia string
+	// User The user who started it; absent for the root key and the node's own work.
+	User *string `json:"user,omitempty"`
+
+	// Via How it was started. More ways may be added; a client shows one it does not know as it is.
+	Via string `json:"via"`
+}
 
 // ActivityList defines model for ActivityList.
 type ActivityList struct {

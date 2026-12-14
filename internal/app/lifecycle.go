@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
@@ -62,6 +63,15 @@ type LifecycleWorker struct {
 	logger  *slog.Logger
 	onPass  func(LifecycleStats)
 	active  func() bool
+	// tracker shows its passes as activities (PLAN Goal AG), once given.
+	tracker tracked
+}
+
+// TrackWith has each pass shown as an activity, giving way to uploads and
+// downloads before each item, and stopped by its kill switch (PLAN Goal AG).
+// It is given before Run starts.
+func (w *LifecycleWorker) TrackWith(t Tracker) {
+	w.tracker.set(t)
 }
 
 // LifecycleWorkerConfig lists what a LifecycleWorker depends on.
@@ -109,7 +119,11 @@ func (w *LifecycleWorker) Run(ctx context.Context, interval time.Duration) {
 					slog.Int("markers_removed", stats.Markers), slog.Int("uploads_aborted", stats.Aborted),
 					slog.Int("kept_by_lock", stats.Kept), slog.Int("changed_meanwhile", stats.Skipped), slog.Int("failed", stats.Failed))
 			}
-			if err != nil && ctx.Err() == nil && !errors.Is(err, errStandby) {
+			switch {
+			case err == nil, ctx.Err() != nil, errors.Is(err, errStandby):
+			case errors.Is(err, context.Canceled):
+				w.logger.InfoContext(ctx, "lifecycle pass stopped by its kill switch")
+			default:
 				w.logger.ErrorContext(ctx, "lifecycle pass failed", slog.Any("error", err))
 			}
 			if ctx.Err() != nil {
@@ -126,6 +140,13 @@ func (w *LifecycleWorker) isActive() bool {
 
 // RunOnce carries out the rules of every bucket once.
 func (w *LifecycleWorker) RunOnce(ctx context.Context) (LifecycleStats, error) {
+	ctx, pass := w.tracker.beginService(ctx, activity.KindLifecycle, "")
+	stats, err := w.runOnce(withPass(ctx, pass))
+	pass.End(ctx, err)
+	return stats, err
+}
+
+func (w *LifecycleWorker) runOnce(ctx context.Context) (LifecycleStats, error) {
 	var stats LifecycleStats
 	buckets, err := w.buckets.ListBuckets(ctx)
 	if err != nil {
@@ -280,7 +301,12 @@ func (w *LifecycleWorker) remove(ctx context.Context, bucketName string, removal
 		if !w.isActive() {
 			return errStandby
 		}
+		done, err := passOf(ctx).Item(ctx)
+		if err != nil {
+			return err
+		}
 		out, err := w.objects.Delete(ctx, service, DeleteInput{Bucket: bucketName, Key: r.key, Version: r.version, Expect: r.judged})
+		done(err != nil && !errors.Is(err, domain.ErrObjectLocked))
 		if err == nil && out.Removed == nil && out.Marker == nil {
 			// Gone already: nothing was done.
 			continue

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, unwrap, type Activity, type ActivityList, type NodeLoad } from '../api/client';
 import { countOf } from '../deletions/state';
 import { ConfirmButton } from '../ui/ConfirmButton';
-import { formatTime } from '../ui/format';
+import { formatBytes, formatTime } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
@@ -12,10 +12,31 @@ import { ProblemNotice } from '../ui/ProblemNotice';
 export const ACTIVITIES_REFRESH_MS = 2000;
 
 /** What an activity does, in words. */
-const KINDS: Record<Activity['kind'], string> = {
+const KINDS: Record<string, string> = {
   'delete-keys': 'Delete selected',
   'delete-all': 'Delete all',
+  upload: 'Upload',
+  scrub: 'Scrub',
+  heal: 'Heal',
+  lifecycle: 'Lifecycle rules',
+  gc: 'Garbage collection',
+  'replication-resync': 'Replication resync',
 };
+
+/** What an activity does, in words: its kind as it is, for one this console does not know. */
+function kindOf(a: Activity): string {
+  return Object.hasOwn(KINDS, a.kind) ? (KINDS[a.kind] ?? a.kind) : a.kind;
+}
+
+/** Whether an activity is a deletion: its progress is of objects deleted. */
+function isDeletion(a: Activity): boolean {
+  return a.kind === 'delete-keys' || a.kind === 'delete-all';
+}
+
+/** A size in bytes, in the units of the console. */
+function bytesOf(n: number): string {
+  return formatBytes(n);
+}
 
 /** Where an activity stands, in words, and how it is marked. */
 const STATES: Record<Activity['state'], { label: string; badge: string }> = {
@@ -34,24 +55,66 @@ function isFinal(a: Activity): boolean {
 
 /** Who started an activity: the user and how, or the root key. */
 function initiatorOf(a: Activity): { who: string; how: string } {
-  const { user, access_key_id: key, via } = a.initiator;
+  const { user, access_key_id: key, via, service } = a.initiator;
+  if (via === 'service') {
+    return { who: 'the node', how: service ?? 'service' };
+  }
   if (via === 'root') {
     return { who: 'root', how: key === undefined ? 'root key' : `root key ${key}` };
   }
   return { who: user ?? '-', how: via === 'console' ? 'console' : `API key ${key ?? ''}`.trim() };
 }
 
-/** How far an activity is: what was answered, of how many. */
-function progressOf(a: Activity): { done: number; total: number | null; share: number } {
+/** How far an activity is: what was answered, of how many; of an upload, its bytes. */
+function progressOf(a: Activity): { done: number; total: number | null; share: number | undefined } {
+  if (a.kind === 'upload') {
+    return {
+      done: a.bytes,
+      total: a.bytes_total >= 0 ? a.bytes_total : null,
+      share: a.bytes_total > 0 ? Math.min(1, a.bytes / a.bytes_total) : undefined,
+    };
+  }
+  if (!isDeletion(a)) {
+    // A pass does not know how many objects it will meet.
+    return { done: a.deleted + a.failed, total: null, share: isFinal(a) ? 1 : undefined };
+  }
   const done = a.deleted + a.failed;
   const total = a.total >= 0 ? a.total : null;
   const of = total ?? Math.max(a.listed, 1);
   return { done, total, share: of === 0 ? 1 : Math.min(1, done / of) };
 }
 
-/** "Delete all of photos under 2024/", "Delete selected of photos". */
+/** "Delete all in photos under 2024/", "Upload in photos", "Scrub of every bucket". */
 function whatOf(a: Activity): string {
-  return `${KINDS[a.kind]} in ${a.bucket}${a.prefix === undefined ? '' : ` under ${a.prefix}`}`;
+  if (a.bucket === '') {
+    return `${kindOf(a)} of every bucket`;
+  }
+  return `${kindOf(a)} in ${a.bucket}${a.prefix === undefined ? '' : ` under ${a.prefix}`}`;
+}
+
+/** What the progress cell says under its bar. */
+function progressTextOf(a: Activity, total: number | null): string {
+  if (a.kind === 'upload') {
+    return `${bytesOf(a.bytes)} of ${a.bytes_total >= 0 ? bytesOf(a.bytes_total) : 'a size not given'}`;
+  }
+  if (!isDeletion(a)) {
+    const parts = [`${countOf(a.deleted)} objects dealt with`];
+    if (a.failed > 0) {
+      parts.push(`${countOf(a.failed)} failed`);
+    }
+    if (a.bytes > 0) {
+      parts.push(bytesOf(a.bytes));
+    }
+    return parts.join(' · ');
+  }
+  const parts = [`${countOf(a.deleted)} deleted`];
+  if (a.failed > 0) {
+    parts.push(`${countOf(a.failed)} not deleted`);
+  }
+  if (a.skipped > 0) {
+    parts.push(`${countOf(a.skipped)} not begun`);
+  }
+  return `${parts.join(' · ')} · of ${total === null ? `at least ${countOf(a.listed)}` : countOf(total)}`;
 }
 
 /**
@@ -101,8 +164,10 @@ export function ActivitiesScreen() {
       <p className="page-trail text-body-secondary">Settings · Platform</p>
       <h1>Activities</h1>
       <p className="text-body-secondary activities-intro">
-        Work the nodes do in the background - bulk deletions. It goes on when the browser is closed. Uploads come first, then
-        downloads: a node gives its background work fewer workers while it serves them.
+        What the nodes are doing: bulk deletions, which go on when the browser is closed; uploads, which the server commits
+        once all their bytes have arrived; and the nodes' own work - scrub, heal, lifecycle rules, garbage collection,
+        replication resync. Uploads come first, then downloads: the background is given fewer workers, and the nodes' own
+        work waits before each object, while they are served.
       </p>
       <p>
         <button type="button" className="btn btn-outline-secondary" onClick={reload} title="Ask the nodes again now">
@@ -244,7 +309,13 @@ function ActivityTable({ activities, onKill, busy }: ActivityTableProps) {
               <tr key={a.id}>
                 <td data-label="Started">{formatTime(a.created_at)}</td>
                 <td data-label="Activity">
-                  {KINDS[a.kind]} <span className="text-body-secondary">in</span> <strong>{a.bucket}</strong>
+                  {kindOf(a)}
+                  {a.bucket === '' ? null : (
+                    <>
+                      {' '}
+                      <span className="text-body-secondary">in</span> <strong>{a.bucket}</strong>
+                    </>
+                  )}
                   {a.prefix === undefined ? null : (
                     <>
                       {' '}
@@ -267,12 +338,7 @@ function ActivityTable({ activities, onKill, busy }: ActivityTableProps) {
                     max={1}
                     aria-label={`Progress of ${whatOf(a)}`}
                   />
-                  <small>
-                    {countOf(a.deleted)} deleted
-                    {a.failed > 0 ? ` · ${countOf(a.failed)} not deleted` : ''}
-                    {a.skipped > 0 ? ` · ${countOf(a.skipped)} not begun` : ''} · of{' '}
-                    {progress.total === null ? `at least ${countOf(a.listed)}` : countOf(progress.total)}
-                  </small>
+                  <small>{progressTextOf(a, progress.total)}</small>
                   {a.refusals.length === 0 ? null : (
                     <small className="d-block text-body-secondary">
                       {a.refusals.map((r) => `${r.reason} (${countOf(r.count)})`).join('; ')}

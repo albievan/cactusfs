@@ -397,7 +397,8 @@ export function createDeletions(
     }
     for (const a of [...list.activities].reverse()) {
       const followed = [...jobs.values()].some((job) => job.activities.some((known) => known.id === a.id));
-      if (disposed || followed || a.initiator.user !== user || a.initiator.via !== 'console') {
+      const deletion = a.kind === 'delete-all' || a.kind === 'delete-keys';
+      if (disposed || followed || !deletion || a.initiator.user !== user || a.initiator.via !== 'console') {
         continue;
       }
       const job = begin(a.bucket, a.kind === 'delete-all' ? { kind: 'all' } : { kind: 'selected', keys: a.total });

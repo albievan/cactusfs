@@ -933,6 +933,18 @@ func readPassphrase(cfg serverConfig) ([]byte, error) {
 // startBackground starts healing, scrubbing, garbage collection and the
 // recording of reads. They run until Close.
 func (n *node) startBackground(ctx context.Context, cfg serverConfig) {
+	// Every upload, and every pass of the node's own work, is an activity:
+	// seen with its threads and connections, stopped by its kill switch,
+	// and - for the node's own work - giving way to uploads and downloads
+	// before each item (PLAN Goal AG).
+	if n.activities != nil {
+		n.objects.TrackWith(n.activities)
+		n.objects.Healer().TrackWith(n.activities)
+		n.scrubber.TrackWith(n.activities)
+		n.lifecycle.TrackWith(n.activities)
+		n.collector.TrackWith(n.activities)
+		n.resync.TrackWith(n.activities)
+	}
 	auditCtx, stopAuditing := context.WithCancel(context.WithoutCancel(ctx))
 	n.stopAuditing = stopAuditing
 	n.auditing.Go(func() { n.auditor.Run(auditCtx) })

@@ -1832,7 +1832,9 @@ export interface paths {
         };
         /**
          * List the activities of every node
-         * @description The background work of the deployment - bulk deletions - asked of every node, with each node's load:
+         * @description The work of the deployment that is shown and can be stopped - bulk deletions, uploads in flight and the passes
+         *     of the nodes' own work (scrub, heal, lifecycle, garbage collection, replication resync) - asked of every node,
+         *     with each node's load:
          *     the uploads and downloads it serves and the workers it gives the background. The caller sees the
          *     activities they started and, with `admin:GetActivity`, every other one. A node that does not answer
          *     is named in `unreachable`.
@@ -3805,12 +3807,14 @@ export interface components {
             prefix?: string;
         };
         ActivityInitiator: {
-            /** @description The user who started it; absent for the root key. */
+            /** @description The user who started it; absent for the root key and the node's own work. */
             user?: string;
             /** @description The public ID of the API key, or the root key, it was started with. */
             access_key_id?: string;
-            /** @enum {string} */
-            via: "console" | "api-key" | "root";
+            /** @description How it was started. More ways may be added; a client shows one it does not know as it is. */
+            via: string;
+            /** @description With `via` service, the node's service whose pass it is. */
+            service?: string;
         };
         ActivityRefusal: {
             reason: string;
@@ -3821,8 +3825,14 @@ export interface components {
             id: string;
             /** @description The node that runs it. */
             node: string;
-            /** @enum {string} */
-            kind: "delete-keys" | "delete-all";
+            /**
+             * @description A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own
+             *     work (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads
+             *     before each object. Of the last, `deleted` counts the objects dealt with. More kinds may be added; a client
+             *     shows one it does not know as it is.
+             */
+            kind: string;
+            /** @description The bucket it works in; empty for a pass over every bucket. */
             bucket: string;
             prefix?: string;
             initiator: components["schemas"]["ActivityInitiator"];
@@ -3856,8 +3866,18 @@ export interface components {
             cancelled_by?: string;
             /** @description The workers it has alive now. */
             threads: number;
-            /** @description The deletes it has in flight now. */
+            /** @description The operations it has in flight now - deletes, an upload's request, an object a service deals with. */
             connections: number;
+            /**
+             * Format: int64
+             * @description The bytes it has moved - of an upload, those received; of a scrub, those verified.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description The bytes it has to move; -1 when it is not known.
+             */
+            bytes_total: number;
             /** @description Whether the caller may stop it. */
             may_cancel: boolean;
         };

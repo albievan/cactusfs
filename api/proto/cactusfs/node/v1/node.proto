@@ -113,6 +113,9 @@ message Activity {
   string cancelled_by = 21;
   int32 threads = 22;
   int32 connections = 23;
+  string initiator_service = 24;
+  int64 bytes = 25;
+  int64 bytes_total = 26;
 }
 
 message ActivityRefusal {

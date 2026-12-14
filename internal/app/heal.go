@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -68,6 +69,15 @@ type Healer struct {
 	// active holds the targets being healed, so that the queue and the
 	// scrubber never rewrite the same shards at the same time.
 	active map[healTarget]bool
+	// tracker shows its passes as activities (PLAN Goal AG), once given.
+	tracker tracked
+}
+
+// TrackWith has each pass shown as an activity, giving way to uploads and
+// downloads before each item, and stopped by its kill switch (PLAN Goal AG).
+// It is given before Run starts.
+func (h *Healer) TrackWith(t Tracker) {
+	h.tracker.set(t)
 }
 
 func newHealer(index ports.ObjectIndex, uploads ports.UploadStore, storage *shardStorage, logger *slog.Logger, observe func(HealResult)) *Healer {
@@ -105,18 +115,39 @@ func (h *Healer) enqueue(target healTarget) {
 	}
 }
 
-// Run heals queued objects until ctx is cancelled.
+// Run heals queued objects until ctx is cancelled. A run of heals, from the
+// first queued to the queue's end, is one pass of the activities.
 func (h *Healer) Run(ctx context.Context) {
+	var pass *Pass
+	passCtx := ctx
 	for {
 		select {
 		case <-ctx.Done():
+			pass.End(ctx, ctx.Err())
 			return
 		case target := <-h.queue:
 			h.mu.Lock()
 			delete(h.queued, target)
 			h.mu.Unlock()
-			if _, err := h.heal(ctx, target, nil); err != nil && ctx.Err() == nil {
+			if pass == nil {
+				passCtx, pass = h.tracker.beginService(ctx, activity.KindHeal, "")
+			}
+			done, err := pass.Item(passCtx)
+			if err == nil {
+				_, err = h.heal(passCtx, target, nil)
+				done(err != nil)
+			}
+			if passCtx.Err() != nil && ctx.Err() == nil {
+				// Stopped by its kill switch: the object in hand is queued
+				// again, not dropped; the burst ends here.
+				h.enqueue(target)
+			}
+			if err != nil && passCtx.Err() == nil {
 				h.logger.ErrorContext(ctx, "heal failed", slog.String("bucket", target.bucket), slog.Any("error", err))
+			}
+			if passCtx.Err() != nil || len(h.queue) == 0 {
+				pass.End(ctx, passCtx.Err())
+				pass, passCtx = nil, ctx
 			}
 		}
 	}

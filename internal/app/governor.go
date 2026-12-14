@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"io"
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/iam"
@@ -174,4 +176,52 @@ type releasedBody struct {
 func (b *releasedBody) Close() error {
 	defer b.release()
 	return b.ReadCloser.Close()
+}
+
+// yieldUnit is the longest one item of the node's own background work waits
+// for the foreground: when uploads and downloads take the whole budget.
+const yieldUnit = 200 * time.Millisecond
+
+// Yield gives way to the foreground before one item of the node's own
+// background work - an object a scrub, a heal, the lifecycle worker or a
+// resync deals with, or one the collector judges (PLAN Goal AG). While the
+// node serves nothing it returns at once. Otherwise it waits in proportion to
+// what uploads and downloads take of the budget, never longer than yieldUnit:
+// the deadline is set when it is called and only ever brought forward, as the
+// foreground ends; it returns at once when nothing is left of it. The error
+// is ctx's. A nil Governor never waits.
+func (g *Governor) Yield(ctx context.Context) error {
+	if g == nil {
+		return ctx.Err()
+	}
+	deadline := time.Now().Add(g.yieldFor())
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		wait := time.Until(deadline)
+		if g.Budget() >= g.max || wait <= 0 {
+			return nil
+		}
+		changed := g.Changed()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		case <-changed:
+			timer.Stop()
+			// Less load is a shorter wait; more is never a longer one.
+			if sooner := time.Now().Add(g.yieldFor()); sooner.Before(deadline) {
+				deadline = sooner
+			}
+		}
+	}
+}
+
+// yieldFor is how long an item waits for the load of the moment.
+func (g *Governor) yieldFor() time.Duration {
+	return time.Duration(int64(yieldUnit) * int64(g.max-g.Budget()) / int64(g.max))
 }

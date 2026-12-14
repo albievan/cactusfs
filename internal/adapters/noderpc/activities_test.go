@@ -52,16 +52,23 @@ func TestActivitiesAcrossNodes(t *testing.T) {
 		Initiator: activity.Initiator{User: "alice", UserCreatedAt: at.Add(-time.Hour), AccessKeyID: "AKALICE", Via: activity.ViaAPIKey},
 		State:     activity.StateRunning, CreatedAt: at, StartedAt: at.Add(time.Second), Total: -1, Listed: 2000, Deleted: 1500, Failed: 3,
 		Refusals: []activity.Refusal{{Reason: "access denied", Count: 3}}, Threads: 7, Connections: 6,
+		Bytes: 1 << 20, BytesTotal: -1,
 	}
 	ended := activity.Activity{
 		ID: "fedcba9876543210fedcba9876543210", Node: "storage-1", Kind: activity.KindDeleteKeys, Bucket: "b",
 		Initiator: activity.Initiator{AccessKeyID: "ROOTKEY", Via: activity.ViaRoot}, State: activity.StateCancelled,
-		CreatedAt: at, StartedAt: at, EndedAt: at.Add(time.Minute), Total: 10, Listed: 10, Deleted: 4, Skipped: 6,
+		BytesTotal: 4096,
+		CreatedAt:  at, StartedAt: at, EndedAt: at.Add(time.Minute), Total: 10, Listed: 10, Deleted: 4, Skipped: 6,
 		StopReason: "stopped by root", CancelledBy: "root",
+	}
+	scrub := activity.Activity{
+		ID: "00000000000000000000000000000001", Node: "storage-1", Kind: activity.KindScrub,
+		Initiator: activity.Initiator{Via: activity.ViaService, Service: "scrub"}, State: activity.StateRunning,
+		CreatedAt: at, StartedAt: at, Total: -1, Listed: 9, Deleted: 9, Threads: 1, Connections: 1, Bytes: 900, BytesTotal: -1,
 	}
 	source := &activitySource{report: activity.NodeReport{
 		Load:       activity.Load{Node: "storage-1", Uploads: 2, Downloads: 1, Budget: 22, Max: 32, Threads: 7, Connections: 6},
-		Activities: []activity.Activity{running, ended},
+		Activities: []activity.Activity{running, ended, scrub},
 	}}
 	p := newPKI(t)
 	node := serveWith(t, p, "storage-1", func(cfg *noderpc.ServerConfig) { cfg.Activities = source })

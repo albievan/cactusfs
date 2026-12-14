@@ -106,6 +106,9 @@ type run struct {
 	end activity.State
 	// started says that it was given its turn: it counts among the running.
 	started bool
+	// keep says that a finished upload is remembered: it was stopped, or
+	// failed for a reason of the server's, not its client's.
+	keep bool
 	// turn is closed when it may run; done when it has ended.
 	turn, done chan struct{}
 
@@ -626,8 +629,17 @@ func (s *ActivityService) finish(ctx context.Context, r *run) {
 	if started {
 		s.running--
 	}
+	// An upload that went well is not kept: there are many, and the object
+	// says it all. One that failed or was stopped is, for a while.
+	if a.Kind == activity.KindUpload && (a.State == activity.StateDone || (a.State == activity.StateFailed && !r.keep)) {
+		delete(s.runs, a.ID)
+	}
+	s.prune(a.EndedAt)
 	s.startQueued()
 	s.mu.Unlock()
+	if !a.Kind.Deletion() {
+		return
+	}
 
 	details := map[string]string{
 		"operation": "EndDeletion", "activity": a.ID, "state": string(a.State),
@@ -648,26 +660,41 @@ func (s *ActivityService) finish(ctx context.Context, r *run) {
 	}
 }
 
-// prune forgets the oldest finished activities past MaxFinished, and those
-// that ended longer than KeepFinished ago. s.mu is held.
+// prune forgets finished activities: those that ended longer than
+// KeepFinished ago, and the oldest past MaxFinished deletions or
+// MaxFinishedOther others. s.mu is held.
 func (s *ActivityService) prune(now time.Time) {
-	var finished []*run
+	var deletions, others []*run
 	for id, r := range s.runs {
-		a := r.snapshot()
-		if !a.State.Final() {
-			continue
-		}
-		if now.Sub(a.EndedAt) > activity.KeepFinished {
+		r.mu.Lock()
+		final, ended, deletion := r.a.State.Final(), r.a.EndedAt, r.a.Kind.Deletion()
+		r.mu.Unlock()
+		switch {
+		case !final:
+		case now.Sub(ended) > activity.KeepFinished:
 			delete(s.runs, id)
-			continue
+		case deletion:
+			deletions = append(deletions, r)
+		default:
+			others = append(others, r)
 		}
-		finished = append(finished, r)
 	}
-	if len(finished) <= activity.MaxFinished {
+	s.forgetOldest(deletions, activity.MaxFinished)
+	s.forgetOldest(others, activity.MaxFinishedOther)
+}
+
+// forgetOldest forgets the runs that ended first, past keep. s.mu is held.
+func (s *ActivityService) forgetOldest(finished []*run, keep int) {
+	if len(finished) <= keep {
 		return
 	}
-	slices.SortFunc(finished, func(x, y *run) int { return x.snapshot().EndedAt.Compare(y.snapshot().EndedAt) })
-	for _, r := range finished[:len(finished)-activity.MaxFinished] {
+	endOf := func(r *run) time.Time {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.a.EndedAt
+	}
+	slices.SortFunc(finished, func(x, y *run) int { return endOf(x).Compare(endOf(y)) })
+	for _, r := range finished[:len(finished)-keep] {
 		delete(s.runs, r.a.ID)
 	}
 }

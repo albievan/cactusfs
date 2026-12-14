@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -49,6 +51,15 @@ type Collector struct {
 	onPass   func(GCStats)
 	ready    func(ctx context.Context) error
 	inFlight func(ctx context.Context, dataID object.ID) (bool, error)
+	// tracker shows its passes as activities (PLAN Goal AG), once given.
+	tracker tracked
+}
+
+// TrackWith has each pass shown as an activity, giving way to uploads and
+// downloads before each item, and stopped by its kill switch (PLAN Goal AG).
+// It is given before Run starts.
+func (c *Collector) TrackWith(t Tracker) {
+	c.tracker.set(t)
 }
 
 // CollectorConfig lists what a Collector depends on.
@@ -93,6 +104,8 @@ func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 		switch {
 		case ctx.Err() != nil:
 			return
+		case errors.Is(err, context.Canceled):
+			c.logger.InfoContext(ctx, "garbage collection stopped by its kill switch", slog.Int("shards", stats.Shards))
 		case err != nil:
 			c.logger.ErrorContext(ctx, "garbage collection failed", slog.Any("error", err))
 		default:
@@ -110,6 +123,13 @@ func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 
 // RunOnce looks at every shard on every drive once.
 func (c *Collector) RunOnce(ctx context.Context) (GCStats, error) {
+	ctx, pass := c.tracker.beginService(ctx, activity.KindGC, "")
+	stats, err := c.runOnce(withPass(ctx, pass))
+	pass.End(ctx, err)
+	return stats, err
+}
+
+func (c *Collector) runOnce(ctx context.Context) (GCStats, error) {
 	var stats GCStats
 	if err := c.ready(ctx); err != nil {
 		return stats, fmt.Errorf("gc.RunOnce: metadata is not ready, nothing is collected: %w", err)
@@ -125,6 +145,13 @@ func (c *Collector) RunOnce(ctx context.Context) (GCStats, error) {
 		err := drive.List(ctx, func(info ports.ShardInfo) error {
 			stats.Shards++
 			if !haveLast || info.ID.DataID != lastID {
+				// One object, its shards together: it is one item of the
+				// pass, and gives way to the foreground once.
+				done, err := passOf(ctx).Item(ctx)
+				if err != nil {
+					return err
+				}
+				defer done(false)
 				v, err := c.judge(ctx, info.ID.DataID)
 				if err != nil {
 					return err

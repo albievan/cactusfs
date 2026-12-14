@@ -27,6 +27,8 @@ function activity(id: string, more: Partial<Activity> = {}): Activity {
     refusals: [{ reason: 'the object is locked', count: 3 }],
     threads: 12,
     connections: 9,
+    bytes: 0,
+    bytes_total: -1,
     may_cancel: true,
     ...more,
   };
@@ -78,7 +80,57 @@ function rows(table: HTMLElement) {
   return within(table).getAllByRole('row').slice(1);
 }
 
+const UPLOAD = activity('a-upload', {
+  kind: 'upload',
+  bucket: 'media',
+  initiator: { user: 'carol', via: 'console' },
+  total: -1,
+  listed: 0,
+  deleted: 0,
+  failed: 0,
+  refusals: [],
+  threads: 1,
+  connections: 1,
+  bytes: 1048576,
+  bytes_total: 4194304,
+});
+const SCRUB = activity('a-scrub', {
+  kind: 'scrub',
+  bucket: '',
+  initiator: { via: 'service', service: 'scrub' },
+  total: -1,
+  listed: 120,
+  deleted: 119,
+  failed: 1,
+  refusals: [{ reason: 'failed', count: 1 }],
+  threads: 1,
+  connections: 1,
+  bytes: 2048,
+  may_cancel: true,
+});
+
 describe('the Activities page', () => {
+  it("shows uploads by their bytes and the node's own work by the objects it dealt with", async () => {
+    fakeApi({ 'GET /activities': () => json(200, list([UPLOAD, SCRUB])) });
+    render(
+      <NoticesProvider>
+        <ActivitiesScreen />
+      </NoticesProvider>,
+    );
+    const running = within(await screen.findByRole('region', { name: 'Running' }));
+    const [upload, scrub] = rows(running.getByRole('table'));
+    const text = (row: HTMLElement | undefined, label: string) =>
+      (row as HTMLElement).querySelector(`[data-label="${label}"]`)?.textContent ?? '';
+    expect(text(upload, 'Activity')).toBe('Upload in media');
+    expect(text(upload, 'Started by')).toBe('carolconsole');
+    expect(text(upload, 'Progress')).toContain('1.0 MiB of 4.0 MiB');
+    expect(text(scrub, 'Activity')).toBe('Scrub');
+    expect(text(scrub, 'Started by')).toBe('the nodescrub');
+    expect(text(scrub, 'Progress')).toContain('119 objects dealt with · 1 failed');
+    expect(within(scrub as HTMLElement).getByRole('button', { name: 'Kill' })).toBeDefined();
+    expect(screen.getByLabelText('Progress of Scrub of every bucket').getAttribute('value')).toBeNull();
+  });
+
   it('shows who started each activity, how far it is, its threads and connections, and each node\'s load', async () => {
     fakeApi({ 'GET /activities': () => json(200, list([RUNNING, BY_KEY, FINISHED])) });
     render(

@@ -510,8 +510,8 @@ Prometheus client and are not listed.
 | `cactusfs_foreground_inflight` | gauge | `class` | objects being uploaded (`upload`: puts, parts, copies) and downloaded (`download`, until the body is closed) on the node now - what its background work gives way to (PLAN Goal AG) |
 | `cactusfs_background_budget` | gauge | - | background workers the node allows now: `cactusfs_background_max` less 4 for each upload and 2 for each download in flight, at least one |
 | `cactusfs_background_max` | gauge | - | background workers the node allows while it serves nothing else (`--background-workers`) |
-| `cactusfs_background_threads` | gauge | - | background workers alive now, over every activity (Settings > Platform > Activities shows them by activity) |
-| `cactusfs_background_connections` | gauge | - | operations the background workers have in flight now: deletes, each a commit through Raft and the removal of its shards |
+| `cactusfs_background_threads` | gauge | - | background workers alive now, over every deletion and every pass of the node's own work (Settings > Platform > Activities shows them by activity) |
+| `cactusfs_background_connections` | gauge | - | operations the background has in flight now: deletes, each a commit through Raft and the removal of its shards, and the objects the node's own work (scrub, heal, lifecycle, GC, resync) deals with |
 | `cactusfs_outbox_dropped_total` | counter | - | rows pushed out of the outbox at its bound since the deployment began, a count the metadata keeps (`outboxdropped`) and the leader exposes: it does not begin again with a new leader, so aggregate with `max`, never `sum` |
 | `cactusfs_egress_refusals_total` | counter | `class` | requests to a place outside the deployment that got no answer, and connections to one (a NATS server) that could not be made, by class: `egress_refused` (an address the policy refuses), `redirect`, `tls`, `timeout`, `connect`, `internal`; every class a series from the start; no target and no URL is named; counted by the node that sent the request (sum over the nodes) |
 | `cactusfs_replication_bytes_total` | counter | - | bytes of versions and parts this node read into requests to other deployments (ADR-0026), whatever became of the request - the traffic `--replication-rate-mib` bounds; no bucket, key or target is named (sum over the nodes) |
@@ -1768,7 +1768,11 @@ The full analysis is in `docs/threat-model.md`. In brief:
   `GET /activities/{id}` and `POST /activities/{id}/cancel` reach every node over the
   NodeService RPCs `Activities` and `CancelActivity`. Activities are held in memory: no
   Raft entry. The console's Settings > Platform > Activities shows them with their
-  initiator, threads and connections, and a kill switch.
+  initiator, threads and connections, and a kill switch. Every upload in flight is an
+  activity of its caller too (committed once its bytes have all arrived, whether or not
+  its client is still there), and every pass of the scrubber, healer, lifecycle worker,
+  garbage collector and replication resync is one of the node, which yields to uploads
+  and downloads before each object (`Governor.Yield`).
 - Versioning and Object Lock for ransomware resistance **(implemented, ADR-0008, 0009)**.
 - Replication between sites **(implemented, ADR-0026)**: the source is an S3 client of
   the other site over verified TLS, through the egress client, with a key of that site

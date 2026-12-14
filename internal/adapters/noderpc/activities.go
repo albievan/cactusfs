@@ -167,6 +167,7 @@ func activityToWire(a activity.Activity) *nodev1.Activity {
 		Total: a.Total, Listed: a.Listed, Deleted: a.Deleted, Failed: a.Failed, Skipped: a.Skipped,
 		StopReason: clip(a.StopReason, maxActivityText), CancelledBy: clipName(a.CancelledBy),
 		Threads: wire32(a.Threads), Connections: wire32(a.Connections),
+		InitiatorService: clipName(a.Initiator.Service), Bytes: a.Bytes, BytesTotal: a.BytesTotal,
 	}
 	for i, r := range a.Refusals {
 		if i == activity.MaxRefusalReasons {
@@ -186,12 +187,14 @@ func activityFromWire(a *nodev1.Activity) activity.Activity {
 		Initiator: activity.Initiator{
 			User: clipName(a.GetInitiatorUser()), UserCreatedAt: fromUnix(a.GetInitiatorUserCreatedUnixNano()),
 			AccessKeyID: clipName(a.GetInitiatorAccessKeyId()), Via: activity.Via(clipName(a.GetInitiatorVia())),
+			Service: clipName(a.GetInitiatorService()),
 		},
 		State: activity.State(clipName(a.GetState())), CreatedAt: fromUnix(a.GetCreatedUnixNano()),
 		StartedAt: fromUnix(a.GetStartedUnixNano()), EndedAt: fromUnix(a.GetEndedUnixNano()),
 		Total: max(-1, a.GetTotal()), Listed: max(0, a.GetListed()), Deleted: max(0, a.GetDeleted()), Failed: max(0, a.GetFailed()),
 		Skipped: max(0, a.GetSkipped()), StopReason: clip(a.GetStopReason(), maxActivityText), CancelledBy: clipName(a.GetCancelledBy()),
 		Threads: count(a.GetThreads()), Connections: count(a.GetConnections()),
+		Bytes: max(0, a.GetBytes()), BytesTotal: max(-1, a.GetBytesTotal()),
 	}
 	for i, r := range a.GetRefusals() {
 		if i == activity.MaxRefusalReasons {

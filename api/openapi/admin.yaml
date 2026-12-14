@@ -3469,7 +3469,9 @@ paths:
       tags: [activities]
       summary: List the activities of every node
       description: |
-        The background work of the deployment - bulk deletions - asked of every node, with each node's load:
+        The work of the deployment that is shown and can be stopped - bulk deletions, uploads in flight and the passes
+        of the nodes' own work (scrub, heal, lifecycle, garbage collection, replication resync) - asked of every node,
+        with each node's load:
         the uploads and downloads it serves and the workers it gives the background. The caller sees the
         activities they started and, with `admin:GetActivity`, every other one. A node that does not answer
         is named in `unreachable`.
@@ -6564,13 +6566,17 @@ components:
       properties:
         user:
           type: string
-          description: The user who started it; absent for the root key.
+          description: The user who started it; absent for the root key and the node's own work.
         access_key_id:
           type: string
           description: The public ID of the API key, or the root key, it was started with.
         via:
           type: string
-          enum: [console, api-key, root]
+          description: How it was started. More ways may be added; a client shows one it does not know as it is.
+          x-extensible-enum: [console, api-key, root, service]
+        service:
+          type: string
+          description: With `via` service, the node's service whose pass it is.
     ActivityRefusal:
       type: object
       required: [reason, count]
@@ -6582,7 +6588,7 @@ components:
           format: int64
     Activity:
       type: object
-      required: [id, node, kind, bucket, initiator, state, created_at, total, listed, deleted, failed, skipped, refusals, threads, connections, may_cancel]
+      required: [id, node, kind, bucket, initiator, state, created_at, total, listed, deleted, failed, skipped, refusals, threads, connections, bytes, bytes_total, may_cancel]
       properties:
         id:
           type: string
@@ -6591,9 +6597,15 @@ components:
           description: The node that runs it.
         kind:
           type: string
-          enum: [delete-keys, delete-all]
+          description: |
+            A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own
+            work (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads
+            before each object. Of the last, `deleted` counts the objects dealt with. More kinds may be added; a client
+            shows one it does not know as it is.
+          x-extensible-enum: [delete-keys, delete-all, upload, scrub, heal, lifecycle, gc, replication-resync]
         bucket:
           type: string
+          description: The bucket it works in; empty for a pass over every bucket.
         prefix:
           type: string
         initiator:
@@ -6641,7 +6653,15 @@ components:
           description: The workers it has alive now.
         connections:
           type: integer
-          description: The deletes it has in flight now.
+          description: The operations it has in flight now - deletes, an upload's request, an object a service deals with.
+        bytes:
+          type: integer
+          format: int64
+          description: The bytes it has moved - of an upload, those received; of a scrub, those verified.
+        bytes_total:
+          type: integer
+          format: int64
+          description: The bytes it has to move; -1 when it is not known.
         may_cancel:
           type: boolean
           description: Whether the caller may stop it.

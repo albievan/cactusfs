@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -47,6 +48,15 @@ type Scrubber struct {
 	pause  func(ctx context.Context, d time.Duration)
 	onPass func(ScrubStats)
 	active func() bool
+	// tracker shows its passes as activities (PLAN Goal AG), once given.
+	tracker tracked
+}
+
+// TrackWith has each pass shown as an activity, giving way to uploads and
+// downloads before each item, and stopped by its kill switch (PLAN Goal AG).
+// It is given before Run starts.
+func (s *Scrubber) TrackWith(t Tracker) {
+	s.tracker.set(t)
 }
 
 // ScrubberConfig lists what a Scrubber depends on.
@@ -110,6 +120,8 @@ func (s *Scrubber) Run(ctx context.Context, interval time.Duration) {
 		case errors.Is(err, errStandby):
 			s.logger.InfoContext(ctx, "scrub pass handed over: this node no longer leads", slog.Int("objects", stats.Objects))
 			continue
+		case errors.Is(err, context.Canceled):
+			s.logger.InfoContext(ctx, "scrub pass stopped by its kill switch", slog.Int("objects", stats.Objects))
 		case err != nil:
 			s.logger.ErrorContext(ctx, "scrub pass failed", slog.Any("error", err))
 		default:
@@ -137,6 +149,13 @@ func (s *Scrubber) isActive() bool {
 
 // RunOnce checks every object once.
 func (s *Scrubber) RunOnce(ctx context.Context) (ScrubStats, error) {
+	ctx, pass := s.tracker.beginService(ctx, activity.KindScrub, "")
+	stats, err := s.runOnce(withPass(ctx, pass))
+	pass.End(ctx, err)
+	return stats, err
+}
+
+func (s *Scrubber) runOnce(ctx context.Context) (ScrubStats, error) {
 	var stats ScrubStats
 	buckets, err := s.buckets.ListBuckets(ctx)
 	if err != nil {
@@ -185,7 +204,15 @@ func (s *Scrubber) scrubBucket(ctx context.Context, bucketName string, stats *Sc
 				return errStandby
 			}
 			if !version.DeleteMarker {
+				pass := passOf(ctx)
+				done, err := pass.Item(ctx)
+				if err != nil {
+					return err
+				}
+				bytes, unrecoverable := stats.Bytes, stats.Unrecoverable
 				s.scrubObject(ctx, version, stats)
+				pass.Bytes(stats.Bytes - bytes)
+				done(stats.Unrecoverable > unrecoverable)
 			}
 		}
 		if !more {

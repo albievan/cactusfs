@@ -360,6 +360,9 @@ type Activity struct {
 	CancelledBy                  string                 `protobuf:"bytes,21,opt,name=cancelled_by,json=cancelledBy,proto3" json:"cancelled_by,omitempty"`
 	Threads                      int32                  `protobuf:"varint,22,opt,name=threads,proto3" json:"threads,omitempty"`
 	Connections                  int32                  `protobuf:"varint,23,opt,name=connections,proto3" json:"connections,omitempty"`
+	InitiatorService             string                 `protobuf:"bytes,24,opt,name=initiator_service,json=initiatorService,proto3" json:"initiator_service,omitempty"`
+	Bytes                        int64                  `protobuf:"varint,25,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	BytesTotal                   int64                  `protobuf:"varint,26,opt,name=bytes_total,json=bytesTotal,proto3" json:"bytes_total,omitempty"`
 	unknownFields                protoimpl.UnknownFields
 	sizeCache                    protoimpl.SizeCache
 }
@@ -551,6 +554,27 @@ func (x *Activity) GetThreads() int32 {
 func (x *Activity) GetConnections() int32 {
 	if x != nil {
 		return x.Connections
+	}
+	return 0
+}
+
+func (x *Activity) GetInitiatorService() string {
+	if x != nil {
+		return x.InitiatorService
+	}
+	return ""
+}
+
+func (x *Activity) GetBytes() int64 {
+	if x != nil {
+		return x.Bytes
+	}
+	return 0
+}
+
+func (x *Activity) GetBytesTotal() int64 {
+	if x != nil {
+		return x.BytesTotal
 	}
 	return 0
 }
@@ -3179,7 +3203,7 @@ const file_cactusfs_node_v1_node_proto_rawDesc = "" +
 	"\x06budget\x18\x04 \x01(\x05R\x06budget\x12\x10\n" +
 	"\x03max\x18\x05 \x01(\x05R\x03max\x12\x18\n" +
 	"\athreads\x18\x06 \x01(\x05R\athreads\x12 \n" +
-	"\vconnections\x18\a \x01(\x05R\vconnections\"\x91\x06\n" +
+	"\vconnections\x18\a \x01(\x05R\vconnections\"\xf5\x06\n" +
 	"\bActivity\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\anode_id\x18\x02 \x01(\tR\x06nodeId\x12\x12\n" +
@@ -3205,7 +3229,11 @@ const file_cactusfs_node_v1_node_proto_rawDesc = "" +
 	"stopReason\x12!\n" +
 	"\fcancelled_by\x18\x15 \x01(\tR\vcancelledBy\x12\x18\n" +
 	"\athreads\x18\x16 \x01(\x05R\athreads\x12 \n" +
-	"\vconnections\x18\x17 \x01(\x05R\vconnections\"?\n" +
+	"\vconnections\x18\x17 \x01(\x05R\vconnections\x12+\n" +
+	"\x11initiator_service\x18\x18 \x01(\tR\x10initiatorService\x12\x14\n" +
+	"\x05bytes\x18\x19 \x01(\x03R\x05bytes\x12\x1f\n" +
+	"\vbytes_total\x18\x1a \x01(\x03R\n" +
+	"bytesTotal\"?\n" +
 	"\x0fActivityRefusal\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\x03R\x05count\"7\n" +

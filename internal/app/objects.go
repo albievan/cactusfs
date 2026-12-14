@@ -62,8 +62,17 @@ type ObjectService struct {
 	previews       previewLimiter
 
 	// governor counts the uploads and downloads in flight, which the
-	// background gives way to (PLAN Goal AG); nil counts nothing.
+	// background gives way to (PLAN Goal AG); nil counts nothing. tracker
+	// follows each upload as an activity, once it is given.
 	governor *Governor
+	tracker  tracked
+}
+
+// TrackWith has every upload followed as an activity (PLAN Goal AG): the
+// activities are made after the objects they delete with, so they are given
+// here, before the node serves.
+func (s *ObjectService) TrackWith(t Tracker) {
+	s.tracker.set(t)
 }
 
 // ObjectServiceConfig lists what an ObjectService depends on.
@@ -181,6 +190,11 @@ type PutInput struct {
 	// whether the version may be stored with them.
 	Tags []object.Tag
 
+	// Abort, when not nil, ends a read of Body that waits for a client that
+	// has stopped sending: the inbound adapter sets it, and it is called
+	// when the upload is stopped by its kill switch (PLAN Goal AG).
+	Abort func()
+
 	// Verify is called once Body has been read to its end and before
 	// anything becomes durable. It returns the entity tag of the content,
 	// or an error wrapping domain.ErrBadDigest when the content does not
@@ -204,6 +218,19 @@ type PutInput struct {
 // stable storage, commit the version through Raft, and only then return.
 func (s *ObjectService) Put(ctx context.Context, principal iam.Principal, in PutInput) (object.Version, error) {
 	defer s.governor.Foreground(principal, LoadUpload)()
+	// Each upload is an activity (PLAN Goal AG): seen, with its bytes,
+	// stopped by its kill switch, and committed when its client has gone
+	// once every byte has arrived.
+	ctx, pass := s.tracker.beginUpload(ctx, principal, in.Bucket, in.Size, in.Abort)
+	if pass != nil {
+		in.Body = &countedUpload{Reader: in.Body, pass: pass}
+	}
+	v, err := s.putObject(ctx, principal, in)
+	pass.End(ctx, err)
+	return v, err
+}
+
+func (s *ObjectService) putObject(ctx context.Context, principal iam.Principal, in PutInput) (object.Version, error) {
 	tags, err := object.TagMap(in.Tags)
 	if err != nil {
 		return object.Version{}, fmt.Errorf("object.Put: %w", err)

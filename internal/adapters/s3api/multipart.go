@@ -230,7 +230,7 @@ func (h *Handler) uploadPart(ctx context.Context, req *request, query url.Values
 	defer clear(customerKey)
 	part, err := h.cfg.Objects.UploadPart(ctx, req.principal, app.UploadPartInput{
 		Bucket: ref.Bucket, Key: ref.Key, UploadID: ref.UploadID, Number: number, CustomerKey: customerKey,
-		Body: body.body, Size: body.size, Verify: body.verify,
+		Body: body.body, Size: body.size, Verify: body.verify, Abort: req.abortRead,
 		Checksums: func() map[string]string { return body.checksums },
 		// A part of a replica upload is taken only when it is signed
 		// (ADR-0026); which upload it is, the use case knows.

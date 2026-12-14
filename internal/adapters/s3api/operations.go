@@ -215,6 +215,7 @@ func (h *Handler) putObject(ctx context.Context, req *request) error {
 		return err
 	}
 	in := app.PutInput{
+		Abort:              req.abortRead,
 		Tags:               tags,
 		Lock:               lock,
 		SSE:                sse,

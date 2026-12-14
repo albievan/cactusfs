@@ -167,7 +167,8 @@ type UploadPartInput struct {
 	Key      string
 	UploadID object.ID
 	Number   int
-	// Body, Size and Verify are as in PutInput.
+	// Body, Size, Abort and Verify are as in PutInput.
+	Abort  func()
 	Body   io.Reader
 	Size   int64
 	Verify func() (etag string, err error)
@@ -192,7 +193,12 @@ type UploadPartInput struct {
 // committed through Raft before it is acknowledged.
 func (s *ObjectService) UploadPart(ctx context.Context, principal iam.Principal, in UploadPartInput) (object.Part, error) {
 	defer s.governor.Foreground(principal, LoadUpload)()
+	ctx, pass := s.tracker.beginUpload(ctx, principal, in.Bucket, in.Size, in.Abort)
+	if pass != nil {
+		in.Body = &countedUpload{Reader: in.Body, pass: pass}
+	}
 	part, err := s.uploadPart(ctx, principal, in)
+	pass.End(ctx, err)
 	if err != nil {
 		return object.Part{}, fmt.Errorf("object.UploadPart: %w", err)
 	}
