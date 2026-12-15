@@ -52,6 +52,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		search        *app.SearchService
 		idempotency   *app.IdempotencyService
 		transforms    *app.TransformService
+		subSettings   *app.SubBucketSettingsService
 	}{
 		iam: app.NewIAMService(app.IAMServiceConfig{
 			Store: identities, Trail: identities, Authz: f.authz, Auditor: auditor, KMS: f.kms, Hasher: &porttest.Hasher{},
@@ -86,7 +87,9 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		idempotency: app.NewIdempotencyService(identities, f.kms, f.clock, rand.Reader).WithAuthorizer(f.authz),
 		transforms: app.NewTransformService(app.TransformServiceConfig{
 			Buckets: f.meta, Authz: f.authz, Auditor: auditor, IAM: identities, Clock: f.clock, Entropy: rand.Reader,
+			SubBuckets: f.meta, SubBucketSettings: f.meta,
 		}),
+		subSettings: app.NewSubBucketSettingsService(f.meta, f.authz, auditor),
 	}
 	var err error
 	if services.search, err = app.NewSearchService(app.SearchServiceConfig{
@@ -210,6 +213,11 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 			ItemLength: 6, ItemClass: bucket.ItemDigits, SequenceLength: 1, Extension: bucket.ExtensionRequired,
 		}}
 		ignore(services.transforms.Put(ctx, p, "photos", []bucket.TransformRule{transformRule}))
+		// Into a sub-bucket of the target (ADR-0045): s3:PutObject on its
+		// keys.
+		intoTeam := transformRule
+		intoTeam.TargetSubBucket = "team"
+		ignore(services.transforms.Put(ctx, p, "photos", []bucket.TransformRule{intoTeam}))
 		ignore(services.transforms.Get(ctx, p, "photos"))
 		ignore(services.transforms.Test(ctx, p, "photos", "0231231.jpg"))
 		ignore(nil, services.transforms.Delete(ctx, p, "photos"))
@@ -219,6 +227,9 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		// Sub-buckets.
 		ignore(services.subBuckets.Put(ctx, p, "photos", "team", subPolicy))
 		ignore(services.subBuckets.List(ctx, p, "photos"))
+		ignore(services.subBuckets.ListPage(ctx, p, "photos", "team", "", "", 10))
+		ignore(services.subBuckets.Create(ctx, p, "photos", "team/inner", nil))
+		ignore(services.subBuckets.Delete(ctx, p, "photos", "team/inner"))
 		ignore(services.subBuckets.Get(ctx, p, "photos", "team"))
 		ignore(services.subBuckets.Put(ctx, p, "photos", "empty", nil))
 		ignore(services.subBuckets.Delete(ctx, p, "photos", "empty"))
@@ -284,6 +295,9 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		ignore(services.cluster.Status(ctx, p))
 		ignore(services.cluster.Maintenance(ctx, p))
 		ignore(settings.Get(ctx, p))
+		// The settings of sub-buckets (ADR-0039).
+		ignore(services.subSettings.Get(ctx, p))
+		ignore(services.subSettings.Put(ctx, p, bucket.SubBucketSettings{MaxDepth: 4}))
 		ignore(mailSettings.Put(ctx, p, app.MailSettingsInput{Settings: mail.Settings{
 			Host: "smtp.example.com", Port: 587, TLS: mail.TLSStartTLS, From: "cactusfs@example.com", ConsoleURL: "https://console.example.com",
 		}}))
@@ -389,10 +403,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 // domain's, written first (PLAN AC.1), and the walk must not reach them
 // until the step that asks them takes them off this list.
 func askedLater() map[iam.Action]string {
-	return map[iam.Action]string{
-		iam.ActionGetSubBucketSettings: "PLAN AC.5 (SubBucketSettingsService)",
-		iam.ActionPutSubBucketSettings: "PLAN AC.5 (SubBucketSettingsService)",
-	}
+	return map[iam.Action]string{}
 }
 
 // askedByAdapters are the actions of the catalogue that no use case asks -

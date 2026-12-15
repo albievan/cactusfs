@@ -363,7 +363,8 @@ func TestExplain(t *testing.T) {
 			name: "a sub-bucket's policy", caller: f.gus, ask: about(bob, iam.ActionPutObject, objectAt("site", "reports/q1.csv")),
 			recorded: "decision",
 			check: func(t *testing.T, got app.AccessExplanation) {
-				want := []app.Citation{{Source: iam.SourceSubBucket, Effect: iam.Allow, Readable: true}}
+				// The citation names the sub-bucket of the statement (ADR-0039).
+				want := []app.Citation{{Source: iam.SourceSubBucket, Effect: iam.Allow, Readable: true, SubBucket: "reports"}}
 				if !got.Allowed || got.Source != iam.SourceSubBucket || !slices.Equal(got.Statements, want) || got.KeyPolicy != nil {
 					t.Errorf("bob in reports: %+v", got)
 				}

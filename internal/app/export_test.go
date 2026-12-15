@@ -92,10 +92,16 @@ func PrimeBucketPolicies(ctx context.Context, all ports.BucketPolicies) {
 }
 
 // PrimeSubBuckets tells the request scope of ctx of a page of the
-// sub-buckets of a bucket, as a listing of them does; complete says that the
-// page is all the bucket has.
+// sub-buckets of the first level of a bucket, as a listing of them does;
+// complete says that the page is all the bucket has of that level.
 func PrimeSubBuckets(ctx context.Context, bucketName string, subs []bucket.SubBucket, complete bool) {
-	primeSubBuckets(ctx, bucketName, subs, complete)
+	primeSubBuckets(ctx, bucketName, "", subs, complete)
+}
+
+// PrimeSubBucketsIn tells the request scope of ctx of a page of the
+// sub-buckets inside parent, as a listing of them does.
+func PrimeSubBucketsIn(ctx context.Context, bucketName, parent string, subs []bucket.SubBucket) {
+	primeSubBuckets(ctx, bucketName, parent, subs, false)
 }
 
 // KeepUploadLeases is one pass of the keeper of upload leases as Run makes

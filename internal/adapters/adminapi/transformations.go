@@ -256,7 +256,7 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 		}
 		limit = *l
 	}
-	page, err := subBuckets.ListPage(ctx, who(ctx), request.Bucket, startAfter, prefix, limit)
+	page, err := subBuckets.ListPage(ctx, who(ctx), request.Bucket, "", startAfter, prefix, limit)
 	if err != nil {
 		return nil, err
 	}

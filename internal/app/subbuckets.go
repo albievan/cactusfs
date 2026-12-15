@@ -16,7 +16,8 @@ import (
 )
 
 // SubBucketService holds the use cases of the sub-buckets of a bucket
-// (ADR-0017): named first-level prefixes, each with a policy of its own.
+// (ADR-0017): named prefixes, each with a policy of its own, which nest
+// (ADR-0039) - a sub-bucket is named by its path, "a/b" inside "a".
 // Every one passes the single authorizer first, with the actions of
 // sub-buckets asked on the bucket, and every change carries its audit record
 // into the Raft entry that makes it: a change is never made without its
@@ -85,83 +86,111 @@ type SubBucketPage struct {
 	Next string
 }
 
-// List returns the first ListedSubBuckets sub-buckets of a bucket that the
-// caller is shown, as ListPage does from the start; ListPage reaches the
-// others. It is what the deprecated listing of the admin API answers
-// (ADR-0043).
+// List returns the first ListedSubBuckets sub-buckets of the first level of
+// a bucket that the caller is shown, as ListPage does from the start; never
+// a nested one (ADR-0039). ListPage reaches the others. It is what the
+// deprecated listing of the admin API answers (ADR-0043).
 func (s *SubBucketService) List(ctx context.Context, principal iam.Principal, bucketName string) ([]bucket.SubBucket, error) {
-	page, err := s.listPage(ctx, principal, bucketName, "", "", ListedSubBuckets)
+	page, err := s.listPage(ctx, principal, bucketName, "", "", "", ListedSubBuckets)
 	if err != nil {
 		return nil, fmt.Errorf("subbucket.List: %w", err)
 	}
 	return page.SubBuckets, nil
 }
 
-// ListPage returns a page of at most limit sub-buckets of a bucket - 1 to
-// ports.MaxSubBucketPage; 0 is the most - in name order, after startAfter
-// and of names that begin with namePrefix, without their policies. A
-// caller who holds s3:ListSubBuckets on the bucket, or may list the bucket
-// (ADR-0038), is given every one. Any other caller is given those whose
-// keys they may list - each decided as a listing of the bucket with the
-// sub-bucket's prefix is (ObjectService.List), from the bucket's policy and
-// the sub-bucket's - and a sub-bucket they may not list is left out, not
-// refused: it is invisible, and no continuation names it (ADR-0017).
+// ListPage returns a page of at most limit sub-buckets of one level of a
+// bucket - 1 to ports.MaxSubBucketPage; 0 is the most - in name order,
+// after the path startAfter and of last segments that begin with
+// namePrefix, without their policies. The level is the first when parent is
+// "", and otherwise the sub-buckets directly inside the sub-bucket whose
+// path is parent (ADR-0039); a sub-bucket's Name is its whole path.
 //
-// A caller to whom nothing of the bucket is visible - who may neither list
-// the sub-buckets, nor the bucket, nor the keys of any of its sub-buckets -
-// is refused s3:ListSubBuckets, and the refusal is audited; such a caller is
-// not told whether the bucket is there either. That is decided of the whole
-// bucket, not of the page: a page with nothing to show for one who sees
-// sub-buckets elsewhere is an empty page. A continuation is given only when
-// a sub-bucket the caller is shown follows, or when the time of the call
+// A caller who holds s3:ListSubBuckets on the bucket, or may list the keys
+// of the level - the bucket's, or for a parent those under its prefix - is
+// given every one: a sub-bucket follows its bucket and a nested one its
+// parent (ADR-0038, ADR-0039). Any other caller is given those whose keys
+// they may list - each decided as a listing of the bucket with the
+// sub-bucket's prefix is (ObjectService.List), from the bucket's policy and
+// the policies of the chain of sub-buckets it is in - and a sub-bucket they
+// may not list is left out, not refused: it is invisible, and no
+// continuation names it (ADR-0017).
+//
+// A caller to whom nothing of the level is visible - who may neither list
+// the sub-buckets, nor the keys of the level, nor the keys of any
+// sub-bucket of it - is refused s3:ListSubBuckets, and the refusal is
+// audited; such a caller is not told whether the bucket, or the parent, is
+// there either. For the first level that is decided of the whole level, not
+// of the page: a page with nothing to show for one who sees sub-buckets
+// elsewhere on it is an empty page. A continuation is given only when a
+// sub-bucket the caller is shown follows, or when the time of the call
 // (MaxSearchTime) ran out after the page was found. When it runs out before
-// anything is found, whoever may not list the bucket is refused, as whoever
+// anything is found, whoever may not list the level is refused, as whoever
 // sees nothing is - fail-closed and audited - and whoever may is told
-// domain.ErrUnavailable. The error wraps domain.ErrBucketNotFound or, for
-// a limit out of range, domain.ErrInvalidArgument.
-func (s *SubBucketService) ListPage(ctx context.Context, principal iam.Principal, bucketName, startAfter, namePrefix string, limit int) (SubBucketPage, error) {
+// domain.ErrUnavailable. The error wraps domain.ErrBucketNotFound, or
+// domain.ErrSubBucketNotFound for a parent the bucket does not have, told
+// only to whoever may list the level, or - for a limit out of range or a
+// parent that cannot hold sub-buckets - domain.ErrInvalidArgument.
+func (s *SubBucketService) ListPage(ctx context.Context, principal iam.Principal, bucketName, parent, startAfter, namePrefix string, limit int) (SubBucketPage, error) {
 	switch {
 	case limit == 0:
 		limit = ports.MaxSubBucketPage
 	case limit < 0 || limit > ports.MaxSubBucketPage:
 		return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w: a page holds 1 to %d sub-buckets", domain.ErrInvalidArgument, ports.MaxSubBucketPage)
 	}
-	page, err := s.listPage(ctx, principal, bucketName, startAfter, namePrefix, limit)
+	if parent != "" {
+		// A parent that cannot hold sub-buckets says nothing of the
+		// bucket: refused before anything is asked.
+		if err := bucket.ValidateSubBucketPath(parent, bucket.MaxSubBucketDepth-1); err != nil {
+			return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w: a parent of sub-buckets is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
+		}
+	}
+	page, err := s.listPage(ctx, principal, bucketName, parent, startAfter, namePrefix, limit)
 	if err != nil {
 		return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w", err)
 	}
 	return page, nil
 }
 
-// listPage is ListPage with a limit that was checked.
-func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal, bucketName, startAfter, namePrefix string, limit int) (SubBucketPage, error) {
+// levelListing is the listing a level of sub-buckets follows: of the
+// bucket, or of the keys of the parent.
+func levelListing(principal iam.Principal, bucketName, parent string) iam.Request {
+	listing := listRequest(principal, bucketName)
+	if parent != "" {
+		listing.ListPrefix = parent + "/"
+	}
+	return listing
+}
+
+// listPage is ListPage with a limit and a parent that were checked.
+func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal, bucketName, parent, startAfter, namePrefix string, limit int) (SubBucketPage, error) {
 	ctx = withScope(ctx)
 	asked := bucketRequest(principal, iam.ActionListSubBuckets, bucketName)
-	// A sub-bucket follows its bucket (PLAN Goal AB, ADR-0038): who may
-	// list the bucket sees every sub-bucket of it, as they see every key -
-	// decided by the authorizer, so that a Deny of s3:ListSubBuckets holds.
+	// A sub-bucket follows its bucket (PLAN Goal AB, ADR-0038), and a
+	// nested one its parent (ADR-0039): who may list the keys of the level
+	// sees every sub-bucket of it, as they see every key - decided by the
+	// authorizer, so that a Deny of s3:ListSubBuckets holds.
 	followed := asked
-	whole := listRequest(principal, bucketName)
+	whole := levelListing(principal, bucketName, parent)
 	followed.Follows = &whole
 	everything, err := s.authz.Allowed(ctx, followed)
 	if err != nil {
 		return SubBucketPage{}, err
 	}
 	if everything {
-		subs, next, err := s.store.ListSubBucketsPage(ctx, bucketName, "", startAfter, namePrefix, limit)
+		subs, next, err := s.store.ListSubBucketsPage(ctx, bucketName, parent, startAfter, namePrefix, limit)
 		if err != nil {
 			return SubBucketPage{}, err
 		}
 		return SubBucketPage{SubBuckets: summaries(subs), Next: next}, nil
 	}
-	// Who may list the bucket and still not its sub-buckets is refused them
-	// by a Deny, which holds whatever the bucket allows: refused through the
-	// gate, audited.
-	listsBucket, err := s.authz.Allowed(ctx, whole)
+	// Who may list the level and still not its sub-buckets is refused them
+	// by a Deny, which holds whatever the listing allows: refused through
+	// the gate, audited.
+	listsLevel, err := s.authz.Allowed(ctx, whole)
 	if err != nil {
 		return SubBucketPage{}, err
 	}
-	if listsBucket {
+	if listsLevel {
 		if err := s.authz.Authorize(ctx, followed); err != nil {
 			return SubBucketPage{}, err
 		}
@@ -169,13 +198,13 @@ func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal
 	// One more than the page is looked for, so that a continuation is
 	// given only when a sub-bucket the caller is shown follows: it never
 	// says that hidden ones do.
-	visible, ended, err := s.visibleSubBuckets(ctx, principal, bucketName, startAfter, namePrefix, limit+1)
+	visible, ended, err := s.visibleSubBuckets(ctx, principal, bucketName, parent, startAfter, namePrefix, limit+1)
 	switch {
-	case errors.Is(err, domain.ErrBucketNotFound) && !listsBucket:
+	case (errors.Is(err, domain.ErrBucketNotFound) || errors.Is(err, domain.ErrSubBucketNotFound)) && !listsLevel:
 		return SubBucketPage{}, s.refuse(ctx, asked, err)
-	case errors.Is(err, errSubBucketsOutOfTime) && !listsBucket:
+	case errors.Is(err, errSubBucketsOutOfTime) && !listsLevel:
 		// Nothing shown in the time of a call: whoever may not list the
-		// bucket is refused, as whoever sees nothing of it is, and the
+		// level is refused, as whoever sees nothing of it is, and the
 		// refusal is audited - the failure would say that it is there.
 		if refused := s.refuse(ctx, asked, nil); refused != nil {
 			return SubBucketPage{}, refused
@@ -193,15 +222,15 @@ func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal
 		// The time ran out after these: the caller goes on after them.
 		next = visible[len(visible)-1].Name
 	}
-	if len(visible) == 0 && !listsBucket {
-		// Nothing on this page. Whoever sees nothing of the whole bucket is
+	if len(visible) == 0 && !listsLevel {
+		// Nothing on this page. Whoever sees nothing of the whole level is
 		// refused; a page of nothing from the start, of no prefix, says
 		// that already.
 		seesSome := false
 		if startAfter != "" || namePrefix != "" {
-			some, _, err := s.visibleSubBuckets(ctx, principal, bucketName, "", "", 1)
+			some, _, err := s.visibleSubBuckets(ctx, principal, bucketName, parent, "", "", 1)
 			switch {
-			case errors.Is(err, domain.ErrBucketNotFound):
+			case errors.Is(err, domain.ErrBucketNotFound), errors.Is(err, domain.ErrSubBucketNotFound):
 				return SubBucketPage{}, s.refuse(ctx, asked, err)
 			case errors.Is(err, errSubBucketsOutOfTime):
 				// Not found in time is not seen: refused, fail-closed.
@@ -224,8 +253,9 @@ func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal
 var errSubBucketsOutOfTime = errors.New("the sub-buckets could not be decided in the time of a call")
 
 // visibleSubBuckets returns, in name order, at most want of the sub-buckets
-// after startAfter and of names that begin with namePrefix that the caller
-// may list the keys of, and whether it came to the end of them. It reads
+// of one level - inside parent, or of the first level when it is "" - after
+// startAfter and of last segments that begin with namePrefix that the
+// caller may list the keys of, and whether it came to the end of them. It reads
 // the store a page of ports.MaxSubBucketPage at a time, for as long as it
 // takes to find want or to come to the end, and tells the authorizer each
 // page it read, so that it decides from that reading (primeSubBuckets):
@@ -234,7 +264,7 @@ var errSubBucketsOutOfTime = errors.New("the sub-buckets could not be decided in
 // It begins no new page after MaxSearchTime and answers what it found by
 // then, ended false; when that is nothing the error is
 // domain.ErrUnavailable wrapping errSubBucketsOutOfTime.
-func (s *SubBucketService) visibleSubBuckets(ctx context.Context, principal iam.Principal, bucketName, startAfter, namePrefix string, want int) ([]bucket.SubBucket, bool, error) {
+func (s *SubBucketService) visibleSubBuckets(ctx context.Context, principal iam.Principal, bucketName, parent, startAfter, namePrefix string, want int) ([]bucket.SubBucket, bool, error) {
 	began := s.clock.Now()
 	visible := []bucket.SubBucket{}
 	after := startAfter
@@ -242,11 +272,11 @@ func (s *SubBucketService) visibleSubBuckets(ctx context.Context, principal iam.
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		subs, more, err := s.store.ListSubBucketsPage(ctx, bucketName, "", after, namePrefix, ports.MaxSubBucketPage)
+		subs, more, err := s.store.ListSubBucketsPage(ctx, bucketName, parent, after, namePrefix, ports.MaxSubBucketPage)
 		if err != nil {
 			return nil, false, err
 		}
-		primeSubBuckets(ctx, bucketName, subs, after == "" && namePrefix == "" && more == "")
+		primeSubBuckets(ctx, bucketName, parent, subs, after == "" && namePrefix == "" && more == "")
 		for _, sub := range subs {
 			listing := listRequest(principal, bucketName)
 			listing.ListPrefix = sub.Prefix()
@@ -343,14 +373,19 @@ func (s *SubBucketService) GetPolicy(ctx context.Context, principal iam.Principa
 // without a policy of its own, and one it had is removed. The caller must
 // hold s3:PutSubBucket on the bucket.
 //
-// The policy is confined to the sub-bucket by iam.ParseSubBucketPolicy
-// before anything is proposed: one it refuses is an error wrapping
+// name is the path of the sub-bucket (ADR-0039): "a/b" is b inside a. The
+// policy is confined to the sub-bucket by iam.ParseSubBucketPolicy before
+// anything is proposed: one it refuses is an error wrapping
 // domain.ErrInvalidPolicy and the parser's *iam.PolicyError, with every
-// fault of the document (PolicyFaults), and nothing is changed. A name a sub-bucket
-// cannot have wraps domain.ErrInvalidArgument. The eleventh sub-bucket of a
-// bucket is refused with domain.ErrTooManySubBuckets, decided when the
-// change is committed. The error wraps domain.ErrBucketNotFound when there
-// is no such bucket.
+// fault of the document (PolicyFaults), and nothing is changed. A path no
+// sub-bucket can have wraps domain.ErrInvalidArgument, and one of more than
+// bucket.MaxSubBucketDepth segments domain.ErrSubBucketTooDeep. Where the
+// change is committed, a new nested sub-bucket whose parent is not there is
+// refused with domain.ErrNoSuchParentSubBucket and one deeper than the
+// deployment's setting with domain.ErrSubBucketTooDeep; below metadata
+// level 12 a path is domain.ErrUnavailable, and below 11 the eleventh
+// sub-bucket of a bucket domain.ErrTooManySubBuckets. The error wraps
+// domain.ErrBucketNotFound when there is no such bucket.
 //
 // It returns what this call put, with the time the sub-bucket was created
 // as it is stored. Should that not be readable right after the change, which
@@ -371,11 +406,12 @@ func (s *SubBucketService) Put(ctx context.Context, principal iam.Principal, buc
 // the change is applied (ADR-0038).
 func (s *SubBucketService) put(ctx context.Context, principal iam.Principal, bucketName, name string, policy []byte, create bool) (bucket.SubBucket, error) {
 	details := map[string]string{"sub_bucket": name, "policy": "none"}
+	// The path is judged alike with a policy and without one.
+	if err := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth); err != nil {
+		return bucket.SubBucket{}, fmt.Errorf("subbucket.Put: %w", err)
+	}
 	if len(policy) == 0 {
 		policy = nil
-		if err := bucket.ValidateSubBucketName(name); err != nil {
-			return bucket.SubBucket{}, fmt.Errorf("subbucket.Put: %w", err)
-		}
 	} else {
 		parsed, err := iam.ParseSubBucketPolicy(policy, bucketName, name)
 		if err != nil {
@@ -444,9 +480,9 @@ func (s *SubBucketService) Create(ctx context.Context, principal iam.Principal, 
 }
 
 // Delete removes a sub-bucket and its policy; its keys are not deleted with
-// it. Only an empty one is removed: one under whose name the bucket holds
-// no object, no older version, no delete marker and no upload in progress,
-// decided when the change is committed. The caller must hold
+// it. Only an empty one is removed: one under whose path the bucket holds
+// no object, no older version, no delete marker, no upload in progress and
+// no sub-bucket (ADR-0039), decided when the change is committed. The caller must hold
 // s3:DeleteSubBucket on the bucket. The error wraps
 // domain.ErrBucketNotFound, domain.ErrSubBucketNotFound or
 // domain.ErrSubBucketNotEmpty.

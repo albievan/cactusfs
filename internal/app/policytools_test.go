@@ -381,8 +381,15 @@ func TestValidatePolicyRequests(t *testing.T) {
 			return f.tools.ValidateBucket(ctx, f.admin, "site", nil)
 		}, domain.ErrInvalidArgument},
 		{"a sub-bucket name no sub-bucket has", func() (app.PolicyValidation, error) {
-			return f.tools.ValidateSubBucket(ctx, f.admin, "site", "a/b", []byte(subValid))
+			return f.tools.ValidateSubBucket(ctx, f.admin, "site", "a//b", []byte(subValid))
 		}, domain.ErrInvalidArgument},
+		// A path is a sub-bucket's name, as Put takes it (ADR-0039).
+		{"a path, its policy confined to it", func() (app.PolicyValidation, error) {
+			return f.tools.ValidateSubBucket(ctx, f.admin, "site", "team/inner", []byte(strings.ReplaceAll(subValid, "site/team/", "site/team/inner/")))
+		}, nil},
+		{"a path deeper than any sub-bucket", func() (app.PolicyValidation, error) {
+			return f.tools.ValidateSubBucket(ctx, f.admin, "site", strings.Repeat("a/", 15)+"a", []byte(subValid))
+		}, domain.ErrSubBucketTooDeep},
 		{"a sub-bucket in a bucket name no bucket has", func() (app.PolicyValidation, error) {
 			return f.tools.ValidateSubBucket(ctx, f.admin, "A", "team", []byte(subValid))
 		}, domain.ErrInvalidArgument},

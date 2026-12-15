@@ -1811,6 +1811,10 @@ func TestSearchNarrowedToSubBuckets(t *testing.T) {
 		// want is what is found in the end; nil when the search is
 		// refused, and then once in the audit trail.
 		want []string
+		// deeper is how many sub-buckets of the prefix's chain below the
+		// first level the authorizer reads a page (ADR-0039): each could
+		// be registered with a Deny, and no page told of it.
+		deeper int64
 	}{
 		"all buckets":                             {principal: bob, want: allOfBobs},
 		"all buckets, a result a page":            {principal: bob, limit: 1, want: allOfBobs},
@@ -1829,7 +1833,7 @@ func TestSearchNarrowedToSubBuckets(t *testing.T) {
 		// list, matched against the names in it.
 		"alpha under reports/, bob's sub-bucket":        {principal: bob, bucket: "alpha", prefix: "reports/", want: allOfBobs[:3]},
 		"under reports/, a result a page":               {principal: bob, bucket: "alpha", prefix: "reports/", limit: 1, want: allOfBobs[:3]},
-		"a folder inside bob's sub-bucket":              {principal: bob, bucket: "alpha", prefix: "reports/deep/", want: allOfBobs[:1]},
+		"a folder inside bob's sub-bucket":              {principal: bob, bucket: "alpha", prefix: "reports/deep/", want: allOfBobs[:1], deeper: 1},
 		"a folder bob may not list, in a bucket he may": {principal: bob, bucket: "alpha", prefix: "private/"},
 		"a prefix over three sub-buckets of theta":      {principal: bob, bucket: "theta", prefix: "a", limit: 1, want: allOfBobs[5:]},
 		"root, under reports":                           {principal: porttest.Root(), bucket: "alpha", prefix: "reports", limit: 1, want: []string{"o:alpha/reports-x/q5.csv", "o:alpha/reports/deep/q3.csv", "o:alpha/reports/q1.csv", "o:alpha/reports/q2.csv"}},
@@ -1891,7 +1895,7 @@ func TestSearchNarrowedToSubBuckets(t *testing.T) {
 			}
 			wantReads := int64(0)
 			if tt.bucket != "" && !tt.principal.Root {
-				wantReads = int64(len(pages))
+				wantReads = int64(len(pages)) * (1 + tt.deeper)
 			}
 			if reads := consistent.reads.Load(); reads != wantReads || f.policies.one.Load() != 0 {
 				t.Errorf("the authorizer read the store consistently %d and %d times in %d pages, want %d and none",

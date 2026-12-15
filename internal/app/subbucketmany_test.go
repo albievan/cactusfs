@@ -386,7 +386,7 @@ func TestSubBucketServiceListPage(t *testing.T) {
 			var got []string
 			after, pages := tt.startAfter, 0
 			for {
-				page, err := f.subs.ListPage(ctx, tt.principal, "site", after, tt.prefix, tt.limit)
+				page, err := f.subs.ListPage(ctx, tt.principal, "site", "", after, tt.prefix, tt.limit)
 				if tt.err != nil {
 					if !errors.Is(err, tt.err) {
 						t.Fatalf("ListPage = %+v, %v; want %v", page, err, tt.err)
@@ -652,7 +652,7 @@ func TestSubBucketServiceListPageInTheTimeOfACall(t *testing.T) {
 			manySubBuckets(t, f.meta, 2500, tt.policies)
 			// A second a reading: the third page is not begun.
 			subs := app.NewSubBucketService(f.meta, f.authz, f.auditor, &stepClock{now: testNow, step: time.Second}, slog.New(slog.DiscardHandler))
-			page, err := subs.ListPage(ctx, subBob, "site", tt.startAfter, "", 10)
+			page, err := subs.ListPage(ctx, subBob, "site", "", tt.startAfter, "", 10)
 			if tt.denied {
 				if !errors.Is(err, domain.ErrAccessDenied) || errors.Is(err, domain.ErrUnavailable) {
 					t.Fatalf("ListPage = %+v, %v; want it refused", page, err)

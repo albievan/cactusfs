@@ -70,6 +70,7 @@ func newTransformFixture(t *testing.T, level int) *transformFixture {
 	f.users.keys["AKALICE"] = iam.Identity{User: alice, Key: iam.APIKey{AccessKeyID: "AKALICE"}, Policies: []iam.Document{admin}}
 	f.svc = app.NewTransformService(app.TransformServiceConfig{
 		Buckets: f.meta, Authz: f.authz, Auditor: f.auditor, IAM: f.users, Clock: f.clock, Entropy: rand.Reader,
+		SubBuckets: f.meta, SubBucketSettings: f.meta,
 	})
 	exec, err := app.NewTransformExecutor(app.TransformExecutorConfig{
 		Objects: f.objects, SubBuckets: f.subs, Lookup: f.meta, IAM: f.users, Sessions: f.sessions,

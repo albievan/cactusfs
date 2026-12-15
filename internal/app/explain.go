@@ -161,6 +161,10 @@ type Citation struct {
 	Statement int
 	// Sid is the statement's Sid, or empty.
 	Sid string
+	// SubBucket is the path of the sub-bucket whose policy the statement
+	// is in, for iam.SourceSubBucket: a request may be in several, one
+	// inside the other, and each has its say (ADR-0039).
+	SubBucket string
 }
 
 // KeyPolicyCitation is what the inline policy of an API key said.
@@ -519,12 +523,12 @@ func (s *ExplainService) undecided(ctx context.Context, gate, request iam.Reques
 }
 
 // damaged logs that a policy an explanation depends on cannot be read,
-// naming the bucket and the sub-bucket the request could be in, and never
-// what the policy says.
+// naming the bucket and the sub-buckets the request could be in, and never
+// what a policy says.
 func (s *ExplainService) damaged(ctx context.Context, request iam.Request) {
 	name, _ := subBucketOf(request)
 	s.logger.ErrorContext(ctx, "a policy an explanation depends on cannot be read; the explanation is refused",
-		slog.String("bucket", request.Resource.Bucket), slog.String("sub_bucket", name))
+		slog.String("bucket", request.Resource.Bucket), slog.String("sub_bucket", name), slog.Any("sub_bucket_chain", subBucketChainOf(request)))
 }
 
 // record appends the record of an answer to the audit trail, synchronously:
@@ -725,6 +729,7 @@ func (r citationReader) cite(ctx context.Context, statements []iam.CitedStatemen
 		citation := Citation{Source: statement.Source, Effect: statement.Effect}
 		if r.mayRead(ctx, statement) {
 			citation.Readable, citation.Policy, citation.Document, citation.Statement, citation.Sid = true, statement.Policy, statement.Document, statement.Statement, statement.Sid
+			citation.SubBucket = statement.SubBucket
 		}
 		citations = append(citations, citation)
 	}

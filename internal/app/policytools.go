@@ -164,14 +164,18 @@ func (s *PolicyToolsService) ValidateBucket(ctx context.Context, p iam.Principal
 
 // ValidateSubBucket validates the policy of a sub-bucket. It is authorized
 // as the put is, s3:PutSubBucket on the bucket, and neither the bucket nor
-// the sub-bucket is looked up. A name no bucket or sub-bucket can have, or
-// no document - a sub-bucket without a policy has nothing to validate - is
-// an error wrapping domain.ErrInvalidArgument.
+// the sub-bucket is looked up. The sub-bucket is named by its path, as Put
+// names it (ADR-0039): whether the deployment is at the level where paths
+// nest is the store's to say when the policy is put. A name no bucket or
+// sub-bucket can have, or no document - a sub-bucket without a policy has
+// nothing to validate - is an error wrapping domain.ErrInvalidArgument, and
+// a path of more than bucket.MaxSubBucketDepth segments
+// domain.ErrSubBucketTooDeep.
 func (s *PolicyToolsService) ValidateSubBucket(ctx context.Context, p iam.Principal, bucketName, name string, document []byte) (PolicyValidation, error) {
 	if bucket.ValidateName(bucketName) != nil {
 		return PolicyValidation{}, fmt.Errorf("policytools.ValidateSubBucket: %w: the bucket is no bucket name", domain.ErrInvalidArgument)
 	}
-	if err := bucket.ValidateSubBucketName(name); err != nil {
+	if err := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth); err != nil {
 		return PolicyValidation{}, fmt.Errorf("policytools.ValidateSubBucket: %w", err)
 	}
 	if len(document) == 0 {

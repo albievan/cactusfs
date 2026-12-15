@@ -227,7 +227,7 @@ func (v bucketVisibility) subBucketsMayList(ctx context.Context, principal iam.P
 		// leader: no page of it is taken for all there is, and a
 		// sub-bucket it does not hold is read from the leader when asked
 		// about (ADR-0043).
-		primeSubBuckets(ctx, bucketName, subs, false)
+		primeSubBuckets(ctx, bucketName, "", subs, false)
 		for _, sub := range subs {
 			listing := listRequest(principal, bucketName)
 			listing.ListPrefix = sub.Prefix()

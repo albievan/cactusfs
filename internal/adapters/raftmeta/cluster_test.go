@@ -394,6 +394,14 @@ func asSchema3Release(s *Store) {
 // they are proposed - stops at an entry of schema 12 and does not open a
 // state of schema 12. In an entry of schema 11 it refuses a path and a
 // document of version 2 where they are applied, as this binary does.
+//
+// It is an imitation by its supported schema only; versionOf is not pinned.
+// Proposed through it, a path is refused with domain.ErrUnavailable by the
+// level check of this binary, where the real 0.9.0 refuses it with
+// domain.ErrInvalidArgument before proposing (ValidateSubBucketName). Either
+// way nothing is proposed and no replica diverges; what the real binary
+// answers is proven by the rolling upgrade from the build of 9db867e (PLAN
+// AK.8, TestRollingUpgradeFromSchema11ToSchema12).
 func asSchema11Release(s *Store) {
 	s.supported = entrySchema11
 	s.fsm.supported = entrySchema11
