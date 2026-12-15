@@ -1,6 +1,12 @@
 # ADR-0041: Bulk deletions that survive their node (entry schema 10)
 
 - **Status:** accepted (2026-12-14, PLAN AG.11). Amends ADR-0040 (item 5 and its consequences).
+  Amended 2026-12-15 (PLAN Goal AJ, ADR-0044): only deletions are ever resumed from the
+  activity store - a run of name transformations (`transform-run`) is held in its node's
+  memory, as uploads and the node's own passes are (`TestOnlyDeletionsAreResumed`); and
+  the rule of a password-change mark - what was made at or before it plus
+  `PasswordChangeMargin` (5 s) is ended - now applies to activities (item 5) as it does
+  to sessions, and to name transformations set through the console.
 - **Deciders:** Albie (the goal and three answers), Claude (the design).
 
 ## Context
@@ -50,7 +56,11 @@ seconds".
    when its answer came.
 5. **As whom.** The initiator rebuilt as they are now (as the refresh of ADR-0040 does) with
    the stored conditions; a root deletion resumes only while the root key is the same. A
-   removed user, a revoked key or a replaced root key ends the record `failed`.
+   removed user, a revoked key or a replaced root key ends the record `failed`. So does,
+   for one started from the console, a mark of ended sessions (a changed password, a
+   revocation) when the deletion was started at or before the mark plus
+   `PasswordChangeMargin` (5 s), since the two times may come from two gateways' clocks
+   (amended 2026-12-15, PLAN Goal AJ).
 6. **Kill switch.** `activity.cancel` first - a record no live owner holds ends at once -
    then the node RPC of ADR-0040, best-effort, so that it still takes effect at once. The
    owner also learns of it from its next checkpoint, and a node that claims a record asked

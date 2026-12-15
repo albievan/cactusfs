@@ -24,8 +24,11 @@ enforced where entries are applied and checked before a write, the management AP
 metrics and alerts, and the console (PLAN 8A; "Usage and quotas", section 5); no
 published release has them yet. Sub-buckets (ADR-0017) and tag rules with a catalogue
 of tags (ADR-0018) are implemented end to end - domain, store, use cases, management
-API and console. This tree is 0.8.0 (`internal/buildinfo/VERSION`, from 2026-12-14; not
-yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+API and console. Lifecycle rules in the management API and the console's builder
+(ADR-0013), name transformations (ADR-0044) and sub-buckets without a limit, at entry
+schema 11 (ADR-0043), are implemented end to end (PLAN Goal AJ; "Name transformations",
+section 5); no published release has them yet. This tree is 0.9.0
+(`internal/buildinfo/VERSION`, from 2026-12-15; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no
@@ -95,7 +98,7 @@ Conventions that follow from it:
 | Package | Purpose |
 |---|---|
 | `internal/domain` | typed sentinel errors, and their names on the wire between nodes |
-| `internal/domain/bucket` | bucket naming rules, bucket configuration (CORS, tags), lifecycle rules, the record of a bucket's latest use (ADR-0019); sub-buckets and tag rules (ADR-0017, 0018), the usage record and the rule of a quota (`Usage.Admits`; ADR-0023, 0024); notification and replication documents and what they match (`Match`, `Replicates`; ADR-0025, 0026), applied by the state machine and kept by `app.NotificationService` and `app.ReplicationService`; the record of a resync |
+| `internal/domain/bucket` | bucket naming rules, bucket configuration (CORS, tags), lifecycle rules, the record of a bucket's latest use (ADR-0019); sub-buckets and tag rules (ADR-0017, 0018), name transformations - their pattern of fixed parts, the target key and the lineage of a copy (ADR-0044) -, the usage record and the rule of a quota (`Usage.Admits`; ADR-0023, 0024); notification and replication documents and what they match (`Match`, `Replicates`; ADR-0025, 0026), applied by the state machine and kept by `app.NotificationService` and `app.ReplicationService`; the record of a resync |
 | `internal/domain/object` | IDs, keys, version metadata, ranges, listing rules, conditions, tags, Object Lock, multipart, SSE, the record of who read an object (ADR-0016), the streaming AEAD (ADR-0002) |
 | `internal/domain/iam` | principals (a locked console session among them, ADR-0027), actions, the policy language and the decision, bucket policies, users, groups, roles, API keys, built-in roles, sealed secrets |
 | `internal/domain/delivery` | targets of delivery and their endpoints, the items of the outbox, classes of failure and the pause between attempts (ADR-0023, 0025, 0026: used by the metadata store, the use case of targets, the delivery worker, the notifier and the replicator) |
@@ -109,7 +112,7 @@ Conventions that follow from it:
 | `internal/domain/tagging` | the catalogue of tag definitions (ADR-0018), kept by `app.TagDefinitionService` |
 | `internal/ports` | `KMS`, `ShardStore` (`ShardWriter`, `ShardReader`), `ErasureCodec`, `BucketStore`, `BucketPolicies`, `ObjectIndex`, `UploadStore`, `ObjectAccessStore`, `BucketActivityStore`, `RootCredentialStore`, `TopologyStore`, `NodeRegistry`, `ClusterView`, `DriveSource`, `NodeSettingsReader`, `LocalSettings` (a function), `EventPublisher`, `IAMStore`, `AuditLog`, `SessionStore`, `IdempotencyStore`, `PasswordHasher`, `IdentityProvider`, `Authorizer`, `Clock`, `ReadinessCheck`, `ReleaseSource`, `ReleaseVerifier`, `Upgrader` (ADR-0029); `SubBucketStore` and `TagDefinitionStore` (read by the object use cases and kept by `app.TagDefinitionService`), and of milestone 8 `BucketUsageStore` (kept by `app.UsageCounter`, read by `app.QuotaService` and the object use cases), `TargetStore` (of `app.TargetService`), `Outbox` (read by `app.DeliveryWorker`) and `ReplicationStore` (of `app.ReplicationService` and `app.ResyncWorker`), implemented by the metadata store; `DeliveryStatusReader` (implemented by `app.DeliveryWorker` on the node that leads and, on the others, by asking it over node RPC - `leaderDelivery` in `cmd/cactusfs`; read by `app.TargetService` and `app.ReplicationService`); `SiteClient` (implemented by `internal/adapters/s3client`, called by `app.Replicator`) |
 | `internal/ports/porttest` | in-memory fakes and the contract tests every implementation runs |
-| `internal/app` | bucket, object (previews included), multipart, lifecycle, search, settings and identity use cases; quotas and the usage of buckets (`QuotaService`, `UsageCounter`, ADR-0024); targets (`TargetService`); delivery to targets (`DeliveryWorker`) and the export of the audit trail (`AuditExporter`); bucket notifications (`NotificationService`, `Notifier`, ADR-0025); replication between sites (`ReplicationService`, `Replicator`, `ResyncWorker`, ADR-0026); checking for releases and installing one (`UpdateService`, ADR-0029); sessions and idempotency; who read what; striped storage, healing, scrubbing, garbage collection, topology; the authorizer; the audit trail; health |
+| `internal/app` | bucket, object (previews included), multipart, lifecycle, search, settings and identity use cases; quotas and the usage of buckets (`QuotaService`, `UsageCounter`, ADR-0024); targets (`TargetService`); delivery to targets (`DeliveryWorker`) and the export of the audit trail (`AuditExporter`); bucket notifications (`NotificationService`, `Notifier`, ADR-0025); replication between sites (`ReplicationService`, `Replicator`, `ResyncWorker`, ADR-0026); name transformations (`TransformService`, `TransformExecutor`, their delivery from the outbox and Run now, `OwnedStopper`, ADR-0044); checking for releases and installing one (`UpdateService`, ADR-0029); sessions and idempotency; who read what; striped storage, healing, scrubbing, garbage collection, topology; the authorizer; the audit trail; health |
 | `internal/buildinfo` | the version, build and commit of the binary, and whether it was built as the image's (section 8) |
 | `internal/tools` | tools of `make` targets, built with the tag `tools`: `trustedroot` fetches Sigstore's trusted root through its TUF client (`make trusted-root`) |
 | `internal/adapters/s3api` | in: S3 API (SigV4, XML) |
@@ -620,7 +623,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 10 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 11 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -632,8 +635,25 @@ The entry schema is at 10 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 6 | the revocation of a node that leaves (`node.revoke`, the bucket `revokednodes`); nothing old changes | 0030 |
 | 7 | the settings of email, a user's email address, the tokens that reset a password | 0036 |
 | 8 | changes made only from what was read: a sub-bucket created only if absent, removed only without a policy, a target put as it was read | 0038 |
-| 9 | reserved for PLAN Goal AC, never written: every binary refuses an entry of it (Goal AC moves to 11) | - |
+| 9 | reserved for PLAN Goal AC, never written: every binary refuses an entry of it (Goal AC moves to 12) | - |
 | 10 | bulk deletions that survive their node: `activity.create/claim/progress/cancel/end`, the buckets `activities` and `activitykeys`; a deletion of level 10 resumes from its cursor after its node stops | 0041 |
+| 11 | sub-buckets without a limit (`subbucket.put` uncounted in a state of 11); the bucket configuration `transformations`; outbox rows and the replicated cursor of the internal consumer `t:<bucket>`, and its `outbox.ack`; `put_object.if_absent`, a put that commits only when its key holds no live object | 0043 (with 0044) |
+
+Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
+`subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
+put or a completion appends a `t:` row and whether a `subbucket.put` is counted follow
+the schema of the **state**, not the entry's byte: below state 11 a bucket keeps at most
+10 sub-buckets and nothing appends; in a state of 11 nothing is counted and a put of a
+version that is not a replica, in a bucket with transformations, appends its row. From
+level 11 every put, completion and `subbucket.put` is written as schema 11 (the leader
+re-encodes them too), so the first write after the last member has registered makes the
+state 11, which the release of schema 10 refuses to open: the way back ends there - take
+a snapshot of the metadata before upgrading the last member if one may be needed. A state
+of 11 keeps the cluster at level 11 while a new member has not registered. Below level 11
+an eleventh sub-bucket is refused, transformations cannot be set and `if_absent` answers
+`ErrUnavailable`. The entries are pinned (`testdata/schema11.golden.txt`; the goldens of
+8 and 10 unchanged), and the rise is tested with the binaries of `bd199f4`
+(`TestRollingUpgradeFromSchema10ToSchema11`, `make test-rolling`).
 
 Upgrades from schema 2, 3 and 4 are tested against fixtures written by the binaries of
 those schemas (`test/integration/testdata`), and rolling upgrades from 3 to 4 and from
@@ -658,7 +678,7 @@ and a delete. In the state, each made when it is first written:
 | `targets` | target name | a target: its kind, the origin of its endpoint, and - sealed through the KMS - its path, its secret and its signing key |
 | `targetrefs/<target>` | bucket name | which kinds of document of that bucket name the target: `n`, `r` or `nr` |
 | `outbox` | index of the entry and number of the row | a row: what changed, of which version, for which consumers |
-| `outboxcursor` | target name | how far delivery to the target has come, what it lost, whether it needs a resync |
+| `outboxcursor` | target name, or `t:<bucket>` (schema 11) | how far delivery to the target - or to a bucket's name transformations - has come, what it lost, whether it needs a resync |
 | `resync` | bucket name | how far the resync of a bucket has come |
 | `meta` | `outboxcount`, `outboxdropped` | the rows the outbox holds, and those pushed out at its bound |
 
@@ -835,7 +855,8 @@ four at a time.
   it, a changed one is delivered to as it now is.
 - **A loop a target.** It reads the outbox after the target's cursor, 100 items at a time
   (`app.DeliveryBatch`), hands each to the `app.Deliverer` registered for its kind of
-  consumer (`n:` or `r:`), in order, and acknowledges through Raft (`outbox.ack`) after
+  consumer (`n:` or `r:`; the third consumer, `t:<bucket>`, is not a target and runs a
+  loop of its own - "Name transformations" below), in order, and acknowledges through Raft (`outbox.ack`) after
   every 100 delivered items or once a delivered item has waited 1 s - so a new leader
   sends again at most one batch and one wave (amended 2026-11-16 at the review of PLAN
   8.1.4: a wave cut off by a stop or a lost lead has nothing of it acknowledged, and
@@ -1081,6 +1102,72 @@ four at a time.
   written before the node closes. What was dropped before a node came to lead was the
   former leader's to tell, and the count is in every record.
 
+### Name transformations **(implemented, ADR-0044; PLAN AJ.3 to AJ.12)**
+
+- **Rules.** A bucket's transformations are a configuration of kind `transformations`
+  (`bucket.Transformations`, set only by an entry of schema 11): 1 to 100 rules, each
+  `{ID, Label, Enabled, Prefix, Pattern, TargetBucket}`, and the owner who set them - a
+  console user, an API key or the root key, never the node's service. A pattern is of
+  fixed parts, matched in one linear pass over the file name (the key after its last
+  slash, under the prefix): an item of 1 to 63 digits, or letters and digits
+  lower-cased, that must be a valid sub-bucket name; a sequence of 0 to 9 digits; an
+  extension required, optional or none. Albie's `0231231.jpg` under item 6 digits,
+  sequence 1, extension required gives item `023123`, sequence `1` and the copy
+  `<target>/023123/<uuid>.jpg`. The UUID is RFC 9562 version 8, from SHA-256 of the
+  rule's server-made random ID, the bucket, the key and the write's data ID: the same
+  write under the same rule names the same copy, every later write another, and the name
+  cannot be guessed from the source's. `app.TransformService` gets, puts (the owner
+  recorded; `s3:PutBucketTransformation` on the source and `s3:PutObject` on each
+  target), deletes and tries a name ("Try a name"), audited.
+- **Executor.** `app.TransformExecutor.Apply` applies one rule to one object as the
+  rules' owner, rebuilt as they are now with no request conditions, through the single
+  authorizer: it reads the current object (`s3:GetObject`, and its tags with
+  `s3:GetObjectTagging`), looks the item's sub-bucket up and creates it when missing
+  (one there is reused), and writes the copy - its tags kept (`s3:PutObjectTagging`),
+  the lineage `cactusfs-transform-rule`, `cactusfs-source-version`,
+  `cactusfs-source-name`, `cactusfs-sequence` in its user metadata - as an ordinary
+  write with `IfAbsent`, under a fresh data ID each attempt. The outcome is `copied`,
+  `already` (the key holds an object) or `skipped` with a fixed reason (`no_match`,
+  `owner_gone`, `access_denied`, `no_target_bucket`, `quota`, `sse_c`,
+  `transform_output`, `replica`, `source_gone`, `rejected`); anything else is an error,
+  tried again. A transformation's output and a replica are never an input. Copies go
+  through the governor as background work.
+- **Delivery.** In a state of 11 every put or completion of a version that is not a
+  replica, in a bucket with transformations, appends an outbox row for `t:<bucket>`,
+  whose replicated cursor the first document made. The leader's `app.DeliveryWorker`
+  runs one loop a cursor beside its targets' (`TransformDeliveryConfig`): waves of at
+  most 4 rows of distinct keys (`app.TransformParallel`), a row acknowledged
+  (`outbox.ack` of schema 11, no results) once every enabled rule gave an outcome, a
+  held row re-reading its rules after each failed round, and a row that failed 10 times
+  in a row and for 24 h (`app.TransformGiveUpAfter`, a clock of the leader's session)
+  given up as `gave_up`. An attempt is given the delivery timeout plus the object's size
+  at 64 KiB/s. A stalled bucket holds up neither another bucket nor a target.
+- **Status.** `GET /api/v1/buckets/{bucket}/transformations/status` is answered by the
+  leader from its worker and by any other node through `NodeService.TransformStatus`
+  over mutual TLS (`ports.TransformStatusReader`, port label `transform_status`): `ok`,
+  `retrying`, `stalled`, or `unsupported` from a leader of an older release; pending, the
+  oldest pending, the last success, copied, already, skipped by reason, failed, lost and
+  the class of the last error - since the node that leads came to lead. Metrics
+  `cactusfs_transform_copies_total{outcome,reason}` and `cactusfs_transform_pending`;
+  no metric names a bucket.
+- **Run now.** `POST /api/v1/buckets/{bucket}/transformations/runs` starts an activity
+  `transform-run` (ADR-0040; 202 with `Location`): a walk of the bucket, or of a prefix,
+  under the governor, with the rules as they were at its start, one run a bucket at a
+  time, counting `copied` and `already` beside the refusals. It needs the caller's
+  `s3:PutBucketTransformation` on the source, `s3:ListBucket` of the walk and
+  `s3:GetObject` on `<bucket>/<prefix>*`; the copies are made as the owner. It is held in
+  its node's memory: only deletions are resumed (ADR-0041).
+- **When the owner's access goes.** An API key's rules stop with the key; a removed or
+  disabled user, an expired key or a replaced root key gives `owner_gone`. For a console
+  owner, ending their sessions (a password changed or reset, a user disabled or
+  revoked) writes the mark, ends the sessions and revokes the keys, then turns their
+  console-made rules off for good (`TransformService.StopOwner`, audited as the system);
+  meanwhile the mark gives `owner_gone` for rules set at or before it plus
+  `PasswordChangeMargin` (5 s). A stop that fails is reported - 503 `OwnedNotStopped`
+  for a change of a user or a reset, `transformations_not_stopped: true` on a
+  revocation - never undoes the change, and is retried by `app.OwnedStopper` in the
+  node's memory until the mark's 48 h run out, when the giving up is audited.
+
 ## 6. APIs **(implemented: the S3 API with the depth of milestone 6, bucket notifications and replication, the management API with the policy builder's catalogue, validation and explanations, node RPC and events with NATS and webhook delivery to targets)**
 
 - **S3 data API.** Defined by AWS's S3 API reference: path-style and virtual-hosted-style
@@ -1229,8 +1316,10 @@ four at a time.
   to a caller that has authenticated; since PLAN 8.1.7 there is none. A bucket's policy (`/buckets/{bucket}/policy`, the document
   S3's `PutBucketPolicy` sets, through the same `BucketService.SetPolicy`; one it cannot
   keep is 400 `InvalidPolicy`) and sub-buckets (`/buckets/{bucket}/subbuckets[/{name}]`,
-  `app.SubBucketService`; 404 `NoSuchSubBucket`, 409 `TooManySubBuckets` and
-  `SubBucketNotEmpty`) are served (PLAN C.6): the use cases authorize and audit, the
+  `app.SubBucketService`; 404 `NoSuchSubBucket`, 409 `SubBucketNotEmpty`, and 409
+  `TooManySubBuckets` only below metadata level 11; since PLAN AJ.9 listed in pages of
+  at most 1000 by `/buckets/{bucket}/subbucket-pages`, with `start_after` and `prefix`,
+  while the deprecated list answers the first 10) are served (PLAN C.6): the use cases authorize and audit, the
   handlers translate. A node without the use case of sub-buckets answers their paths
   `501`. The paths of tags (ADR-0018) are served (PLAN D.4): a bucket's tags
   (`/buckets/{bucket}/tags`), an object's (`/buckets/{bucket}/object/tags`, `key` and
@@ -1252,7 +1341,13 @@ four at a time.
   logged at ERROR; one deleted by another request in the gap is 409 `Conflict`
   (ADR-0018). The 201 is the bucket as written, with no second read or authorization. The catalogue's create, put and delete are asked of the authorizer before an
   Idempotency-Key is reserved (`askedFirstOf`, by the path value or body field `key`).
-  CORS and lifecycle rules are still set through the S3 API.
+  CORS rules are still set only through the S3 API. Lifecycle rules are also read, set
+  and removed through `/buckets/{bucket}/lifecycle` (PLAN AJ.1; ADR-0013, the document
+  S3's `?lifecycle` reads and writes, through the same `BucketService`): a bucket
+  without rules answers 200 `{"rules":[]}`, a PUT of none is 400, removing them is the
+  DELETE. A bucket's name transformations are served under
+  `/buckets/{bucket}/transformations` - GET, PUT, DELETE, `/test`, `/status` and `/runs`
+  (PLAN AJ.9, AJ.10; "Name transformations", section 5).
   The contract is served at `/api/v1/openapi.json` and
   `.yaml`, and Swagger UI at `/docs` from embedded assets under a Content-Security-Policy
   that allows nothing from another host.
@@ -1563,8 +1658,14 @@ four at a time.
   on while any screen is shown, and a bar at the top of every screen shows them and the
   notices of what the console did (kept for the visit, not stored). An object's details
   open in its own row of the object browser. A bucket's details hold its policy, its
-  sub-buckets, its tags, its tag rules and its notification rules, each folded and
-  asked for only once opened. Every policy - on the Policies screen, a role's page, the
+  sub-buckets (100 a page, with a filter by name and Load more), its tags, its tag
+  rules, its notification rules, its lifecycle rules and its name transformations, each
+  folded and asked for only once opened. Lifecycle (`web/src/screens/Lifecycle.tsx`,
+  PLAN AJ.2) and Transformations (`web/src/screens/Transformations.tsx`,
+  `web/src/ui/transforms.ts`, PLAN AJ.11) show each rule as a sentence and build one
+  from a form with presets, send the whole list as shown, and turn read-only once the
+  API refuses a change with 403; Transformations adds "Try a name", the status and Run
+  now, which stay offered when read-only since the server decides. Every policy - on the Policies screen, a role's page, the
   form of a new API key, a bucket's and a sub-bucket's - is edited with the policy
   builder beside its JSON (`web/src/ui/PolicyBuilder.tsx`), and the **Who may do this?**
   screen asks the node for an explanation ("The policy builder", above).
@@ -1679,7 +1780,14 @@ four at a time.
   The authorizer reads a sub-bucket's policy: the sub-bucket of a request is the first
   segment of its key, or of a listing's prefix (only a prefix beginning `<name>/`
   counts), and its policy is read with the bucket's in one consistent read a request
-  scope (`ports.BucketAccessReader`, which the node's local copy does not implement).
+  scope (`ports.BucketAccessReader`, which the node's local copy does not implement) -
+  since ADR-0043 that sub-bucket alone (`GetSubBucketAccess`), never the bucket's list,
+  so a bucket may have any number. A later sub-bucket of the same scope is decided only
+  beside the same policy document (by SHA-256), else refused `ErrUnavailable`; parsed
+  sub-bucket policies are a bounded LRU; a page of sub-buckets primes the scope only
+  with what it holds, and says a key is in none only when it is the whole, consistent
+  list. From entry schema 11 there is no limit of number (ADR-0043), and lists are
+  paged.
   A sub-bucket policy is confined (`iam.ParseSubBucketPolicy`: its own keys and the
   bucket's listings, named actions only, no governance bypass, no Allow to `*`); a
   Deny in any of the three sources refuses - an anonymous caller too - and an Allow in

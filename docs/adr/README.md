@@ -48,11 +48,11 @@ An accepted ADR is never edited to change its meaning; it is superseded by a new
 | [0010](0010-key-hierarchy.md) | Key hierarchy - one data key, several uses | accepted; implemented |
 | [0011](0011-bucket-policy-cors-tags.md) | Bucket policies, anonymous access, cross-origin rules and tags | accepted; implemented |
 | [0012](0012-multipart-uploads.md) | Multipart uploads | accepted; implemented |
-| [0013](0013-lifecycle.md) | Lifecycle rules, and a principal for what the node does by itself | accepted; implemented; amended 2026-12-14 (PLAN Goal AJ): managed through the admin API and the console, no change of rules |
+| [0013](0013-lifecycle.md) | Lifecycle rules, and a principal for what the node does by itself | accepted; implemented; amended 2026-12-14 (PLAN Goal AJ): managed through the admin API and the console, no change of rules - implemented (PLAN AJ.1, AJ.2, AJ.11: `/buckets/{bucket}/lifecycle`, the builder in a bucket's details) |
 | [0014](0014-default-console-user.md) | A default console user | accepted; implemented |
 | [0015](0015-helm-chart.md) | The Helm chart - a StatefulSet for every node | accepted; implemented |
 | [0016](0016-object-access-and-schema-3.md) | Who uploaded and who read an object - and entry schema 3 | accepted; implemented; the rolling-upgrade test from schema 2 is not written |
-| [0017](0017-sub-buckets.md) | Sub-buckets | accepted; **not implemented** beyond the domain rules, the port and the replicated store |
+| [0017](0017-sub-buckets.md) | Sub-buckets | accepted; implemented (PLAN C.0 to C.8b); amended by ADR-0038 (they follow their bucket) and ADR-0043 (no limit from entry schema 11; the authorizer reads one sub-bucket; paged lists, `listSubBuckets` deprecated) |
 | [0018](0018-tag-rules-and-catalogue.md) | Tag rules, lower-case tags, and a catalogue of tags | accepted; **not implemented** beyond the domain rules, the port and the replicated store |
 | [0019](0019-bucket-activity-and-schema-4.md) | Who created a bucket, its latest uploads and downloads - and entry schema 4 | accepted; implemented |
 | [0020](0020-certificate-rotation.md) | Certificate rotation without restart | accepted; implemented |
@@ -73,12 +73,12 @@ An accepted ADR is never edited to change its meaning; it is superseded by a new
 | [0035](0035-bucket-links.md) | What is linked to a bucket, and its full resource names | accepted (2026-12-09, PLAN Goal T); implemented by PLAN T.1 to T.6 (`internal/domain/iam/links.go`, `GET /buckets/{bucket}/links`) |
 | [0036](0036-password-reset-by-email.md) | Email, and resetting a password by it | accepted (2026-12-09, PLAN Goal W); implemented by PLAN W.1 to W.8 (`internal/app/mail.go`, `internal/app/passwordreset.go`, `internal/adapters/mail/smtp`, metadata schema 7) |
 | [0037](0037-user-policies-and-versions.md) | Policies of a user's own, and changes of users and groups at a version | accepted (2026-12-10, PLAN Goal AA); implemented by PLAN AA.1 to AA.5 (`User.Policies`, `User.Version`, `ReplaceUser`, `ReplaceGroup`, metadata schema 7) |
-| [0038](0038-sub-buckets-follow-their-bucket.md) | A sub-bucket follows its bucket | accepted (2026-12-12, PLAN Goal AB); amends ADR-0017; implemented by PLAN AB.2 (`iam.Request.Follows`, `SubBucketService`) |
+| [0038](0038-sub-buckets-follow-their-bucket.md) | A sub-bucket follows its bucket | accepted (2026-12-12, PLAN Goal AB); amends ADR-0017; implemented by PLAN AB.2 (`iam.Request.Follows`, `SubBucketService`); amended by ADR-0043 (creation uncounted from schema 11, one sub-bucket read, paged lists) |
 | [0040](0040-activities.md) | Activities: bulk deletions run on the server, under a governor | accepted (2026-12-13, PLAN Goal AG); implemented by PLAN AG.1-AG.7 (`app.ActivityService`, `app.Governor`) |
-| [0041](0041-durable-deletions-and-schema-10.md) | Bulk deletions that survive their node (entry schema 10) | accepted (2026-12-14, PLAN AG.11); amends ADR-0040; implemented by PLAN AG.11 (`activity.Record`, `ports.ActivityStore`, raftmeta schema 10) |
+| [0041](0041-durable-deletions-and-schema-10.md) | Bulk deletions that survive their node (entry schema 10) | accepted (2026-12-14, PLAN AG.11); amends ADR-0040; implemented by PLAN AG.11 (`activity.Record`, `ports.ActivityStore`, raftmeta schema 10); amended 2026-12-15 (PLAN Goal AJ): only deletions are resumed, and the `PasswordChangeMargin` rule of a mark applies to activities |
 | [0042](0042-host-locations.md) | Where a node's data is on its server | accepted (2026-12-14, PLAN Goal AI); amends ADR-0033 (§4, §6) |
-| [0043](0043-sub-buckets-without-a-limit.md) | Sub-buckets without a limit (entry schema 11) | accepted (2026-12-14, Albie's answer; PLAN AJ.0); amends ADR-0017 and ADR-0038; Goal AC moves to schema 12; entry schema 11 implemented (PLAN AJ.4, AJ.5) |
-| [0044](0044-name-transformations.md) | Name transformations - copies into sub-buckets by a file's name | proposed (2026-12-14, PLAN AJ.0); **not implemented** |
+| [0043](0043-sub-buckets-without-a-limit.md) | Sub-buckets without a limit (entry schema 11) | accepted (2026-12-14, Albie's answer; PLAN AJ.0); amends ADR-0017 and ADR-0038; Goal AC moves to schema 12; implemented by PLAN AJ.4 to AJ.12 (entry schema 11, `GetSubBucketAccess`, `ListSubBucketsPage`, `/buckets/{bucket}/subbucket-pages`, the console's pages, four nodes and the rolling upgrade from schema 10) |
+| [0044](0044-name-transformations.md) | Name transformations - copies into sub-buckets by a file's name | accepted (2026-12-15, PLAN AJ.13); implemented by PLAN AJ.3 to AJ.12 (`bucket.Transformations`, `app.TransformService`, `app.TransformExecutor`, the outbox consumer `t:<bucket>`, Run now, `/buckets/{bucket}/transformations`, the console's builder); residual: a failed stop of a console owner's rules is retried in memory only |
 
 "Implemented" is the state of the code when the row was last changed - each row names
 the PLAN step, or the date, it was written at (0001 to 0028 on 2026-10-16); `PLAN.md`

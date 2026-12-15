@@ -9,7 +9,11 @@
   them (C.6); four nodes are tested, across a change of leader (C.7); the console
   shows, creates, edits and deletes them, and edits a bucket's policy, in the bucket's
   details (C.8, C.8b). Open for Albie: a precondition on `putSubBucket` (`If-None-Match`,
-  `If-Match`), so that a change cannot re-create a sub-bucket deleted meanwhile
+  `If-Match`), so that a change cannot re-create a sub-bucket deleted meanwhile.
+  Amended by ADR-0043 (2026-12-14, PLAN Goal AJ): from entry schema 11 a bucket's
+  sub-buckets are not counted - no limit; the authorizer reads only the request's
+  sub-bucket; lists are paged (`GET /buckets/{bucket}/subbucket-pages`) and
+  `listSubBuckets` is deprecated, answering the first 10
 - **Date:** 2026-10-12
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0011 (bucket policies), ADR-0016
   (entry schema 3)

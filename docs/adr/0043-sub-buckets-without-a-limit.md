@@ -1,8 +1,11 @@
 # ADR-0043: Sub-buckets without a limit (entry schema 11)
 
 - **Status:** accepted (2026-12-14: Albie's answer "remove the limit" is his approval of the
-  schema change; proposed in PLAN AJ.0, implemented in AJ.4 and AJ.5). Amends ADR-0017 ("at most 10 a bucket")
-  and ADR-0038 (item 5, the creation decided where it is applied).
+  schema change; proposed in PLAN AJ.0); implemented (PLAN AJ.4 to AJ.12): the ports and
+  entry schema 11 (AJ.4, AJ.5), the authorizer and the paged lists (AJ.6, with the rules
+  of its review in items 2 and 4), the contract (AJ.9), the console's pages (AJ.11), and
+  four nodes with a rolling upgrade from schema 10 (AJ.12). Amends ADR-0017 ("at most 10
+  a bucket") and ADR-0038 (item 5, the creation decided where it is applied).
 - **Deciders:** Albie (the goal and the answer below, which is also his approval of the
   schema change), Claude (the design).
 
@@ -132,10 +135,17 @@ not.
   for a caller who sees a bucket only through its sub-buckets; that cost grows with the
   number, and is bounded per page.
 - Clients of `listSubBuckets` see at most the first 10 and must move to the paged
-  operation; the console does in AJ.11.
-- Evidence (to be written by AJ.4 to AJ.6 and AJ.12): `TestThousandsOfSubBuckets`
-  (20 000), `TestADenyInSubBucket15000Holds`, `TestAPartialListNeverSkipsASubBucketPolicy`,
-  `TestManySubBucketsAcrossTheCluster`, `TestRollingUpgradeFromSchema10ToSchema11`.
+  operation; the console has (AJ.11): it lists sub-buckets 100 a page, with a filter by
+  name and Load more, in a bucket's details and in the lifecycle builder's picker, and
+  calls the deprecated listing nowhere.
+- Nothing bounds the number, so a caller who may make sub-buckets - or the owner of name
+  transformations whose items are many (ADR-0044) - grows the metadata without a limit;
+  the threat model holds it as an open question.
+- Evidence: `TestThousandsOfSubBuckets` (20 000; `internal/adapters/raftmeta`),
+  `TestADenyInSubBucket15000Holds` and `TestAPartialListNeverSkipsASubBucketPolicy`
+  (`internal/app`), `TestManySubBucketsAcrossTheCluster` (5 000 in 23 s on four nodes,
+  paged on every node, a Deny held) and `TestRollingUpgradeFromSchema10ToSchema11` (from
+  the binaries of `bd199f4`, `make test-rolling`) of `test/integration` (PLAN AJ.12).
 
 ## Alternatives considered
 

@@ -5,7 +5,7 @@ web console. Data security comes first: encryption at rest that cannot be switch
 TLS on every listener, checksums verified on every read, self-healing, role-based access
 control and a hash-chained audit trail.
 
-> **Status: pre-release; this tree is version 0.8.0, not yet released.** The one published
+> **Status: pre-release; this tree is version 0.9.0, not yet released.** The one published
 > release is 0.7.0: its image `ghcr.io/albievan/cactusfs:0.7.0` and
 > chart `ghcr.io/albievan/charts/cactusfs:0.7.0` are published and signed; 0.7.0 has no
 > GitHub Release with binaries (that last step failed), so build the binary from source.
@@ -26,6 +26,9 @@ control and a hash-chained audit trail.
 > in no published release; it has been run on Docker Desktop, a remote k3s server
 > (PLAN 10.13) and Rancher Desktop 1.25 (moby, containerd and its Kubernetes, PLAN 10.6),
 > not yet on a Kubernetes other than k3s.
+> Lifecycle rules built in the console, name transformations and sub-buckets without a
+> limit (PLAN Goal AJ, metadata level 11: [Lifecycle](#lifecycle),
+> [Transformations](#transformations)) are built and in no published release either.
 > [What is not there yet](#what-is-not-there-yet) says the rest plainly.
 > CactusFS is not offered as ready for production, and no independent review of its
 > security is recorded here: do not keep data in it that you cannot lose.
@@ -89,13 +92,22 @@ control and a hash-chained audit trail.
 - **Identities.** Users, groups, roles and IAM-style policies; API keys that expire, can
   be narrowed and are revoked at once; five built-in roles; a single authorizer with
   default deny; a hash-chained audit trail.
-- **Sub-buckets** ([ADR-0017](docs/adr/0017-sub-buckets.md)): up to 10 named first-level
-  prefixes of a bucket, each with a policy of its own that the single authorizer weighs
+- **Sub-buckets** ([ADR-0017](docs/adr/0017-sub-buckets.md)): named first-level
+  prefixes of a bucket, as many as you make once every node runs this release (metadata
+  level 11, [ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md); at most 10 a bucket
+  before then), each with a policy of its own that the single authorizer weighs
   with the bucket's and the caller's, and each following its bucket - whoever may list,
   write or delete the bucket's keys may list, make or remove its sub-buckets
   ([ADR-0038](docs/adr/0038-sub-buckets-follow-their-bucket.md)); S3 clients address their objects as keys of the
   bucket. Listed, created, given a policy and deleted (when empty) through the management
-  API (`/api/v1/buckets/{bucket}/subbuckets`) and in the console, in a bucket's details.
+  API (`/api/v1/buckets/{bucket}/subbuckets`, listed a page at a time by
+  `/api/v1/buckets/{bucket}/subbucket-pages`) and in the console, in a bucket's details.
+- **Name transformations** ([ADR-0044](docs/adr/0044-name-transformations.md)): rules of
+  a bucket that read a file's name - `0231231.jpg` - and copy the object into a target
+  bucket as `<item>/<GUID>.<extension>` - `catalogue/023123/<GUID>.jpg` - making the
+  sub-bucket of the item when it is missing. New objects are copied as they are written,
+  those already there with **Run now**; each copy is made once, as whoever set the rules.
+  See [Transformations](#transformations).
 - **Tag rules and a catalogue of tags** ([ADR-0018](docs/adr/0018-tag-rules-and-catalogue.md)):
   a bucket's rules keep its tags in lower case, take only tags of the deployment's
   catalogue, or require up to 10 tags (with the values allowed, for the whole bucket or
@@ -124,7 +136,9 @@ control and a hash-chained audit trail.
   the catalogue only, and the tags every object must carry (ADR-0018) - and its
   notification rules: which changes, of which keys, are sent to which target (ADR-0025) -
   and its replication: where it is sent and how far that has come, a resync, and whether
-  it is a replica, with a promotion that asks for its name to be typed (ADR-0026).
+  it is a replica, with a promotion that asks for its name to be typed (ADR-0026) - and
+  its lifecycle rules, built from a form (ADR-0013), and its name transformations
+  (ADR-0044).
   An object's tags are edited in its details, and the upload form takes tags, says which
   the bucket requires and begins with them. The **Tags** screen keeps the catalogue of
   tags users are offered; the **Targets** screen the places notifications and the audit
@@ -222,8 +236,8 @@ Said plainly, so that nobody finds out by trying:
   the metadata store in the clear
   ([threat model](docs/threat-model.md)).
 - **No rotation of the local KMS key**, and no revocation list for node certificates.
-- **A rolling upgrade is tested with the binaries themselves for two steps only**: from
-  entry schema 3 to 4 and from 4 to 5 (`make test-rolling`). Older states are tested by
+- **A rolling upgrade is tested with the binaries themselves for four steps only**: from
+  entry schema 3 to 4, from 4 to 5, from 8 to 10 and from 10 to 11 (`make test-rolling`). Older states are tested by
   opening fixtures that the older binaries wrote.
 - **What `deploy/deploy.sh` does not do**
   ([Deploying with deploy/deploy.sh](#deploying-with-deploydeploysh)):
@@ -897,7 +911,8 @@ Which write that is depends on the release you come from:
 | From a release of | The way back ends with |
 |---|---|
 | entry schema 3 | the first upload, the first flushed count of downloads or the first bucket created |
-| entry schema 4 (this release raises it to 5) | **within seconds of the last node's upgrade**: the node that leads begins by itself to count what each bucket you already have holds ([Quotas](#quotas)), and that count is a write of schema 5 - as is the first bucket created, a quota set and a target defined. A deployment without a bucket keeps its way back until its first bucket. A node that runs alone has no other node to wait for: it writes schema 5 from its first start on this release, and its first count of a bucket ends the way back |
+| entry schema 10 (this release raises it to 11) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
+| entry schema 4 (a release of milestone 8 raises it to 5) | **within seconds of the last node's upgrade**: the node that leads begins by itself to count what each bucket you already have holds ([Quotas](#quotas)), and that count is a write of schema 5 - as is the first bucket created, a quota set and a target defined. A deployment without a bucket keeps its way back until its first bucket. A node that runs alone has no other node to wait for: it writes schema 5 from its first start on this release, and its first count of a bucket ends the way back |
 
 Two things about the machine, which are not the chart's to do:
 
@@ -1400,7 +1415,9 @@ What the API has, under `/api/v1` (the contract is
 | `/buckets/{bucket}/object/preview` | an object's bytes for the console to show it (ADR-0028): PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, text, CSV and JSON, decided by the stored type and the bytes together; for whoever may read the object and either uploaded the version shown or is allowed `admin:PreviewObject`; always an attachment, never served inline; up to `--preview-max-size`, text to its first MiB; counted as a download |
 | `/buckets/{bucket}/policy` | a bucket's policy: the document S3's `GetBucketPolicy` and `PutBucketPolicy` read and write; one that cannot be kept answers `400 InvalidPolicy` |
 | `/buckets/{bucket}/links` | what is linked to a bucket (ADR-0035): its full resource names, the policies whose statements name it or its keys - wildcards decided by the node - with each statement's effect, actions and reach, the roles holding them, and the groups and users holding those roles, each part as far as the caller may list it (`admin:ListPolicies`; roles, groups and users with their List actions). In the console: **Resource name** and **Linked to** in a bucket's details |
-| `/buckets/{bucket}/subbuckets`, `/buckets/{bucket}/subbuckets/{name}` | sub-buckets (ADR-0017): list (names and ages, never a policy), read with the policy, create or set the policy - with `If-None-Match: *` create only, refused 412 `SubBucketExists` when one is there - delete an empty one; at most 10 a bucket. In the console: a bucket's details, and the object browser - **New sub-bucket** at the top of a bucket, **Make *p* a sub-bucket** at a first-level prefix (its keys stay where they are). A user who holds only `s3:PutSubBucket` can make one: the console creates only, and says what it made even when it may not list them. **A sub-bucket follows its bucket** (ADR-0038): who may list the bucket sees every sub-bucket, who may write its keys may make one without a policy, who may delete its keys may remove an empty one, who may read the bucket's policy may read a sub-bucket's - unless a Deny says otherwise; giving one a policy still needs `s3:PutSubBucket` |
+| `/buckets/{bucket}/subbucket-pages`, `/buckets/{bucket}/subbuckets/{name}` | sub-buckets (ADR-0017): list a page at a time (names and ages, never a policy; at most 1000 a page, after `start_after`, of names beginning with `prefix`; the old `/buckets/{bucket}/subbuckets` is deprecated and answers the first 10), read with the policy, create or set the policy - with `If-None-Match: *` create only, refused 412 `SubBucketExists` when one is there - delete an empty one; no limit of number from metadata level 11 (ADR-0043), at most 10 a bucket before. In the console: a bucket's details, and the object browser - **New sub-bucket** at the top of a bucket, **Make *p* a sub-bucket** at a first-level prefix (its keys stay where they are). A user who holds only `s3:PutSubBucket` can make one: the console creates only, and says what it made even when it may not list them. **A sub-bucket follows its bucket** (ADR-0038): who may list the bucket sees every sub-bucket, who may write its keys may make one without a policy, who may delete its keys may remove an empty one, who may read the bucket's policy may read a sub-bucket's - unless a Deny says otherwise; giving one a policy still needs `s3:PutSubBucket` |
+| `/buckets/{bucket}/lifecycle` | a bucket's lifecycle rules: read, set and remove - the document S3's `?lifecycle` reads and writes ([Lifecycle](#lifecycle)); a bucket without rules answers `{"rules":[]}` |
+| `/buckets/{bucket}/transformations`, `/transformations/test`, `/transformations/status`, `/transformations/runs` | a bucket's name transformations: read, set and remove; try a name; how copying stands, from the node that leads; Run now over the objects already there (`202`, an activity) ([Transformations](#transformations)) |
 | `/buckets/{bucket}/tags`, `/buckets/{bucket}/object/tags`, `/buckets/{bucket}/tag-rules`, `/tag-definitions`, `/tag-definitions/{key}`; `X-CactusFS-Tagging` on an upload | tags of buckets and objects, a bucket's tag rules and the catalogue of tags (ADR-0018); tags are sent and answered as lists of `{key, value}`, and an upload's tags as a query string in `X-CactusFS-Tagging`. A bucket made here keeps its tags in lower case from the start (its rule `lowercase`); one made with S3's `CreateBucket` has no rules |
 | `/search` | buckets by name and objects by key |
 | `/users`, `/users/{name}`, `/users/{name}/keys`, `/keys/{access_key_id}` | users and their API keys |
@@ -1492,6 +1509,119 @@ build it runs are shown under the logo.
   they go on when the tab is closed or you sign out, with their progress in the bar at
   the top while the console is open, can be cancelled, and end with a notice of what
   was deleted and what was not, and why.
+
+### Lifecycle
+
+A bucket's lifecycle rules - the rules S3's `?lifecycle` sets, carried out by the node
+that leads every `--lifecycle-interval` ([ADR-0013](docs/adr/0013-lifecycle.md)) - are
+built in its details, under **Lifecycle**, and through
+`/api/v1/buckets/{bucket}/lifecycle`. Each rule is shown as a sentence, with an **On**
+switch (a rule that is off removes nothing), **Edit** and **Remove**. **Add rule** opens
+a form:
+
+- **Which objects:** the whole bucket, a folder (`photos/` - with the slash, the folder
+  and everything in it; case counts) or a sub-bucket, picked from a list of 100 at a
+  time with a filter, or typed;
+- **Delete objects** after a number of days from when they are written, or on a date;
+- **Versions and uploads:** remove old versions a number of days after they are
+  replaced; clean up delete markers that are the only version left; abort multipart
+  uploads not completed within a number of days. Old versions and delete markers are
+  there only in a bucket that keeps versions.
+
+Three presets fill the form: **Delete after 30 days**, **Remove old versions after 90
+days** and **Abort uploads after 7 days**. A change sends the whole list as shown, and
+removing the last rule removes the rules; nothing is removed at once - the rules act at
+the next pass. A rule that would do nothing is not sent, and what the server refuses is
+shown with its reason. You need `s3:GetLifecycleConfiguration` to see the rules and
+`s3:PutLifecycleConfiguration` to change them; when the server refuses a change (403)
+the section stays as it is, read-only. Rules are not filtered by tags or size, and the
+last writer wins: a change from S3 or another console replaces the whole document.
+
+### Transformations
+
+A **name transformation** copies each object whose file name fits a pattern into a
+target bucket, under a sub-bucket named from the file name, with a GUID for a name
+([ADR-0044](docs/adr/0044-name-transformations.md)). The example it was made for:
+`0231231.jpg`, whose first 6 digits are an item number (`023123`) and whose last digit
+is a sequence (`1`), is copied to `catalogue/023123/<GUID>.jpg`, the sub-bucket
+`023123` of bucket `catalogue` made when it is missing and reused when it is there.
+It needs every node at metadata level 11 (503 before).
+
+**The rule.** In the source bucket's details, under **Transformations**, **Add rule**
+(or the example button, "Example: 6-digit item, 1-digit sequence, keep extension"):
+
+- **Where:** the whole bucket or a folder; only the name after the last `/` is read;
+- **Name pattern:** *Item: characters* - 6; *Item: made of* - digits (letters and digits
+  are lower-cased, and an item must make a valid sub-bucket name); *Then a sequence of
+  digits* - 1 (0 to 9); *Extension* - kept and required, kept when there is one, or
+  none. The name must be exactly that: `0231231.jpg` fits, `023123.jpg`, `02312312.jpg`
+  and `0231231.backup.jpg` do not;
+- **Target bucket:** `catalogue` - another bucket, or this one; you must be allowed to
+  write there (`s3:PutObject`);
+- a label, if you like.
+
+The rule is shown as a sentence: "Files like 0231231.jpg in this bucket are copied to
+catalogue/023123/&lt;GUID&gt;.jpg - the first 6 digits name the sub-bucket (made when
+missing), the last digit is kept as metadata." Saving needs
+`s3:PutBucketTransformation` on the bucket; seeing the rules,
+`s3:GetBucketTransformation`. Up to 100 rules a bucket.
+
+**Try a name.** Type `0231231.jpg` (or a key, `incoming/0231231.jpg`): each rule says what
+it would do - "copied to catalogue/023123/00000000-0000-8000-8000-000000000000.jpg -
+item 023123, sequence 1, extension jpg", a GUID of zeros in place of the one each write
+is given - or why it does not fit. Nothing is stored.
+
+**What happens.** From the save on, every new object in the bucket whose name fits is
+copied by the node that leads, from the replicated outbox: at least once across restarts
+and changes of leader, four objects at a time. The GUID is derived from the rule, the
+bucket, the key and that write, so the same write is never copied twice - a second
+attempt finds the copy there and counts it "copied before" - and an object written again
+under the same key is a new write, copied again under a new GUID. The source stays. A
+copy is an ordinary write: encrypted, erasure-coded, committed through Raft, within the
+target's quota, with the source's tags. It carries its lineage in user metadata:
+`cactusfs-transform-rule` (the rule's ID), `cactusfs-source-version`,
+`cactusfs-source-name` (`0231231.jpg`) and `cactusfs-sequence` (`1`) - visible to
+whoever may read the copy. A copy, or an object that arrived by replication, is never
+copied by a rule, so a rule into its own bucket does not loop; an object under SSE-C is
+not copied.
+
+**Status.** The section shows how copying stands - Working, Retrying, Stalled, or Not
+known (a leader of an older release) - with how many wait, were copied, were copied
+before, failed and were tried again, and were not copied and why (the owner's access
+gone, access denied, no target bucket, the quota full, SSE-C, replaced before it was
+copied, refused by the target, or given up after a day of failures), counted since the
+node that leads came to lead. A refusal that will not heal by itself is counted and
+passed; anything else is tried again, and one object that keeps failing for 24 hours is
+given up so that it does not hold up the rest.
+
+**Run now.** New objects are copied as they are written; **Run now** copies those
+already in the bucket - all of them, or only keys beginning with what you type. It is an
+activity of the node that took it ([Activities](#activities-background-work-and-its-kill-switch)),
+held in that node's memory: it shows "copied 3, already 3", can be killed, and is not
+resumed if its node stops - run it again; what was copied is found and not copied twice.
+It needs `s3:PutBucketTransformation` on the bucket, and listing and reading the keys it
+walks (`s3:ListBucket`, `s3:GetObject`), so nobody can make the rules copy what they may
+not read themselves. One run a bucket at a time.
+
+**As whom, and when copies stop.** Copies are made as **whoever last saved the rules**,
+as they signed in - a console user, an API key, or the root key - shown under the
+section ("Copies are made as alice, who set the rules ..."); saving makes you the owner.
+Each copy - its read, its sub-bucket and its write - is decided by the authorizer as that
+owner is now, so the owner also needs `s3:GetObject` and `s3:GetObjectTagging` on the
+source, and `s3:PutObject` (which also lets them make a sub-bucket without a policy,
+[ADR-0038](docs/adr/0038-sub-buckets-follow-their-bucket.md)) and `s3:PutObjectTagging`
+on the target. Copies stop - counted as "the owner's access gone" or "access
+denied" - when the owner is removed or disabled, their key is revoked or expires, or
+loses the access. Rules a user saved in the console are **turned off for good** when
+their sessions are ended - their password changed or reset, or the user disabled or
+revoked; turn them on again, as their new owner, to go on. If that cannot be done at
+once, the change is still made, the console says so and the node tries again in the
+background for up to 48 hours (a restart of that node forgets it: check the rules).
+
+The rules are also read, set and removed with `GET`/`PUT`/`DELETE
+/api/v1/buckets/{bucket}/transformations`, tried with `POST .../transformations/test`,
+watched with `GET .../transformations/status` and run with `POST
+.../transformations/runs`.
 
 ### Activities: background work and its kill switch
 

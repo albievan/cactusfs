@@ -1,7 +1,8 @@
 # ADR-0013: Lifecycle rules, and a principal for what the node does by itself
 
 - **Status:** accepted and implemented (PLAN 6.6); amended 2026-12-14 (PLAN Goal AJ):
-  managed through the admin API and the console, no change of rules
+  managed through the admin API and the console, no change of rules - implemented (the
+  API by PLAN AJ.1, the console's builder by AJ.2 and AJ.11)
 - **Date:** 2026-10-10
 - **Milestone:** 6
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0008 (versions), ADR-0009 (Object
@@ -93,6 +94,19 @@ writes: the same `BucketService.Lifecycle` and `SetLifecycle`, the same validati
 (`s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration`) decided by the single
 authorizer, the same audit records. Nothing above changes: no new kind of rule, no
 filter on tags or size, no change of the entry schema.
+
+As built: `GET` of a bucket without rules answers 200 `{"rules":[]}` (S3 answers 404), a
+`PUT` of no rules is refused (400) and removing them is the `DELETE`; `enabled` is
+required of every rule. The console's builder ("Lifecycle" in a bucket's details) shows
+each rule as a sentence with an On switch, Edit and Remove, and builds one from a form -
+the whole bucket, a folder prefix or a sub-bucket (picked from pages of 100 with a filter,
+or typed); delete after N days or on a date; remove old versions after N days; clean up
+lone delete markers; abort unfinished uploads after N days - or from three presets
+("Delete after 30 days", "Remove old versions after 90 days", "Abort uploads after 7
+days"). A change sends the whole list as shown; removing the last rule is a `DELETE`. The
+section turns read-only once the API refuses a change with 403: the console decides
+nothing. Changes from the console and from S3 replace the whole document with no
+`If-Match`; the last writer wins, as for tags and tag rules.
 
 ## Alternatives rejected
 

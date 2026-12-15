@@ -1,6 +1,11 @@
 # ADR-0038: A sub-bucket follows its bucket
 
-- **Status:** accepted (2026-12-12, PLAN Goal AB). Amends ADR-0017.
+- **Status:** accepted (2026-12-12, PLAN Goal AB). Amends ADR-0017. Amended by ADR-0043
+  (2026-12-14, PLAN Goal AJ): the creation of item 5 is still decided where it is
+  applied, but in a state of schema 11 without a count; the authorizer reads only the
+  request's sub-bucket; lists are paged (`GET /buckets/{bucket}/subbucket-pages`) and
+  `listSubBuckets` is deprecated, answering the first 10. What follows the bucket is
+  unchanged.
 - **Deciders:** Albie (the goal), Claude (the design).
 
 ## Context

@@ -16,7 +16,7 @@ export const MOST_LIFECYCLE_DAYS = 100000;
 
 /** What is said once the rules were saved. */
 export const LIFECYCLE_SAVED =
-  'Saved. The rules are carried out in the background, about once a day: nothing is removed at once.';
+  'Saved. The rules are carried out in the background, at the next pass (hourly by default): nothing is removed at once.';
 
 /** What is said of a form that asks a rule to do nothing. */
 export const NOTHING_TO_DO =
