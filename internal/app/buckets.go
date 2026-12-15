@@ -248,7 +248,7 @@ func (s *BucketService) undoCreation(ctx context.Context, made bucket.Bucket) er
 	}
 	// Whether there are any is a page of one, whatever their number
 	// (ADR-0043).
-	subs, _, err := s.subBuckets.ListSubBucketsPage(ctx, made.Name, "", "", 1)
+	subs, _, err := s.subBuckets.ListSubBucketsPage(ctx, made.Name, "", "", "", 1)
 	if err != nil {
 		return fmt.Errorf("reading its sub-buckets: %w", err)
 	}

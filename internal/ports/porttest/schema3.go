@@ -165,7 +165,7 @@ func (m *MemMetadata) putSubBucket(ctx context.Context, bucketName string, s buc
 		if _, ok := m.buckets[bucketName]; !ok {
 			return fmt.Errorf("%w: %s", domain.ErrBucketNotFound, bucketName)
 		}
-		if err := bucket.ValidateSubBucketName(s.Name); err != nil {
+		if err := m.subBucketName(s.Name); err != nil {
 			return err
 		}
 		if len(s.Policy) > iam.MaxPolicyBytes {
@@ -181,6 +181,8 @@ func (m *MemMetadata) putSubBucket(ctx context.Context, bucketName string, s buc
 		} else if m.level() < ports.Level11 && len(m.subs[bucketName]) >= bucket.MaxSubBuckets {
 			// The limit of the schemas before 11 (ADR-0043).
 			return fmt.Errorf("%w: bucket %s has %d", domain.ErrTooManySubBuckets, bucketName, bucket.MaxSubBuckets)
+		} else if err := m.nestable(bucketName, s.Name); err != nil {
+			return err
 		}
 		if m.subs[bucketName] == nil {
 			m.subs[bucketName] = map[string]bucket.SubBucket{}
@@ -223,6 +225,12 @@ func (m *MemMetadata) deleteSubBucket(ctx context.Context, bucketName, name stri
 		for _, upload := range m.uploads[bucketName] {
 			if strings.HasPrefix(upload.upload.Key, sub.Prefix()) {
 				return fmt.Errorf("%w: %s/%s", domain.ErrSubBucketNotEmpty, bucketName, name)
+			}
+		}
+		// A sub-bucket with a sub-bucket inside it is not empty (ADR-0039).
+		for other := range m.subs[bucketName] {
+			if strings.HasPrefix(other, sub.Prefix()) {
+				return fmt.Errorf("%w: %s/%s has sub-buckets", domain.ErrSubBucketNotEmpty, bucketName, name)
 			}
 		}
 		delete(m.subs[bucketName], name)

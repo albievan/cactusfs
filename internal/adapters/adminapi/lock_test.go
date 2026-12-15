@@ -292,6 +292,20 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 // by its name there, over what prepareOperations makes: keyID is the access
 // key ID of the user somebody, document a policy document. Only the path,
 // the body and the headers are said; the method is the contract's.
+// notYetWritten are the operations of the contract whose use case is not
+// written yet, by their name in the contract, each with the step that
+// writes it. They answer 501 NotImplemented to everybody, a locked session
+// included, and TestEveryOperationIsWritten and TestALockedSessionOnlyUploads
+// hold them to it, so that the list does not outlive its reason.
+func notYetWritten() map[string]string {
+	return map[string]string{
+		// The settings of sub-buckets (ADR-0039): the contract is PLAN
+		// AC.2, the use case AC.5 and the handlers AC.6.
+		"getSubBucketSettings": "PLAN AC.5 and AC.6",
+		"putSubBucketSettings": "PLAN AC.5 and AC.6",
+	}
+}
+
 func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 	media := map[string]string{"Content-Type": "application/json"}
 	return map[string]call{
@@ -386,6 +400,8 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"getMaintenance":             {path: "/cluster/maintenance"},
 		"getSettings":                {path: "/settings"},
 		"getMailSettings":            {path: "/mail/settings"},
+		"getSubBucketSettings":       {path: "/settings/sub-buckets"},
+		"putSubBucketSettings":       {path: "/settings/sub-buckets", body: map[string]any{"max_depth": 15}},
 		"startDeletion":              {path: "/buckets/some-bucket/deletions", body: map[string]any{"keys": []string{"k"}}},
 		"listActivities":             {path: "/activities"},
 		"getActivity":                {path: "/activities/0123456789abcdef0123456789abcdef"},
@@ -613,8 +629,16 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 					c.headers["Idempotency-Key"] = fmt.Sprintf("locked-%s-%d", id, n)
 				}
 				// Every operation is written (TestEveryOperationIsWritten),
-				// so every one meets the lock.
+				// so every one meets the lock - but those whose use case
+				// is not written yet, which answer 501 to everybody when no
+				// key meets the lock before them.
 				r := f.do(c)
+				if reason, unwritten := notYetWritten()[id]; unwritten && !a.keyed {
+					if r.status != http.StatusNotImplemented || !strings.Contains(string(r.body), `"NotImplemented"`) {
+						t.Errorf("%s is not written yet (%s) and answers %d to a locked session: take it off notYetWritten", id, reason, r.status)
+					}
+					continue
+				}
 				if r.status != http.StatusLocked {
 					t.Errorf("%s %s (keyed: %v) by a locked session = %d, want 423: %s", c.method, concrete, a.keyed, r.status, r.body)
 					continue

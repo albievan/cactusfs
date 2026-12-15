@@ -236,6 +236,11 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 	if request.Params.Prefix != nil {
 		prefix = *request.Params.Prefix
 	}
+	if request.Params.Parent != nil {
+		// Nested sub-buckets (ADR-0039) are listed by the use case of PLAN
+		// AC.5, wired in AC.6; until then a parent is not answered.
+		return nil, notYet("sub-buckets by parent")
+	}
 	if l := request.Params.Limit; l != nil {
 		// Zero is the use case's word for "not said"; here it was said.
 		if *l < 1 || *l > ports.MaxSubBucketPage {
@@ -249,7 +254,7 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 	}
 	out := api.ListSubBucketPages200JSONResponse{Items: make([]api.SubBucketSummary, len(page.SubBuckets))}
 	for i, sub := range page.SubBuckets {
-		out.Items[i] = api.SubBucketSummary{Name: sub.Name, CreatedAt: sub.CreatedAt}
+		out.Items[i] = api.SubBucketSummary{Name: lastSegment(sub.Name), Path: sub.Name, CreatedAt: sub.CreatedAt}
 	}
 	if page.Next != "" {
 		out.NextStartAfter = &page.Next

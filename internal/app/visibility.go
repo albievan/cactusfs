@@ -206,7 +206,7 @@ func (v bucketVisibility) subBucketsMayList(ctx context.Context, principal iam.P
 			}
 			return nil, fmt.Errorf("%w: %w: the sub-buckets of a bucket could not be decided in the time of a %s", domain.ErrUnavailable, domain.ErrTooManyBuckets, v.what)
 		}
-		subs, more, err := v.subBuckets.ListSubBucketsPage(ctx, bucketName, after, "", ports.MaxSubBucketPage)
+		subs, more, err := v.subBuckets.ListSubBucketsPage(ctx, bucketName, "", after, "", ports.MaxSubBucketPage)
 		switch {
 		case errors.Is(err, domain.ErrBucketNotFound):
 			// Deleted since the buckets were listed.

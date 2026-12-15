@@ -1834,7 +1834,7 @@ func subBucketOf(sub bucket.SubBucket) (api.SubBucket, error) {
 	if err != nil {
 		return api.SubBucket{}, err
 	}
-	return api.SubBucket{Name: sub.Name, CreatedAt: sub.CreatedAt, Policy: policy}, nil
+	return api.SubBucket{Name: lastSegment(sub.Name), Path: sub.Name, CreatedAt: sub.CreatedAt, Policy: policy}, nil
 }
 
 // GetBucketPolicy implements api.StrictServerInterface: the document S3's
@@ -1891,7 +1891,7 @@ func (o *operations) ListSubBuckets(ctx context.Context, request api.ListSubBuck
 	}
 	out := make(api.ListSubBuckets200JSONResponse, len(subs))
 	for i, sub := range subs {
-		out[i] = api.SubBucketSummary{Name: sub.Name, CreatedAt: sub.CreatedAt}
+		out[i] = api.SubBucketSummary{Name: lastSegment(sub.Name), Path: sub.Name, CreatedAt: sub.CreatedAt}
 	}
 	return out, nil
 }

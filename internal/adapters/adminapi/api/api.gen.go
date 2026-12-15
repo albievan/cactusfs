@@ -2760,7 +2760,8 @@ type StatementAnalysis struct {
 // StatementAnalysisEffect Values are only ever added to.
 type StatementAnalysisEffect string
 
-// SubBucket A sub-bucket of a bucket and its policy. `policy` is absent when it has none of its own.
+// SubBucket A sub-bucket of a bucket and its policy. `policy` is absent when it has none of its own. `name` is the
+// last segment of its path; `path` is the whole (ADR-0039).
 type SubBucket struct {
 	// CreatedAt When the sub-bucket was registered; setting its policy does not change it.
 	CreatedAt time.Time `json:"created_at"`
@@ -2768,6 +2769,11 @@ type SubBucket struct {
 	// Name The name of a sub-bucket: 1 to 63 lower-case letters, digits and hyphens, beginning and ending with a
 	// letter or digit. The first segment of the keys that belong to it.
 	Name SubBucketNameValue `json:"name"`
+
+	// Path The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
+	// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
+	// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+	Path SubBucketPathValue `json:"path"`
 
 	// Policy A policy in the IAM policy language (Version, Statement with Effect, Action, Resource, Condition). The
 	// server reads the document as it was sent, byte for byte: one that names a key twice in an object, or
@@ -2789,6 +2795,15 @@ type SubBucketPage struct {
 	NextStartAfter *string `json:"next_start_after,omitempty"`
 }
 
+// SubBucketParentValue The path of a sub-bucket that can hold sub-buckets (ADR-0039): 1 to 14 segments joined by `/`, each a
+// name a sub-bucket can have.
+type SubBucketParentValue = string
+
+// SubBucketPathValue The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
+// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
+// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+type SubBucketPathValue = string
+
 // SubBucketPolicyValidationRequest The policy of a sub-bucket to validate: the body of `putSubBucket`, with `policy` required.
 type SubBucketPolicyValidationRequest struct {
 	// Policy A policy in the IAM policy language (Version, Statement with Effect, Action, Resource, Condition). The
@@ -2805,13 +2820,26 @@ type SubBucketPut struct {
 	Policy *PolicyDocument `json:"policy,omitempty"`
 }
 
-// SubBucketSummary A sub-bucket of a bucket, without its policy.
+// SubBucketSettings The deployment's settings of sub-buckets (ADR-0039), the same on every node. `max_depth` is how many
+// levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. Lowering it refuses new
+// sub-buckets deeper than it and leaves those that are there.
+type SubBucketSettings struct {
+	MaxDepth int `json:"max_depth"`
+}
+
+// SubBucketSummary A sub-bucket of a bucket, without its policy. `name` is the last segment of its path; `path` is the
+// whole (ADR-0039), the name itself for a sub-bucket of the first level.
 type SubBucketSummary struct {
 	CreatedAt time.Time `json:"created_at"`
 
 	// Name The name of a sub-bucket: 1 to 63 lower-case letters, digits and hyphens, beginning and ending with a
 	// letter or digit. The first segment of the keys that belong to it.
 	Name SubBucketNameValue `json:"name"`
+
+	// Path The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
+	// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
+	// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+	Path SubBucketPathValue `json:"path"`
 }
 
 // Tag A tag, as S3 has them on buckets and on versions of objects.
@@ -3466,9 +3494,10 @@ type IfMatchVersion = string
 // ObjectKey defines model for ObjectKey.
 type ObjectKey = string
 
-// SubBucketName The name of a sub-bucket: 1 to 63 lower-case letters, digits and hyphens, beginning and ending with a
-// letter or digit. The first segment of the keys that belong to it.
-type SubBucketName = SubBucketNameValue
+// SubBucketName The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
+// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
+// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+type SubBucketName = SubBucketPathValue
 
 // TagDefinitionKeyParam The key a definition of the catalogue is of: a key a tag can have (`TagKey`: letters, digits, spaces
 // and `+ - = . _ : / @`), in lower case, of 1 to 128 characters and at most 128 bytes in UTF-8.
@@ -3840,6 +3869,10 @@ type ListSubBucketPagesParams struct {
 	// Prefix Only sub-buckets whose names begin with this.
 	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
 
+	// Parent The path of the sub-bucket whose sub-buckets are listed (ADR-0039): 1 to 14 segments joined by `/`,
+	// each a name a sub-bucket can have. Left out, the sub-buckets of the first level.
+	Parent *SubBucketParentValue `form:"parent,omitempty" json:"parent,omitempty"`
+
 	// Limit The most sub-buckets to return.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
@@ -4146,6 +4179,15 @@ type UnlockSessionParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// PutSubBucketSettingsParams defines parameters for PutSubBucketSettings.
+type PutSubBucketSettingsParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // CreateTagDefinitionParams defines parameters for CreateTagDefinition.
 type CreateTagDefinitionParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -4348,6 +4390,9 @@ type SignInJSONRequestBody = SignInRequest
 
 // UnlockSessionJSONRequestBody defines body for UnlockSession for application/json ContentType.
 type UnlockSessionJSONRequestBody = UnlockRequest
+
+// PutSubBucketSettingsJSONRequestBody defines body for PutSubBucketSettings for application/json ContentType.
+type PutSubBucketSettingsJSONRequestBody = SubBucketSettings
 
 // CreateTagDefinitionJSONRequestBody defines body for CreateTagDefinition for application/json ContentType.
 type CreateTagDefinitionJSONRequestBody = TagDefinitionCreate
@@ -4656,6 +4701,12 @@ type ServerInterface interface {
 	// GetSettings How every node of the deployment is configured
 	// (GET /settings)
 	GetSettings(w http.ResponseWriter, r *http.Request)
+	// GetSubBucketSettings How deep sub-buckets may nest
+	// (GET /settings/sub-buckets)
+	GetSubBucketSettings(w http.ResponseWriter, r *http.Request)
+	// PutSubBucketSettings Set how deep sub-buckets may nest
+	// (PUT /settings/sub-buckets)
+	PutSubBucketSettings(w http.ResponseWriter, r *http.Request, params PutSubBucketSettingsParams)
 	// ListTagDefinitions List the catalogue of tags
 	// (GET /tag-definitions)
 	ListTagDefinitions(w http.ResponseWriter, r *http.Request)
@@ -7514,6 +7565,19 @@ func (siw *ServerInterfaceWrapper) ListSubBucketPages(w http.ResponseWriter, r *
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "prefix"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "prefix", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "parent" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "parent", r.URL.Query(), &params.Parent, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "parent"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "parent", Err: err})
 		}
 		return
 	}
@@ -10405,6 +10469,94 @@ func (siw *ServerInterfaceWrapper) GetSettings(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// GetSubBucketSettings operation middleware
+func (siw *ServerInterfaceWrapper) GetSubBucketSettings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSubBucketSettings(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutSubBucketSettings operation middleware
+func (siw *ServerInterfaceWrapper) PutSubBucketSettings(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutSubBucketSettingsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutSubBucketSettings(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListTagDefinitions operation middleware
 func (siw *ServerInterfaceWrapper) ListTagDefinitions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -11793,6 +11945,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/password-reset", wrapper.RequestPasswordReset)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/password-reset/confirm", wrapper.ConfirmPasswordReset)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings/sub-buckets", wrapper.GetSubBucketSettings)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/settings/sub-buckets", wrapper.PutSubBucketSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/updates", wrapper.GetUpdates)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/updates/check", wrapper.CheckForUpdates)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/upgrade", wrapper.GetUpgrade)
@@ -13771,6 +13925,19 @@ func (response ListSubBucketPages400ApplicationProblemPlusJSONResponse) VisitLis
 	return err
 }
 
+type ListSubBucketPages404ApplicationProblemPlusJSONResponse Problem
+
+func (response ListSubBucketPages404ApplicationProblemPlusJSONResponse) VisitListSubBucketPagesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListSubBucketPagesdefaultApplicationProblemPlusJSONResponse struct {
 	Body       Problem
 	StatusCode int
@@ -13967,6 +14134,19 @@ func (response PutSubBucket400ApplicationProblemPlusJSONResponse) VisitPutSubBuc
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSubBucket404ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSubBucket404ApplicationProblemPlusJSONResponse) VisitPutSubBucketResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -15907,6 +16087,144 @@ func (response GetSettingsdefaultApplicationProblemPlusJSONResponse) VisitGetSet
 	return err
 }
 
+type GetSubBucketSettingsRequestObject struct{}
+
+type GetSubBucketSettingsResponseObject interface {
+	VisitGetSubBucketSettingsResponse(w http.ResponseWriter) error
+}
+
+type GetSubBucketSettings200JSONResponse SubBucketSettings
+
+func (response GetSubBucketSettings200JSONResponse) VisitGetSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSubBucketSettings403ApplicationProblemPlusJSONResponse Problem
+
+func (response GetSubBucketSettings403ApplicationProblemPlusJSONResponse) VisitGetSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSubBucketSettings503ApplicationProblemPlusJSONResponse Problem
+
+func (response GetSubBucketSettings503ApplicationProblemPlusJSONResponse) VisitGetSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSubBucketSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSubBucketSettingsdefaultApplicationProblemPlusJSONResponse) VisitGetSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSubBucketSettingsRequestObject struct {
+	Params PutSubBucketSettingsParams
+	Body   *PutSubBucketSettingsJSONRequestBody
+}
+
+type PutSubBucketSettingsResponseObject interface {
+	VisitPutSubBucketSettingsResponse(w http.ResponseWriter) error
+}
+
+type PutSubBucketSettings200JSONResponse SubBucketSettings
+
+func (response PutSubBucketSettings200JSONResponse) VisitPutSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSubBucketSettings400ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSubBucketSettings400ApplicationProblemPlusJSONResponse) VisitPutSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSubBucketSettings403ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSubBucketSettings403ApplicationProblemPlusJSONResponse) VisitPutSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSubBucketSettings503ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSubBucketSettings503ApplicationProblemPlusJSONResponse) VisitPutSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSubBucketSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutSubBucketSettingsdefaultApplicationProblemPlusJSONResponse) VisitPutSubBucketSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListTagDefinitionsRequestObject struct{}
 
 type ListTagDefinitionsResponseObject interface {
@@ -17314,6 +17632,12 @@ type StrictServerInterface interface {
 	// GetSettings How every node of the deployment is configured
 	// (GET /settings)
 	GetSettings(ctx context.Context, request GetSettingsRequestObject) (GetSettingsResponseObject, error)
+	// GetSubBucketSettings How deep sub-buckets may nest
+	// (GET /settings/sub-buckets)
+	GetSubBucketSettings(ctx context.Context, request GetSubBucketSettingsRequestObject) (GetSubBucketSettingsResponseObject, error)
+	// PutSubBucketSettings Set how deep sub-buckets may nest
+	// (PUT /settings/sub-buckets)
+	PutSubBucketSettings(ctx context.Context, request PutSubBucketSettingsRequestObject) (PutSubBucketSettingsResponseObject, error)
 	// ListTagDefinitions List the catalogue of tags
 	// (GET /tag-definitions)
 	ListTagDefinitions(ctx context.Context, request ListTagDefinitionsRequestObject) (ListTagDefinitionsResponseObject, error)
@@ -20102,6 +20426,63 @@ func (sh *strictHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetSettingsResponseObject); ok {
 		if err := validResponse.VisitGetSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSubBucketSettings operation middleware
+func (sh *strictHandler) GetSubBucketSettings(w http.ResponseWriter, r *http.Request) {
+	var request GetSubBucketSettingsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSubBucketSettings(ctx, request.(GetSubBucketSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSubBucketSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSubBucketSettingsResponseObject); ok {
+		if err := validResponse.VisitGetSubBucketSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutSubBucketSettings operation middleware
+func (sh *strictHandler) PutSubBucketSettings(w http.ResponseWriter, r *http.Request, params PutSubBucketSettingsParams) {
+	var request PutSubBucketSettingsRequestObject
+
+	request.Params = params
+
+	var body PutSubBucketSettingsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutSubBucketSettings(ctx, request.(PutSubBucketSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutSubBucketSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutSubBucketSettingsResponseObject); ok {
+		if err := validResponse.VisitPutSubBucketSettingsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

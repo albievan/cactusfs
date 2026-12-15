@@ -75,6 +75,8 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrSubBucketExists:       {412, "SubBucketExists"},
 		domain.ErrInvalidResetToken:     {400, "InvalidResetToken"},
 		domain.ErrSubBucketNotEmpty:     {409, "SubBucketNotEmpty"},
+		domain.ErrSubBucketTooDeep:      {400, "SubBucketTooDeep"},
+		domain.ErrNoSuchParentSubBucket: {404, "NoSuchParentSubBucket"},
 		domain.ErrTooManyRequests:       {429, "TooManyRequests"},
 		domain.ErrTooManyBuckets:        {500, "InternalError"},
 		domain.ErrQuotaExceeded:         {403, "QuotaExceeded"},

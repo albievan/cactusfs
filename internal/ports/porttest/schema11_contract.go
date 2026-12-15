@@ -122,7 +122,7 @@ func Schema11Contract(t *testing.T, open func(t *testing.T) Schema11) {
 			if pages > len(all) {
 				t.Fatal("the pages do not end")
 			}
-			page, next, err := s.ListSubBucketsPage(ctx, "b", after, "", 7)
+			page, next, err := s.ListSubBucketsPage(ctx, "b", "", after, "", 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,32 +166,32 @@ func Schema11Contract(t *testing.T, open func(t *testing.T) Schema11) {
 			"by a prefix, after its last": {after: "sub-19", prefix: "sub-1", limit: 10},
 		}
 		for name, tt := range tests {
-			page, next, err := s.ListSubBucketsPage(ctx, "b", tt.after, tt.prefix, tt.limit)
+			page, next, err := s.ListSubBucketsPage(ctx, "b", "", tt.after, tt.prefix, tt.limit)
 			if err != nil || !reflect.DeepEqual(names(page), append([]string{}, tt.want...)) || next != tt.next {
 				t.Errorf("%s: ListSubBucketsPage = %v, %q, %v; want %v, %q", name, names(page), next, err, tt.want, tt.next)
 			}
 		}
-		if page, next, err := s.ListSubBucketsPage(ctx, "empty", "", "", 10); err != nil || len(page) != 0 || next != "" {
+		if page, next, err := s.ListSubBucketsPage(ctx, "empty", "", "", "", 10); err != nil || len(page) != 0 || next != "" {
 			t.Errorf("a page of a bucket without sub-buckets = %v, %q, %v", page, next, err)
 		}
 		for _, limit := range []int{0, -1, ports.MaxSubBucketPage + 1} {
-			if _, _, err := s.ListSubBucketsPage(ctx, "b", "", "", limit); !errors.Is(err, domain.ErrInvalidArgument) {
+			if _, _, err := s.ListSubBucketsPage(ctx, "b", "", "", "", limit); !errors.Is(err, domain.ErrInvalidArgument) {
 				t.Errorf("a page of %d = %v, want %v", limit, err, domain.ErrInvalidArgument)
 			}
 		}
-		if _, _, err := s.ListSubBucketsPage(ctx, "missing", "", "", 10); !errors.Is(err, domain.ErrBucketNotFound) {
+		if _, _, err := s.ListSubBucketsPage(ctx, "missing", "", "", "", 10); !errors.Is(err, domain.ErrBucketNotFound) {
 			t.Errorf("a page of a bucket that is not = %v, want %v", err, domain.ErrBucketNotFound)
 		}
 		// What a page holds is the caller's.
 		if err := s.PutSubBucket(ctx, "b", bucket.SubBucket{Name: "another", Policy: []byte("{}")}, noAudit); err != nil {
 			t.Fatal(err)
 		}
-		page, _, err := s.ListSubBucketsPage(ctx, "b", "", "", 1)
+		page, _, err := s.ListSubBucketsPage(ctx, "b", "", "", "", 1)
 		if err != nil || len(page) != 1 || string(page[0].Policy) != "{}" {
 			t.Fatalf("the first page = %+v, %v", page, err)
 		}
 		page[0].Policy[0] = 'x'
-		if again, _, err := s.ListSubBucketsPage(ctx, "b", "", "", 1); err != nil || string(again[0].Policy) != "{}" {
+		if again, _, err := s.ListSubBucketsPage(ctx, "b", "", "", "", 1); err != nil || string(again[0].Policy) != "{}" {
 			t.Errorf("the policy after the caller changed its copy = %+v, %v", again, err)
 		}
 	})

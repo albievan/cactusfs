@@ -67,6 +67,14 @@ func cite(source iam.Source, policy string, document, statement int, sid string,
 	return iam.CitedStatement{Source: source, Policy: policy, Document: document, Statement: statement, Sid: sid, Effect: effect}
 }
 
+// citeIn is a citation of a statement of the policy of the sub-bucket sub,
+// which names the sub-bucket it is in (ADR-0039).
+func citeIn(sub string, statement int, sid string, effect iam.Effect) iam.CitedStatement {
+	c := cite(iam.SourceSubBucket, "", 0, statement, sid, effect)
+	c.SubBucket = sub
+	return c
+}
+
 func TestExplain(t *testing.T) {
 	t.Parallel()
 	docs := map[string]iam.Document{
@@ -145,7 +153,7 @@ func TestExplain(t *testing.T) {
 			name:   "anonymous in a private sub-bucket of a public bucket",
 			req:    iam.Request{Action: iam.ActionGetObject, Resource: object, BucketPolicy: public, SubBucketPolicy: private},
 			source: iam.SourceSubBucket, sentinel: domain.ErrAccessDenied,
-			cited: []iam.CitedStatement{cite(iam.SourceSubBucket, "", 0, 0, "", iam.Deny), cite(iam.SourceBucket, "", 0, 0, "read", iam.Allow)},
+			cited: []iam.CitedStatement{citeIn("reports", 0, "", iam.Deny), cite(iam.SourceBucket, "", 0, 0, "read", iam.Allow)},
 		},
 		{
 			name:    "service",
@@ -233,13 +241,13 @@ func TestExplain(t *testing.T) {
 			name:    "sub-bucket",
 			req:     iam.Request{Principal: named("alice", docs), Action: iam.ActionGetObject, Resource: object, SubBucketPolicy: sub},
 			allowed: true, source: iam.SourceSubBucket,
-			cited: []iam.CitedStatement{cite(iam.SourceSubBucket, "", 0, 0, "", iam.Allow)},
+			cited: []iam.CitedStatement{citeIn("reports", 0, "", iam.Allow)},
 		},
 		{
 			name:    "sub-bucket listing",
 			req:     iam.Request{Principal: named("alice", docs), Action: iam.ActionListBucket, Resource: iam.Resource{Bucket: "site"}, ListPrefix: "reports/", SubBucketPolicy: sub},
 			allowed: true, source: iam.SourceSubBucket,
-			cited: []iam.CitedStatement{cite(iam.SourceSubBucket, "", 0, 0, "", iam.Allow)},
+			cited: []iam.CitedStatement{citeIn("reports", 0, "", iam.Allow)},
 		},
 		{
 			name:   "sub-bucket not covering the request",
@@ -253,7 +261,7 @@ func TestExplain(t *testing.T) {
 			cited: []iam.CitedStatement{
 				cite(iam.SourceIdentity, "site-rw", 0, 0, "read", iam.Allow),
 				cite(iam.SourceBucket, "", 0, 0, "bob", iam.Allow),
-				cite(iam.SourceSubBucket, "", 0, 0, "sub", iam.Allow),
+				citeIn("reports", 0, "sub", iam.Allow),
 			},
 		},
 		{
@@ -325,8 +333,8 @@ func TestExplain(t *testing.T) {
 			req:    iam.Request{Principal: named("alice", docs), Action: iam.ActionGetObject, Resource: object, SubBucketPolicy: mustSubBucketPolicy(t, subDenyThenAllow, "site", "reports")},
 			source: iam.SourceSubBucket, sentinel: domain.ErrAccessDenied,
 			cited: []iam.CitedStatement{
-				cite(iam.SourceSubBucket, "", 0, 0, "deny", iam.Deny),
-				cite(iam.SourceSubBucket, "", 0, 1, "allow", iam.Allow),
+				citeIn("reports", 0, "deny", iam.Deny),
+				citeIn("reports", 1, "allow", iam.Allow),
 			},
 		},
 		{

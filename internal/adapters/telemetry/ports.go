@@ -616,10 +616,10 @@ func (s *subBucketStore) ListSubBuckets(ctx context.Context, bucketName string) 
 
 // ListSubBucketsPage implements ports.SubBucketStore.
 func (s *subBucketStore) ListSubBucketsPage(
-	ctx context.Context, bucketName, startAfter, namePrefix string, limit int,
+	ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int,
 ) ([]bucket.SubBucket, string, error) {
 	ctx, done := s.t.call(ctx, portMetadata, "ListSubBucketsPage")
-	subs, next, err := s.next.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
+	subs, next, err := s.next.ListSubBucketsPage(ctx, bucketName, parent, startAfter, namePrefix, limit)
 	done(err)
 	return subs, next, err
 }
@@ -648,10 +648,10 @@ func (s *subBuckets) ListSubBuckets(ctx context.Context, bucketName string) ([]b
 
 // ListSubBucketsPage implements ports.SubBucketLister.
 func (s *subBuckets) ListSubBucketsPage(
-	ctx context.Context, bucketName, startAfter, namePrefix string, limit int,
+	ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int,
 ) ([]bucket.SubBucket, string, error) {
 	ctx, done := s.t.call(ctx, portLocalConfig, "ListSubBucketsPage")
-	subs, next, err := s.next.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
+	subs, next, err := s.next.ListSubBucketsPage(ctx, bucketName, parent, startAfter, namePrefix, limit)
 	done(err)
 	return subs, next, err
 }

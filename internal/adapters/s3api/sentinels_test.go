@@ -72,6 +72,8 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrSubBucketNotFound:     {500, "InternalError"},
 		domain.ErrTooManySubBuckets:     {500, "InternalError"},
 		domain.ErrSubBucketNotEmpty:     {500, "InternalError"},
+		domain.ErrSubBucketTooDeep:      {500, "InternalError"},
+		domain.ErrNoSuchParentSubBucket: {500, "InternalError"},
 		// Made only by the management API (PLAN Goals U and W): no S3
 		// request returns them.
 		domain.ErrSubBucketExists:   {500, "InternalError"},

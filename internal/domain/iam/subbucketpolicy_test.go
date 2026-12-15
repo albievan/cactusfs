@@ -149,13 +149,32 @@ func TestParseSubBucketPolicy(t *testing.T) {
 	for name, names := range map[string][2]string{
 		"no sub-bucket":         {"site", ""},
 		"a sub-bucket in caps":  {"site", "Reports"},
-		"a nested sub-bucket":   {"site", "reports/2026"},
+		"an empty segment":      {"site", "reports//2026"},
+		"a trailing slash":      {"site", "reports/"},
+		"sixteen levels":        {"site", strings.Repeat("a/", 15) + "a"},
 		"a sub-bucket pattern":  {"site", "rep*"},
 		"a sub-bucket too long": {"site", strings.Repeat("r", 64)},
 	} {
 		_, err := iam.ParseSubBucketPolicy([]byte(readReports), names[0], names[1])
 		if !errors.Is(err, domain.ErrInvalidArgument) || errors.Is(err, domain.ErrInvalidPolicy) {
 			t.Errorf("%s: %v, want %v and not %v", name, err, domain.ErrInvalidArgument, domain.ErrInvalidPolicy)
+		}
+	}
+	// A nested sub-bucket is a path (ADR-0039): its policy names keys
+	// inside "<bucket>/<path>/" and nothing of the sub-bucket around it.
+	nestedKeys := `"arn:aws:s3:::site/reports/2026/*"`
+	if policy, err := iam.ParseSubBucketPolicy([]byte(subDocument(subStatement("Allow", aliceARN, get, nestedKeys))), "site", "reports/2026"); err != nil || policy.Name() != "reports/2026" {
+		t.Errorf("a nested sub-bucket's policy: %v", err)
+	}
+	for name, resource := range map[string]string{
+		"the parent's keys":     reportKeys,
+		"a sibling":             `"arn:aws:s3:::site/reports/2025/*"`,
+		"a longer last segment": `"arn:aws:s3:::site/reports/2026-x/*"`,
+		"the path alone":        `"arn:aws:s3:::site/reports/2026"`,
+	} {
+		_, err := iam.ParseSubBucketPolicy([]byte(subDocument(subStatement("Allow", aliceARN, get, resource))), "site", "reports/2026")
+		if !errors.Is(err, domain.ErrInvalidPolicy) {
+			t.Errorf("a nested sub-bucket, %s: %v, want %v", name, err, domain.ErrInvalidPolicy)
 		}
 	}
 	for _, name := range []string{"", "s*", "Site", "si/te", strings.Repeat("s", 64)} {
@@ -188,9 +207,10 @@ func TestSubBucketNamesAreTheBucketPackages(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
 		"reports", "r", "a-b", "2026", strings.Repeat("r", 63), strings.Repeat("r", 64), "", "-a", "a-", "A", "a_b", "a.b", "a/b", "a b", "é",
+		"a//b", "a/", "/a", "a/B", strings.Repeat("a/", 14) + "a", strings.Repeat("a/", 15) + "a",
 	} {
 		_, err := iam.ParseSubBucketPolicy([]byte(subDocument(subStatement("Allow", aliceARN, `"s3:GetObject"`, `"arn:aws:s3:::site/*"`))), "site", name)
-		valid := bucket.ValidateSubBucketName(name) == nil
+		valid := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth) == nil
 		if named := !errors.Is(err, domain.ErrInvalidArgument) || errors.Is(err, domain.ErrInvalidPolicy); named != valid {
 			t.Errorf("sub-bucket %q: %v; the bucket package finds it valid: %v", name, err, valid)
 		}
@@ -209,13 +229,13 @@ func TestSubBucketNamesAreTheBucketPackages(t *testing.T) {
 // FuzzSubBucketNames: whatever the name, ParseSubBucketPolicy and the
 // bucket package agree whether a sub-bucket can be called that.
 func FuzzSubBucketNames(f *testing.F) {
-	for _, name := range []string{"reports", "a-", "-", "Reports", "a/b", "", strings.Repeat("x", 63)} {
+	for _, name := range []string{"reports", "a-", "-", "Reports", "a/b", "", strings.Repeat("x", 63), "a//b", strings.Repeat("a/", 15) + "a"} {
 		f.Add(name)
 	}
 	f.Fuzz(func(t *testing.T, name string) {
 		_, err := iam.ParseSubBucketPolicy([]byte(readReports), "site", name)
 		refusedForTheName := errors.Is(err, domain.ErrInvalidArgument) && !errors.Is(err, domain.ErrInvalidPolicy)
-		if valid := bucket.ValidateSubBucketName(name) == nil; refusedForTheName == valid {
+		if valid := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth) == nil; refusedForTheName == valid {
 			t.Fatalf("sub-bucket %q: %v; the bucket package finds it valid: %v", name, err, valid)
 		}
 	})
@@ -250,7 +270,7 @@ func FuzzSubBucketPolicy(f *testing.F) {
 		if !json.Valid(document) {
 			t.Fatalf("a document that is not JSON was accepted: %q", document)
 		}
-		if bucket.ValidateSubBucketName(sub) != nil || policy.Bucket() != "site" || policy.Name() != sub {
+		if bucket.ValidateSubBucketPath(sub, bucket.MaxSubBucketDepth) != nil || policy.Bucket() != "site" || policy.Name() != sub {
 			t.Fatalf("kept as the policy of %q/%q, asked for %q", policy.Bucket(), policy.Name(), sub)
 		}
 		parsed := policy.Policy()

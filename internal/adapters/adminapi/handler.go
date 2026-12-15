@@ -905,6 +905,12 @@ func problemOf(err error) problem {
 		return problem{status: http.StatusConflict, code: "TooManySubBuckets", title: "The bucket has as many sub-buckets as it can have"}
 	case is(domain.ErrSubBucketNotEmpty):
 		return problem{status: http.StatusConflict, code: "SubBucketNotEmpty", title: "Sub-bucket is not empty"}
+	case is(domain.ErrSubBucketTooDeep):
+		// An argument the caller can change, told apart from the others
+		// (ADR-0039): the path has more levels than the deployment allows.
+		return problem{status: http.StatusBadRequest, code: "SubBucketTooDeep", title: "The sub-bucket would be too deep"}
+	case is(domain.ErrNoSuchParentSubBucket):
+		return problem{status: http.StatusNotFound, code: "NoSuchParentSubBucket", title: "The parent sub-bucket does not exist"}
 	case is(domain.ErrEntityExists):
 		return problem{status: http.StatusConflict, code: "EntityAlreadyExists", title: "Entity already exists"}
 	case is(domain.ErrEntityInUse):

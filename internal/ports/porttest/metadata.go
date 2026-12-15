@@ -58,6 +58,9 @@ type MemMetadata struct {
 	flushes map[string][2]uint64
 	subs    map[string]map[string]bucket.SubBucket
 	tagDefs map[string]tagging.Definition
+	// subSettings are the deployment's settings of sub-buckets (entry
+	// schema 12, ADR-0039); nil while none were set.
+	subSettings *bucket.SubBucketSettings
 	// activity holds the latest uploads and downloads of every bucket.
 	activity map[string]bucket.Activity
 	// What entry schema 5 added (schema5.go): the usage record of every
@@ -108,10 +111,12 @@ type MemMetadata struct {
 }
 
 // newestLevel is the level of a fake whose Level is not set: that of entry
-// schema 11 (ADR-0043). Below ports.Level11 the fake keeps the rules of the
-// schemas before it: at most bucket.MaxSubBuckets sub-buckets a bucket, and
-// no transformations and no put IfAbsent (domain.ErrUnavailable).
-const newestLevel = ports.Level11
+// schema 12 (ADR-0039). Below ports.Level12 sub-buckets do not nest and
+// there are no settings of sub-buckets (domain.ErrUnavailable). Below
+// ports.Level11 the fake keeps the rules of the schemas before it: at most
+// bucket.MaxSubBuckets sub-buckets a bucket, and no transformations and no
+// put IfAbsent (domain.ErrUnavailable).
+const newestLevel = ports.Level12
 
 // MetadataLevel returns the metadata level of the fake's cluster, as the
 // real store's MetadataLevel does.

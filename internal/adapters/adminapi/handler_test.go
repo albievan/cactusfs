@@ -1850,8 +1850,9 @@ func TestEveryOperationIsWritten(t *testing.T) {
 	// handler every use case (TestResyncOnANodeWithoutTheUseCase and the
 	// like hold a node that was not given one to 501), and the operations
 	// that are a node's own - its settings, the cluster, updates and
-	// upgrades - are answered by this node's use cases here.
-	notHere := map[string]string{}
+	// upgrades - are answered by this node's use cases here. What the
+	// contract has before its use case is notYetWritten's.
+	notHere := notYetWritten()
 
 	var doc struct {
 		Paths map[string]map[string]struct {

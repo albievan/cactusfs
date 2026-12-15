@@ -340,7 +340,8 @@ func TestSubBuckets(t *testing.T) {
 		t.Errorf("the list = %s", list.body)
 	}
 	for _, s := range listed {
-		if len(s) != 2 || s["created_at"] == nil {
+		// A sub-bucket of the first level: its path is its name (ADR-0039).
+		if len(s) != 3 || s["created_at"] == nil || s["path"] != s["name"] {
 			t.Errorf("a sub-bucket in the list = %v", s)
 		}
 	}

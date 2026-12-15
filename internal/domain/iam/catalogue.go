@@ -96,6 +96,7 @@ const (
 	templateCluster        = adminARNPrefix + "cluster"
 	templateSettings       = adminARNPrefix + "settings"
 	templateMailSettings   = adminARNPrefix + "mail-settings"
+	templateSubBucketSet   = adminARNPrefix + "sub-bucket-settings"
 	templateActivity       = adminARNPrefix + "activity/{id}"
 	templateActivities     = adminARNPrefix + "activities"
 	templateTargets        = adminARNPrefix + "targets"
@@ -140,6 +141,7 @@ func ResourceKinds() []ResourceKind {
 		{"cluster", templateCluster, "the nodes, drives and background work of the deployment"},
 		{"settings", templateSettings, "how every node of the deployment is configured"},
 		{"mail-settings", templateMailSettings, "the deployment's settings of email"},
+		{"sub-bucket-settings", templateSubBucketSet, "the deployment's settings of sub-buckets: how deep they may nest"},
 		{"activity", templateActivity, "a piece of background work, such as a bulk deletion, by its ID"},
 		{"activities", templateActivities, "the activities as a whole: what listing them is asked on"},
 		{"targets", templateTargets, "the targets as a whole: what listing them is asked on"},
@@ -367,6 +369,8 @@ func adminEntries() []entry {
 		{ActionGetSettings, groupCluster, "Read how every node is configured: its settings, drives and certificates, without secrets.", []string{templateSettings}, true},
 		{ActionGetMailSettings, groupCluster, "Read the deployment's settings of email, without the relay's password.", []string{templateMailSettings}, true},
 		{ActionPutMailSettings, groupCluster, "Set, remove and test the deployment's settings of email, through which links to reset passwords are sent.", []string{templateMailSettings}, false},
+		{ActionGetSubBucketSettings, groupCluster, "Read the deployment's settings of sub-buckets: how many levels they may nest.", []string{templateSubBucketSet}, true},
+		{ActionPutSubBucketSettings, groupCluster, "Change how many levels sub-buckets may nest, 1 to 15; lowering it refuses new deeper ones and keeps those there.", []string{templateSubBucketSet}, false},
 		{ActionGetActivity, groupCluster, "See an activity - background work such as a bulk deletion - with who started it; who started one sees it without this.", []string{templateActivities, templateActivity}, true},
 		{ActionCancelActivity, groupCluster, "Stop an activity; who started one may stop it without this.", []string{templateActivities, templateActivity}, false},
 		{ActionGetMetrics, groupCluster, "Read the metrics of a node.", []string{templateMetrics}, true},

@@ -148,7 +148,7 @@ func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal
 		return SubBucketPage{}, err
 	}
 	if everything {
-		subs, next, err := s.store.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
+		subs, next, err := s.store.ListSubBucketsPage(ctx, bucketName, "", startAfter, namePrefix, limit)
 		if err != nil {
 			return SubBucketPage{}, err
 		}
@@ -242,7 +242,7 @@ func (s *SubBucketService) visibleSubBuckets(ctx context.Context, principal iam.
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		subs, more, err := s.store.ListSubBucketsPage(ctx, bucketName, after, namePrefix, ports.MaxSubBucketPage)
+		subs, more, err := s.store.ListSubBucketsPage(ctx, bucketName, "", after, namePrefix, ports.MaxSubBucketPage)
 		if err != nil {
 			return nil, false, err
 		}

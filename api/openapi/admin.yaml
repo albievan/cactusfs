@@ -671,6 +671,12 @@ paths:
         of sub-buckets; the pages reach them all. The next page is asked with `start_after` set to the
         `next_start_after` of this one; a page without `next_start_after` is the last.
 
+        Sub-buckets nest from metadata level 12 (ADR-0039). Without `parent` the page holds those of the first
+        level; with it, the sub-buckets directly inside that one. `name`, `start_after`, `next_start_after`
+        and `prefix` are about the last segment of a path, under the parent; `path` is the whole. A `parent`
+        the bucket has no sub-bucket of is answered 404 (`code` is `NoSuchSubBucket`) to a caller who may
+        list the bucket or its sub-buckets, and as a bucket with nothing visible to anyone else.
+
         Who is shown what is decided as for `listSubBuckets`: a caller who holds `s3:ListSubBuckets` on the
         bucket, or may list the bucket, is given every one. Any other caller is given those whose keys they
         may list; one they may not is left out, nothing says it is there, and `next_start_after` is always
@@ -696,6 +702,13 @@ paths:
           schema:
             type: string
             maxLength: 63
+        - name: parent
+          in: query
+          description: |
+            The path of the sub-bucket whose sub-buckets are listed (ADR-0039): 1 to 14 segments joined by `/`,
+            each a name a sub-bucket can have. Left out, the sub-buckets of the first level.
+          schema:
+            $ref: '#/components/schemas/SubBucketParentValue'
         - name: limit
           in: query
           description: The most sub-buckets to return.
@@ -712,7 +725,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/SubBucketPage'
         '400':
-          description: A limit out of its range, or a name no bucket can have (`code` is `InvalidArgument`).
+          description: |
+            A limit out of its range, a name no bucket can have, or a `parent` no sub-bucket can have (`code`
+            is `InvalidArgument`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: |
+            The bucket is not there (`code` is `NoSuchBucket`), or it has no sub-bucket `parent` (`code` is
+            `NoSuchSubBucket`).
           content:
             application/problem+json:
               schema:
@@ -758,10 +781,18 @@ paths:
         A bucket may have any number of sub-buckets from metadata level 11 (ADR-0043). Below it - while a
         member of an older release remains - a bucket has at most 10: an 11th is refused with 409 and the
         problem code `TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,
-        digits and hyphens, beginning and ending with a letter or digit; sub-buckets do not nest.
+        digits and hyphens, beginning and ending with a letter or digit.
+
+        Sub-buckets nest from metadata level 12 (ADR-0039): `{name}` is then a path of segments joined by `/`,
+        sent percent-encoded (`a%2Fb` for the sub-bucket `b` of `a`). A nested sub-bucket is made only inside
+        one that is there - otherwise 404 with the problem code `NoSuchParentSubBucket` - and at most as deep
+        as the deployment's setting (`GET /settings/sub-buckets`, 1 to 15, 15 unless set) - otherwise 400
+        with the problem code `SubBucketTooDeep`; both are decided when the change is committed. Below level
+        12 - while a member of an older release remains - a name with a `/` is refused with 503. A request on
+        a key of a nested sub-bucket is judged by the policy of every registered sub-bucket the key is in.
 
         The policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:
-        every resource is its keys (`arn:aws:s3:::<bucket>/<name>/*`), or the bucket for listing; its actions
+        every resource is its keys (`arn:aws:s3:::<bucket>/<path>/*`), or the bucket for listing; its actions
         are those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow
         anything to a caller who has not authenticated, and cannot deny listing. A document that does not
         keep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code
@@ -807,8 +838,17 @@ paths:
         '400':
           description: |
             The policy is not one a sub-bucket can have (`code` is `InvalidPolicy`; `detail` says what is
-            wrong with it first, and `faults` every fault, where it is), or the name is not one a sub-bucket
-            can have (`code` is `InvalidArgument`).
+            wrong with it first, and `faults` every fault, where it is), the name is not one a sub-bucket
+            can have (`code` is `InvalidArgument`), or the path has more levels than the deployment allows
+            (`code` is `SubBucketTooDeep`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: |
+            The bucket is not there (`code` is `NoSuchBucket`), or the sub-bucket a nested one is to be made in
+            is not there (`code` is `NoSuchParentSubBucket`).
           content:
             application/problem+json:
               schema:
@@ -836,8 +876,9 @@ paths:
       summary: Delete an empty sub-bucket
       description: |
         Removes the sub-bucket and its policy. Only an empty one is deleted: one under whose name the bucket
-        holds no object, no older version, no delete marker and no upload in progress - decided when the
-        change is committed, as for a bucket. Its keys are not deleted with it.
+        holds no object, no older version, no delete marker and no upload in progress, and which has no
+        sub-bucket inside it (ADR-0039) - decided when the change is committed, as for a bucket. Its keys are
+        not deleted with it.
       x-cactusfs-action: s3:DeleteSubBucket
       parameters:
         - $ref: '#/components/parameters/BucketName'
@@ -856,7 +897,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The bucket holds keys under the sub-bucket's name (`code` is `SubBucketNotEmpty`).
+          description: |
+            The bucket holds keys under the sub-bucket's name, or the sub-bucket has a sub-bucket inside it
+            (`code` is `SubBucketNotEmpty`).
           content:
             application/problem+json:
               schema:
@@ -3454,6 +3497,85 @@ paths:
                 $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /settings/sub-buckets:
+    get:
+      operationId: getSubBucketSettings
+      tags: [cluster]
+      summary: How deep sub-buckets may nest
+      description: |
+        The deployment's settings of sub-buckets (ADR-0039): how many levels a sub-bucket may be made at, 15
+        unless set. Needs `admin:GetSubBucketSettings` (`cluster-admin`, `auditor`); a refusal is written to the
+        audit trail. Needs metadata level 12: while a member of an older release remains, sub-buckets do not
+        nest and this is answered 503.
+      x-cactusfs-action: admin:GetSubBucketSettings
+      responses:
+        '200':
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubBucketSettings'
+        '403':
+          description: The caller is not allowed `admin:GetSubBucketSettings`. The refusal is written to the audit trail.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: A member of the cluster is of a release below metadata level 12, or the metadata cannot be read now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: putSubBucketSettings
+      tags: [cluster]
+      summary: Set how deep sub-buckets may nest
+      description: |
+        Sets how many levels a sub-bucket may be made at, 1 to 15, for the whole deployment (ADR-0039). It is
+        replicated: every node refuses the same create that is too deep, decided when the create is committed.
+        Lowering it refuses new sub-buckets deeper than it and removes none. Needs `admin:PutSubBucketSettings`
+        (`cluster-admin`); the change and a refusal are written to the audit trail. Needs metadata level 12:
+        while a member of an older release remains, it is refused with 503.
+      x-cactusfs-action: admin:PutSubBucketSettings
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubBucketSettings'
+      responses:
+        '200':
+          description: The settings now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubBucketSettings'
+        '400':
+          description: A depth out of 1 to 15 (`code` is `InvalidArgument`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller is not allowed `admin:PutSubBucketSettings`. The refusal is written to the audit trail.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: A member of the cluster is of a release below metadata level 12, or the change could not be committed now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /updates:
     get:
       operationId: getUpdates
@@ -4078,9 +4200,11 @@ components:
       name: name
       in: path
       required: true
-      description: The name of the sub-bucket.
+      description: |
+        The name of the sub-bucket, or from metadata level 12 the path of a nested one (ADR-0039): its segments
+        joined by `/`, sent percent-encoded (`a%2Fb`).
       schema:
-        $ref: '#/components/schemas/SubBucketNameValue'
+        $ref: '#/components/schemas/SubBucketPathValue'
     EntityName:
       name: name
       in: path
@@ -4480,23 +4604,48 @@ components:
       minLength: 1
       maxLength: 63
       pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+    SubBucketPathValue:
+      type: string
+      description: |
+        The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
+        digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
+        path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+      minLength: 1
+      maxLength: 959
+      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,14}$'
+    SubBucketParentValue:
+      type: string
+      description: |
+        The path of a sub-bucket that can hold sub-buckets (ADR-0039): 1 to 14 segments joined by `/`, each a
+        name a sub-bucket can have.
+      minLength: 1
+      maxLength: 895
+      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,13}$'
     SubBucketSummary:
       type: object
-      description: A sub-bucket of a bucket, without its policy.
-      required: [name, created_at]
+      description: |
+        A sub-bucket of a bucket, without its policy. `name` is the last segment of its path; `path` is the
+        whole (ADR-0039), the name itself for a sub-bucket of the first level.
+      required: [name, path, created_at]
       properties:
         name:
           $ref: '#/components/schemas/SubBucketNameValue'
+        path:
+          $ref: '#/components/schemas/SubBucketPathValue'
         created_at:
           type: string
           format: date-time
     SubBucket:
       type: object
-      description: A sub-bucket of a bucket and its policy. `policy` is absent when it has none of its own.
-      required: [name, created_at]
+      description: |
+        A sub-bucket of a bucket and its policy. `policy` is absent when it has none of its own. `name` is the
+        last segment of its path; `path` is the whole (ADR-0039).
+      required: [name, path, created_at]
       properties:
         name:
           $ref: '#/components/schemas/SubBucketNameValue'
+        path:
+          $ref: '#/components/schemas/SubBucketPathValue'
         created_at:
           type: string
           format: date-time
@@ -4527,6 +4676,18 @@ components:
           description: |
             What to give `start_after` for the page that follows: the name of the last sub-bucket of this
             page. Absent when no page follows.
+    SubBucketSettings:
+      type: object
+      description: |
+        The deployment's settings of sub-buckets (ADR-0039), the same on every node. `max_depth` is how many
+        levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. Lowering it refuses new
+        sub-buckets deeper than it and leaves those that are there.
+      required: [max_depth]
+      properties:
+        max_depth:
+          type: integer
+          minimum: 1
+          maximum: 15
     TagKey:
       type: string
       description: |

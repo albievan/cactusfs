@@ -268,10 +268,10 @@ func TestRemainingPortsAreCountedAndTraced(t *testing.T) {
 	if _, err := subs.ListSubBuckets(ctx, "absent-sentinel"); !errors.Is(err, domain.ErrBucketNotFound) {
 		t.Fatalf("error not passed through: %v", err)
 	}
-	if page, next, err := subs.ListSubBucketsPage(ctx, "bucket-sentinel", "", "sub-", 1); err != nil || len(page) != 1 || page[0].Name != "sub-sentinel" || next != "" {
+	if page, next, err := subs.ListSubBucketsPage(ctx, "bucket-sentinel", "", "", "sub-", 1); err != nil || len(page) != 1 || page[0].Name != "sub-sentinel" || next != "" {
 		t.Fatalf("ListSubBucketsPage = %+v, %q, %v", page, next, err)
 	}
-	if _, _, err := subs.ListSubBucketsPage(ctx, "absent-sentinel", "", "", 1); !errors.Is(err, domain.ErrBucketNotFound) {
+	if _, _, err := subs.ListSubBucketsPage(ctx, "absent-sentinel", "", "", "", 1); !errors.Is(err, domain.ErrBucketNotFound) {
 		t.Fatalf("error not passed through: %v", err)
 	}
 
@@ -297,10 +297,10 @@ func TestRemainingPortsAreCountedAndTraced(t *testing.T) {
 	if _, err := store.ListSubBuckets(ctx, "absent-sentinel"); !errors.Is(err, domain.ErrBucketNotFound) {
 		t.Fatalf("error not passed through: %v", err)
 	}
-	if page, next, err := store.ListSubBucketsPage(ctx, "bucket-sentinel", "", "", 1); err != nil || len(page) != 1 || page[0].Name != "put-sentinel" || next != "put-sentinel" {
+	if page, next, err := store.ListSubBucketsPage(ctx, "bucket-sentinel", "", "", "", 1); err != nil || len(page) != 1 || page[0].Name != "put-sentinel" || next != "put-sentinel" {
 		t.Fatalf("ListSubBucketsPage = %+v, %q, %v", page, next, err)
 	}
-	if _, _, err := store.ListSubBucketsPage(ctx, "bucket-sentinel", "", "", 0); !errors.Is(err, domain.ErrInvalidArgument) {
+	if _, _, err := store.ListSubBucketsPage(ctx, "bucket-sentinel", "", "", "", 0); !errors.Is(err, domain.ErrInvalidArgument) {
 		t.Fatalf("error not passed through: %v", err)
 	}
 	if err := store.DeleteSubBucket(ctx, "bucket-sentinel", "put-sentinel", audit.Record{}); err != nil {

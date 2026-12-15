@@ -1736,13 +1736,13 @@ func (c *countingSubBucketLister) GetBucketAccess(ctx context.Context, bucketNam
 }
 
 func (c *countingSubBucketLister) ListSubBucketsPage(
-	ctx context.Context, bucketName, startAfter, namePrefix string, limit int,
+	ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int,
 ) ([]bucket.SubBucket, string, error) {
 	c.reads.Add(1)
 	if c.err != nil {
 		return nil, "", c.err
 	}
-	return c.meta.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
+	return c.meta.ListSubBucketsPage(ctx, bucketName, parent, startAfter, namePrefix, limit)
 }
 
 func (c *countingSubBucketLister) GetSubBucketAccess(ctx context.Context, bucketName, sub string) (ports.BucketAccess, error) {

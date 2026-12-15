@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/albievan/cactusfs/internal/domain"
@@ -68,31 +66,6 @@ func (m *MemMetadata) keepTransformCursor(bucketName string, document []byte) {
 		delete(m.cursors, name)
 		m.trim()
 	}
-}
-
-// ListSubBucketsPage implements ports.SubBucketStore.
-func (m *MemMetadata) ListSubBucketsPage(
-	_ context.Context, bucketName, startAfter, namePrefix string, limit int,
-) ([]bucket.SubBucket, string, error) {
-	if limit < 1 || limit > ports.MaxSubBucketPage {
-		return nil, "", fmt.Errorf("%w: a page of %d sub-buckets, from 1 to %d", domain.ErrInvalidArgument, limit, ports.MaxSubBucketPage)
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.buckets[bucketName]; !ok {
-		return nil, "", fmt.Errorf("%w: %s", domain.ErrBucketNotFound, bucketName)
-	}
-	var page []bucket.SubBucket
-	for _, name := range slices.Sorted(maps.Keys(m.subs[bucketName])) {
-		if name <= startAfter || !strings.HasPrefix(name, namePrefix) {
-			continue
-		}
-		if len(page) == limit {
-			return page, page[len(page)-1].Name, nil
-		}
-		page = append(page, cloneSubBucket(m.subs[bucketName][name]))
-	}
-	return page, "", nil
 }
 
 // GetSubBucketAccess implements ports.BucketAccessReader: the policy of a

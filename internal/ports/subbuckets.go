@@ -48,6 +48,14 @@ type BucketAccessReader interface {
 // domain.ErrTooManySubBuckets as it always was.
 const Level11 = 11
 
+// Level12 is the first metadata level at which sub-buckets nest and the
+// deployment has settings of sub-buckets (ADR-0039), and a bucket's name
+// transformations may copy into a sub-bucket of their target - a
+// transformations document of version 2 (ADR-0045). Below it a sub-bucket
+// whose name is a path, a change of the settings and such a document are
+// refused with domain.ErrUnavailable, and the settings are not read.
+const Level12 = 12
+
 // MaxSubBucketPage is the most sub-buckets one page of ListSubBucketsPage
 // holds (ADR-0043).
 const MaxSubBucketPage = 1000
@@ -62,13 +70,18 @@ type SubBucketLister interface {
 	// The error wraps domain.ErrBucketNotFound.
 	ListSubBuckets(ctx context.Context, bucketName string) ([]bucket.SubBucket, error)
 	// ListSubBucketsPage returns at most limit sub-buckets of a bucket in
-	// name order: those whose name is after startAfter (all when it is
-	// empty) and begins with namePrefix. next is the name of the last one
-	// returned when more follow, and "" when none do; it is the startAfter
-	// of the next page. limit is 1 to MaxSubBucketPage;
-	// another wraps domain.ErrInvalidArgument. The error wraps
-	// domain.ErrBucketNotFound.
-	ListSubBucketsPage(ctx context.Context, bucketName, startAfter, namePrefix string, limit int) (subs []bucket.SubBucket, next string, err error)
+	// name order, of one level (ADR-0039): those of the first level when
+	// parent is "", and otherwise those directly inside the sub-bucket
+	// whose path is parent - never deeper ones. Of these, those whose path
+	// is after startAfter (all when it is empty) and whose last segment
+	// begins with namePrefix. A SubBucket's Name is its whole path. next is
+	// the path of the last one returned when more follow, and "" when none
+	// do; it is the startAfter of the next page. limit is 1 to
+	// MaxSubBucketPage, and parent "" or a path of a sub-bucket that can
+	// hold others; another wraps domain.ErrInvalidArgument. The error wraps
+	// domain.ErrBucketNotFound, or domain.ErrSubBucketNotFound for a parent
+	// the bucket does not have.
+	ListSubBucketsPage(ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int) (subs []bucket.SubBucket, next string, err error)
 }
 
 // SubBucketStore is the replicated store of the sub-buckets of buckets
@@ -86,11 +99,20 @@ type SubBucketStore interface {
 	// kept, and - while a member of the cluster is of an entry schema
 	// below 11 (ADR-0043) - domain.ErrTooManySubBuckets when the bucket
 	// has bucket.MaxSubBuckets others. From schema 11 there is no limit.
+	//
+	// From metadata level 12 a name may be a path (ADR-0039): a sub-bucket
+	// nested in the one whose path is bucket.Parent of it. Creating one
+	// whose parent is not registered wraps domain.ErrNoSuchParentSubBucket,
+	// and one deeper than the deployment's SubBucketSettings allow
+	// domain.ErrSubBucketTooDeep - both decided where the change is
+	// applied, against the settings there. Below level 12 a path is
+	// domain.ErrUnavailable.
 	PutSubBucket(ctx context.Context, bucketName string, s bucket.SubBucket, record audit.Record) error
 	// DeleteSubBucket removes a sub-bucket that holds nothing: no object,
 	// no version of one, no delete marker and no upload in progress under
-	// its name. That is decided when the change is committed. The error
-	// wraps domain.ErrBucketNotFound, domain.ErrSubBucketNotFound or
+	// its name, and no sub-bucket inside it (ADR-0039). That is decided
+	// when the change is committed. The error wraps
+	// domain.ErrBucketNotFound, domain.ErrSubBucketNotFound or
 	// domain.ErrSubBucketNotEmpty.
 	DeleteSubBucket(ctx context.Context, bucketName, name string, record audit.Record) error
 	// CreateSubBucket is PutSubBucket for a sub-bucket the bucket does not
@@ -111,5 +133,21 @@ type SubBucketStore interface {
 	ListSubBuckets(ctx context.Context, bucketName string) ([]bucket.SubBucket, error)
 	// ListSubBucketsPage is SubBucketLister.ListSubBucketsPage, read
 	// consistently.
-	ListSubBucketsPage(ctx context.Context, bucketName, startAfter, namePrefix string, limit int) (subs []bucket.SubBucket, next string, err error)
+	ListSubBucketsPage(ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int) (subs []bucket.SubBucket, next string, err error)
+}
+
+// SubBucketSettingsStore keeps the deployment's settings of sub-buckets
+// (ADR-0039), replicated with the rest of the metadata (entry schema 12):
+// the same on every node, and read where a creation is applied, so that
+// every member refuses the same sub-bucket that is too deep. Below metadata
+// level 12 both calls wrap domain.ErrUnavailable.
+type SubBucketSettingsStore interface {
+	// GetSubBucketSettings returns the settings, read consistently:
+	// bucket.DefaultSubBucketSettings while none were set.
+	GetSubBucketSettings(ctx context.Context) (bucket.SubBucketSettings, error)
+	// PutSubBucketSettings keeps the settings, with the audit record in
+	// the same entry. Settings that do not validate wrap
+	// domain.ErrInvalidArgument. Lowering the depth refuses later
+	// creations deeper than it and removes nothing.
+	PutSubBucketSettings(ctx context.Context, settings bucket.SubBucketSettings, record audit.Record) error
 }

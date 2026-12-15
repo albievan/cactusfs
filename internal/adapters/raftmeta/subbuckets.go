@@ -362,6 +362,17 @@ func readSubBucketPage(tx *bbolt.Tx, bucketName, startAfter, namePrefix string, 
 	return page, "", nil
 }
 
+// nestedNotYet refuses a page of the sub-buckets inside a sub-bucket: they
+// nest from entry schema 12 (ADR-0039), which this store applies from PLAN
+// AC.4 on. Until then a parent is answered domain.ErrUnavailable, and the
+// first level ("") as it always was.
+func nestedNotYet(parent string) error {
+	if parent != "" {
+		return fmt.Errorf("%w: sub-buckets nest from metadata level %d", domain.ErrUnavailable, ports.Level12)
+	}
+	return nil
+}
+
 // pageLimit refuses a limit of a page that cannot be.
 func pageLimit(limit int) error {
 	if limit < 1 || limit > ports.MaxSubBucketPage {
@@ -371,7 +382,10 @@ func pageLimit(limit int) error {
 }
 
 // ListSubBucketsPage implements ports.SubBucketStore.
-func (s *Store) ListSubBucketsPage(ctx context.Context, bucketName, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
+func (s *Store) ListSubBucketsPage(ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
+	if err := nestedNotYet(parent); err != nil {
+		return nil, "", fmt.Errorf("raftmeta.ListSubBucketsPage: %w", err)
+	}
 	if err := pageLimit(limit); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.ListSubBucketsPage: %w", err)
 	}
@@ -499,7 +513,10 @@ func (l LocalConfig) ListSubBuckets(_ context.Context, bucketName string) ([]buc
 
 // ListSubBucketsPage implements ports.SubBucketLister from this node's own
 // copy of the state, as ListSubBuckets does.
-func (l LocalConfig) ListSubBucketsPage(_ context.Context, bucketName, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
+func (l LocalConfig) ListSubBucketsPage(_ context.Context, bucketName, parent, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
+	if err := nestedNotYet(parent); err != nil {
+		return nil, "", fmt.Errorf("raftmeta.LocalConfig.ListSubBucketsPage: %w", err)
+	}
 	if err := pageLimit(limit); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.LocalConfig.ListSubBucketsPage: %w", err)
 	}

@@ -383,6 +383,12 @@ export interface paths {
          *     of sub-buckets; the pages reach them all. The next page is asked with `start_after` set to the
          *     `next_start_after` of this one; a page without `next_start_after` is the last.
          *
+         *     Sub-buckets nest from metadata level 12 (ADR-0039). Without `parent` the page holds those of the first
+         *     level; with it, the sub-buckets directly inside that one. `name`, `start_after`, `next_start_after`
+         *     and `prefix` are about the last segment of a path, under the parent; `path` is the whole. A `parent`
+         *     the bucket has no sub-bucket of is answered 404 (`code` is `NoSuchSubBucket`) to a caller who may
+         *     list the bucket or its sub-buckets, and as a bucket with nothing visible to anyone else.
+         *
          *     Who is shown what is decided as for `listSubBuckets`: a caller who holds `s3:ListSubBuckets` on the
          *     bucket, or may list the bucket, is given every one. Any other caller is given those whose keys they
          *     may list; one they may not is left out, nothing says it is there, and `next_start_after` is always
@@ -422,10 +428,18 @@ export interface paths {
          *     A bucket may have any number of sub-buckets from metadata level 11 (ADR-0043). Below it - while a
          *     member of an older release remains - a bucket has at most 10: an 11th is refused with 409 and the
          *     problem code `TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,
-         *     digits and hyphens, beginning and ending with a letter or digit; sub-buckets do not nest.
+         *     digits and hyphens, beginning and ending with a letter or digit.
+         *
+         *     Sub-buckets nest from metadata level 12 (ADR-0039): `{name}` is then a path of segments joined by `/`,
+         *     sent percent-encoded (`a%2Fb` for the sub-bucket `b` of `a`). A nested sub-bucket is made only inside
+         *     one that is there - otherwise 404 with the problem code `NoSuchParentSubBucket` - and at most as deep
+         *     as the deployment's setting (`GET /settings/sub-buckets`, 1 to 15, 15 unless set) - otherwise 400
+         *     with the problem code `SubBucketTooDeep`; both are decided when the change is committed. Below level
+         *     12 - while a member of an older release remains - a name with a `/` is refused with 503. A request on
+         *     a key of a nested sub-bucket is judged by the policy of every registered sub-bucket the key is in.
          *
          *     The policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:
-         *     every resource is its keys (`arn:aws:s3:::<bucket>/<name>/*`), or the bucket for listing; its actions
+         *     every resource is its keys (`arn:aws:s3:::<bucket>/<path>/*`), or the bucket for listing; its actions
          *     are those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow
          *     anything to a caller who has not authenticated, and cannot deny listing. A document that does not
          *     keep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code
@@ -449,8 +463,9 @@ export interface paths {
         /**
          * Delete an empty sub-bucket
          * @description Removes the sub-bucket and its policy. Only an empty one is deleted: one under whose name the bucket
-         *     holds no object, no older version, no delete marker and no upload in progress - decided when the
-         *     change is committed, as for a bucket. Its keys are not deleted with it.
+         *     holds no object, no older version, no delete marker and no upload in progress, and which has no
+         *     sub-bucket inside it (ADR-0039) - decided when the change is committed, as for a bucket. Its keys are
+         *     not deleted with it.
          */
         delete: operations["deleteSubBucket"];
         options?: never;
@@ -1821,6 +1836,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/sub-buckets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How deep sub-buckets may nest
+         * @description The deployment's settings of sub-buckets (ADR-0039): how many levels a sub-bucket may be made at, 15
+         *     unless set. Needs `admin:GetSubBucketSettings` (`cluster-admin`, `auditor`); a refusal is written to the
+         *     audit trail. Needs metadata level 12: while a member of an older release remains, sub-buckets do not
+         *     nest and this is answered 503.
+         */
+        get: operations["getSubBucketSettings"];
+        /**
+         * Set how deep sub-buckets may nest
+         * @description Sets how many levels a sub-bucket may be made at, 1 to 15, for the whole deployment (ADR-0039). It is
+         *     replicated: every node refuses the same create that is too deep, decided when the create is committed.
+         *     Lowering it refuses new sub-buckets deeper than it and removes none. Needs `admin:PutSubBucketSettings`
+         *     (`cluster-admin`); the change and a refusal are written to the audit trail. Needs metadata level 12:
+         *     while a member of an older release remains, it is refused with 503.
+         */
+        put: operations["putSubBucketSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates": {
         parameters: {
             query?: never;
@@ -2435,15 +2481,34 @@ export interface components {
          *     letter or digit. The first segment of the keys that belong to it.
          */
         SubBucketNameValue: string;
-        /** @description A sub-bucket of a bucket, without its policy. */
+        /**
+         * @description The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
+         *     digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
+         *     path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+         */
+        SubBucketPathValue: string;
+        /**
+         * @description The path of a sub-bucket that can hold sub-buckets (ADR-0039): 1 to 14 segments joined by `/`, each a
+         *     name a sub-bucket can have.
+         */
+        SubBucketParentValue: string;
+        /**
+         * @description A sub-bucket of a bucket, without its policy. `name` is the last segment of its path; `path` is the
+         *     whole (ADR-0039), the name itself for a sub-bucket of the first level.
+         */
         SubBucketSummary: {
             name: components["schemas"]["SubBucketNameValue"];
+            path: components["schemas"]["SubBucketPathValue"];
             /** Format: date-time */
             created_at: string;
         };
-        /** @description A sub-bucket of a bucket and its policy. `policy` is absent when it has none of its own. */
+        /**
+         * @description A sub-bucket of a bucket and its policy. `policy` is absent when it has none of its own. `name` is the
+         *     last segment of its path; `path` is the whole (ADR-0039).
+         */
         SubBucket: {
             name: components["schemas"]["SubBucketNameValue"];
+            path: components["schemas"]["SubBucketPathValue"];
             /**
              * Format: date-time
              * @description When the sub-bucket was registered; setting its policy does not change it.
@@ -2466,6 +2531,14 @@ export interface components {
              *     page. Absent when no page follows.
              */
             next_start_after?: string;
+        };
+        /**
+         * @description The deployment's settings of sub-buckets (ADR-0039), the same on every node. `max_depth` is how many
+         *     levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. Lowering it refuses new
+         *     sub-buckets deeper than it and leaves those that are there.
+         */
+        SubBucketSettings: {
+            max_depth: number;
         };
         /** @description The key of a tag: 1 to 128 characters - letters, digits, spaces and `+ - = . _ : / @`. */
         TagKey: string;
@@ -4462,8 +4535,11 @@ export interface components {
         BucketName: string;
         /** @description The key of the object. */
         ObjectKey: string;
-        /** @description The name of the sub-bucket. */
-        SubBucketName: components["schemas"]["SubBucketNameValue"];
+        /**
+         * @description The name of the sub-bucket, or from metadata level 12 the path of a nested one (ADR-0039): its segments
+         *     joined by `/`, sent percent-encoded (`a%2Fb`).
+         */
+        SubBucketName: components["schemas"]["SubBucketPathValue"];
         EntityName: components["schemas"]["Name"];
         /** @description The version whose tags are meant - `null`, or the ID of a version. Without it, the current version. */
         TaggedVersion: string;
@@ -5034,6 +5110,11 @@ export interface operations {
                 start_after?: string;
                 /** @description Only sub-buckets whose names begin with this. */
                 prefix?: string;
+                /**
+                 * @description The path of the sub-bucket whose sub-buckets are listed (ADR-0039): 1 to 14 segments joined by `/`,
+                 *     each a name a sub-bucket can have. Left out, the sub-buckets of the first level.
+                 */
+                parent?: components["schemas"]["SubBucketParentValue"];
                 /** @description The most sub-buckets to return. */
                 limit?: number;
             };
@@ -5054,8 +5135,23 @@ export interface operations {
                     "application/json": components["schemas"]["SubBucketPage"];
                 };
             };
-            /** @description A limit out of its range, or a name no bucket can have (`code` is `InvalidArgument`). */
+            /**
+             * @description A limit out of its range, a name no bucket can have, or a `parent` no sub-bucket can have (`code`
+             *     is `InvalidArgument`).
+             */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description The bucket is not there (`code` is `NoSuchBucket`), or it has no sub-bucket `parent` (`code` is
+             *     `NoSuchSubBucket`).
+             */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5072,7 +5168,10 @@ export interface operations {
             header?: never;
             path: {
                 bucket: components["parameters"]["BucketName"];
-                /** @description The name of the sub-bucket. */
+                /**
+                 * @description The name of the sub-bucket, or from metadata level 12 the path of a nested one (ADR-0039): its segments
+                 *     joined by `/`, sent percent-encoded (`a%2Fb`).
+                 */
                 name: components["parameters"]["SubBucketName"];
             };
             cookie?: never;
@@ -5116,7 +5215,10 @@ export interface operations {
             };
             path: {
                 bucket: components["parameters"]["BucketName"];
-                /** @description The name of the sub-bucket. */
+                /**
+                 * @description The name of the sub-bucket, or from metadata level 12 the path of a nested one (ADR-0039): its segments
+                 *     joined by `/`, sent percent-encoded (`a%2Fb`).
+                 */
                 name: components["parameters"]["SubBucketName"];
             };
             cookie?: never;
@@ -5138,10 +5240,23 @@ export interface operations {
             };
             /**
              * @description The policy is not one a sub-bucket can have (`code` is `InvalidPolicy`; `detail` says what is
-             *     wrong with it first, and `faults` every fault, where it is), or the name is not one a sub-bucket
-             *     can have (`code` is `InvalidArgument`).
+             *     wrong with it first, and `faults` every fault, where it is), the name is not one a sub-bucket
+             *     can have (`code` is `InvalidArgument`), or the path has more levels than the deployment allows
+             *     (`code` is `SubBucketTooDeep`).
              */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description The bucket is not there (`code` is `NoSuchBucket`), or the sub-bucket a nested one is to be made in
+             *     is not there (`code` is `NoSuchParentSubBucket`).
+             */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5185,7 +5300,10 @@ export interface operations {
             };
             path: {
                 bucket: components["parameters"]["BucketName"];
-                /** @description The name of the sub-bucket. */
+                /**
+                 * @description The name of the sub-bucket, or from metadata level 12 the path of a nested one (ADR-0039): its segments
+                 *     joined by `/`, sent percent-encoded (`a%2Fb`).
+                 */
                 name: components["parameters"]["SubBucketName"];
             };
             cookie?: never;
@@ -5211,7 +5329,10 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The bucket holds keys under the sub-bucket's name (`code` is `SubBucketNotEmpty`). */
+            /**
+             * @description The bucket holds keys under the sub-bucket's name, or the sub-bucket has a sub-bucket inside it
+             *     (`code` is `SubBucketNotEmpty`).
+             */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5234,7 +5355,10 @@ export interface operations {
             };
             path: {
                 bucket: components["parameters"]["BucketName"];
-                /** @description The name of the sub-bucket. */
+                /**
+                 * @description The name of the sub-bucket, or from metadata level 12 the path of a nested one (ADR-0039): its segments
+                 *     joined by `/`, sent percent-encoded (`a%2Fb`).
+                 */
                 name: components["parameters"]["SubBucketName"];
             };
             cookie?: never;
@@ -7894,6 +8018,102 @@ export interface operations {
             };
             /** @description The caller is not allowed `admin:GetSettings`. The refusal is written to the audit trail. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getSubBucketSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubBucketSettings"];
+                };
+            };
+            /** @description The caller is not allowed `admin:GetSubBucketSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is of a release below metadata level 12, or the metadata cannot be read now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putSubBucketSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubBucketSettings"];
+            };
+        };
+        responses: {
+            /** @description The settings now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubBucketSettings"];
+                };
+            };
+            /** @description A depth out of 1 to 15 (`code` is `InvalidArgument`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller is not allowed `admin:PutSubBucketSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is of a release below metadata level 12, or the change could not be committed now. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

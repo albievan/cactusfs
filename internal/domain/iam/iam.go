@@ -189,6 +189,12 @@ const (
 	ActionGetMailSettings Action = "admin:GetMailSettings"
 	// ActionPutMailSettings allows setting, removing and testing them.
 	ActionPutMailSettings Action = "admin:PutMailSettings"
+	// ActionGetSubBucketSettings allows reading the deployment's settings
+	// of sub-buckets: how deep they may nest (ADR-0039).
+	ActionGetSubBucketSettings Action = "admin:GetSubBucketSettings"
+	// ActionPutSubBucketSettings allows changing them. Lowering the depth
+	// refuses new sub-buckets deeper than it and leaves those there.
+	ActionPutSubBucketSettings Action = "admin:PutSubBucketSettings"
 	// ActionGetActivity allows seeing an activity - background work such
 	// as a bulk deletion - on "activity/<id>" (PLAN Goal AG). Who started
 	// one may see it without it (Request.Initiator).
@@ -762,7 +768,13 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 // whole, and each statement cited names its sub-bucket.
 func judgeSubBuckets(req Request, resource string, ctx Context, c *collector) verdict {
 	result := silent
-	for _, p := range append([]*SubBucketPolicy{req.SubBucketPolicy}, req.SubBucketPolicies...) {
+	// The first is req.SubBucketPolicy, then req.SubBucketPolicies, read
+	// by index so that a decision allocates nothing more for them.
+	for i := -1; i < len(req.SubBucketPolicies); i++ {
+		p := req.SubBucketPolicy
+		if i >= 0 {
+			p = req.SubBucketPolicies[i]
+		}
 		if p == nil {
 			continue
 		}

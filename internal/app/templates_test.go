@@ -368,6 +368,12 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		t.Errorf("no use case asked %s: the walk did not reach it", app.ActionRepeatRequest)
 	}
 	for _, action := range iam.Catalogue() {
+		if reason, later := askedLater()[action.Name]; later {
+			if asked[action.Name] {
+				t.Errorf("%s is listed as asked from %s, and a use case asked it: take it off the list", action.Name, reason)
+			}
+			continue
+		}
 		if _, adapter := askedByAdapters()[action.Name]; adapter == asked[action.Name] {
 			if adapter {
 				t.Errorf("%s is listed as asked only by an adapter, and a use case asked it: take it off the list", action.Name)
@@ -375,6 +381,17 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 				t.Errorf("no use case asked %s: the walk did not reach it", action.Name)
 			}
 		}
+	}
+}
+
+// askedLater are the actions of the catalogue whose use case is written by
+// a later step of PLAN.md, each with that step: the catalogue is the
+// domain's, written first (PLAN AC.1), and the walk must not reach them
+// until the step that asks them takes them off this list.
+func askedLater() map[iam.Action]string {
+	return map[iam.Action]string{
+		iam.ActionGetSubBucketSettings: "PLAN AC.5 (SubBucketSettingsService)",
+		iam.ActionPutSubBucketSettings: "PLAN AC.5 (SubBucketSettingsService)",
 	}
 }
 

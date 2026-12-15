@@ -203,7 +203,7 @@ func TestAPartialListNeverSkipsASubBucketPolicy(t *testing.T) {
 	}
 	manySubBuckets(t, meta, 1500, map[string]string{"s01400": denyBobIn("s01400"), "s00002": denyBobIn("s00002")})
 	page := func(startAfter, prefix string, limit int) ([]bucket.SubBucket, string) {
-		subs, next, err := meta.ListSubBucketsPage(ctx, "site", startAfter, prefix, limit)
+		subs, next, err := meta.ListSubBucketsPage(ctx, "site", "", startAfter, prefix, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
