@@ -14,6 +14,7 @@ import { RolesScreen } from './RolesScreen';
 import { SearchScreen } from './SearchScreen';
 import { MailSettingsCard } from './MailSettings';
 import { SettingsScreen } from './SettingsScreen';
+import { SubBucketSettingsCard } from './SubBucketSettings';
 import { TagsScreen } from './TagsScreen';
 import { TargetsScreen } from './TargetsScreen';
 import { UpdatesScreen } from './UpdatesScreen';
@@ -72,7 +73,7 @@ export function Screens({ passwordSession = false }: ScreensProps) {
       return <ClusterScreen />;
     case 'settings':
       // Settings has places of its own (Albie, 2026-12-12): Email, where
-      // Settings itself leads, and under Platform the nodes' settings.
+      // Settings itself leads, Sub-buckets, and under Platform the nodes' settings.
       switch (item) {
         case undefined:
         case 'email':
@@ -80,6 +81,13 @@ export function Screens({ passwordSession = false }: ScreensProps) {
             <>
               <SettingsTabs current="email" />
               <MailSettingsCard />
+            </>
+          );
+        case 'sub-buckets':
+          return (
+            <>
+              <SettingsTabs current="sub-buckets" />
+              <SubBucketSettingsCard />
             </>
           );
         case 'nodes':

@@ -17,6 +17,7 @@ import { formatTime } from '../ui/format';
 import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { SubBucketTree } from '../ui/SubBucketTree';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
 import {
   exampleOf,
@@ -126,6 +127,10 @@ function TransformationsBody({ bucket }: { bucket: string }) {
     ),
     onCode('InvalidArgument', `The rules were refused: bucket ${bucket} keeps the rules it had.`),
     onCode('NoSuchBucket', `Bucket ${bucket} is not there any more.`),
+    onCode(
+      'SubBucketTooDeep',
+      'The items of a rule would be made deeper than the deployment allows: choose a target sub-bucket nearer the top of its bucket.',
+    ),
   );
 
   // A switch or a removal the API refuses with 403 - not for the CSRF
@@ -367,6 +372,8 @@ interface Draft {
   sequenceLength: string;
   extension: Extension;
   target: string;
+  /** The path of the target sub-bucket; "" for the target bucket itself. */
+  targetSubBucket: string;
 }
 
 function draftOf(rule: TransformRule | undefined): Draft {
@@ -381,6 +388,7 @@ function draftOf(rule: TransformRule | undefined): Draft {
     sequenceLength: String(rule?.pattern.sequence_length ?? 0),
     extension: rule?.pattern.extension ?? 'required',
     target: rule?.target_bucket ?? '',
+    targetSubBucket: rule?.target_sub_bucket ?? '',
   };
 }
 
@@ -434,6 +442,7 @@ function ruleOf(draft: Draft, id: string | undefined): TransformRule {
       extension: draft.extension,
     },
     target_bucket: draft.target,
+    ...(draft.targetSubBucket === '' ? {} : { target_sub_bucket: draft.targetSubBucket }),
   };
 }
 
@@ -655,9 +664,30 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
         value={draft.target}
         disabled={busy}
         onChange={(target) => {
-          change({ target });
+          // Another bucket has other sub-buckets: the choice goes back to the bucket itself.
+          change({ target, targetSubBucket: '' });
         }}
       />
+      {draft.target === '' ? null : (
+        <div className="field-full transform-target-tree">
+          <span className="form-hint">
+            Where in {draft.target} the copies go: the bucket itself, or a sub-bucket of it. Choose one to see the
+            sub-buckets inside it.
+          </span>
+          <SubBucketTree
+            key={draft.target}
+            bucket={draft.target}
+            value={draft.targetSubBucket}
+            disabled={busy}
+            label={`Target sub-bucket in bucket ${draft.target}`}
+            crumbsLabel="Where the copies go"
+            tail={`<item>/<GUID>${draft.extension === 'none' ? '' : '.<ext>'}`}
+            onChange={(targetSubBucket) => {
+              change({ targetSubBucket });
+            }}
+          />
+        </div>
+      )}
       <div className="field-full lifecycle-summary" id={summaryId} aria-live="polite">
         <span className="form-hint">This rule says: </span>
         {numbersFault ?? transformSentenceOf(rule)}
@@ -718,7 +748,7 @@ function TargetPicker({ value, disabled, onChange }: TargetPickerProps) {
     names.push(value);
   }
   const hint =
-    'Copies go to <item>/<GUID>.<extension> there - into the sub-bucket of the item, made when missing. It may be this bucket. You need to be allowed to write there.';
+    'Copies go to <item>/<GUID>.<extension> there, or under the sub-bucket chosen below - into the sub-bucket of the item, made when missing. It may be this bucket. You need to be allowed to write there.';
   if (names.length > 0) {
     return (
       <>

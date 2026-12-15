@@ -148,6 +148,7 @@ describe('session', () => {
       'Cluster',
       'Settings',
       'Email',
+      'Sub-buckets',
       'CactusFS Nodes',
       'Activities',
       'Updates',
@@ -524,6 +525,15 @@ describe('navigation', () => {
     const activities = platform.getByRole('link', { name: 'Activities' });
     expect(activities.getAttribute('href')).toBe('#/settings/activities');
     expect(activities.querySelector('i.bi-activity')).not.toBeNull();
+    // How deep sub-buckets nest, beside Email (ADR-0039).
+    const subBuckets = pages.getByRole('link', { name: 'Sub-buckets' });
+    expect(subBuckets.getAttribute('href')).toBe('#/settings/sub-buckets');
+    expect(subBuckets.querySelector('i.bi-diagram-3')).not.toBeNull();
+    window.location.hash = '#/settings/sub-buckets';
+    expect(await screen.findByRole('heading', { name: 'Sub-buckets', level: 1 })).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/settings/sub-buckets')).toHaveLength(1);
+    });
 
     // Settings itself leads to Email.
     window.location.hash = '#/settings';

@@ -73,8 +73,10 @@ function whereOf(prefix: string): string {
  * A rule in one plain sentence, with an example name made from its pattern:
  * "Files like 0231231.jpg in this bucket are copied to
  * catalogue/023123/<GUID>.jpg - the first 6 digits name the sub-bucket (made
- * when missing), the last digit is kept as metadata." It words what the rule
- * says and decides nothing: whether a rule may be kept is the API's.
+ * when missing), the last digit is kept as metadata." With a target
+ * sub-bucket the copy is under it: catalogue/a/b/023123/<GUID>.jpg
+ * (ADR-0045). It words what the rule says and decides nothing: whether a
+ * rule may be kept is the API's.
  */
 export function transformSentenceOf(rule: TransformRule): string {
   const { pattern } = rule;
@@ -88,7 +90,8 @@ export function transformSentenceOf(rule: TransformRule): string {
     like = `Files like ${example.name} (without an extension)`;
   }
   const target = rule.target_bucket === '' ? 'a target bucket not chosen yet' : rule.target_bucket;
-  const copy = `${target}/${example.item}/${GUID_PLACEHOLDER}${example.extension === '' ? '' : `.${example.extension}`}`;
+  const under = rule.target_sub_bucket === undefined || rule.target_sub_bucket === '' ? '' : `${rule.target_sub_bucket}/`;
+  const copy = `${target}/${under}${example.item}/${GUID_PLACEHOLDER}${example.extension === '' ? '' : `.${example.extension}`}`;
   const item =
     pattern.item_class === 'digits'
       ? `the first ${itemLength === 1 ? 'digit names' : `${String(itemLength)} digits name`} the sub-bucket (made when missing)`
@@ -108,6 +111,8 @@ const SKIP_REASONS: Record<string, string> = {
   owner_gone: 'the owner of the rules no longer has the access they set them with',
   access_denied: 'the owner of the rules may not read the object, make the sub-bucket or write the copy',
   no_target_bucket: 'the target bucket is not there',
+  no_target_sub_bucket: 'the target sub-bucket is not there any more - it is never made again; change the rule',
+  sub_bucket_too_deep: "the item's sub-bucket would be deeper than the deployment allows",
   quota: 'the target bucket has no room left under its quota',
   sse_c: "the object is encrypted with a customer's key, which is never read",
   transform_output: 'the object is a copy a transformation made',

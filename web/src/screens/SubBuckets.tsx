@@ -26,13 +26,23 @@ import {
 } from '../ui/policyHooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused } from '../ui/sections';
-import { useDebounced, useSubBucketPages, type SubBucketPages } from '../ui/subBucketPages';
+import {
+  childPath,
+  depthOf,
+  pathOf,
+  SUB_BUCKET_PAGE_SIZE,
+  useDebounced,
+  useSubBucketDepth,
+  useSubBucketPages,
+  type SubBucketPages,
+} from '../ui/subBucketPages';
+import { PathCrumbs } from '../ui/SubBucketTree';
 import { bucketArn, CopyableName } from './BucketLinks';
 import { BucketPolicyEditor } from './BucketPolicyEditor';
 
-/** The rule of a sub-bucket's name, as the contract has it (`SubBucketNameValue`). */
+/** The rule of a sub-bucket's name, as the contract has it (`SubBucketNameValue`): one level of a path. */
 export const SUB_BUCKET_NAME_RULE =
-  '1 to 63 lower-case letters, digits and hyphens, beginning and ending with a letter or digit. Sub-buckets do not nest: a name has no slash.';
+  "1 to 63 lower-case letters, digits and hyphens, beginning and ending with a letter or digit: one level, without a slash. A sub-bucket inside another is made from that one's details.";
 
 /**
  * How many sub-buckets a bucket could have before metadata level 11 lifted
@@ -204,7 +214,7 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
     SUB_BUCKETS_ON_AN_OLDER_NODE,
     onCode(
       'SubBucketNotEmpty',
-      `Sub-bucket ${deleting} is not empty: the bucket holds objects, older versions, delete markers or uploads in progress under "${deleting}/". Only an empty sub-bucket is deleted, and its keys are never deleted with it: delete them first.`,
+      notEmptyWords(deleting),
     ),
     onCode('NoSuchSubBucket', `Sub-bucket ${deleting} is not there any more.`),
   );
@@ -214,7 +224,8 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
       <p className="form-hint">
         A sub-bucket is a named first-level prefix of the bucket: its objects are the keys that begin with its name and
         a slash, and S3 clients address them as keys of the bucket. A bucket may have any number of them, each with a
-        policy of its own; they are listed a page at a time.
+        policy of its own; they are listed a page at a time. A sub-bucket may hold sub-buckets of its own, as deep as
+        the deployment allows: open one to see and make them.
       </p>
       <label className="field sub-bucket-filter">
         <span>Names beginning with</span>
@@ -259,14 +270,20 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
           name={open}
           tools={tools}
           onClose={() => {
-            close(open);
+            close(open.split('/')[0] ?? open);
           }}
+          onOpen={setOpen}
           onChanged={list.reload}
         />
       )}
       <CreateSubBucket bucket={bucket} shown={shown} tools={tools} onCreated={list.reload} />
     </>
   );
+}
+
+/** What is said of a sub-bucket that is not deleted because something is in it (409 `SubBucketNotEmpty`). */
+function notEmptyWords(path: string): string {
+  return `Sub-bucket ${path} is not empty: the bucket holds objects, older versions, delete markers or uploads in progress under "${path}/", or a sub-bucket inside it. Only an empty sub-bucket is deleted, and its keys are never deleted with it: delete them, and the sub-buckets inside it, first.`;
 }
 
 /**
@@ -305,6 +322,8 @@ export function LoadMoreSubBuckets({ pages }: { pages: SubBucketPages }) {
 
 interface SubBucketListProps {
   list: SubBucketSummary[] | undefined;
+  /** The sub-bucket the list is of; "" for the first level. Open and Delete are given whole paths. */
+  parent?: string;
   /** The beginning of the names asked for; empty for every name. */
   filter: string;
   loading: boolean;
@@ -316,7 +335,7 @@ interface SubBucketListProps {
 }
 
 /** The list of sub-buckets, or what is said in its place. */
-function SubBucketList({ list, filter, loading, error, onRetry, busy, onOpen, onDelete }: SubBucketListProps) {
+function SubBucketList({ list, parent = '', filter, loading, error, onRetry, busy, onOpen, onDelete }: SubBucketListProps) {
   if (list === undefined) {
     if (loading) {
       return <Loading />;
@@ -324,7 +343,11 @@ function SubBucketList({ list, filter, loading, error, onRetry, busy, onOpen, on
     if (refused(error)) {
       // Not a failure: the API shows a caller who can see nothing of the
       // bucket none of its sub-buckets, and does not say whether it is there.
-      return <p className="bucket-facts-note">You may not see the sub-buckets of this bucket.</p>;
+      return (
+        <p className="bucket-facts-note">
+          {parent === '' ? 'You may not see the sub-buckets of this bucket.' : `You may not see the sub-buckets of ${parent}.`}
+        </p>
+      );
     }
     return (
       <LoadFailure
@@ -350,7 +373,9 @@ function SubBucketList({ list, filter, loading, error, onRetry, busy, onOpen, on
         {failed}
         <p>
           {filter === ''
-            ? 'There are no sub-buckets you may see.'
+            ? parent === ''
+              ? 'There are no sub-buckets you may see.'
+              : `There are no sub-buckets you may see inside ${parent}.`
             : `There are no sub-buckets you may see whose names begin with ${filter}.`}
         </p>
       </>
@@ -368,36 +393,39 @@ function SubBucketList({ list, filter, loading, error, onRetry, busy, onOpen, on
           </tr>
         </thead>
         <tbody>
-          {list.map((sub) => (
-            <tr key={sub.name}>
-              <td data-label="Name">{sub.name}</td>
-              <td data-label="Created">{formatTime(sub.created_at)}</td>
-              <td data-label="Actions">
-                <span className="d-flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary"
-                    aria-label={`Open sub-bucket ${sub.name}`}
-                    data-sub-bucket={sub.name}
-                    title="Show and change the policy of this sub-bucket"
-                    onClick={() => {
-                      onOpen(sub.name);
-                    }}
-                  >
-                    <i className="bi bi-shield-lock" aria-hidden="true" /> <span className="btn-text">Policy</span>
-                  </button>
-                  <ConfirmButton
-                    label="Delete"
-                    question={`Delete sub-bucket ${sub.name}? Its keys are not deleted with it.`}
-                    disabled={busy}
-                    onConfirm={() => {
-                      onDelete(sub.name);
-                    }}
-                  />
-                </span>
-              </td>
-            </tr>
-          ))}
+          {list.map((sub) => {
+            const path = pathOf(sub, parent);
+            return (
+              <tr key={path}>
+                <td data-label="Name">{sub.name}</td>
+                <td data-label="Created">{formatTime(sub.created_at)}</td>
+                <td data-label="Actions">
+                  <span className="d-flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      aria-label={`Open sub-bucket ${path}`}
+                      data-sub-bucket={path}
+                      title="Show and change the policy of this sub-bucket, and the sub-buckets inside it"
+                      onClick={() => {
+                        onOpen(path);
+                      }}
+                    >
+                      <i className="bi bi-shield-lock" aria-hidden="true" /> <span className="btn-text">Open</span>
+                    </button>
+                    <ConfirmButton
+                      label="Delete"
+                      question={`Delete sub-bucket ${path}? Its keys are not deleted with it.`}
+                      disabled={busy}
+                      onConfirm={() => {
+                        onDelete(path);
+                      }}
+                    />
+                  </span>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </>
@@ -410,16 +438,18 @@ interface SubBucketPanelProps {
   /** The node's catalogue, read once for the section. */
   tools: PolicyTools;
   onClose: () => void;
+  /** Opens another sub-bucket in its place: one inside it, or one it is in. */
+  onOpen: (path: string) => void;
   /** Called once the sub-bucket changed, so that the list is read again. */
   onChanged: () => void;
 }
 
 /**
- * One sub-bucket: when it was made, and its policy, shown, changed and
- * removed. Opened, it takes the keyboard to its heading and is scrolled into
- * view.
+ * One sub-bucket: where it is, when it was made, and its policy, shown,
+ * changed and removed; and the sub-buckets inside it (ADR-0039). Opened, it
+ * takes the keyboard to its heading and is scrolled into view.
  */
-function SubBucketPanel({ bucket, name, tools, onClose, onChanged }: SubBucketPanelProps) {
+function SubBucketPanel({ bucket, name, tools, onClose, onOpen, onChanged }: SubBucketPanelProps) {
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   // The sub-bucket a Save or a Remove made anew, when it had been deleted
@@ -542,12 +572,137 @@ function SubBucketPanel({ bucket, name, tools, onClose, onChanged }: SubBucketPa
       <h4 id={headingId} ref={heading} tabIndex={-1}>
         Sub-bucket {name}
       </h4>
+      {name.includes('/') ? (
+        <PathCrumbs
+          bucket={bucket}
+          path={name}
+          label={`Where sub-bucket ${name} is`}
+          onPick={(path) => {
+            if (path === '') {
+              onClose();
+            } else {
+              onOpen(path);
+            }
+          }}
+        />
+      ) : null}
       {/* In the page before there is anything to say, so that it is announced when there is. */}
       <div className="notice-region" role="status">
         {recreated === null ? null : <Recreated bucket={bucket} sub={recreated} />}
       </div>
       {body}
+      <NestedSubBuckets bucket={bucket} parent={name} tools={tools} onOpen={onOpen} />
     </section>
+  );
+}
+
+interface NestedSubBucketsProps {
+  bucket: string;
+  /** The sub-bucket whose sub-buckets are shown. */
+  parent: string;
+  tools: PolicyTools;
+  onOpen: (path: string) => void;
+}
+
+/**
+ * The sub-buckets inside a sub-bucket (ADR-0039), folded until they are
+ * asked for: listed a page at a time with a filter, opened and deleted as
+ * those of the bucket are, and a new one made inside it while the
+ * deployment's depth allows one there. Whether the caller may is the API's
+ * to say; where the depth cannot be read, the API decides that too.
+ */
+function NestedSubBuckets({ bucket, parent, tools, onOpen }: NestedSubBucketsProps) {
+  const bodyId = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="nested-sub-buckets">
+      <h5 className="bucket-subsection-heading">
+        <button
+          type="button"
+          className="bucket-details-toggle"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          title={open ? `Hide the sub-buckets inside ${parent}` : `Show the sub-buckets inside ${parent}`}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          <i className={`bi ${open ? 'bi-chevron-down' : 'bi-chevron-right'}`} aria-hidden="true" />
+          Sub-buckets inside {parent}
+        </button>
+      </h5>
+      <div id={bodyId} hidden={!open}>
+        {open ? <NestedSubBucketsBody bucket={bucket} parent={parent} tools={tools} onOpen={onOpen} /> : null}
+      </div>
+    </div>
+  );
+}
+
+function NestedSubBucketsBody({ bucket, parent, tools, onOpen }: NestedSubBucketsProps) {
+  const [filter, setFilter] = useState('');
+  const asked = useDebounced(filter);
+  const list = useSubBucketPages(bucket, asked, SUB_BUCKET_PAGE_SIZE, parent);
+  const depth = useSubBucketDepth();
+  const removal = useAction();
+  const [deleting, setDeleting] = useState('');
+  const remove = (path: string) => {
+    setDeleting(path);
+    void removal.run(async () => {
+      try {
+        await unwrap(api.DELETE('/buckets/{bucket}/subbuckets/{name}', { params: { path: { bucket, name: path } } }));
+      } finally {
+        list.reload();
+      }
+    });
+  };
+  const explainDeletion = firstOf(
+    SUB_BUCKETS_ON_AN_OLDER_NODE,
+    onCode('SubBucketNotEmpty', notEmptyWords(deleting)),
+    onCode('NoSuchSubBucket', `Sub-bucket ${deleting} is not there any more.`),
+  );
+  const full = depth.maxDepth !== undefined && depthOf(parent) >= depth.maxDepth;
+  return (
+    <>
+      <label className="field sub-bucket-filter">
+        <span>Names beginning with</span>
+        <input
+          className="form-control"
+          type="search"
+          name="nested_sub_bucket_filter"
+          aria-label={`Sub-buckets inside ${parent} whose names begin with`}
+          maxLength={63}
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+          value={filter}
+          onChange={(event) => {
+            setFilter(event.target.value);
+          }}
+        />
+      </label>
+      <div className="sub-bucket-list" role="region" aria-label={`Sub-buckets inside ${parent}`}>
+        <SubBucketList
+          list={list.items}
+          parent={parent}
+          filter={asked}
+          loading={list.loading}
+          error={list.error}
+          onRetry={list.reload}
+          busy={removal.busy}
+          onOpen={onOpen}
+          onDelete={remove}
+        />
+        <LoadMoreSubBuckets pages={list} />
+      </div>
+      <ProblemNotice error={removal.error} explain={explainDeletion} />
+      {depth.loading ? null : full ? (
+        <p className="bucket-facts-note">
+          {`Sub-bucket ${parent} is at level ${String(depthOf(parent))}, the deepest this deployment allows (Settings › Sub-buckets): nothing can be made inside it.`}
+        </p>
+      ) : (
+        <CreateSubBucket bucket={bucket} parent={parent} shown={list.items} tools={tools} onCreated={list.reload} />
+      )}
+    </>
   );
 }
 
@@ -570,6 +725,8 @@ function Recreated({ bucket, sub }: { bucket: string; sub: SubBucket }) {
 
 interface CreateSubBucketProps {
   bucket: string;
+  /** The sub-bucket the new one is made inside; "" (the default) for the first level. */
+  parent?: string;
   /** The sub-buckets the list shows, when it was read. */
   shown: SubBucketSummary[] | undefined;
   /** The node's catalogue, read once for the section. */
@@ -589,12 +746,14 @@ function addressable(name: string): boolean {
  * builder beside its JSON - or without. A policy typed is checked as the
  * policy of the sub-bucket named, once there is a name to check it for.
  */
-export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName = '' }: CreateSubBucketProps) {
+export function CreateSubBucket({ bucket, parent = '', shown, tools, onCreated, initialName = '' }: CreateSubBucketProps) {
   const headingId = useId();
   const ruleId = useId();
   const policyId = useId();
   const action = useAction();
   const [name, setName] = useState(initialName);
+  // The whole path of the sub-bucket the form makes: the name, inside `parent`.
+  const path = childPath(parent, name);
   const [text, setText] = useState('');
   // The name the last creation was of: what its error is said of.
   const [creating, setCreating] = useState('');
@@ -613,7 +772,7 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
   // validation. An empty policy is not checked: the form is only being opened.
   const validation = usePolicyValidation(
     text,
-    { kind: 'sub-bucket', bucket, subBucket: name },
+    { kind: 'sub-bucket', bucket, subBucket: path },
     addressable(name) && checkingOf(tools.catalogue) === 'as-typed',
   );
 
@@ -628,7 +787,7 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
     // A PUT to a sub-bucket that is there sets its policy in place of the one
     // it has: creating is not the place for that.
     if (shown?.some((sub) => sub.name === name) === true) {
-      action.fail(new Error(`Sub-bucket ${name} is there already: open it to change its policy.`));
+      action.fail(new Error(`Sub-bucket ${path} is there already: open it to change its policy.`));
       return;
     }
     let typed: TypedPolicy | undefined;
@@ -640,10 +799,10 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
         return;
       }
     }
-    setCreating(name);
+    setCreating(path);
     setMade('');
     const sent = text;
-    const created = name;
+    const created = path;
     void action.run(async () => {
       if (typed !== undefined) {
         const asked = await askAtSave(checkingOf(await tools.settled()), validation, sent, {
@@ -664,7 +823,7 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
         answer = await unwrap(
           api.PUT('/buckets/{bucket}/subbuckets/{name}', {
             // Create only: one that is there - though the list could not show it - is refused, never replaced.
-            params: { path: { bucket, name }, header: { 'If-None-Match': '*' } },
+            params: { path: { bucket, name: created }, header: { 'If-None-Match': '*' } },
             body: typed === undefined ? {} : { policy: typed.document },
             bodySerializer: () => (typed === undefined ? '{}' : typed.body),
           }),
@@ -675,7 +834,7 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
       }
       setName('');
       setText('');
-      setMade(`Sub-bucket ${answer.name} created.`);
+      setMade(`Sub-bucket ${parent === '' ? answer.name : created} created.`);
       onCreated();
     });
   };
@@ -689,11 +848,20 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
     ),
     onCode('InvalidArgument', `${creating} is not a name a sub-bucket can have: ${SUB_BUCKET_NAME_RULE}`),
     onCode('InvalidPolicy', `The policy of ${creating} was refused, and nothing was created.`),
+    onCode(
+      'SubBucketTooDeep',
+      `${creating} would be deeper than this deployment allows sub-buckets to nest (Settings › Sub-buckets): nothing was created.`,
+    ),
+    onCode('NoSuchParentSubBucket', `Sub-bucket ${parent} is not there any more: nothing was created inside it.`),
+    (problem) =>
+      problem.status === 503 && parent !== ''
+        ? 'A sub-bucket inside a sub-bucket is made once every node is of a release that has them (metadata level 12), and when the metadata can be written: try again later.'
+        : undefined,
   );
 
   return (
     <section className="bucket-subsection" aria-labelledby={headingId}>
-      <h4 id={headingId}>Create a sub-bucket</h4>
+      <h4 id={headingId}>{parent === '' ? 'Create a sub-bucket' : `Create a sub-bucket inside ${parent}`}</h4>
       <form className="form-grid" onSubmit={create}>
         <label className="field">
           <span>Sub-bucket name</span>
@@ -717,7 +885,7 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
         </p>
         <PolicyBuilder
           id={policyId}
-          scope={{ kind: 'sub-bucket', bucket, subBucket: name }}
+          scope={{ kind: 'sub-bucket', bucket, subBucket: addressable(name) ? path : '' }}
           label="Policy of the sub-bucket as JSON (optional)"
           name="policy"
           rows={8}
@@ -735,7 +903,12 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
           </p>
         </div>
         <div className="form-actions d-flex flex-wrap gap-2">
-          <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this sub-bucket">
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={action.busy}
+            title={parent === '' ? 'Create this sub-bucket' : `Create this sub-bucket inside ${parent}`}
+          >
             <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Create sub-bucket</span>
           </button>
         </div>
@@ -753,8 +926,9 @@ export function firstLevelName(prefix: string): string | undefined {
 /**
  * Making a sub-bucket from the object browser (PLAN Goal U): at the top of a
  * bucket, a new one; at a first-level prefix, that prefix - its keys are
- * adopted, nothing is moved. Sub-buckets do not nest, so deeper nothing is
- * offered. The node decides whether the caller may.
+ * adopted, nothing is moved. Deeper nothing is offered here: a sub-bucket
+ * inside another is made from that one's details (ADR-0039). The node
+ * decides whether the caller may.
  */
 export function NewSubBucket({ bucket, prefix }: { bucket: string; prefix: string }) {
   const tools = usePolicyTools(false);

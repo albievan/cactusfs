@@ -145,6 +145,25 @@ describe('the API client', () => {
     }
   });
 
+  it('sends the path of a nested sub-bucket in {name} as one segment, each / as %2F (ADR-0039)', async () => {
+    const fake = fakeApi({
+      'GET /buckets/photos/subbuckets/a%2Fb%2Fc': () => json(200, { name: 'c', path: 'a/b/c', created_at: '2026-12-15T00:00:00Z' }),
+      'POST /buckets/photos/subbuckets/a%2Fb/policy/validation': () =>
+        json(200, { valid: true, faults: [], truncated: false, statements: [] }),
+    });
+    await unwrap(api.GET('/buckets/{bucket}/subbuckets/{name}', { params: { path: { bucket: 'photos', name: 'a/b/c' } } }));
+    await unwrap(
+      api.POST('/buckets/{bucket}/subbuckets/{name}/policy/validation', {
+        params: { path: { bucket: 'photos', name: 'a/b' } },
+        body: { policy: { Version: '2012-10-17', Statement: [] } },
+      }),
+    );
+    expect(fake.calls.map((call) => call.path)).toEqual([
+      '/buckets/photos/subbuckets/a%2Fb%2Fc',
+      '/buckets/photos/subbuckets/a%2Fb/policy/validation',
+    ]);
+  });
+
   it('builds the download address of an object', () => {
     expect(objectDownloadUrl('photos', '2026/a b&c.jpg')).toBe(
       '/api/v1/buckets/photos/object?key=2026%2Fa+b%26c.jpg',

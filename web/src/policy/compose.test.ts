@@ -118,6 +118,16 @@ describe('the policy a rule comes to', () => {
     expect(resourcesAt(['arn:cactusfs:admin:::user/{name}'], place)).toEqual([]);
   });
 
+  it('names the keys of a nested sub-bucket by its whole path (ADR-0039)', () => {
+    const place = { bucket: 'bucket2', prefix: 'a/b/' };
+    expect(resourcesAt([OBJECT], place)).toEqual(['arn:aws:s3:::bucket2/a/b/*']);
+    expect(resourcesAt([BUCKET], place)).toEqual(['arn:aws:s3:::bucket2']);
+    const rule: Rule = { ...emptyRule(1), who: [{ kind: 'user', name: 'auser' }], may: ['read'], where: [place] };
+    const policy = composeDocument([rule], CATALOGUE);
+    expect(writePolicy(policy).text).toContain('"arn:aws:s3:::bucket2/a/b/*"');
+    expect(describeRule(rule)).toContain('in bucket2 under a/b/');
+  });
+
   it('gives each place its resources in one statement', () => {
     const rule: Rule = {
       ...emptyRule(1),
@@ -351,6 +361,9 @@ describe('the sentence helper', () => {
     ['let the group staff see sub-buckets and make folders in BUCKET2', ['staff'], ['see-sub-buckets', 'create-sub-buckets'], [], ['bucket2']],
     ['auser and buser: read, never write; tag in bucket1 and bucket3', ['auser', 'buser'], ['read', 'tag'], ['write'], ['bucket1', 'bucket3']],
     ['auser can read old versions in bucket1/photos', ['auser'], ['versions'], [], ['bucket1 photos/']],
+    // A nested sub-bucket, as a path or as the resource it is (ADR-0039).
+    ['auser can read in bucket1/a/b', ['auser'], ['read'], [], ['bucket1 a/b/']],
+    ['auser can read and write in bucket1/a/b/*', ['auser'], ['read', 'write'], [], ['bucket1 a/b/']],
     ['in bucket1 and bucket2 auser may read and tag', ['auser'], ['read', 'tag'], [], ['bucket1', 'bucket2']],
     ['auser may remove the tags of objects in bucket1', ['auser'], ['tag'], [], ['bucket1']],
     ['auser may delete tags in bucket1', ['auser'], ['tag'], [], ['bucket1']],

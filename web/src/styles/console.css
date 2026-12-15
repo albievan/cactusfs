@@ -4563,3 +4563,210 @@ details[open] > summary .node-card-mark {
   max-width: 24rem;
   margin-bottom: 0.5rem;
 }
+
+/* The sub-buckets inside a sub-bucket, in its details (ADR-0039): folded
+   under a heading of their own, as the sections of a bucket are. */
+.nested-sub-buckets {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.bucket-subsection-heading {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+}
+
+/* The tree of a bucket's sub-buckets (ADR-0045, Albie's screenshot of
+   2026-12-15): a dotted guide line down each level and a dotted tick to each
+   node, a filled triangle to open a node, a folder before each name, the
+   chosen node in Saguaro. Each item of a level draws its part of the line,
+   the last only down to its tick, so a line ends at its last node. Our own
+   component on Bootstrap's classes and icons; no tree library. */
+.sbt-frame {
+  margin-top: 0.35rem;
+}
+
+.sbt,
+.sbt-group {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sbt {
+  max-height: 22rem;
+  padding: 0.4rem 0.25rem;
+  overflow: auto;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.sbt-group {
+  padding-left: 1.25rem;
+}
+
+.sbt-group > li {
+  position: relative;
+}
+
+/* The guide line: down the left of every item of a level. */
+.sbt-group > li::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -0.4rem;
+  content: '';
+  border-left: 1px dotted var(--muted);
+}
+
+.sbt-group > li:last-child::before {
+  bottom: auto;
+  height: 0.95rem;
+}
+
+/* The tick: from the line to the node. */
+.sbt-group > li.sbt-item::after {
+  position: absolute;
+  top: 0.95rem;
+  left: -0.4rem;
+  width: 0.65rem;
+  content: '';
+  border-top: 1px dotted var(--muted);
+}
+
+.sbt-item {
+  outline: none;
+}
+
+.sbt-row {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  min-height: 1.9rem;
+  padding: 0 0.4rem 0 0.25rem;
+  cursor: pointer;
+  border-radius: 0.35rem;
+}
+
+.sbt-row:hover {
+  background: var(--wash);
+}
+
+.sbt-item:focus-visible > .sbt-row {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.sbt-chosen > .sbt-row,
+.sbt-chosen > .sbt-row:hover {
+  color: var(--paper);
+  background: var(--saguaro);
+}
+
+.sbt-toggle {
+  display: inline-flex;
+  flex: 0 0 1rem;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.sbt-icon {
+  color: var(--saguaro);
+}
+
+.sbt-chosen > .sbt-row .sbt-toggle,
+.sbt-chosen > .sbt-row .sbt-icon,
+.sbt-chosen > .sbt-row .sbt-note-inline {
+  color: var(--sand);
+}
+
+.sbt-name {
+  overflow-wrap: anywhere;
+}
+
+.sbt-blocked > .sbt-row .sbt-name {
+  color: var(--muted);
+}
+
+.sbt-note-inline {
+  margin-left: 0.25rem;
+  font-size: 0.8rem;
+  font-style: italic;
+  color: var(--muted);
+}
+
+.sbt-more .sbt-name {
+  font-size: 0.875rem;
+  color: var(--saguaro);
+  text-decoration: underline;
+}
+
+.sbt-note {
+  padding: 0.15rem 0.4rem 0.15rem 0.35rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.sbt-note .loading {
+  margin: 0;
+}
+
+.sbt-filter {
+  padding: 0.2rem 0 0.2rem 0.35rem;
+}
+
+.sbt-filter-input {
+  max-width: 16rem;
+}
+
+.sbt-why {
+  margin: 0.35rem 0 0;
+}
+
+/* The breadcrumb under a tree, and in a sub-bucket's details:
+   bucket › a › b › <item>/<GUID>.<ext>. */
+.sbt-crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 0;
+  margin: 0.4rem 0 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.sbt-sep {
+  padding: 0 0.35rem;
+  color: var(--muted);
+}
+
+.sbt-crumb-tail {
+  font-family: var(--bs-font-monospace);
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.sbt-crumb {
+  padding: 0;
+  vertical-align: baseline;
+}
+
+@media (max-width: 575.98px) {
+  .sbt-row {
+    min-height: 44px;
+  }
+
+  .sbt-group > li:last-child::before {
+    height: 22px;
+  }
+
+  .sbt-group > li.sbt-item::after {
+    top: 22px;
+  }
+}

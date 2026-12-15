@@ -111,6 +111,55 @@ function unfold() {
   fireEvent.click(screen.getByRole('button', { name: 'Transformations' }));
 }
 
+/**
+ * The sub-buckets of the target buckets, by bucket and then by the path of
+ * the one they are in ("" for the bucket), answered as
+ * `GET /buckets/{bucket}/subbucket-pages` answers: by `parent`, with a
+ * `prefix` - which finds one by its name - and at most `limit`.
+ */
+const TARGET_TREES: Record<string, Record<string, string[]>> = {
+  catalogue: { '': ['a', 'm'], a: ['b'], 'a/b': [], m: [] },
+  archive: { '': ['old'], old: [] },
+};
+
+function subBucketPages(bucket: string): Handler {
+  return (call) => {
+    const parent = call.query.get('parent') ?? '';
+    const prefix = call.query.get('prefix') ?? '';
+    const limit = Number(call.query.get('limit') ?? '1000');
+    const names = (TARGET_TREES[bucket]?.[parent] ?? []).filter((name) => name.startsWith(prefix)).slice(0, limit);
+    return json(200, {
+      items: names.map((name) => ({ name, path: parent === '' ? name : `${parent}/${name}`, created_at: SET_AT })),
+    });
+  };
+}
+
+/** The answers the tree of a target bucket reads: the pages of its sub-buckets, and the deployment's depth. */
+const TREE_ROUTES: Record<string, Handler> = {
+  'GET /settings/sub-buckets': () => json(200, { max_depth: 15 }),
+  'GET /buckets/catalogue/subbucket-pages': subBucketPages('catalogue'),
+  'GET /buckets/archive/subbucket-pages': subBucketPages('archive'),
+};
+
+/** The tree of sub-buckets of the target bucket in the form. */
+function targetTree(bucket: string): HTMLElement {
+  return within(form()).getByRole('tree', { name: `Target sub-bucket in bucket ${bucket}` });
+}
+
+/** Clicks a node of the tree of the target bucket by its row: it chooses it. */
+function chooseInTree(bucket: string, name: string) {
+  const row = within(targetTree(bucket)).getByRole('treeitem', { name }).querySelector(':scope > .sbt-row');
+  if (row === null) {
+    throw new Error(`no row for ${name}`);
+  }
+  fireEvent.click(row);
+}
+
+/** The breadcrumb under the tree: where the copies go. */
+function whereTheCopiesGo(): string {
+  return within(form()).getByRole('navigation', { name: 'Where the copies go' }).textContent;
+}
+
 function list() {
   return screen.getByRole('list', { name: 'Name transformations of bucket photos' });
 }
@@ -160,6 +209,13 @@ describe('the sentence of a name transformation', () => {
     expect(transformSentenceOf(rule)).toBe(sentence);
   });
 
+  it('puts the copies under the target sub-bucket, when the rule has one', () => {
+    expect(transformSentenceOf({ ...ALBIE, target_sub_bucket: 'a/b' })).toBe(
+      'Files like 0231231.jpg in this bucket are copied to catalogue/a/b/023123/<GUID>.jpg - the first 6 digits name the sub-bucket (made when missing), the last digit is kept as metadata.',
+    );
+    expect(transformSentenceOf({ ...ALBIE, target_sub_bucket: '' })).toBe(ALBIE_SENTENCE);
+  });
+
   it('makes example names of every length the contract allows', () => {
     for (let length = 1; length <= 63; length++) {
       for (const itemClass of ['digits', 'alnum'] as const) {
@@ -178,6 +234,10 @@ describe('the sentence of a name transformation', () => {
     expect(skipReasonOf('no_target_bucket')).toBe('the target bucket is not there');
     expect(skipReasonOf('gave_up')).toBe('copies kept failing for a day and were given up - Run now copies them');
     expect(skipReasonOf('source_gone')).toBe('the object was replaced or deleted before it was copied');
+    expect(skipReasonOf('no_target_sub_bucket')).toBe(
+      'the target sub-bucket is not there any more - it is never made again; change the rule',
+    );
+    expect(skipReasonOf('sub_bucket_too_deep')).toBe("the item's sub-bucket would be deeper than the deployment allows");
     expect(skipReasonOf('toString')).toBe('toString');
     expect(skipReasonOf('brand_new')).toBe('brand_new');
   });
@@ -328,6 +388,109 @@ describe('the name transformations of a bucket', () => {
       expect(within(form()).getByRole('alert').textContent).toContain('Type the folder the rule is for');
     });
     expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(0);
+  });
+
+  it('shows the sub-buckets of the target bucket as a tree once one is chosen, and sends the one chosen', async () => {
+    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    fireEvent.click(within(form()).getByRole('button', { name: ALBIES_EXAMPLE }));
+    const target = await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    // No tree before there is a bucket.
+    expect(within(form()).queryByRole('tree')).toBeNull();
+    fireEvent.change(target, { target: { value: 'catalogue' } });
+
+    // The bucket, closed, and chosen: the copies go into the bucket itself.
+    const root = within(targetTree('catalogue')).getByRole('treeitem', { name: 'catalogue' });
+    expect(root.getAttribute('aria-expanded')).toBe('false');
+    expect(root.getAttribute('aria-selected')).toBe('true');
+    expect(whereTheCopiesGo()).toBe('catalogue › <item>/<GUID>.<ext>');
+    chooseInTree('catalogue', 'catalogue');
+    await within(targetTree('catalogue')).findByRole('treeitem', { name: 'a' });
+    chooseInTree('catalogue', 'a');
+    await within(targetTree('catalogue')).findByRole('treeitem', { name: 'b' });
+    chooseInTree('catalogue', 'b');
+    expect(whereTheCopiesGo()).toBe('catalogue › a › b › <item>/<GUID>.<ext>');
+    // The sentence says where, as it is built.
+    expect(form().textContent).toContain('are copied to catalogue/a/b/023123/<GUID>.jpg');
+    // Only sub-buckets were read, never an object of the target.
+    await waitFor(() => {
+      expect(within(targetTree('catalogue')).getByRole('treeitem', { name: 'b' }).hasAttribute('aria-expanded')).toBe(
+        false,
+      );
+    });
+    expect(api.calls.filter((call) => call.path.startsWith('/buckets/catalogue')).map((call) => call.path)).toEqual(
+      Array(3).fill('/buckets/catalogue/subbucket-pages'),
+    );
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    const [put] = api.callsTo('PUT', '/buckets/photos/transformations');
+    expectSentAsAChange(put);
+    const sent = (bodyOf(put) as { rules: TransformRule[] }).rules[0];
+    expect(sent?.target_bucket).toBe('catalogue');
+    expect(sent?.target_sub_bucket).toBe('a/b');
+    expect(rowOf('Rule 1').textContent).toContain('catalogue/a/b/023123/<GUID>.jpg');
+  });
+
+  it('goes back to the bucket itself when another bucket is chosen, and sends no target sub-bucket for it', async () => {
+    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    const target = await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    fireEvent.change(target, { target: { value: 'catalogue' } });
+    chooseInTree('catalogue', 'catalogue');
+    await within(targetTree('catalogue')).findByRole('treeitem', { name: 'm' });
+    chooseInTree('catalogue', 'm');
+    expect(whereTheCopiesGo()).toBe('catalogue › m › <item>/<GUID>.<ext>');
+
+    fireEvent.change(target, { target: { value: 'archive' } });
+    const root = within(targetTree('archive')).getByRole('treeitem', { name: 'archive' });
+    expect(root.getAttribute('aria-selected')).toBe('true');
+    expect(root.getAttribute('aria-expanded')).toBe('false');
+    expect(whereTheCopiesGo()).toBe('archive › <item>/<GUID>.<ext>');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    expect(sent?.target_bucket).toBe('archive');
+    expect(sent !== undefined && 'target_sub_bucket' in sent).toBe(false);
+  });
+
+  it("shows a rule's saved target sub-bucket opened and chosen in the tree when it is edited, and keeps it", async () => {
+    const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
+    const api = node([saved], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    await screen.findByRole('list', { name: 'Name transformations of bucket photos' });
+    expect(rowOf('items').textContent).toContain('catalogue/a/b/023123/<GUID>.jpg');
+    fireEvent.click(within(rowOf('items')).getByRole('button', { name: 'Edit items' }));
+    await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    const b = await within(targetTree('catalogue')).findByRole('treeitem', { name: 'b' });
+    expect(b.getAttribute('aria-selected')).toBe('true');
+    expect(b.getAttribute('aria-level')).toBe('3');
+    for (const name of ['catalogue', 'a']) {
+      expect(within(targetTree('catalogue')).getByRole('treeitem', { name }).getAttribute('aria-expanded')).toBe('true');
+    }
+    expect(whereTheCopiesGo()).toBe('catalogue › a › b › <item>/<GUID>.<ext>');
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/catalogue/subbucket-pages').map((call) => call.query.get('parent'))).toEqual([
+        null,
+        'a',
+        'a/b',
+      ]);
+    });
+
+    typeIn('Item: characters', '5');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({
+      rules: [{ ...saved, pattern: { ...ALBIE.pattern, item_length: 5 } }],
+    });
   });
 
   it('edits a rule in its place, keeping its ID', async () => {
@@ -504,6 +667,37 @@ describe('trying a name', () => {
     const [tried] = api.callsTo('POST', '/buckets/photos/transformations/test');
     expectSentAsAChange(tried);
     expect(bodyOf(tried)).toEqual({ name: '0231231.jpg' });
+  });
+
+  it('says where a rule into a sub-bucket copies a name: under the sub-bucket', async () => {
+    node([{ ...ALBIE, target_sub_bucket: 'a/b' }], {
+      'POST /buckets/photos/transformations/test': () =>
+        json(200, {
+          results: [
+            {
+              rule_id: ALBIE_ID,
+              label: 'items',
+              target_bucket: 'catalogue',
+              target_sub_bucket: 'a/b',
+              matched: true,
+              item: '023123',
+              sequence: '1',
+              extension: 'jpg',
+              target_key: 'a/b/023123/00000000-0000-8000-8000-000000000000.jpg',
+            },
+          ],
+        }),
+    });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    const box = await screen.findByRole('form', { name: 'Try a name' });
+    fireEvent.change(within(box).getByLabelText('File name or key'), { target: { value: '0231231.jpg' } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Try' }));
+    const results = await screen.findByRole('list', { name: 'What the rules make of 0231231.jpg' });
+    expect(within(results).getByRole('listitem').textContent).toBe(
+      'items: copied to catalogue/a/b/023123/00000000-0000-8000-8000-000000000000.jpg - item 023123, sequence 1, extension jpg',
+    );
   });
 
   it('says a name that does not fit, a reason it does not know as it is, and no rule turned on', async () => {

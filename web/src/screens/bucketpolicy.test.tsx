@@ -1015,6 +1015,73 @@ describe("a sub-bucket's policy with the builder", () => {
     expect(api.callsTo('POST', SUB_VALIDATION)).toHaveLength(0);
   });
 
+  it('of a nested sub-bucket offers its own keys, photos/reports/q1/*, and is checked and saved by its whole path (ADR-0039)', async () => {
+    const nestedValidation = '/buckets/photos/subbuckets/reports%2Fq1/policy/validation';
+    const nestedPolicy = {
+      Version: '2012-10-17',
+      Statement: [
+        {
+          Effect: 'Allow',
+          Principal: { AWS: 'arn:aws:iam:::user/carol' },
+          Action: 's3:GetObject',
+          Resource: 'arn:aws:s3:::photos/reports/q1/*',
+        },
+      ],
+    };
+    const q1 = { name: 'q1', path: 'reports/q1', created_at: CREATED };
+    const api = signedIn({
+      'GET /policy-catalogue': () => json(200, CATALOGUE),
+      'GET /settings/sub-buckets': () => json(200, { max_depth: 15 }),
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('parent') === 'reports'
+          ? subBucketPage([q1])
+          : subBucketPage(call.query.has('parent') ? [] : [{ name: 'reports', path: 'reports', created_at: CREATED }]),
+      'GET /buckets/photos/subbuckets/reports': () => json(200, { name: 'reports', path: 'reports', created_at: CREATED }),
+      'GET /buckets/photos/subbuckets/reports%2Fq1': () => json(200, { ...q1, policy: nestedPolicy }),
+      [`POST ${nestedValidation}`]: () => json(200, verdict()),
+      'PUT /buckets/photos/subbuckets/reports%2Fq1': (call) =>
+        json(200, { ...q1, policy: (JSON.parse(call.body) as { policy?: unknown }).policy }),
+    });
+    render(<SubBucketsSection bucket="photos" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sub-buckets' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sub-buckets inside reports' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports/q1' }));
+    const region = await screen.findByRole('region', { name: 'Sub-bucket reports/q1' });
+    const label = 'Policy of sub-bucket reports/q1 as JSON';
+    await waitFor(() => {
+      expect(jsonBox(label).value).toBe(formatPolicyDocument(nestedPolicy));
+    });
+    await touch(label, region);
+    await within(region).findByRole('group', { name: 'Policy builder' });
+
+    // Its keys are those under reports/q1/: the builder offers them, and the bucket for listing.
+    const resources = within(statement(1, region)).getByRole('group', { name: 'Resources of statement 1' });
+    expect(within(resources).getByText('Prefix after reports/q1/ (optional)')).toBeDefined();
+    typeInto(within(resources).getByRole('textbox', { name: 'Prefix (optional) for statement 1' }), '2026/');
+    fireEvent.click(within(resources).getByRole('button', { name: 'Add objects to statement 1' }));
+    expect((documentOf(label) as typeof nestedPolicy).Statement[0]?.Resource).toEqual([
+      'arn:aws:s3:::photos/reports/q1/*',
+      'arn:aws:s3:::photos/reports/q1/2026/*',
+    ]);
+
+    // Checked as the policy of reports/q1, its path one segment of the address.
+    await waitFor(() => {
+      expect(api.callsTo('POST', nestedValidation).length).toBeGreaterThan(0);
+    });
+    fireEvent.click(within(region).getByRole('button', { name: 'Save policy' }));
+    await waitFor(() => {
+      expect(api.callsTo('PUT', '/buckets/photos/subbuckets/reports%2Fq1')).toHaveLength(1);
+    });
+    const [put] = api.callsTo('PUT', '/buckets/photos/subbuckets/reports%2Fq1');
+    expect((JSON.parse(put?.body ?? 'null') as { policy?: unknown }).policy).toEqual({
+      ...nestedPolicy,
+      Statement: [
+        { ...nestedPolicy.Statement[0], Resource: ['arn:aws:s3:::photos/reports/q1/*', 'arn:aws:s3:::photos/reports/q1/2026/*'] },
+      ],
+    });
+  });
+
   it('is removed only once the question is answered yes, by a PUT without a policy', async () => {
     const api = subNode();
     const region = await openReports();

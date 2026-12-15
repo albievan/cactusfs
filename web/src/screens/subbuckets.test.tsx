@@ -520,7 +520,8 @@ describe('the list of sub-buckets', () => {
     expect(rowOf('scans').querySelector('td[data-label="Created"]')?.textContent).toBe(when(LATER));
     // The buttons say what they do on a phone too, where their text folds away.
     const open = within(reports).getByRole('button', { name: 'Open sub-bucket reports' });
-    expect(open.querySelector('.btn-text')?.textContent).toBe('Policy');
+    // It opens the sub-bucket: its policy, and the sub-buckets inside it (ADR-0039).
+    expect(open.querySelector('.btn-text')?.textContent).toBe('Open');
     expect(open.getAttribute('title')).not.toBeNull();
     expect(screen.getByText(/A bucket may have any number of them/)).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -1068,7 +1069,8 @@ describe('deleting a sub-bucket', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Sub-bucket reports is not empty');
     expect(alert.textContent).toContain('"reports/"');
-    expect(alert.textContent).toContain('delete them first');
+    expect(alert.textContent).toContain('or a sub-bucket inside it');
+    expect(alert.textContent).toContain('delete them, and the sub-buckets inside it, first');
     expect(alert.textContent).toContain('the sub-bucket is not empty');
     expect(screen.getByRole('button', { name: 'Open sub-bucket reports' })).toBeTruthy();
   });
@@ -1149,5 +1151,175 @@ describe('a node of an older release (404 NotFound)', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('No such bucket');
     expect(alert.textContent).not.toContain('older release');
+  });
+});
+
+describe('the sub-buckets inside a sub-bucket (ADR-0039)', () => {
+  /** Bucket photos with reports, reports/q1 inside it and nothing inside q1; the depth the deployment allows. */
+  function nested(maxDepth: number | null = 15) {
+    return signedIn({
+      'GET /settings/sub-buckets': () =>
+        maxDepth === null ? refusal(503, 'Unavailable', 'Below level 12') : json(200, { max_depth: maxDepth }),
+      'GET /buckets/photos/subbucket-pages': (call) => {
+        switch (call.query.get('parent')) {
+          case null:
+            return subBucketPage([sub('reports')]);
+          case 'reports':
+            return subBucketPage([{ ...sub('q1'), path: 'reports/q1' }]);
+          default:
+            return subBucketPage([]);
+        }
+      },
+      'GET /buckets/photos/subbuckets/reports': () => json(200, sub('reports')),
+      'GET /buckets/photos/subbuckets/reports%2Fq1': () => json(200, { ...sub('q1'), path: 'reports/q1' }),
+      'PUT /buckets/photos/subbuckets/reports%2Fq1%2Fjan': () => json(200, { ...sub('jan'), path: 'reports/q1/jan' }),
+      'DELETE /buckets/photos/subbuckets/reports%2Fq1': () => noContent(),
+    });
+  }
+
+  /** Opens a sub-bucket from the list of the bucket and unfolds the sub-buckets inside it. */
+  async function openNested(path: string) {
+    const region = within(await screen.findByRole('region', { name: `Sub-bucket ${path}` }));
+    fireEvent.click(region.getByRole('button', { name: `Sub-buckets inside ${path}` }));
+    // The list, its filter and the form that makes one inside it.
+    const list = await screen.findByRole('region', { name: `Sub-buckets inside ${path}` });
+    return within(list.closest('.nested-sub-buckets') as HTMLElement);
+  }
+
+  it('are folded in its details until asked for, then read with the sub-bucket as their parent', async () => {
+    const api = nested();
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    await screen.findByRole('region', { name: 'Sub-bucket reports' });
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').some((call) => call.query.has('parent'))).toBe(false);
+    // A first-level sub-bucket needs no breadcrumb: the bucket is above it.
+    expect(screen.queryByRole('navigation', { name: 'Where sub-bucket reports is' })).toBeNull();
+
+    const inside = await openNested('reports');
+    expect(await inside.findByText('q1')).toBeDefined();
+    const read = api.callsTo('GET', '/buckets/photos/subbucket-pages').find((call) => call.query.has('parent'));
+    expect(read?.query.get('parent')).toBe('reports');
+    expect(read?.query.get('limit')).toBe('100');
+    expect(inside.getByRole('button', { name: 'Open sub-bucket reports/q1' })).toBeDefined();
+  });
+
+  it('are opened in its place, with a breadcrumb back up, their address carrying the path as one segment', async () => {
+    const api = nested();
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    const inside = await openNested('reports');
+    fireEvent.click(await inside.findByRole('button', { name: 'Open sub-bucket reports/q1' }));
+
+    const panel = within(await screen.findByRole('region', { name: 'Sub-bucket reports/q1' }));
+    // `/` in {name} is sent as %2F: one path segment, never a path of the API.
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/subbuckets/reports%2Fq1')).toHaveLength(1);
+    });
+    expect(panel.getByText(/objects' resource name/).textContent).toContain('arn:aws:s3:::photos/reports/q1/*');
+    const crumbs = panel.getByRole('navigation', { name: 'Where sub-bucket reports/q1 is' });
+    expect(crumbs.textContent).toBe('photos › reports › q1');
+    expect(within(crumbs).getByText('q1').getAttribute('aria-current')).toBe('location');
+
+    fireEvent.click(within(crumbs).getByRole('button', { name: 'reports' }));
+    expect(await screen.findByRole('region', { name: 'Sub-bucket reports' })).toBeDefined();
+    expect(screen.queryByRole('region', { name: 'Sub-bucket reports/q1' })).toBeNull();
+  });
+
+  it('are made inside it while its depth is below the deployment’s, by their whole path', async () => {
+    const api = nested(3);
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    fireEvent.click(await (await openNested('reports')).findByRole('button', { name: 'Open sub-bucket reports/q1' }));
+    const inside = await openNested('reports/q1');
+
+    const create = within(
+      (await inside.findByRole('heading', { name: 'Create a sub-bucket inside reports/q1' })).closest('section') as HTMLElement,
+    );
+    fireEvent.change(create.getByLabelText('Sub-bucket name'), { target: { value: 'jan' } });
+    fireEvent.click(create.getByRole('button', { name: 'Create sub-bucket' }));
+
+    expect(await create.findByText('Sub-bucket reports/q1/jan created.')).toBeDefined();
+    const [put] = api.callsTo('PUT', '/buckets/photos/subbuckets/reports%2Fq1%2Fjan');
+    expectSentAsAChange(put);
+    expect(put?.headers.get('If-None-Match')).toBe('*');
+    expect(put?.body).toBe('{}');
+  });
+
+  it('are not offered to be made inside one at the deployment’s depth, which says so', async () => {
+    nested(2);
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    const first = await openNested('reports');
+    // reports is at level 1 of 2: one can be made inside it.
+    expect(await first.findByRole('heading', { name: 'Create a sub-bucket inside reports' })).toBeDefined();
+    fireEvent.click(first.getByRole('button', { name: 'Open sub-bucket reports/q1' }));
+    const inside = await openNested('reports/q1');
+
+    expect(
+      await inside.findByText(
+        'Sub-bucket reports/q1 is at level 2, the deepest this deployment allows (Settings › Sub-buckets): nothing can be made inside it.',
+      ),
+    ).toBeDefined();
+    expect(inside.queryByRole('heading', { name: /^Create a sub-bucket/ })).toBeNull();
+    expect(await inside.findByText('There are no sub-buckets you may see inside reports/q1.')).toBeDefined();
+  });
+
+  it('are offered to be made where the depth cannot be read: the API decides', async () => {
+    nested(null);
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    const inside = await openNested('reports');
+    expect(await inside.findByRole('heading', { name: 'Create a sub-bucket inside reports' })).toBeDefined();
+  });
+
+  it('says why one is not made: too deep, or the sub-bucket it was to be made in gone', async () => {
+    const api = nested();
+    api.on({
+      'PUT /buckets/photos/subbuckets/reports%2Fq1%2Fjan': () => refusal(400, 'SubBucketTooDeep', 'Too deep'),
+      'PUT /buckets/photos/subbuckets/reports%2Fq2': () => refusal(404, 'NoSuchParentSubBucket', 'No such parent'),
+    });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    const reports = await openNested('reports');
+    const createInReports = within(
+      (await reports.findByRole('heading', { name: 'Create a sub-bucket inside reports' })).closest('section') as HTMLElement,
+    );
+    fireEvent.change(createInReports.getByLabelText('Sub-bucket name'), { target: { value: 'q2' } });
+    fireEvent.click(createInReports.getByRole('button', { name: 'Create sub-bucket' }));
+    expect((await createInReports.findByRole('alert')).textContent).toContain(
+      'Sub-bucket reports is not there any more: nothing was created inside it.',
+    );
+
+    fireEvent.click(reports.getByRole('button', { name: 'Open sub-bucket reports/q1' }));
+    const q1 = await openNested('reports/q1');
+    const createInQ1 = within(
+      (await q1.findByRole('heading', { name: 'Create a sub-bucket inside reports/q1' })).closest('section') as HTMLElement,
+    );
+    fireEvent.change(createInQ1.getByLabelText('Sub-bucket name'), { target: { value: 'jan' } });
+    fireEvent.click(createInQ1.getByRole('button', { name: 'Create sub-bucket' }));
+    expect((await createInQ1.findByRole('alert')).textContent).toContain(
+      'reports/q1/jan would be deeper than this deployment allows sub-buckets to nest',
+    );
+  });
+
+  it('are deleted by their whole path', async () => {
+    const api = nested();
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    const inside = await openNested('reports');
+    await inside.findByText('q1');
+    fireEvent.click(within(inside.getByText('q1').closest('tr') as HTMLElement).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(inside.getByRole('button', { name: 'Yes, delete' }));
+    await waitFor(() => {
+      expect(api.callsTo('DELETE', '/buckets/photos/subbuckets/reports%2Fq1')).toHaveLength(1);
+    });
+    expectSentAsAChange(api.callsTo('DELETE', '/buckets/photos/subbuckets/reports%2Fq1')[0]);
   });
 });
