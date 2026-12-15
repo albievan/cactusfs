@@ -46,6 +46,11 @@ type CitedStatement struct {
 	Sid string
 	// Effect is the statement's effect.
 	Effect Effect
+	// SubBucket is the path of the sub-bucket whose policy the statement
+	// is in, for SourceSubBucket; empty otherwise. A request may be in
+	// several sub-buckets, one inside the other (ADR-0039), and each has a
+	// policy of its own.
+	SubBucket string
 }
 
 // KeyPolicyVerdict is what the inline policy of an API key said of a request.
@@ -118,6 +123,9 @@ type collector struct {
 	statements []CitedStatement
 	key        *KeyPolicyVerdict
 	unknown    []CitedStatement
+	// subBucket is the path of the sub-bucket whose policy is being read,
+	// while one is.
+	subBucket string
 }
 
 // name takes the names of the principal's policies, when it names each one.
@@ -135,6 +143,9 @@ func (c *collector) cite(source Source, d, i int, s *Statement, matched, unknown
 	cited := CitedStatement{Source: source, Document: d, Statement: i, Sid: s.Sid, Effect: s.Effect}
 	if source == SourceIdentity && d < len(c.names) {
 		cited.Policy = c.names[d]
+	}
+	if source == SourceSubBucket {
+		cited.SubBucket = c.subBucket
 	}
 	if unknown {
 		c.unknown = append(c.unknown, cited)

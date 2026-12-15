@@ -527,6 +527,14 @@ type Request struct {
 	// request it does not cover, is not consulted. For a caller who has not
 	// authenticated only its Deny counts: it never lets one in.
 	SubBucketPolicy *SubBucketPolicy
+	// SubBucketPolicies are the policies of the other registered
+	// sub-buckets the request is in (ADR-0039): a key of "a/b/c/k" is in
+	// "a", "a/b" and "a/b/c", and each that is registered with a policy
+	// has its say, outermost first. Each is consulted as SubBucketPolicy
+	// is - only when the request is in it, and for a caller who has not
+	// authenticated only its Deny - and together with it they are one
+	// source: a Deny in any refuses, an Allow in any allows.
+	SubBucketPolicies []*SubBucketPolicy
 	// ListPrefix is the prefix of a listing (s3:ListBucket,
 	// s3:ListBucketVersions, s3:ListBucketMultipartUploads), or empty. Only
 	// a prefix that begins with a sub-bucket's name and a slash lets that
@@ -640,7 +648,7 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 		// anonymous, but its Deny holds for them as for anybody: a
 		// private sub-bucket of a public bucket stays private.
 		session := Context{SourceIP: req.Principal.Session.SourceIP, SecureTransport: req.Principal.Session.SecureTransport, Now: req.Now}
-		subDenied := req.SubBucketPolicy != nil && req.SubBucketPolicy.judge(req, req.Resource.String(), session, c) == denied
+		subDenied := judgeSubBuckets(req, req.Resource.String(), session, c) == denied
 		if subDenied && c == nil {
 			return SourceSubBucket, "", fmt.Errorf("%w: anonymous principal may not %s on %s", domain.ErrAccessDenied, req.Action, req.Resource)
 		}
@@ -708,9 +716,7 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 	if req.BucketPolicy != nil {
 		verdicts[1].verdict = req.BucketPolicy.judge(req.Principal, req.Action, resource, ctx, c, SourceBucket)
 	}
-	if req.SubBucketPolicy != nil {
-		verdicts[2].verdict = req.SubBucketPolicy.judge(req, resource, ctx, c)
-	}
+	verdicts[2].verdict = judgeSubBuckets(req, resource, ctx, c)
 	boundary := req.Principal.Boundary
 	if c != nil && boundary != nil {
 		// What the key's own policy says is told whatever the others
@@ -747,6 +753,38 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 		}
 	}
 	return source, "", nil
+}
+
+// judgeSubBuckets says what the policies of the sub-buckets the request is
+// in say of it, as one source (ADR-0039): denied when one denies it,
+// allowed when none denies and one allows, silent otherwise. Without a
+// collector it stops at the first Deny; with one, every policy is read
+// whole, and each statement cited names its sub-bucket.
+func judgeSubBuckets(req Request, resource string, ctx Context, c *collector) verdict {
+	result := silent
+	for _, p := range append([]*SubBucketPolicy{req.SubBucketPolicy}, req.SubBucketPolicies...) {
+		if p == nil {
+			continue
+		}
+		if c != nil {
+			c.subBucket = p.name
+		}
+		switch p.judge(req, resource, ctx, c) {
+		case denied:
+			if c == nil {
+				return denied
+			}
+			result = denied
+		case allowed:
+			if result != denied {
+				result = allowed
+			}
+		}
+	}
+	if c != nil {
+		c.subBucket = ""
+	}
+	return result
 }
 
 // owns reports whether the request is the preview of an object version by

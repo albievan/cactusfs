@@ -1,0 +1,105 @@
+# ADR-0039: Nested sub-buckets, their depth a setting (entry schema 12)
+
+- **Status:** proposed (2026-12-15, PLAN AK.0), before any code of entry schema 12. The
+  goal is Albie's (PLAN Goal AC, 2026-12-12), which was his approval of the schema change
+  (then numbered 9; renumbered 11 on 2026-12-14 and 12 the same day by ADR-0043 item 7).
+  Folded with Goal AK into one release at entry schema 12 (ADR-0045). Amends ADR-0017
+  ("sub-buckets do not nest"), ADR-0038 (a sub-bucket follows its bucket, now down a
+  chain) and ADR-0043 (no count at any depth; `listSubBucketPages` gains `parent`).
+- **Deciders:** Albie (the goal), Claude (the design).
+- **Builds on:** ADR-0005 (rolling upgrades of the entry schema), ADR-0006 (the single
+  authorizer), ADR-0017, ADR-0038, ADR-0043.
+
+## Context
+
+Albie: "yes, create a new goal and the max sub-bucket level must be defined under the
+settings menu and the default must be 15. make sure to add this to the policy." Whoever
+has access to bucket `xyz` can make `xyz/level1`, then `xyz/level1/level2`, and so on.
+
+ADR-0017 made a sub-bucket a named first-level prefix of its bucket: "no slash,
+sub-buckets do not nest". The name is part of the replicated format -
+`bucket.ValidateSubBucketName` is applied by the state machine of every member - so a
+name with a slash can only be accepted by a new entry schema, refused until every member
+applies it (ADR-0005). ADR-0043 lifted the count of sub-buckets at schema 11 and kept the
+number 0039 for this change, now at schema 12.
+
+## Decision
+
+1. **A sub-bucket is a path.** Its name is 1 to `bucket.MaxSubBucketDepth` (15)
+   segments joined by `/`, each of which follows ADR-0017's rule (1 to 63 lower-case
+   letters, digits and hyphens, beginning and ending with a letter or digit):
+   `bucket.ValidateSubBucketPath(path, maxDepth)`. 15 segments of 63 bytes and their 15
+   slashes leave 64 bytes of S3's 1024-byte key. `ValidateSubBucketName` is unchanged and
+   names one segment. `Parent("a/b/c") = "a/b"`, `Depth("a/b/c") = 3`, and
+   `SubBucketChain(key)` names every path a key or a listing's prefix is in, outermost
+   first. The keys of `a/b` are those that begin `a/b/`: they are keys of `a` as well.
+   No path is derived from a name: a sub-bucket is still a range of keys.
+2. **No count at any depth** (ADR-0043): no limit per parent and none per bucket. The
+   "10 per parent, 100 per bucket" of the first plan is withdrawn.
+3. **A child needs its parent; a parent with children is not deleted.** Creating `a/b`
+   when `a` is not registered is `ErrNoSuchParentSubBucket` (404 `NoSuchParentSubBucket`);
+   deleting `a` while `a/b` exists is `ErrSubBucketNotEmpty` (409 `SubBucketNotEmpty`,
+   which also covers children). Both are decided where the entry is applied, as the
+   emptiness of a sub-bucket is (ADR-0017), so every replica decides alike.
+4. **The depth is a deployment setting**, replicated: `SubBucketSettings{MaxDepth}`, 1 to
+   15, default 15 while none is set (`bucket.DefaultSubBucketDepth`). It is set by the
+   command `subbucket.settings.put` and read through `ports.SubBucketSettingsStore`; it
+   is shown and changed under Settings in the console (`GET`/`PUT
+   /api/v1/settings/sub-buckets`, `Idempotency-Key`, CSRF as every settings change).
+   A create deeper than the setting is `ErrSubBucketTooDeep` (400 `SubBucketTooDeep`),
+   decided where the entry is applied against the setting in the replicated state at
+   that point of the log - never a node's own copy. Lowering it refuses only new
+   creates: what is there stays, because removing data is irreversible. No event is
+   published for the setting (as mail settings).
+5. **Policy.** "Add this to the policy" is read both ways (the stricter reading):
+   - the actions `admin:GetSubBucketSettings` and `admin:PutSubBucketSettings` on
+     `arn:cactusfs:admin:::sub-bucket-settings`, in the catalogue; `cluster-admin` holds
+     both (`admin:*`), `auditor` reads (`admin:Get*`), no role of buckets or objects
+     touches them;
+   - a nested sub-bucket's policy is confined to its own keys:
+     `arn:aws:s3:::<bucket>/<path>/*` (or the bucket, for listing), never its parent's.
+6. **The chain decides.** A key is judged by the identity policies, the bucket's policy
+   and the policy of **every registered sub-bucket on its chain**, outermost first, as one
+   source: a Deny in any refuses, an Allow in any allows, the bound of an API key applies
+   after (`iam.Request.SubBucketPolicies`). A Deny in `a` holds for every key of `a/b`; an
+   Allow in `a/b` grants what `a` and the bucket are silent about. An anonymous caller is
+   let in by none and refused by any Deny. A child follows its parent as a first-level
+   sub-bucket follows its bucket (ADR-0038). Each sub-bucket on the chain is one read,
+   as ADR-0043 reads one (`GetSubBucketAccess`); the explanation of a decision cites the
+   sub-bucket of each statement it names.
+7. **Lists by parent.** `listSubBucketPages` gains an optional `parent` (a path, at most
+   895 bytes): without it the first level, as today; with it the children of that
+   sub-bucket. Summaries gain `path` and keep `name` as the last segment, because `name`
+   is a response field with a pattern and widening it would break `oasdiff` and older
+   clients. The deprecated `listSubBuckets` is left as it is (first level, first 10).
+   `{name}` in a path of the management API is a percent-encoded path (`a%2Fb`).
+8. **Entry schema 12.** `entrySchema12`, `MetadataVersion = 12`. `versionOf` is 12 for a
+   `subbucket.put` whose name has a `/` and for `subbucket.settings.put`; below level 12
+   (a member of an older release remains) neither is proposed and the caller is told
+   `ErrUnavailable` (503). The first entry of schema 12 makes the state schema 12, which
+   the release of schema 11 refuses to open: the change is one-way. First-level creation
+   is decided as in schema 11. Tag rules (ADR-0018) stay on first-level sub-buckets. The
+   entries are pinned (`testdata/schema12.golden.txt`); the goldens of 8, 10 and 11 do
+   not change. The upgrade is tested from the binaries of `9db867e` (0.9.0, build 414).
+
+   **Operator note.** As for schema 11: take a copy of the metadata before upgrading the
+   last member if a way back may be needed.
+
+## Consequences
+
+- A key may be in up to 15 registered sub-buckets; authorizing it reads each on its
+  chain, so the cost of a decision grows with the depth (at most 15 reads), never with the
+  number of sub-buckets.
+- A deep sub-bucket leaves little of a key's 1024 bytes for the object's own name.
+- Nothing bounds the number of sub-buckets (ADR-0043); depth adds no new bound on it.
+- A depth lowered later leaves deeper sub-buckets that cannot be made again once removed.
+
+## Alternatives considered
+
+- **A count per parent and per bucket** (the first plan): withdrawn by Albie's answer of
+  2026-12-14.
+- **Widening `name` to a path** in the contract: a breaking change of a response pattern.
+- **The depth decided by each gateway from its own setting**: two nodes could decide one
+  create differently; the setting is read where the entry is applied.
+- **Separate parents with a policy of their own each and no chain**: a Deny on `a` would
+  not hold for `a/b`, which reads as a hole.

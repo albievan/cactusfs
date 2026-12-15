@@ -109,6 +109,14 @@ var (
 	// still holds an object, a version of one, a delete marker or an
 	// upload in progress.
 	ErrSubBucketNotEmpty = errors.New("sub-bucket is not empty")
+	// ErrSubBucketTooDeep reports a sub-bucket whose path has more levels
+	// than the deployment allows (ADR-0039). It is an argument the caller
+	// can change, told apart from the others.
+	ErrSubBucketTooDeep = errors.New("the sub-bucket would be deeper than the deployment allows")
+	// ErrNoSuchParentSubBucket reports a creation of a nested sub-bucket
+	// whose parent is not registered (ADR-0039): a sub-bucket is made in
+	// one that is there.
+	ErrNoSuchParentSubBucket = errors.New("the parent of the sub-bucket is not registered")
 	// ErrQuotaExceeded reports a write that would take a bucket past its
 	// quota (ADR-0024). Nothing was stored. It is a limit and no denial:
 	// whoever may write the bucket is told so.
@@ -365,6 +373,8 @@ func wireCodes() []struct {
 		{"upgrade_unavailable", ErrUpgradeUnavailable},
 		{"upgrade_running", ErrUpgradeRunning},
 		{"release_not_verified", ErrReleaseNotVerified},
+		{"sub_bucket_too_deep", ErrSubBucketTooDeep},
+		{"no_such_parent_sub_bucket", ErrNoSuchParentSubBucket},
 	}
 }
 

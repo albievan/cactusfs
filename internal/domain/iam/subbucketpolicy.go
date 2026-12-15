@@ -9,8 +9,8 @@ import (
 	"github.com/albievan/cactusfs/internal/domain"
 )
 
-// A sub-bucket policy is the policy of a sub-bucket: a named first-level
-// prefix of a bucket (ADR-0017). It is written in the language of bucket
+// A sub-bucket policy is the policy of a sub-bucket: a named prefix of a
+// bucket (ADR-0017), at any level of nesting (ADR-0039). It is written in the language of bucket
 // policies and confined to the sub-bucket's keys, so that it can grant what
 // the bucket's policy is silent about there and nothing more.
 
@@ -58,7 +58,7 @@ type SubBucketPolicy struct {
 // Bucket returns the name of the bucket the sub-bucket is in.
 func (p SubBucketPolicy) Bucket() string { return p.bucket }
 
-// Name returns the name of the sub-bucket.
+// Name returns the path of the sub-bucket.
 func (p SubBucketPolicy) Name() string { return p.name }
 
 // Policy returns the policy as a bucket policy: its statements and whom
@@ -76,7 +76,9 @@ func invalidSubBucketPolicy(format string, args ...any) error {
 // ParseBucketPolicy), and more confined than one:
 //
 //   - every resource is a key of the sub-bucket - it begins
-//     "arn:aws:s3:::<bucket>/<sub>/" - or the bucket itself, for listing;
+//     "arn:aws:s3:::<bucket>/<sub>/", where sub is the sub-bucket's path
+//     (ADR-0039), so that a policy of "a/b" names keys inside "a/b/" - or
+//     the bucket itself, for listing;
 //   - every action is named, without a wildcard, and is one on objects or a
 //     listing (s3:ListBucket, s3:ListBucketVersions,
 //     s3:ListBucketMultipartUploads): no action of the bucket, of
@@ -174,14 +176,19 @@ func anyonePointer(faults *faultList, pointer string) string {
 	return aws
 }
 
+// maxSubBucketDepth is bucket.MaxSubBucketDepth, which this package cannot
+// import; a test holds the two alike.
+const maxSubBucketDepth = 15
+
 // checkNames refuses names a bucket or a sub-bucket cannot have, as far as
 // confining a policy needs: each is then a literal of the ARNs it begins -
-// no wildcard, no slash - so that "arn:aws:s3:::<bucket>/<sub>/" begins the
-// keys of that sub-bucket and of no other. The sub-bucket's rule is
-// bucket.ValidateSubBucketName's, which this package cannot import (the
-// bucket package depends on it, through delivery); a test holds the two
-// alike. The bucket's is
-// looser than bucket.ValidateName, which the bucket was made by.
+// no wildcard, no empty segment - so that "arn:aws:s3:::<bucket>/<sub>/"
+// begins the keys of that sub-bucket and of those nested in it, and of no
+// other. The sub-bucket's rule is bucket.ValidateSubBucketPath's with the
+// deepest depth there can be (ADR-0039), which this package cannot import
+// (the bucket package depends on it, through delivery); a test holds the
+// two alike. The bucket's is looser than bucket.ValidateName, which the
+// bucket was made by.
 func checkNames(bucketName, sub string) error {
 	valid := len(bucketName) >= 3 && len(bucketName) <= 63
 	for i := 0; valid && i < len(bucketName); i++ {
@@ -191,14 +198,18 @@ func checkNames(bucketName, sub string) error {
 	if !valid {
 		return fmt.Errorf("%w: %q", domain.ErrInvalidBucketName, bucketName)
 	}
-	valid = len(sub) >= 1 && len(sub) <= 63
-	for i := 0; valid && i < len(sub); i++ {
-		c := sub[i]
-		letterOrDigit := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-		valid = letterOrDigit || (c == '-' && i > 0 && i < len(sub)-1)
+	segments := strings.Split(sub, "/")
+	valid = len(segments) <= maxSubBucketDepth
+	for _, segment := range segments {
+		valid = valid && len(segment) >= 1 && len(segment) <= 63
+		for i := 0; valid && i < len(segment); i++ {
+			c := segment[i]
+			letterOrDigit := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			valid = letterOrDigit || (c == '-' && i > 0 && i < len(segment)-1)
+		}
 	}
 	if !valid {
-		return fmt.Errorf("%w: a sub-bucket is named with 1 to 63 lower-case letters, digits and hyphens", domain.ErrInvalidArgument)
+		return fmt.Errorf("%w: a sub-bucket is a path of 1 to %d segments joined by '/', each named with 1 to 63 lower-case letters, digits and hyphens", domain.ErrInvalidArgument, maxSubBucketDepth)
 	}
 	return nil
 }

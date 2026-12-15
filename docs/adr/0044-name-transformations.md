@@ -5,7 +5,9 @@
   cases (`app.TransformService`, `app.TransformExecutor`, the delivery of `t:<bucket>`,
   Run now), the contract and the handlers, the metrics, the status over node RPC, the
   console's builder, and four nodes across a change of leader. Proposed 2026-12-14
-  (PLAN AJ.0); what was decided while it was built is written in below.
+  (PLAN AJ.0); what was decided while it was built is written in below. Amended by
+  ADR-0045 (proposed 2026-12-15, PLAN Goal AK): a rule may copy into a sub-bucket of its
+  target, the item one level down, as a document of version 2 at entry schema 12.
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0011 (bucket configuration),
   ADR-0017 and ADR-0043 (sub-buckets, without a limit), ADR-0023 (the delivery outbox),
