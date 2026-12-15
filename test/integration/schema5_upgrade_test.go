@@ -224,7 +224,9 @@ func schema5Counted(ctx context.Context, t *testing.T, node *schema3Node, want m
 // fixture's upload in progress, and then its abort. A recount of every
 // bucket asked for through the management API finds no drift, and a
 // restart changes no record. Everything the fixture held reads back as the
-// bytes it was, after the state became schema 5 as before.
+// bytes it was, after the state became schema 5 as before. The first put
+// by this binary is an entry of the newest schema (ADR-0043), and from then
+// on the state says that schema.
 //
 // The walk in many entries of fifty records, and a recount in as many, on
 // the same state without a node, is
@@ -336,14 +338,14 @@ func TestUpgradeFromSchema4(t *testing.T) {
 		}
 	}
 	// records says of the deployment's state, while no node has it open,
-	// that it is of schema 5 and holds exactly the usage records named,
+	// that it is of the schema given and holds exactly the usage records named,
 	// each exact, not being counted, and of the totals wanted, and returns
 	// the records as they are stored.
-	records := func(when string, of ...string) map[string]string {
+	records := func(when string, schema uint64, of ...string) map[string]string {
 		t.Helper()
 		state := schema5StateOf(t, meta)
-		if state.Schema != 5 {
-			t.Fatalf("%s: a state of schema %d, want 5", when, state.Schema)
+		if state.Schema != schema {
+			t.Fatalf("%s: a state of schema %d, want %d", when, state.Schema, schema)
 		}
 		if got := slices.Sorted(maps.Keys(state.Usage)); !slices.Equal(got, slices.Sorted(slices.Values(of))) {
 			t.Fatalf("%s: the state holds the usage records of %v; want those of %v", when, got, of)
@@ -414,7 +416,7 @@ func TestUpgradeFromSchema4(t *testing.T) {
 	stop()
 	// The walk is of schema 5: the state is, and holds the records of the
 	// buckets that were there and of no other.
-	records("after this binary opened and read the deployment", names...)
+	records("after this binary opened and read the deployment", 5, names...)
 
 	// 2. Written to, in every way the release of schema 4 knew, into a
 	// bucket that was there: each change moves its record by exactly what
@@ -455,7 +457,9 @@ func TestUpgradeFromSchema4(t *testing.T) {
 	if want[plain.Name] != schema5Totals(plain.Usage) {
 		t.Fatalf("a put and its delete, a part and its abort leave %s at %+v as the test reckons; the manifest says %+v", plain.Name, want[plain.Name], schema5Totals(plain.Usage))
 	}
-	records("after a put, a delete and a multipart upload by this binary", names...)
+	// The put is an entry of the newest schema (ADR-0043): the state says
+	// that schema from here on.
+	records("after a put, a delete and a multipart upload by this binary", newestStateSchema, names...)
 
 	// 3. A bucket created by this binary: counted from the start, and every
 	// change of it is.
@@ -515,7 +519,7 @@ func TestUpgradeFromSchema4(t *testing.T) {
 	}
 	stop()
 	all := append(slices.Clone(names), schema5FirstBucket)
-	records("after a bucket was created by this binary", all...)
+	records("after a bucket was created by this binary", newestStateSchema, all...)
 
 	// 4. A recount of every bucket, asked for through the management API:
 	// each is counted again from its index and found to be what was kept.
@@ -530,7 +534,7 @@ func TestUpgradeFromSchema4(t *testing.T) {
 	schema5Counted(ctx, t, node, want, "after a recount of every bucket", all...)
 	noDrift("after a recount of every bucket", node)
 	stop()
-	records("after a recount of every bucket", all...)
+	records("after a recount of every bucket", newestStateSchema, all...)
 
 	// 5. The node again: a put and a delete that makes a marker, in a bucket
 	// that keeps versions; a part more of the upload that was in progress
@@ -555,7 +559,7 @@ func TestUpgradeFromSchema4(t *testing.T) {
 	want[plain.Name] = schema5Moved(want[plain.Name], bucket.UsageTotals{UploadBytes: 4096})
 	schema5Counted(ctx, t, node, want, "after a put, a delete marker and a part", versioned.Name, plain.Name)
 	stop()
-	records("after a put, a delete marker and a part", all...)
+	records("after a put, a delete marker and a part", newestStateSchema, all...)
 
 	node, stop = schema4FixtureServer(ctx, t, bin, dir)
 	if _, err := node.root.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: aws.String(plain.Name), Key: aws.String(film.Key), UploadId: aws.String(film.UploadID)}); err != nil {
@@ -571,7 +575,7 @@ func TestUpgradeFromSchema4(t *testing.T) {
 	}
 	schema5Counted(ctx, t, node, want, "after an abort", plain.Name)
 	stop()
-	stored := records("after an abort", all...)
+	stored := records("after an abort", newestStateSchema, all...)
 
 	// 6. A restart changes no record: the log is replayed over the state,
 	// nothing is counted a second time, and the counter finds nothing to
@@ -586,7 +590,7 @@ func TestUpgradeFromSchema4(t *testing.T) {
 		t.Fatal("a secret was written to standard error")
 	}
 	stop()
-	if again := records("after a restart", all...); !maps.Equal(again, stored) {
+	if again := records("after a restart", newestStateSchema, all...); !maps.Equal(again, stored) {
 		t.Errorf("after a restart the usage records are\n%v\nwant\n%v", again, stored)
 	}
 

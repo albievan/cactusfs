@@ -291,7 +291,7 @@ func (s *Store) ReadOutbox(ctx context.Context, target string, after delivery.Se
 			}
 			looked++
 			upto = item.Seq
-			if _, mine := item.For(target); mine {
+			if _, mine := item.For(target); mine || transformedBy(item, target) {
 				items = append(items, item)
 			}
 		}
@@ -305,8 +305,9 @@ func (s *Store) ReadOutbox(ctx context.Context, target string, after delivery.Se
 
 // AckOutbox implements ports.Outbox.
 func (s *Store) AckOutbox(ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result) (int, error) {
-	if err := delivery.ValidateTargetName(target); err != nil {
-		// A name no target can have is that of no target.
+	if err := delivery.ValidateTargetName(target); err != nil && !transformCursor(target) {
+		// A name no target can have, and no transformations of a bucket
+		// (schema 11), is that of no target.
 		return 0, fmt.Errorf("raftmeta.AckOutbox: %w: target %q", domain.ErrEntityNotFound, target)
 	}
 	if len(results) > delivery.MaxAckResults {

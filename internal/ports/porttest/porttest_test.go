@@ -305,3 +305,97 @@ func TestMemActivitiesHonoursTheContract(t *testing.T) {
 		return porttest.NewMemActivities(time.Now)
 	})
 }
+
+func TestMemSchema11Contract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema11Contract(t, func(*testing.T) porttest.Schema11 { return porttest.NewMemMetadata() })
+}
+
+func TestMemSubBucketLimitContract(t *testing.T) {
+	t.Parallel()
+	porttest.SubBucketLimitContract(t, func(*testing.T) porttest.Schema3 {
+		store := memSchema3{MemMetadata: porttest.NewMemMetadata(), MemIAM: porttest.NewMemIAM()}
+		store.Audit, store.Level = store.MemIAM, 10
+		return store
+	})
+}
+
+// TestMemBelowLevel11: a fake of a cluster at level 10 refuses what only
+// entry schema 11 says - transformations and a put if absent - as
+// unavailable, and changes nothing.
+func TestMemBelowLevel11(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := porttest.NewMemMetadata()
+	m.Level = 10
+	for _, name := range []string{"photos", "items"} {
+		if err := m.CreateBucket(ctx, bucket.Bucket{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	document, err := porttest.SampleTransformations("items").Document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, document); !errors.Is(err, domain.ErrUnavailable) {
+		t.Errorf("transformations at level 10 = %v, want %v", err, domain.ErrUnavailable)
+	}
+	v := porttest.SampleVersion("photos", "a.jpg", 1)
+	v.IfAbsent = true
+	if _, err := m.PutVersion(ctx, v); !errors.Is(err, domain.ErrUnavailable) {
+		t.Errorf("a put if absent at level 10 = %v, want %v", err, domain.ErrUnavailable)
+	}
+	if _, err := m.GetObject(ctx, "photos", "a.jpg"); !errors.Is(err, domain.ErrObjectNotFound) {
+		t.Errorf("after the refusal: %v", err)
+	}
+}
+
+// TestMemARowDroppedAtTheBoundIsLostToTheTransformationsOnce: the cursor of
+// a bucket's transformations counts a row pushed out at the bound once,
+// beside a target of the bucket's name, as the real store does.
+func TestMemARowDroppedAtTheBoundIsLostToTheTransformationsOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := porttest.NewMemMetadata()
+	m.MaxOutboxRows = 1
+	for _, name := range []string{"photos", "items"} {
+		if err := m.CreateBucket(ctx, bucket.Bucket{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.PutTarget(ctx, porttest.SampleTarget("photos", delivery.KindWebhook), audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	notify, err := bucket.NotificationConfig{Rules: []bucket.NotificationRule{{
+		ID: "all", As: bucket.NotifyAsQueue, Target: "photos", On: []delivery.Event{delivery.EventPut},
+	}}}.Document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetBucketConfig(ctx, "photos", bucket.ConfigNotification, notify); err != nil {
+		t.Fatal(err)
+	}
+	document, err := porttest.SampleTransformations("items").Document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, document); err != nil {
+		t.Fatal(err)
+	}
+	for fill := byte(1); fill <= 2; fill++ {
+		if _, err := m.PutVersion(ctx, porttest.SampleVersion("photos", "incoming/023123"+string('0'+rune(fill))+".jpg", fill)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := m.OutboxCursors(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := map[string]uint64{}
+	for _, c := range state.Cursors {
+		lost[c.Target] = c.Lost
+	}
+	if lost["t:photos"] != 1 || lost["photos"] != 1 || state.Dropped != 1 {
+		t.Errorf("after one row was dropped: lost %v, dropped %d", lost, state.Dropped)
+	}
+}

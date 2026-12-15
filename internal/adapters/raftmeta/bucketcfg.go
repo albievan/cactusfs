@@ -34,6 +34,8 @@ const (
 // the business of whoever reads it": the state machine reads them, to match
 // every change of an object by (outbox.go), so it takes them only as the
 // bytes their parsers write and judges the targets they name (targets.go).
+// So is the kind of schema 11, the transformations of a bucket (ADR-0044;
+// schema11.go): it decides which puts append a row of the outbox.
 func applySetBucketConfig(tx *bbolt.Tx, cmd bucketConfigCmd, now applied) (applyResult, error) {
 	b, err := readBucket(tx, cmd.Bucket)
 	if err != nil {
@@ -43,7 +45,8 @@ func applySetBucketConfig(tx *bbolt.Tx, cmd bucketConfigCmd, now applied) (apply
 	case b == nil:
 		return refuse(domain.ErrBucketNotFound, "%s", cmd.Bucket)
 	case !bucket.ValidConfigKind(cmd.Kind) && (cmd.Kind != bucket.ConfigTagRules || now.schema < entrySchema3) &&
-		(!deliveredKind(cmd.Kind) || now.schema < entrySchema5):
+		(!deliveredKind(cmd.Kind) || now.schema < entrySchema5) &&
+		(cmd.Kind != bucket.ConfigTransformations || now.schema < entrySchema11):
 		return refuse(domain.ErrInvalidArgument, "bucket configuration %q", cmd.Kind)
 	case len(cmd.Document) > bucket.MaxConfigBytes:
 		return refuse(domain.ErrInvalidArgument, "bucket configuration of %d bytes", len(cmd.Document))
@@ -61,6 +64,18 @@ func applySetBucketConfig(tx *bbolt.Tx, cmd bucketConfigCmd, now applied) (apply
 			return *refused, nil
 		}
 		if err := replaceDelivered(tx, b, cmd.Kind, names); err != nil {
+			return applyResult{}, err
+		}
+	}
+	if cmd.Kind == bucket.ConfigTransformations {
+		// The document the state machine appends the rows of the
+		// transformations by (schema 11, ADR-0044): taken in its canonical
+		// form only; its cursor is made with the first and goes with the
+		// last.
+		if refused := checkTransformations(b, cmd.Document); refused != nil {
+			return *refused, nil
+		}
+		if err := keepTransformCursor(tx, cmd.Bucket, cmd.Document, now); err != nil {
 			return applyResult{}, err
 		}
 	}
@@ -137,6 +152,9 @@ func (s *Store) SetBucketConfig(ctx context.Context, name, kind string, document
 			_, err = bucket.ParseNotificationConfig(document)
 		case bucket.ConfigReplication:
 			_, err = bucket.ParseReplicationConfig(document)
+		case bucket.ConfigTransformations:
+			// And for the kind of schema 11 (ADR-0044).
+			_, err = bucket.ParseTransformations(document)
 		}
 		if err != nil {
 			return fmt.Errorf("raftmeta.SetBucketConfig: %w", err)

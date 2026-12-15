@@ -32,6 +32,7 @@ func requiredFields() map[string][]string {
 		"PUT " + BasePath + "/buckets/{bucket}/tag-rules":     {"lowercase", "catalogue_only", "required"},
 		"PUT " + BasePath + "/buckets/{bucket}/object/tags":   {"tags"},
 		"PUT " + BasePath + "/buckets/{bucket}/notifications": {"rules"},
+		"PUT " + BasePath + "/buckets/{bucket}/lifecycle":     {"rules"},
 		"PUT " + BasePath + "/buckets/{bucket}/replication":   {"target", "destination_bucket", "rules"},
 		"PUT " + BasePath + "/buckets/{bucket}/replica":       {"source"},
 		"POST " + BasePath + "/users":                         {"name"},
@@ -61,13 +62,16 @@ func requiredFields() map[string][]string {
 // would have said so. An operation listed here is listed in requiredFields
 // too, with the array.
 //
-// Only the replication configuration is held to it (PLAN 8.1.3 review).
+// The replication configuration is held to it (PLAN 8.1.3 review), and so
+// are lifecycle rules (PLAN AJ.1), whose "enabled" left out would be a rule
+// that is off without anybody having said so.
 // The rules of notifications are not: their contract also requires "id",
 // and the use case gives one to a rule without (PLAN 8.2.2); holding them
 // to it would change what those requests are answered.
 func requiredItemFields() map[string]map[string][]string {
 	return map[string]map[string][]string{
 		"PUT " + BasePath + "/buckets/{bucket}/replication": {"rules": {"id", "enabled", "priority", "delete_markers"}},
+		"PUT " + BasePath + "/buckets/{bucket}/lifecycle":   {"rules": {"enabled"}},
 	}
 }
 

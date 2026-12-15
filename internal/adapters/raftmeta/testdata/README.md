@@ -55,3 +55,14 @@ deletion that survives its node (`activity.create`, `activity.claim`, `activity.
 `TestTheEntriesOfSchema10ArePinned` holds the code to it; the writer `TestWriteSchema10Golden`
 (`schema10_golden_gen_test.go`) is kept to show how it came to be. Entry schema 9 is
 reserved for PLAN Goal AC and never written: every binary refuses an entry of it.
+
+## Frozen: the bytes of entry schema 11
+
+`schema11.golden.txt` is **frozen from PLAN AJ.5 on**, the step in which this release
+announced entry schema 11 (`MetadataVersion = 11`, ADR-0043, ADR-0044): a `subbucket.put`
+of schema 11 (created without a count), a put `if_absent`, a `bucket.config.put` of the kind
+`transformations` (set and removed), an `outbox.ack` of the cursor `t:<bucket>`, and - as
+they are stored - the outbox row a put of schema 11 appends for a bucket's transformations
+and the cursor they are read by. `TestTheEntriesOfSchema11ArePinned` holds the code to it;
+the writer `TestWriteSchema11Golden` (`schema11_golden_gen_test.go`) is kept to show how it
+came to be. The files of schemas 8 and 10 are unchanged (`TestTheGoldenFilesOfSchema8And10AreUnchanged`).

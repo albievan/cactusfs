@@ -1735,6 +1735,24 @@ func (c *countingSubBucketLister) GetBucketAccess(ctx context.Context, bucketNam
 	return c.meta.GetBucketAccess(ctx, bucketName)
 }
 
+func (c *countingSubBucketLister) ListSubBucketsPage(
+	ctx context.Context, bucketName, startAfter, namePrefix string, limit int,
+) ([]bucket.SubBucket, string, error) {
+	c.reads.Add(1)
+	if c.err != nil {
+		return nil, "", c.err
+	}
+	return c.meta.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
+}
+
+func (c *countingSubBucketLister) GetSubBucketAccess(ctx context.Context, bucketName, sub string) (ports.BucketAccess, error) {
+	c.reads.Add(1)
+	if c.err != nil {
+		return ports.BucketAccess{}, c.err
+	}
+	return c.meta.GetSubBucketAccess(ctx, bucketName, sub)
+}
+
 // TestSearchNarrowedToSubBuckets: a bucket bob may not list is searched in the
 // sub-buckets he may list, and only there (ADR-0017): its results are keys of
 // those sub-buckets - never of the bucket's top, of another sub-bucket, of

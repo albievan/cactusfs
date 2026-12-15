@@ -68,6 +68,8 @@ type testCluster struct {
 	schema7 map[string]bool
 	// schema8 those that run the binary of the release of entry schema 8.
 	schema8 map[string]bool
+	// schema10 those that run the binary of the release of entry schema 10.
+	schema10 map[string]bool
 }
 
 type recorder struct {
@@ -93,7 +95,8 @@ func newTestCluster(t *testing.T) *testCluster {
 	return &testCluster{
 		t: t, base: t.TempDir(), stores: map[string]*Store{}, members: map[string]Member{}, sockets: map[string]*heldSocket{},
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
-		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, deaf: map[string]bool{},
+		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, schema10: map[string]bool{},
+		deaf: map[string]bool{},
 	}
 }
 
@@ -197,8 +200,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The release of schema 8 first, then 7, 6, 5: a node of one that is
-	// taken back further runs the older one.
+	// The release of schema 10 first, then 8, 7, 6, 5: a node of one that
+	// is taken back further runs the older one.
+	if c.schema10[id] {
+		asSchema10Release(store)
+	}
 	if c.schema8[id] {
 		asSchema8Release(store)
 	}
@@ -374,6 +380,13 @@ func asSchema3Release(s *Store) {
 	s.supported = entrySchema3
 	s.fsm.supported = entrySchema3
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
+}
+
+// asSchema10Release makes a store behave like the binary of the release of
+// schema 10 (build 409), which applies entry schema 10 and nothing newer.
+func asSchema10Release(s *Store) {
+	s.supported = entrySchema10
+	s.fsm.supported = entrySchema10
 }
 
 // asSchema5Release makes a store behave like the binary of the release

@@ -250,10 +250,12 @@ func TestRollingUpgradeToSchema10(t *testing.T) {
 			refused(fmt.Sprintf("%d of %d nodes upgraded", i+1, len(nodes)))
 		}
 	}
+	// This binary is of schema 11 (ADR-0043): every member upgraded from 8
+	// is past 10.
 	for _, id := range nodes {
-		eventually(t, "node "+id+" to see every member on schema 10", func() bool {
+		eventually(t, "node "+id+" to see every member on schema 10 or later", func() bool {
 			level, err := c.store(id).entryVersion()
-			return err == nil && level == entrySchema10
+			return err == nil && level >= entrySchema10
 		})
 	}
 	created, err := c.store("s4").CreateActivity(ctx, r, nil)

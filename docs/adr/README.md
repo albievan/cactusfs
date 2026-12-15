@@ -48,7 +48,7 @@ An accepted ADR is never edited to change its meaning; it is superseded by a new
 | [0010](0010-key-hierarchy.md) | Key hierarchy - one data key, several uses | accepted; implemented |
 | [0011](0011-bucket-policy-cors-tags.md) | Bucket policies, anonymous access, cross-origin rules and tags | accepted; implemented |
 | [0012](0012-multipart-uploads.md) | Multipart uploads | accepted; implemented |
-| [0013](0013-lifecycle.md) | Lifecycle rules, and a principal for what the node does by itself | accepted; implemented |
+| [0013](0013-lifecycle.md) | Lifecycle rules, and a principal for what the node does by itself | accepted; implemented; amended 2026-12-14 (PLAN Goal AJ): managed through the admin API and the console, no change of rules |
 | [0014](0014-default-console-user.md) | A default console user | accepted; implemented |
 | [0015](0015-helm-chart.md) | The Helm chart - a StatefulSet for every node | accepted; implemented |
 | [0016](0016-object-access-and-schema-3.md) | Who uploaded and who read an object - and entry schema 3 | accepted; implemented; the rolling-upgrade test from schema 2 is not written |
@@ -77,6 +77,8 @@ An accepted ADR is never edited to change its meaning; it is superseded by a new
 | [0040](0040-activities.md) | Activities: bulk deletions run on the server, under a governor | accepted (2026-12-13, PLAN Goal AG); implemented by PLAN AG.1-AG.7 (`app.ActivityService`, `app.Governor`) |
 | [0041](0041-durable-deletions-and-schema-10.md) | Bulk deletions that survive their node (entry schema 10) | accepted (2026-12-14, PLAN AG.11); amends ADR-0040; implemented by PLAN AG.11 (`activity.Record`, `ports.ActivityStore`, raftmeta schema 10) |
 | [0042](0042-host-locations.md) | Where a node's data is on its server | accepted (2026-12-14, PLAN Goal AI); amends ADR-0033 (§4, §6) |
+| [0043](0043-sub-buckets-without-a-limit.md) | Sub-buckets without a limit (entry schema 11) | accepted (2026-12-14, Albie's answer; PLAN AJ.0); amends ADR-0017 and ADR-0038; Goal AC moves to schema 12; entry schema 11 implemented (PLAN AJ.4, AJ.5) |
+| [0044](0044-name-transformations.md) | Name transformations - copies into sub-buckets by a file's name | proposed (2026-12-14, PLAN AJ.0); **not implemented** |
 
 "Implemented" is the state of the code when the row was last changed - each row names
 the PLAN step, or the date, it was written at (0001 to 0028 on 2026-10-16); `PLAN.md`

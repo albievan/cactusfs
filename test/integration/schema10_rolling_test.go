@@ -27,8 +27,9 @@ const schema8Commit = "9546745"
 // of the release of schema 8 is upgraded to this release one node at a time,
 // with the binaries themselves. While any member is of schema 8 the
 // deployment is at level 8: a deletion runs in memory, as before, and no
-// member's state holds a stored one. Once all are upgraded it is at level
-// 10, a deletion is stored, and the state says 10.
+// member's state holds a stored one. Once all are upgraded it is at the
+// level of this tree, a deletion is stored, and the state says this tree's
+// schema (the puts of the deletion's objects are of it, ADR-0043).
 func TestRollingUpgradeFromSchema8ToSchema10(t *testing.T) {
 	old := rollingFrom(t, schema8Commit)
 	nodes, voters := clustertest.Nodes, clustertest.Nodes[:3]

@@ -591,7 +591,7 @@ func (s *deliverySession) reportLocked() outboxReport {
 	})
 	size := 0
 	for i, l := range losses {
-		entry := l.name + "=" + strconv.FormatUint(l.n, 10)
+		entry := cursorLabel(l.name) + "=" + strconv.FormatUint(l.n, 10)
 		if size+len(entry)+1 > outboxTargetsBytes {
 			report.more = len(losses) - i
 			break
@@ -601,6 +601,16 @@ func (s *deliverySession) reportLocked() outboxReport {
 	}
 	s.told = seen
 	return report
+}
+
+// cursorLabel names a cursor of the outbox in a report: a target by its
+// name, and the cursor "t:<bucket>" of a bucket's transformations (ADR-0044)
+// as "transformations of <bucket>".
+func cursorLabel(name string) string {
+	if consumer, err := delivery.ParseConsumer(name); err == nil && consumer.Kind == delivery.ConsumerTransform {
+		return "transformations of " + consumer.Target
+	}
+	return name
 }
 
 // tell says that rows were dropped at the bound of the outbox: in the log of

@@ -33,6 +33,15 @@ const (
 	KindLifecycle Kind = "lifecycle"
 	KindGC        Kind = "gc"
 	KindResync    Kind = "replication-resync"
+	// KindTransform is a pass of the leader's delivery worker over the new
+	// objects of a bucket with name transformations (PLAN Goal AJ,
+	// ADR-0044): the node's own work, done as whoever set the rules.
+	KindTransform Kind = "transform"
+	// KindTransformRun runs the transformations of a bucket over the
+	// objects it already holds, when a caller asks: "Run now". It lives in
+	// the memory of the node that runs it, as a pass of the node's own work
+	// does; it is no deletion and is not a durable record.
+	KindTransformRun Kind = "transform-run"
 )
 
 // Deletion reports whether the kind is a bulk deletion: what callers start,

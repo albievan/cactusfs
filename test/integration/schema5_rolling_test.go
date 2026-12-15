@@ -88,13 +88,14 @@ type schema5Written struct {
 // When the last has registered that it knows schema 5 the deployment says
 // level 5, and the counter of the node that leads counts every bucket that
 // was there before, by nobody's asking (ADR-0023, "Rollback"): its walk is an
-// entry of schema 5, so the state says 5 from then on, without a bucket being
+// entry of schema 5, so the state says 5, without a bucket being
 // created or anything being written. Every node answers the usage of those
 // buckets as exact, of exactly what was written into them, and the state of
 // a member holds their records. The first bucket that is created at level 5
 // is counted from its creation, through whichever node its changes come; a
 // quota is taken, read back through every node, and removed. The state of
-// every member says 5 and holds the usage records of every bucket - of
+// every member says this tree's schema - the put of an object at its level
+// is an entry of it (ADR-0043) - and holds the usage records of every bucket - of
 // before and of level 5 - exact and the same bytes on every member, also
 // after a change of leader, under which a second bucket is counted like the
 // first; and everything that was written at level 4 is still the bytes it
@@ -308,15 +309,17 @@ func TestRollingUpgradeFromSchema4ToSchema5(t *testing.T) {
 		}
 	}
 
-	// holds says of the state of a stopped member that it says schema 5
-	// and holds the usage records of exactly the buckets named, each exact,
-	// not being counted, and of the totals wanted.
-	holds := func(when, id string, member schema5State, counted ...string) {
+	// holds says of the state of a stopped member that it says the schema
+	// given and holds the usage records of exactly the buckets named, each
+	// exact, not being counted, and of the totals wanted.
+	holds := func(when, id string, member schema5State, schema uint64, counted ...string) {
 		t.Helper()
 		// A walk and a bucket are entries of schema 5 at any level from 5
-		// on; only the revocation of a node writes schema 6 (ADR-0030).
-		if member.Schema != 5 {
-			t.Errorf("%s: the state of %s says schema %d, want 5", when, id, member.Schema)
+		// on; only the revocation of a node writes schema 6 (ADR-0030). The
+		// put of an object at the level of this tree is an entry of the
+		// newest schema (ADR-0043).
+		if member.Schema != schema {
+			t.Errorf("%s: the state of %s says schema %d, want %d", when, id, member.Schema, schema)
 		}
 		if got := slices.Sorted(maps.Keys(member.Usage)); !slices.Equal(got, slices.Sorted(slices.Values(counted))) {
 			t.Errorf("%s: the state of %s holds the usage records of %v; want those of %v", when, id, got, counted)
@@ -388,7 +391,7 @@ func TestRollingUpgradeFromSchema4ToSchema5(t *testing.T) {
 	exact("at level 5, counted by the leader of its own accord", created...)
 	answering("node4")
 	c.Stop("node4")
-	holds("at level 5, before anything was written", "node4", schema5MemberOf(t, c.MetaFile("node4", "state.db")), created...)
+	holds("at level 5, before anything was written", "node4", schema5MemberOf(t, c.MetaFile("node4", "state.db")), 5, created...)
 	c.Restart("node4")
 	answering("node4")
 	level("node4", mine)
@@ -473,9 +476,10 @@ func TestRollingUpgradeFromSchema4ToSchema5(t *testing.T) {
 		c.Stop(id)
 		return schema5MemberOf(t, c.MetaFile(id, "state.db"))
 	}
-	// alike says of the members that their states say schema 5 and hold
-	// the usage records of exactly the buckets named (holds) - every bucket,
-	// of before and of level 5 - and the same bytes on every member.
+	// alike says of the members that their states say the newest schema -
+	// an object has been put at the level of this tree - and hold the usage
+	// records of exactly the buckets named (holds) - every bucket, of before
+	// and of level 5 - and the same bytes on every member.
 	alike := func(when string, members map[string]schema5State, counted ...string) {
 		t.Helper()
 		reference := members[nodes[0]]
@@ -484,7 +488,7 @@ func TestRollingUpgradeFromSchema4ToSchema5(t *testing.T) {
 			if !read {
 				t.Fatalf("%s: the state of %s was not read", when, id)
 			}
-			holds(when, id, member, counted...)
+			holds(when, id, member, newestStateSchema, counted...)
 			if !maps.Equal(member.Usage, reference.Usage) {
 				t.Errorf("%s: bucketusage on %s:\n%v\non %s:\n%v", when, id, member.Usage, nodes[0], reference.Usage)
 			}

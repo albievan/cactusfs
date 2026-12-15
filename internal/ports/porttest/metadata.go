@@ -107,8 +107,11 @@ type MemMetadata struct {
 	Level int
 }
 
-// newestLevel is the level of a fake whose Level is not set.
-const newestLevel = 6
+// newestLevel is the level of a fake whose Level is not set: that of entry
+// schema 11 (ADR-0043). Below ports.Level11 the fake keeps the rules of the
+// schemas before it: at most bucket.MaxSubBuckets sub-buckets a bucket, and
+// no transformations and no put IfAbsent (domain.ErrUnavailable).
+const newestLevel = ports.Level11
 
 // MetadataLevel returns the metadata level of the fake's cluster, as the
 // real store's MetadataLevel does.
@@ -214,6 +217,12 @@ func (m *MemMetadata) DeleteBucket(_ context.Context, name string) error {
 		m.refer(m.namedBy(kind, m.config[name][kind]), -1)
 	}
 	delete(m.config, name)
+	// The cursor of its transformations goes with it, and the rows only
+	// that cursor held back.
+	if _, ok := m.cursors[transformCursorOf(name)]; ok {
+		delete(m.cursors, transformCursorOf(name))
+		m.trim()
+	}
 	// Its usage record and the record of its resync go with it.
 	delete(m.usage, name)
 	delete(m.resyncs, name)
@@ -276,6 +285,11 @@ func (m *MemMetadata) PutVersion(_ context.Context, v object.Version) (ports.Put
 	if m.FailWrites != nil {
 		return ports.PutResult{}, m.FailWrites
 	}
+	// Below level 11 a put if absent is refused before anything is looked
+	// at, as the real store refuses it before it is proposed.
+	if level := m.level(); v.IfAbsent && level < ports.Level11 {
+		return ports.PutResult{}, fmt.Errorf("%w: the cluster is at metadata level %d, a put if absent needs %d", domain.ErrUnavailable, level, ports.Level11)
+	}
 	b, ok := m.buckets[v.Bucket]
 	if !ok {
 		return ports.PutResult{}, fmt.Errorf("%w: %s", domain.ErrBucketNotFound, v.Bucket)
@@ -294,6 +308,12 @@ func (m *MemMetadata) PutVersion(_ context.Context, v object.Version) (ports.Put
 	}
 	if err := object.ValidateTags(v.Tags, object.MaxObjectTags); err != nil {
 		return ports.PutResult{}, err
+	}
+	if v.IfAbsent {
+		if versions := m.objects[v.Bucket][v.Key]; len(versions) > 0 && !versions[0].DeleteMarker {
+			return ports.PutResult{}, fmt.Errorf("%w: %s/%s holds an object", domain.ErrPreconditionFailed, v.Bucket, v.Key)
+		}
+		v.IfAbsent = false
 	}
 	return m.commit(b, v, delivery.EventPut, 0)
 }
@@ -355,6 +375,11 @@ func (m *MemMetadata) commit(b bucket.Bucket, v object.Version, event delivery.E
 		return ports.PutResult{}, fmt.Errorf("%w: bucket %s", domain.ErrQuotaExceeded, v.Bucket)
 	}
 	to := m.consumers(event, stored, stored.CreatedBy, v.Replica != nil, "")
+	// And the transformations of the bucket, for a version that is no
+	// replica, at level 11 (ADR-0044).
+	if v.Replica == nil && m.level() >= ports.Level11 && len(m.config[v.Bucket][bucket.ConfigTransformations]) > 0 {
+		to = append(to, delivery.Consumer{Kind: delivery.ConsumerTransform, Target: v.Bucket})
+	}
 	if replicated(to) {
 		stored.Replication = object.ReplicationPending
 	}
@@ -862,14 +887,23 @@ func (m *MemMetadata) SetBucketConfig(_ context.Context, name, kind string, docu
 		return err
 	}
 	delivered := kind == bucket.ConfigNotification || kind == bucket.ConfigReplication
+	transformations := kind == bucket.ConfigTransformations
 	b, ok := m.buckets[name]
 	switch {
+	case transformations && m.level() < ports.Level11:
+		return fmt.Errorf("%w: the cluster is at metadata level %d, transformations need %d", domain.ErrUnavailable, m.level(), ports.Level11)
 	case !ok:
 		return fmt.Errorf("%w: %s", domain.ErrBucketNotFound, name)
-	case !bucket.ValidConfigKind(kind) && kind != bucket.ConfigTagRules && !delivered:
+	case !bucket.ValidConfigKind(kind) && kind != bucket.ConfigTagRules && !delivered && !transformations:
 		return fmt.Errorf("%w: bucket configuration %q", domain.ErrInvalidArgument, kind)
 	case len(document) > bucket.MaxConfigBytes:
 		return fmt.Errorf("%w: bucket configuration of %d bytes", domain.ErrInvalidArgument, len(document))
+	}
+	if transformations && len(document) > 0 {
+		// Taken in its canonical form only, as the real store takes it.
+		if err := canonicalTransformations(name, document); err != nil {
+			return err
+		}
 	}
 	if delivered {
 		// The two documents the store matches changes by: taken in their
@@ -880,6 +914,9 @@ func (m *MemMetadata) SetBucketConfig(_ context.Context, name, kind string, docu
 		}
 		m.refer(m.namedBy(kind, m.config[name][kind]), -1)
 		m.refer(m.namedBy(kind, document), 1)
+	}
+	if transformations {
+		m.keepTransformCursor(name, document)
 	}
 	if len(document) == 0 {
 		delete(m.config[name], kind)

@@ -25,9 +25,32 @@ type BucketAccess struct {
 // a port of its own, which SubBucketLister is not.
 type BucketAccessReader interface {
 	// GetBucketAccess returns the policy and the sub-buckets of a bucket,
-	// read together. The error wraps domain.ErrBucketNotFound.
+	// read together. The error wraps domain.ErrBucketNotFound. It reads
+	// every sub-bucket of the bucket, of which there may be any number
+	// from entry schema 11 (ADR-0043): the authorizer reads through
+	// GetSubBucketAccess.
 	GetBucketAccess(ctx context.Context, bucketName string) (BucketAccess, error)
+	// GetSubBucketAccess returns the policy of a bucket and, of its
+	// sub-buckets, only the one named sub - when the bucket has it - read
+	// together in one consistent read (ADR-0043): BucketAccess.SubBuckets
+	// holds that one or none. An empty sub reads no sub-bucket. The error
+	// wraps domain.ErrBucketNotFound; a sub-bucket that is not there is
+	// none, not an error.
+	GetSubBucketAccess(ctx context.Context, bucketName, sub string) (BucketAccess, error)
 }
+
+// Level11 is the first metadata level - the newest entry schema every member
+// of the metadata group understands - at which a bucket may have any number
+// of sub-buckets, a bucket may have name transformations, the outbox holds
+// their rows, and a put may be made only if its key holds no live object
+// (ADR-0043, ADR-0044). Below it each of these is refused with
+// domain.ErrUnavailable, but the eleventh sub-bucket, which is
+// domain.ErrTooManySubBuckets as it always was.
+const Level11 = 11
+
+// MaxSubBucketPage is the most sub-buckets one page of ListSubBucketsPage
+// holds (ADR-0043).
+const MaxSubBucketPage = 1000
 
 // SubBucketLister lists the sub-buckets of a bucket, with their policies.
 // Every SubBucketStore is one, and reads consistently; a reader of a node's
@@ -38,6 +61,14 @@ type SubBucketLister interface {
 	// ListSubBuckets returns the sub-buckets of a bucket in name order.
 	// The error wraps domain.ErrBucketNotFound.
 	ListSubBuckets(ctx context.Context, bucketName string) ([]bucket.SubBucket, error)
+	// ListSubBucketsPage returns at most limit sub-buckets of a bucket in
+	// name order: those whose name is after startAfter (all when it is
+	// empty) and begins with namePrefix. next is the name of the last one
+	// returned when more follow, and "" when none do; it is the startAfter
+	// of the next page. limit is 1 to MaxSubBucketPage;
+	// another wraps domain.ErrInvalidArgument. The error wraps
+	// domain.ErrBucketNotFound.
+	ListSubBucketsPage(ctx context.Context, bucketName, startAfter, namePrefix string, limit int) (subs []bucket.SubBucket, next string, err error)
 }
 
 // SubBucketStore is the replicated store of the sub-buckets of buckets
@@ -52,8 +83,9 @@ type SubBucketStore interface {
 	// policy of one that is registered; that one keeps the time it was
 	// created. The error wraps domain.ErrBucketNotFound,
 	// domain.ErrInvalidArgument for a name or a policy that cannot be
-	// kept, and domain.ErrTooManySubBuckets when the bucket has
-	// bucket.MaxSubBuckets others.
+	// kept, and - while a member of the cluster is of an entry schema
+	// below 11 (ADR-0043) - domain.ErrTooManySubBuckets when the bucket
+	// has bucket.MaxSubBuckets others. From schema 11 there is no limit.
 	PutSubBucket(ctx context.Context, bucketName string, s bucket.SubBucket, record audit.Record) error
 	// DeleteSubBucket removes a sub-bucket that holds nothing: no object,
 	// no version of one, no delete marker and no upload in progress under
@@ -77,4 +109,7 @@ type SubBucketStore interface {
 	// ListSubBuckets returns the sub-buckets of a bucket in name order.
 	// The error wraps domain.ErrBucketNotFound.
 	ListSubBuckets(ctx context.Context, bucketName string) ([]bucket.SubBucket, error)
+	// ListSubBucketsPage is SubBucketLister.ListSubBucketsPage, read
+	// consistently.
+	ListSubBucketsPage(ctx context.Context, bucketName, startAfter, namePrefix string, limit int) (subs []bucket.SubBucket, next string, err error)
 }

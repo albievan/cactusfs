@@ -117,7 +117,7 @@ func (v bucketVisibility) visible(ctx context.Context, principal iam.Principal) 
 			return visibleBuckets{}, fmt.Errorf("%w: %w: the buckets could not be decided in the time of a %s", domain.ErrUnavailable, domain.ErrTooManyBuckets, v.what)
 		}
 		var into searchScope
-		if into, err = v.mayList(ctx, principal, out.may, b.Name); err != nil {
+		if into, err = v.mayList(ctx, principal, out.may, b.Name, deciding); err != nil {
 			return visibleBuckets{}, err
 		}
 		if into.some() || out.listAll {
@@ -142,8 +142,9 @@ func (v bucketVisibility) visible(ctx context.Context, principal iam.Principal) 
 //
 // In a call that walks the policies of all buckets the policy this decision
 // reads is the one the walk of this node's state comes by, and so are the
-// sub-buckets; nothing is asked of the leader.
-func (v bucketVisibility) mayList(ctx context.Context, principal iam.Principal, may map[string]searchScope, bucketName string) (searchScope, error) {
+// sub-buckets; nothing is asked of the leader. since is when the call began
+// deciding: the time of the call is counted from it.
+func (v bucketVisibility) mayList(ctx context.Context, principal iam.Principal, may map[string]searchScope, bucketName string, since time.Time) (searchScope, error) {
 	if into, known := may[bucketName]; known {
 		return into, nil
 	}
@@ -165,7 +166,7 @@ func (v bucketVisibility) mayList(ctx context.Context, principal iam.Principal, 
 	}
 	into := searchScope{whole: allowed}
 	if !allowed && !damaged {
-		if into.prefixes, err = v.subBucketsMayList(ctx, principal, bucketName); err != nil {
+		if into.prefixes, err = v.subBucketsMayList(ctx, principal, bucketName, since); err != nil {
 			return searchScope{}, err
 		}
 	}
@@ -178,43 +179,63 @@ func (v bucketVisibility) mayList(ctx context.Context, principal iam.Principal, 
 // of the bucket with that prefix is (ObjectService.List), from the
 // sub-buckets as they were read here: the bucket's policy and the
 // sub-bucket's both have their say, and a Deny in either wins.
-func (v bucketVisibility) subBucketsMayList(ctx context.Context, principal iam.Principal, bucketName string) ([]string, error) {
+//
+// A bucket may have any number of sub-buckets (ADR-0043): they are read a
+// page of ports.MaxSubBucketPage at a time, and the authorizer is told each
+// page as it was read - all there is only when it is the one page there is.
+// No page is begun once the time of the call, counted from since, is spent:
+// the call then fails, as it does when the buckets cannot be decided in
+// time.
+func (v bucketVisibility) subBucketsMayList(ctx context.Context, principal iam.Principal, bucketName string, since time.Time) ([]string, error) {
 	if v.subBuckets == nil {
 		return nil, nil
 	}
-	subs, err := v.subBuckets.ListSubBuckets(ctx, bucketName)
-	switch {
-	case errors.Is(err, domain.ErrBucketNotFound):
-		// Deleted since the buckets were listed.
-		return nil, nil
-	case errors.Is(err, domain.ErrIntegrity):
-		// The stored sub-buckets of this bucket are damaged: the call goes
-		// on without them, as without a bucket whose policy is.
-		if v.logger != nil {
-			v.logger.ErrorContext(ctx, fmt.Sprintf("the sub-buckets of a bucket cannot be read; a %s leaves them out", v.what),
-				slog.String("bucket", bucketName), slog.Any("error", err))
-		}
-		return nil, nil
-	case err != nil:
-		return nil, err
-	}
-	// The authorizer decides from the same reading.
-	primeSubBuckets(ctx, bucketName, subs)
 	var prefixes []string
-	for _, sub := range subs {
-		listing := listRequest(principal, bucketName)
-		listing.ListPrefix = sub.Prefix()
-		allowed, err := v.authz.Allowed(ctx, listing)
+	after := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if after != "" && v.clock.Now().Sub(since) >= v.limit {
+			return nil, fmt.Errorf("%w: %w: the sub-buckets of a bucket could not be decided in the time of a %s", domain.ErrUnavailable, domain.ErrTooManyBuckets, v.what)
+		}
+		subs, more, err := v.subBuckets.ListSubBucketsPage(ctx, bucketName, after, "", ports.MaxSubBucketPage)
 		switch {
+		case errors.Is(err, domain.ErrBucketNotFound):
+			// Deleted since the buckets were listed.
+			return nil, nil
 		case errors.Is(err, domain.ErrIntegrity):
-			// The stored policy of this sub-bucket is damaged, which the
-			// authorizer has logged; a listing of it is refused.
-			continue
+			// The stored sub-buckets of this bucket are damaged: the call goes
+			// on without them, as without a bucket whose policy is.
+			if v.logger != nil {
+				v.logger.ErrorContext(ctx, fmt.Sprintf("the sub-buckets of a bucket cannot be read; a %s leaves them out", v.what),
+					slog.String("bucket", bucketName), slog.Any("error", err))
+			}
+			return nil, nil
 		case err != nil:
 			return nil, err
-		case allowed:
-			prefixes = append(prefixes, sub.Prefix())
 		}
+		// The authorizer decides from the same reading.
+		primeSubBuckets(ctx, bucketName, subs, after == "" && more == "")
+		for _, sub := range subs {
+			listing := listRequest(principal, bucketName)
+			listing.ListPrefix = sub.Prefix()
+			allowed, err := v.authz.Allowed(ctx, listing)
+			switch {
+			case errors.Is(err, domain.ErrIntegrity):
+				// The stored policy of this sub-bucket is damaged, which the
+				// authorizer has logged; a listing of it is refused.
+				continue
+			case err != nil:
+				return nil, err
+			case allowed:
+				prefixes = append(prefixes, sub.Prefix())
+			}
+		}
+		if more == "" {
+			break
+		}
+		after = more
 	}
 	sort.Strings(prefixes)
 	return prefixes, nil

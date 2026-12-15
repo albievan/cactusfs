@@ -135,14 +135,27 @@ func (i Item) ID() string {
 }
 
 // For reports whether the item is for a consumer of the target named, and of
-// which kind. A target is of one kind, so an item is for it once at most.
+// which kind. A target is of one kind, so an item is for it once at most. A
+// ConsumerTransform names a bucket, not a target, and is never the answer:
+// see Transformed.
 func (i Item) For(target string) (ConsumerKind, bool) {
 	for _, consumer := range i.To {
-		if consumer.Target == target {
+		if consumer.Kind != ConsumerTransform && consumer.Target == target {
 			return consumer.Kind, true
 		}
 	}
 	return "", false
+}
+
+// Transformed reports whether the item is for the transformations of its
+// bucket: whether it names the consumer "t:<bucket>".
+func (i Item) Transformed() bool {
+	for _, consumer := range i.To {
+		if consumer.Kind == ConsumerTransform && consumer.Target == i.Bucket {
+			return true
+		}
+	}
+	return false
 }
 
 // Clone returns a copy that shares nothing with the item.
@@ -177,9 +190,16 @@ func (i Item) Validate() error {
 		if _, err := ParseConsumer(consumer.String()); err != nil {
 			return err
 		}
-		// A target is of one kind: it is a consumer of a row once.
+		// The transformations a row is for are those of its own bucket.
+		transform := consumer.Kind == ConsumerTransform
+		if transform && consumer.Target != i.Bucket {
+			return invalid("a row is for the transformations of its own bucket")
+		}
+		// A target is of one kind: it is a consumer of a row once. A
+		// bucket's transformations are no target, and may share a name
+		// with one.
 		for _, earlier := range i.To[:n] {
-			if earlier.Target == consumer.Target {
+			if earlier.Target == consumer.Target && transform == (earlier.Kind == ConsumerTransform) {
 				return invalid("a target is a consumer of a row once")
 			}
 		}

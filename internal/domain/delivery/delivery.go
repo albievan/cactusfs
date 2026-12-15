@@ -104,17 +104,23 @@ const (
 	// ConsumerReplication sends the version to another deployment
 	// (ADR-0026).
 	ConsumerReplication ConsumerKind = "r"
+	// ConsumerTransform applies the name transformations of the bucket the
+	// version is in (PLAN Goal AJ, ADR-0044). It is internal: its "target"
+	// is the name of that bucket, not of a target, and it goes nowhere
+	// outside the deployment. Rows name it from entry schema 11.
+	ConsumerTransform ConsumerKind = "t"
 )
 
 // Consumer is one use a row of the outbox is for: a kind, and the target it
-// goes to.
+// goes to - or, for ConsumerTransform, the bucket whose transformations
+// apply.
 type Consumer struct {
 	Kind   ConsumerKind
 	Target string
 }
 
-// String returns the consumer as a row writes it: "n:<target>" or
-// "r:<target>".
+// String returns the consumer as a row writes it: "n:<target>",
+// "r:<target>" or "t:<bucket>".
 func (c Consumer) String() string {
 	return string(c.Kind) + ":" + c.Target
 }
@@ -124,10 +130,32 @@ func (c Consumer) String() string {
 func ParseConsumer(s string) (Consumer, error) {
 	kind, target, found := strings.Cut(s, ":")
 	c := Consumer{Kind: ConsumerKind(kind), Target: target}
-	if !found || (c.Kind != ConsumerNotification && c.Kind != ConsumerReplication) || ValidateTargetName(target) != nil {
-		return Consumer{}, fmt.Errorf("%w: a consumer is n:<target> or r:<target>", domain.ErrInvalidArgument)
+	valid := found
+	switch c.Kind {
+	case ConsumerNotification, ConsumerReplication:
+		valid = valid && ValidateTargetName(target) == nil
+	case ConsumerTransform:
+		valid = valid && bucketNameShape(target)
+	default:
+		valid = false
+	}
+	if !valid {
+		return Consumer{}, fmt.Errorf("%w: a consumer is n:<target>, r:<target> or t:<bucket>", domain.ErrInvalidArgument)
 	}
 	return c, nil
+}
+
+// bucketNameShape reports whether s has the length and the characters of a
+// bucket name: 3 to 63 lower-case letters, digits, dots and hyphens. The
+// rest of the rules are bucket.ValidateName's, which this package cannot
+// import (bucket imports it); a row names a bucket that was made by them.
+func bucketNameShape(s string) bool {
+	valid := len(s) >= 3 && len(s) <= 63
+	for i := 0; valid && i < len(s); i++ {
+		c := s[i]
+		valid = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'
+	}
+	return valid
 }
 
 // The ARNs by which the S3 API names a target: a notification rule names
@@ -140,10 +168,13 @@ const (
 // ARN returns the consumer as the S3 API names it:
 // "arn:cactusfs:notify:::<target>" in a notification configuration,
 // "arn:cactusfs:replication:::<target>" as the role of a replication
-// configuration.
+// configuration. A ConsumerTransform is named by no ARN: it returns "".
 func (c Consumer) ARN() string {
-	if c.Kind == ConsumerReplication {
+	switch c.Kind {
+	case ConsumerReplication:
 		return replicationARNPrefix + c.Target
+	case ConsumerTransform:
+		return ""
 	}
 	return notificationARNPrefix + c.Target
 }

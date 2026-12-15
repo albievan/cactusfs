@@ -768,7 +768,24 @@ func (s *Store) stamp(data []byte) ([]byte, error) {
 	s.stamped = now
 	s.stampMu.Unlock()
 	e.At = now
-	return encodeEntry(e, max(data[0], entrySchemaTimed))
+	version := max(data[0], entrySchemaTimed)
+	switch e.Type {
+	case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
+		// Once the cluster takes schema 11 the leader writes these in it,
+		// as writtenAt does, whatever schema their proposer - which may
+		// have seen the cluster a moment behind - wrote them in. What
+		// they do (whether a put is given to the transformations of its
+		// bucket, whether a sub-bucket is counted) is decided by the
+		// state's schema where they are applied (ADR-0043), so this
+		// changes nothing they do: it keeps the first entry of schema 11
+		// as early as it can be. Only schema 11 is raised so: what a
+		// proposer wrote below the schemas before it stays as it was
+		// written (ADR-0019, ADR-0023).
+		if level >= entrySchema11 {
+			version = max(version, entrySchema11)
+		}
+	}
+	return encodeEntry(e, version)
 }
 
 // apply commits an encoded entry on this node, which must be the leader.

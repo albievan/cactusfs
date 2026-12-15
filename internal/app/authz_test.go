@@ -677,6 +677,14 @@ func (c *countingReads) GetBucketAccess(ctx context.Context, bucketName string) 
 	return c.meta.GetBucketAccess(ctx, bucketName)
 }
 
+func (c *countingReads) GetSubBucketAccess(ctx context.Context, bucketName, sub string) (ports.BucketAccess, error) {
+	c.reads.Add(1)
+	if c.err != nil {
+		return ports.BucketAccess{}, c.err
+	}
+	return c.meta.GetSubBucketAccess(ctx, bucketName, sub)
+}
+
 // TestSubBucketPolicyIsCachedAndFollowsChanges: within a request scope the
 // sub-buckets of a bucket are read once, however many keys are decided; from
 // one request to the next a policy is parsed once for as long as its document
@@ -827,12 +835,15 @@ func TestSubBucketsThatCannotBeRead(t *testing.T) {
 }
 
 // TestOneReadPerScopeAndBucket: the authorizer reads the policy of a bucket
-// and its sub-buckets in one consistent read, once per request scope and
-// bucket - whether the bucket has sub-buckets or not, whether the request is
-// in one or not, however many keys of how many sub-buckets a request decides,
-// and for a caller who has not authenticated as for one who has. A decision
-// outside a request scope is a scope of its own: one read. Nothing reads the
-// policy of a bucket alone once the authorizer has the reader of both.
+// and the one sub-bucket a request is in, in one consistent read, once per
+// request scope and bucket - whether the bucket has sub-buckets or not,
+// whether the request is in one or not, however many keys of that sub-bucket
+// a request decides, and for a caller who has not authenticated as for one
+// who has. Each other sub-bucket the scope comes to - registered or not - is
+// one read more, of that sub-bucket alone, and never the bucket's list of
+// them (ADR-0043). A decision outside a request scope is a scope of its own:
+// one read. Nothing reads the policy of a bucket alone once the authorizer
+// has the reader of both.
 func TestOneReadPerScopeAndBucket(t *testing.T) {
 	t.Parallel()
 	bob := iam.Principal{AccessKeyID: "B", User: "bob"}
@@ -860,9 +871,18 @@ func TestOneReadPerScopeAndBucket(t *testing.T) {
 		"anonymous, refused by the sub-bucket, again and again": {
 			alone: []iam.Request{get(anonymous, "site", "private/a"), get(anonymous, "site", "private/b"), get(anonymous, "site", "private/c")}, want: 3,
 		},
+		// The bucket with none (top.txt), then reports, private, open,
+		// reports-x (not registered) and broken, one each; reports again
+		// is known.
 		"keys of every sub-bucket and of none, in one scope": {scopes: [][]iam.Request{{
 			get(bob, "site", "top.txt"), get(bob, "site", "reports/a"), get(bob, "site", "private/a"), get(bob, "site", "open/a"),
 			get(bob, "site", "reports-x/a"), get(bob, "site", "broken/a"), get(bob, "site", "reports/b"),
+		}}, want: 6},
+		"many keys of one sub-bucket, in one scope": {scopes: [][]iam.Request{{
+			get(bob, "site", "reports/a"), get(bob, "site", "reports/b"), get(bob, "site", "reports/c"), get(bob, "site", "top.txt"),
+		}}, want: 1},
+		"a sub-bucket that is not registered, asked twice": {scopes: [][]iam.Request{{
+			get(bob, "site", "ghost/a"), get(bob, "site", "ghost/b"),
 		}}, want: 1},
 		"two buckets in one scope": {scopes: [][]iam.Request{{
 			get(bob, "site", "reports/a"), get(bob, "other", "reports/a"), get(bob, "site", "top.txt"), get(bob, "other", "top.txt"),
@@ -874,7 +894,7 @@ func TestOneReadPerScopeAndBucket(t *testing.T) {
 			walk: true, scopes: [][]iam.Request{{get(bob, "site", "top.txt"), get(bob, "other", "top.txt")}},
 		},
 		"in a walk, keys in sub-buckets": {
-			walk: true, scopes: [][]iam.Request{{get(anonymous, "site", "private/a"), get(bob, "site", "reports/a"), get(bob, "site", "open/a")}}, want: 1,
+			walk: true, scopes: [][]iam.Request{{get(anonymous, "site", "private/a"), get(bob, "site", "reports/a"), get(bob, "site", "open/a")}}, want: 3,
 		},
 	}
 	for name, tt := range tests {

@@ -134,6 +134,14 @@ type ObjectIndex interface {
 	// there". v.Replication is not for the caller to say: the store sets
 	// it. Until every member knows entry schema 5 a replica wraps
 	// domain.ErrUnavailable.
+	//
+	// v.IfAbsent commits the version only when its key has no live object
+	// - no current version, or one that is a delete marker - when the
+	// change is committed: otherwise the error wraps
+	// domain.ErrPreconditionFailed and nothing is changed (ADR-0043,
+	// ADR-0044). Until every member knows entry schema 11 such a put wraps
+	// domain.ErrUnavailable and nothing is proposed. IfAbsent is not kept
+	// with the version: PutResult.Stored has it false.
 	PutVersion(ctx context.Context, v object.Version) (PutResult, error)
 	// DeleteObject deletes an object, or one of its versions. Without a
 	// version named, what happens is decided by the versioning state of

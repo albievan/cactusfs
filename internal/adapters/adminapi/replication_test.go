@@ -183,8 +183,9 @@ func TestBucketReplication(t *testing.T) {
 }
 
 // TestTheRequiredFieldsOfARuleAreTheContracts: what the adapter requires of
-// each rule of a replication configuration is what the contract lists as
-// required of ReplicationRule, and the operation requires the array itself.
+// each rule of a replication configuration and of a lifecycle configuration
+// is what the contract lists as required of ReplicationRule and
+// LifecycleRule, and each operation requires the array itself.
 func TestTheRequiredFieldsOfARuleAreTheContracts(t *testing.T) {
 	t.Parallel()
 	var doc struct {
@@ -197,18 +198,26 @@ func TestTheRequiredFieldsOfARuleAreTheContracts(t *testing.T) {
 	if err := json.Unmarshal(openapi.AdminJSON(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := slices.Sorted(slices.Values(doc.Components.Schemas["ReplicationRule"].Required))
-	pattern := "PUT " + adminapi.BasePath + "/buckets/{bucket}/replication"
+	schemas := map[string]string{
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/replication": "ReplicationRule",
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/lifecycle":   "LifecycleRule",
+	}
 	items := adminapi.RequiredItemFields()
-	if len(items) != 1 || len(items[pattern]) != 1 {
+	if len(items) != len(schemas) {
 		t.Fatalf("the items required are %v", items)
 	}
-	got := slices.Sorted(slices.Values(items[pattern]["rules"]))
-	if len(want) == 0 || fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("each rule must give %v; the contract requires %v", got, want)
-	}
-	if !slices.Contains(adminapi.RequiredFields()[pattern], "rules") {
-		t.Errorf("the operation does not require its rules: %v", adminapi.RequiredFields()[pattern])
+	for pattern, schema := range schemas {
+		if len(items[pattern]) != 1 {
+			t.Fatalf("the items required of %s are %v", pattern, items[pattern])
+		}
+		want := slices.Sorted(slices.Values(doc.Components.Schemas[schema].Required))
+		got := slices.Sorted(slices.Values(items[pattern]["rules"]))
+		if len(want) == 0 || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: each rule must give %v; the contract requires %v", pattern, got, want)
+		}
+		if !slices.Contains(adminapi.RequiredFields()[pattern], "rules") {
+			t.Errorf("%s does not require its rules: %v", pattern, adminapi.RequiredFields()[pattern])
+		}
 	}
 }
 

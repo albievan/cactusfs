@@ -476,6 +476,16 @@ func applyPutObject(tx *bbolt.Tx, v versionRecord, now applied) (applyResult, er
 	// and is not kept: what is kept of it is its sequence and its status.
 	replica := v.Replica.toDomain()
 	v.Dropped, v.Replication, v.Replica = nil, "", nil
+	// A put if absent (schema 11, ADR-0044) is made only where the key holds
+	// no live object as this entry finds it: "objects" holds the current
+	// version of a key exactly when its newest version is no delete marker.
+	// The condition is not kept.
+	if v.IfAbsent {
+		if tx.Bucket(objectsBucket()).Bucket([]byte(v.Bucket)).Get([]byte(v.Key)) != nil {
+			return refuse(domain.ErrPreconditionFailed, "%s/%s holds an object", v.Bucket, v.Key)
+		}
+		v.IfAbsent = false
+	}
 	usage, err := keepUsage(tx, v.Bucket)
 	if err != nil {
 		return applyResult{}, err
@@ -1052,6 +1062,16 @@ func commitVersion(
 	to, err := consumersOf(tx, b, how.event, v.Key, v.CreatedBy, how.replica != nil, "")
 	if err != nil {
 		return nil, none, nil, nil, err
+	}
+	// And the transformations of the bucket, for a version that is no
+	// replica (ADR-0043, ADR-0044). Whether the bucket has them is the
+	// state's to say, whatever the schema byte of the entry: a document
+	// exists only in a state of schema 11 (transformationsOf), which every
+	// member that applies this entry has alike - the release of schema 10
+	// cannot open it - so a put a proposer or a new leader wrote in an
+	// older schema is given to them all the same.
+	if how.replica == nil && transformationsOf(tx, b) != nil {
+		to = append(to, transformConsumer(b.Name))
 	}
 	state := bucket.Versioning(b.Versioning)
 	// A bucket that keeps versions is given its place in "versions" by the

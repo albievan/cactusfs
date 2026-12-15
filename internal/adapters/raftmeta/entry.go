@@ -90,6 +90,11 @@ const (
 	// entrySchema10 is the schema of ADR-0041: bulk deletions that survive
 	// their node.
 	entrySchema10 = 10
+	// entrySchema11 is the schema of ADR-0043 and ADR-0044 together:
+	// sub-buckets without a limit, the transformations of a bucket and the
+	// rows and cursors of the outbox they are applied from, and a put made
+	// only if its key holds no live object (schema11.go).
+	entrySchema11 = 11
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -102,8 +107,9 @@ const (
 // and so are those of schema 6 (testdata/schema6.golden.txt), of schema 7
 // (testdata/schema7.golden.txt) and of schema 8 (testdata/schema8.golden.txt):
 // a change of any of them needs a new schema. It is 8 (ADR-0038), then 10
-// (ADR-0041; 9 is reserved, see entrySchema9).
-const MetadataVersion = entrySchema10
+// (ADR-0041; 9 is reserved, see entrySchema9), then 11 (ADR-0043; its entries
+// are pinned by testdata/schema11.golden.txt).
+const MetadataVersion = entrySchema11
 
 // Command types.
 const (
@@ -398,6 +404,10 @@ type versionRecord struct {
 	// version, never in the state: the parts that went with it, whose
 	// data the proposer may now remove.
 	Dropped []partRecord `json:"dropped,omitempty"`
+	// IfAbsent is set only in an entry that puts a version (schema 11,
+	// ADR-0044), never in the state: the put is made only if its key holds
+	// no live object when the entry is applied.
+	IfAbsent bool `json:"if_absent,omitempty"`
 
 	ContentType        string            `json:"content_type,omitempty"`
 	ContentEncoding    string            `json:"content_encoding,omitempty"`
@@ -513,6 +523,12 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the eleventh schema says (ADR-0043): a binary of the tenth
+	// would refuse the kind and the consumer, and put without the
+	// condition.
+	if ofSchema11(e) {
+		return entrySchema11
+	}
 	switch e.Type {
 	case cmdCreateActivity, cmdClaimActivity, cmdProgressActivity, cmdCancelActivity, cmdEndActivity:
 		return entrySchema10
@@ -604,9 +620,24 @@ func versionOf(e entry) byte {
 // and that byte is what makes every member give the new bucket a usage
 // record, exact and empty. Below level 5 it is written as before, and no
 // record is made.
+//
+// And for a put, the completion of an upload and a subbucket.put and schema
+// 11 (ADR-0043): once every member knows schema 11 they are written as
+// schema 11, and the first of them makes the state schema 11. What they do
+// then - a put or a completion given to the transformations of its bucket, a
+// sub-bucket created without counting the others - follows the state's
+// schema, not their own byte (schema11.go). Below level 11 they are written
+// as before, the state stays below 11, no row of the transformations is
+// appended, and an eleventh sub-bucket is refused.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
+	}
+	if level >= entrySchema11 {
+		switch e.Type {
+		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
+			return max(needs, entrySchema11)
+		}
 	}
 	switch e.Type {
 	case cmdPutObject, cmdCompleteUpload, cmdAddReads:
@@ -677,7 +708,11 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 	case cmdDeleteBucket:
 		ok = ok && e.DeleteBucket != nil
 	case cmdPutObject:
-		ok = ok && e.PutObject != nil
+		// The condition of a put is of schema 11 (ADR-0043): a binary of
+		// the tenth would put without it. (The kind of configuration and
+		// the cursor of schema 11 are refused where they are applied, as
+		// that binary refuses a kind and a target it does not know.)
+		ok = ok && e.PutObject != nil && (!e.PutObject.IfAbsent || data[0] >= entrySchema11)
 	case cmdDeleteObject:
 		ok = ok && e.DeleteObject != nil
 	case cmdSetRoot:
@@ -793,6 +828,7 @@ func versionToRecord(v object.Version) *versionRecord {
 		Tags:               v.Tags,
 		CreatedBy:          v.CreatedBy,
 		Replica:            replicaToRecord(v.Replica),
+		IfAbsent:           v.IfAbsent,
 		ContentType:        v.ContentType,
 		ContentEncoding:    v.ContentEncoding,
 		ContentDisposition: v.ContentDisposition,

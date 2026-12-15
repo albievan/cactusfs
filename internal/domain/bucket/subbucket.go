@@ -7,7 +7,9 @@ import (
 	"github.com/albievan/cactusfs/internal/domain"
 )
 
-// MaxSubBuckets is how many sub-buckets a bucket can have.
+// MaxSubBuckets is how many sub-buckets a bucket could have under entry
+// schemas 3 to 10: the limit of those schemas, kept so that a member at one
+// of them decides alike. From entry schema 11 there is none (ADR-0043).
 const MaxSubBuckets = 10
 
 // SubBucket is a named part of a bucket: the keys that begin with its

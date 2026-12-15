@@ -1510,3 +1510,36 @@ func TestDeliveryNamesTheTargetsThatLostMostFirst(t *testing.T) {
 		})
 	}
 }
+
+// TestDeliveryNamesTheTransformationsThatLostRows: the cursor of a bucket's
+// transformations ("t:<bucket>", ADR-0044) is named in the report of rows
+// dropped at the bound as "transformations of <bucket>", beside the targets.
+func TestDeliveryNamesTheTransformationsThatLostRows(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		outbox := newFakeOutbox()
+		outbox.define("hook", delivery.KindWebhook)
+		outbox.mu.Lock()
+		outbox.cursors["t:photos"] = delivery.Cursor{Target: "t:photos"}
+		outbox.mu.Unlock()
+		w := newOverflowWorld(outbox)
+		stop := w.run(t)
+		time.Sleep(2 * time.Second)
+		outbox.lose("t:photos", 3)
+		outbox.lose("hook", 1)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		stop()
+
+		records := w.told(t)
+		if len(records) != 1 {
+			t.Fatalf("%d records, want one: %+v", len(records), records)
+		}
+		if got := records[0].Details["targets"]; got != "transformations of photos=3,hook=1" {
+			t.Errorf("targets = %q", got)
+		}
+		if logs := w.logs.String(); !strings.Contains(logs, "transformations of photos=3") {
+			t.Errorf("the log does not name the transformations:\n%s", logs)
+		}
+	})
+}

@@ -585,7 +585,13 @@ func (m *MemMetadata) tell(event delivery.Event, v object.Version, by string, to
 		m.outbox = m.outbox[1:]
 		m.dropped++
 		for name, cursor := range m.cursors {
-			m.cursors[name] = cursor.Dropped(oldest)
+			next := cursor.Dropped(oldest)
+			if transformedBy(oldest, name) && cursor.Pending(oldest.Seq) {
+				// The transformations of a bucket are no target, and
+				// Cursor.Dropped knows only targets (ADR-0044).
+				next.Lost++
+			}
+			m.cursors[name] = next
 		}
 	}
 }
@@ -634,7 +640,7 @@ func (m *MemMetadata) ReadOutbox(_ context.Context, target string, after deliver
 			break
 		}
 		upto = item.Seq
-		if _, mine := item.For(target); mine {
+		if _, mine := item.For(target); mine || transformedBy(item, target) {
 			items = append(items, item.Clone())
 		}
 	}

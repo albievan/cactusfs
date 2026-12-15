@@ -9,6 +9,7 @@ import { reasonOf } from '../ui/reason';
 import { useUploads } from '../uploads/context';
 import { BucketLinksSection, bucketArn, CopyableName } from './BucketLinks';
 import { BucketNotificationsSection } from './BucketNotifications';
+import { LifecycleSection } from './Lifecycle';
 import { BucketReplicaSection, BucketReplicationSection } from './BucketReplication';
 import { ActivityLine, AtLeast, PolicySummary } from './BucketsScreen';
 import { BucketPolicySection, SubBucketsSection } from './SubBuckets';
@@ -84,8 +85,8 @@ function refused(error: unknown): boolean {
  * words. A figure the caller may not see is said to be so, one that is not
  * exact is said to be that: neither is ever shown as 0. Below them, folded
  * until asked for, the bucket's policy, its sub-buckets, its tags, its
- * tag rules, its notification rules, its replication and whether it is a
- * replica.
+ * tag rules, its lifecycle rules, its notification rules, its replication
+ * and whether it is a replica.
  */
 interface BucketDetailsProps {
   bucket: string;
@@ -213,6 +214,7 @@ export function BucketDetails({ bucket: name, facts, startFolded = false }: Buck
         <BucketLinksSection bucket={name} />
         <BucketTagsSection bucket={name} />
         <TagRulesSection bucket={name} />
+        <LifecycleSection bucket={name} />
         <BucketNotificationsSection bucket={name} />
         <BucketReplicationSection bucket={name} exact={usage.data?.exact} />
         <BucketReplicaSection bucket={name} />

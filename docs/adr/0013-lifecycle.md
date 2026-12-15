@@ -1,6 +1,7 @@
 # ADR-0013: Lifecycle rules, and a principal for what the node does by itself
 
-- **Status:** accepted and implemented (PLAN 6.6)
+- **Status:** accepted and implemented (PLAN 6.6); amended 2026-12-14 (PLAN Goal AJ):
+  managed through the admin API and the console, no change of rules
 - **Date:** 2026-10-10
 - **Milestone:** 6
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0008 (versions), ADR-0009 (Object
@@ -81,6 +82,17 @@ past the use cases; and letting it act as root, the identity no policy binds.
   the bypass. Whether a version may go is decided where it always is: by the state
   machine, on the leader's time (ADR-0009). A retained or held version that a rule says
   is to go stays; the pass counts it as kept and goes on.
+
+## Managed through the admin API and the console (Goal AJ)
+
+Added 2026-12-14 (PLAN AJ.1, AJ.2). The same rules are also read, set and removed by
+`GET/PUT/DELETE /api/v1/buckets/{bucket}/lifecycle` of the management API, and built in
+a bucket's details in the console. The document is the one S3's `?lifecycle` reads and
+writes: the same `BucketService.Lifecycle` and `SetLifecycle`, the same validation
+(`bucket.Lifecycle.Validate`, at most 1000 rules), the same actions
+(`s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration`) decided by the single
+authorizer, the same audit records. Nothing above changes: no new kind of rule, no
+filter on tags or size, no change of the entry schema.
 
 ## Alternatives rejected
 

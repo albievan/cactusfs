@@ -142,7 +142,8 @@ func schema3Totals(b *schema3Bucket) bucket.UsageTotals {
 //
 // The first upload gives the bucket that was uploaded to a record of its
 // latest use, and no other has one; it moves that bucket's usage by exactly
-// what it is. A bucket created from then on has its creator, and is counted
+// what it is. At the level of this release an object.put is an entry of the
+// newest schema (ADR-0043), so from then on the state says that schema. A bucket created from then on has its creator, and is counted
 // from its creation; those of the fixture have no creator. All of it is there
 // after a restart, beside everything the fixture held.
 func TestUpgradeFromSchema3ToSchema4(t *testing.T) {
@@ -315,9 +316,10 @@ func TestUpgradeFromSchema3ToSchema4(t *testing.T) {
 		}
 		return state
 	}
-	// The record of the upload is of schema 4; the state is of schema 5
-	// already, by the walk, and stays so.
-	state := used("after the first upload", 5, true)
+	// The record of the upload is of schema 4; the state was of schema 5,
+	// by the walk, and the put, an entry of the newest schema, raised it to
+	// that schema.
+	state := used("after the first upload", newestStateSchema, true)
 	if len(state.Activity) != 1 {
 		t.Errorf("after the first upload there are records of %d buckets, want only that of %s: %+v", len(state.Activity), first.Name, state.Activity)
 	}
@@ -389,10 +391,10 @@ func TestUpgradeFromSchema3ToSchema4(t *testing.T) {
 
 	// (Root has read more of the first bucket since than a record names:
 	// the user's download is no longer among the latest three.) The state is
-	// of schema 5 since the node's first walk (ADR-0023); what becomes of a
+	// of the newest schema since the first upload; what becomes of a
 	// deployment of schema 4 is TestUpgradeFromSchema4. Every bucket has
 	// its record, of exactly what it holds.
-	state = used("after a restart", 5, false)
+	state = used("after a restart", newestStateSchema, false)
 	counted("after a restart", all...)
 	if record := state.Activity[first.Name]; len(record.Downloads) != bucket.MaxRecentDownloads || record.Downloads[0].By != schema3Root {
 		t.Errorf("after a restart the downloads of %s = %+v; want the latest %d, by %s", first.Name, record.Downloads, bucket.MaxRecentDownloads, schema3Root)

@@ -25,6 +25,13 @@ import (
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
+// newestStateSchema is the schema of a state that this binary has written a
+// put of an object, the completion of an upload or a sub-bucket into, at the
+// level of this tree: such an entry is of the newest schema (ADR-0043, items
+// 5 and 6), and its first raises the state to it, through every migration of
+// the schemas between.
+const newestStateSchema = uint64(raftmeta.MetadataVersion)
+
 // stateOf reads, from the state database of a metadata directory that no
 // store has open, the schema it says it has and which of the buckets that
 // exist from schema 3 on it holds.
@@ -53,13 +60,13 @@ func stateOf(t *testing.T, metaDir string) (schema uint64, buckets []string) {
 // opened by this tree's metadata store. Migration: none (ADR-0016) - the
 // state opens as it is, and stays a state the release that wrote it still
 // opens for as long as nothing of schema 3 is written, whatever else is.
-// Then a sub-bucket, tag rules and a tag definition are written over it, and
-// the state says schema 3. A record of reads follows: a node on its own is at
-// the level of this release, where a batch of reads is written as an entry of
-// schema 4 (ADR-0019), so from then on the state says 4. And last a bucket is
-// made: at that level a bucket.create is an entry of schema 5 (ADR-0023),
-// which gives the bucket its usage record, and from then on the state says 5.
-// All of it is there after a restart, beside everything the fixture held.
+// Then a sub-bucket, tag rules and a tag definition are written over it: a
+// node on its own is at the level of this release, where a sub-bucket.put is
+// an entry of the newest schema (ADR-0043), so from then on the state says
+// that schema (newestStateSchema), and the records of reads (schema 4,
+// ADR-0019) and a bucket made at that level (schema 5, ADR-0023, which gives
+// the bucket its usage record) leave it so. All of it is there after a
+// restart, beside everything the fixture held.
 func TestUpgradeFromSchema2ToSchema3(t *testing.T) {
 	// Not beside the others: this test starts one node as a process and is
 	// done in seconds when it has the machine, and it ran out of its three
@@ -134,10 +141,11 @@ func TestUpgradeFromSchema2ToSchema3(t *testing.T) {
 	if err := store.PutTagDefinition(ctx, tagging.Definition{Key: "stage", Values: []string{"draft", "final"}, CreatedAt: created}, audit.Record{}); err != nil {
 		t.Fatalf("a tag definition over the fixture: %v", err)
 	}
-	// So far the state is of schema 3, and holds what was written of it.
+	// So far the state is of the newest schema, by the sub-bucket, and
+	// holds what was written of it.
 	shut(store)
-	if schema, buckets := stateOf(t, dir); schema != 3 || !slices.Equal(buckets, []string{"subbuckets", "tagdefs"}) {
-		t.Fatalf("after a sub-bucket, tag rules and a definition: schema %d, buckets %v; want 3 and those two", schema, buckets)
+	if schema, buckets := stateOf(t, dir); schema != newestStateSchema || !slices.Equal(buckets, []string{"subbuckets", "tagdefs"}) {
+		t.Fatalf("after a sub-bucket, tag rules and a definition: schema %d, buckets %v; want %d and those two", schema, buckets, newestStateSchema)
 	}
 	store = open()
 	batch := ports.ReadBatch{Node: store.NodeID(), Boot: 1, Seq: 1, Items: []ports.ObjectRead{
@@ -186,8 +194,8 @@ func TestUpgradeFromSchema2ToSchema3(t *testing.T) {
 	check(store)
 	shut(store)
 	schema, buckets := stateOf(t, dir)
-	if schema != 4 || len(buckets) != 4 {
-		t.Errorf("after the reads were written: schema %d, buckets %v; want 4 and all four", schema, buckets)
+	if schema != newestStateSchema || len(buckets) != 4 {
+		t.Errorf("after the reads were written: schema %d, buckets %v; want %d and all four", schema, buckets, newestStateSchema)
 	}
 	// The log is replayed over the state at the next start, and changes
 	// nothing in it.
@@ -196,8 +204,8 @@ func TestUpgradeFromSchema2ToSchema3(t *testing.T) {
 
 	// A bucket made by this release, on a node on its own: an entry of
 	// schema 5. It has its usage record from the start, the bucket of the
-	// fixture has none, and the state says 5 - with everything above still
-	// in it.
+	// fixture has none, and the state still says the newest schema - with
+	// everything above still in it.
 	const made = "made-by-this-release"
 	if err := store.CreateBucket(ctx, bucket.Bucket{Name: made, CreatedAt: time.Now()}); err != nil {
 		t.Fatalf("a bucket made over the fixture: %v", err)
@@ -211,8 +219,8 @@ func TestUpgradeFromSchema2ToSchema3(t *testing.T) {
 	}
 	check(store)
 	shut(store)
-	if schema, buckets := stateOf(t, dir); schema != 5 || len(buckets) != 4 {
-		t.Errorf("after a bucket was made by this release: schema %d, buckets %v; want 5 and all four", schema, buckets)
+	if schema, buckets := stateOf(t, dir); schema != newestStateSchema || len(buckets) != 4 {
+		t.Errorf("after a bucket was made by this release: schema %d, buckets %v; want %d and all four", schema, buckets, newestStateSchema)
 	}
 	check(open())
 }

@@ -178,7 +178,8 @@ func (m *MemMetadata) putSubBucket(ctx context.Context, bucketName string, s buc
 				return fmt.Errorf("%w: %s/%s", domain.ErrSubBucketExists, bucketName, s.Name)
 			}
 			stored.CreatedAt = existing.CreatedAt
-		} else if len(m.subs[bucketName]) >= bucket.MaxSubBuckets {
+		} else if m.level() < ports.Level11 && len(m.subs[bucketName]) >= bucket.MaxSubBuckets {
+			// The limit of the schemas before 11 (ADR-0043).
 			return fmt.Errorf("%w: bucket %s has %d", domain.ErrTooManySubBuckets, bucketName, bucket.MaxSubBuckets)
 		}
 		if m.subs[bucketName] == nil {

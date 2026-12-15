@@ -499,7 +499,7 @@ func (w *searchWalk) visible(ctx context.Context) ([]string, error) {
 // sub-buckets they may list, or nothing (bucketVisibility.mayList). It
 // filters and does not gate.
 func (w *searchWalk) mayList(ctx context.Context, bucketName string) (searchScope, error) {
-	return w.s.visibility().mayList(ctx, w.principal, w.may, bucketName)
+	return w.s.visibility().mayList(ctx, w.principal, w.may, bucketName, w.started)
 }
 
 // mayListUnder decides what of a folder of a bucket the caller may search:

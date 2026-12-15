@@ -115,18 +115,36 @@ func wantRecord(t *testing.T, records []audit.Record, action iam.Action, outcome
 // whoever holds s3:PutSubBucket on the bucket, and the change is audited in
 // the entry that makes it. A policy that is not confined to the sub-bucket is
 // refused with domain.ErrInvalidPolicy and nothing is changed; the eleventh
-// sub-bucket is refused; a refusal of the authorizer is audited.
+// sub-bucket is refused below metadata level 11 and made from it, where one
+// that is there is reused; a refusal of the authorizer is audited.
 func TestSubBucketServicePut(t *testing.T) {
 	t.Parallel()
 	ten := func(t *testing.T, f *subBucketFixture) {
+		// The limit of ten is that of a cluster below metadata level 11
+		// (ADR-0043); from 11 there is none (PLAN AJ.6).
+		f.meta.Level = 10
 		policies := map[string]string{}
 		for i := range bucket.MaxSubBuckets {
 			policies[fmt.Sprintf("s%02d", i)] = ""
 		}
 		f.register(t, "site", policies)
 	}
+	// tenAt11 is a bucket with ten sub-buckets - "reports" among them, with
+	// a policy - in a cluster at metadata level 11, which has no limit.
+	tenAt11 := func(t *testing.T, f *subBucketFixture) {
+		policies := map[string]string{"reports": privateFor("reports")}
+		for i := range bucket.MaxSubBuckets - 1 {
+			policies[fmt.Sprintf("s%02d", i)] = ""
+		}
+		f.register(t, "site", policies)
+	}
 	tests := map[string]struct {
-		setup     func(t *testing.T, f *subBucketFixture)
+		setup func(t *testing.T, f *subBucketFixture)
+		// fresh says that the sub-bucket put is new, setup or not.
+		fresh bool
+		// count is how many sub-buckets the bucket has afterwards, when
+		// not 0.
+		count     int
 		principal iam.Principal
 		bucket    string
 		name      string
@@ -204,6 +222,14 @@ func TestSubBucketServicePut(t *testing.T) {
 		"the eleventh is refused": {
 			setup: ten, principal: subAdmin, name: "reports", want: domain.ErrTooManySubBuckets, absent: true,
 		},
+		"at level 11, the eleventh is made": {
+			setup: tenAt11, fresh: true, principal: subAdmin, name: "sales", policy: privateFor("sales"), stored: privateFor("sales"), count: 11,
+			details: map[string]string{"sub_bucket": "sales", "policy": "set", "statements": "1"},
+		},
+		"at level 11, one that is there is reused, not made again": {
+			setup: tenAt11, principal: subAdmin, name: "reports", policy: reportsPolicy, stored: reportsPolicy, count: 10,
+			details: map[string]string{"sub_bucket": "reports", "policy": "set", "statements": "2"},
+		},
 		"the tenth's policy can still be set": {
 			setup: ten, principal: subAdmin, name: "s09", policy: privateFor("s09"), stored: privateFor("s09"),
 			details: map[string]string{"sub_bucket": "s09", "policy": "set", "statements": "1"},
@@ -246,7 +272,7 @@ func TestSubBucketServicePut(t *testing.T) {
 				}
 				// A sub-bucket that was there keeps its age.
 				wantCreated := f.clock.Now()
-				if tt.setup != nil {
+				if tt.setup != nil && !tt.fresh {
 					wantCreated = before
 				}
 				if !got.CreatedAt.Equal(wantCreated) {
@@ -261,6 +287,11 @@ func TestSubBucketServicePut(t *testing.T) {
 				}
 			case bucketName == "site" && (err != nil || string(stored.Policy) != tt.stored):
 				t.Errorf("after: %+v, %v; want the policy %q", stored, err, tt.stored)
+			}
+			if tt.count != 0 {
+				if all, err := f.meta.ListSubBuckets(ctx, "site"); err != nil || len(all) != tt.count {
+					t.Errorf("the bucket has %d sub-buckets (%v), want %d", len(all), err, tt.count)
+				}
 			}
 			records := f.records(t)
 			if tt.details != nil {

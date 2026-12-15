@@ -159,6 +159,10 @@ export type NotificationRule = Schemas['NotificationRule'];
 export type NotificationRulePut = Schemas['NotificationRulePut'];
 /** The notification rules of a bucket. */
 export type BucketNotifications = Schemas['BucketNotifications'];
+/** One lifecycle rule of a bucket (ADR-0013): what is removed under a prefix, and when. */
+export type LifecycleRule = Schemas['LifecycleRule'];
+/** The lifecycle rules of a bucket, in the order they were given. */
+export type BucketLifecycle = Schemas['BucketLifecycle'];
 /** Where the versions of a bucket are copied to (ADR-0026): one target, one bucket there, and the rules. */
 export type BucketReplication = Schemas['BucketReplication'];
 /** One rule of a bucket's replication. */

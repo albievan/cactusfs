@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -61,7 +62,20 @@ func (a *Authorizer) ParsedPolicy(bucketName string) *iam.BucketPolicy {
 func (a *Authorizer) ParsedSubBucketPolicy(bucketName, name string) *iam.SubBucketPolicy {
 	a.parsed.mu.Lock()
 	defer a.parsed.mu.Unlock()
-	return a.parsed.subBuckets[bucketName][name].subBucket
+	element, ok := a.parsed.subBuckets[bucketName][name]
+	if !ok {
+		return nil
+	}
+	entry, _ := element.Value.(*parsedSubBucket)
+	return entry.subBucket
+}
+
+// ParsedSubBucketPolicies says how many parsed policies of sub-buckets the
+// authorizer remembers, and of how many bytes of documents.
+func (a *Authorizer) ParsedSubBucketPolicies() (entries, size int) {
+	a.parsed.mu.Lock()
+	defer a.parsed.mu.Unlock()
+	return a.parsed.recent.Len(), a.parsed.subBucketBytes
 }
 
 // WithParsedPolicyBounds gives the authorizer's memory of parsed bucket
@@ -75,6 +89,13 @@ func (a *Authorizer) WithParsedPolicyBounds(entries, size int) *Authorizer {
 // all buckets are walked, as a search does.
 func PrimeBucketPolicies(ctx context.Context, all ports.BucketPolicies) {
 	primeBucketPolicies(ctx, all)
+}
+
+// PrimeSubBuckets tells the request scope of ctx of a page of the
+// sub-buckets of a bucket, as a listing of them does; complete says that the
+// page is all the bucket has.
+func PrimeSubBuckets(ctx context.Context, bucketName string, subs []bucket.SubBucket, complete bool) {
+	primeSubBuckets(ctx, bucketName, subs, complete)
 }
 
 // KeepUploadLeases is one pass of the keeper of upload leases as Run makes

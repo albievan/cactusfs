@@ -1,11 +1,13 @@
 package app
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,10 +32,10 @@ type Authorizer struct {
 	// A node gives it to its authorizer once the metadata store is open,
 	// by which time the authorizer already answers for node RPC.
 	policies atomic.Pointer[BucketPolicySource]
-	// access reads the policy of a bucket and its sub-buckets together,
-	// consistently; empty when the authorizer was given none. When it is
-	// given, a request reads the policy of its bucket from it and not from
-	// policies.
+	// access reads the policy of a bucket and the one sub-bucket a request
+	// is in together, consistently; empty when the authorizer was given
+	// none. When it is given, a request reads the policy of its bucket from
+	// it and not from policies.
 	access atomic.Pointer[ports.BucketAccessReader]
 	// parsed remembers, from one search to the next, what the policies of
 	// buckets say, and from one request to the next what the policies of
@@ -65,10 +67,12 @@ func (a *Authorizer) WithBucketPolicies(source BucketPolicySource) *Authorizer {
 
 // WithSubBuckets makes the authorizer take the policy of the sub-bucket a
 // request is in into its decision (ADR-0017), beside the policy of the
-// bucket. Both are read from source in one consistent read, once per request
-// scope and bucket: a request bound by policies costs one question to the
-// leader, whether its bucket has sub-buckets or not, and a Deny just put on
-// either holds for the next request. Only a walk of the policies of all
+// bucket. Both are read from source in one consistent read - the policy once
+// per request scope and bucket, and of the sub-buckets only the one the
+// request is in, never the bucket's list of them (ADR-0043): a request bound
+// by policies about one key costs one question to the leader, whatever the
+// number of sub-buckets its bucket has, and a Deny just put on either holds
+// for the next request. Only a walk of the policies of all
 // buckets (a search) takes the bucket's from elsewhere. A reader of a node's
 // own copy of the state is not a ports.BucketAccessReader, so it cannot be
 // given here by mistake. It may be called while the authorizer is in use.
@@ -108,11 +112,20 @@ func subBucketOf(req iam.Request) (string, bool) {
 }
 
 // subBucketsOf is what one request knows of the sub-buckets of one bucket:
-// the policy document of each that is registered - empty for one without a
-// policy - and what each was read to, as far as it was asked about.
+// the policy document of each it knows to be registered - empty for one
+// without a policy - the names it knows are not, and what each was read to,
+// as far as it was asked about. It knows only what it read or was told. A
+// name it knows nothing of is read (subBucketPolicy), never taken to be in
+// no sub-bucket, unless it was told every sub-bucket the bucket has: a
+// sub-bucket missing from a page or a partial list could carry a Deny
+// (ADR-0043).
 type subBucketsOf struct {
 	documents map[string][]byte
-	read      map[string]readSubBucketPolicy
+	absent    map[string]struct{}
+	// complete says that documents holds every sub-bucket of the bucket:
+	// a name not among them is in none.
+	complete bool
+	read     map[string]readSubBucketPolicy
 }
 
 // readSubBucketPolicy is the policy of one sub-bucket, or why it cannot be
@@ -122,41 +135,79 @@ type readSubBucketPolicy struct {
 	err    error
 }
 
-// newSubBucketsOf keeps what a listing of the sub-buckets of a bucket says.
-func newSubBucketsOf(subs []bucket.SubBucket) *subBucketsOf {
-	known := &subBucketsOf{documents: make(map[string][]byte, len(subs)), read: map[string]readSubBucketPolicy{}}
+// newSubBucketsOf keeps what a list of sub-buckets of a bucket says: those
+// it holds are registered. complete says that the list holds every one the
+// bucket has - the first page with nothing after it, of no prefix - and only
+// then is a name it does not hold known to be in none.
+func newSubBucketsOf(subs []bucket.SubBucket, complete bool) *subBucketsOf {
+	known := &subBucketsOf{
+		documents: make(map[string][]byte, len(subs)), absent: map[string]struct{}{},
+		complete: complete, read: map[string]readSubBucketPolicy{},
+	}
 	for _, sub := range subs {
 		known.documents[sub.Name] = sub.Policy
 	}
 	return known
 }
 
-// readAccess reads the policy of a bucket and its sub-buckets, in one
-// consistent read. A bucket that is not there has neither. Any other failure
-// is an error: the request is refused, because either policy might have
-// denied it.
-func (a *Authorizer) readAccess(ctx context.Context, source ports.BucketAccessReader, bucketName string) (ports.BucketAccess, *subBucketsOf, error) {
-	access, err := source.GetBucketAccess(ctx, bucketName)
+// lookup returns the policy document of the sub-bucket name, empty when it
+// has none or is not registered, and whether that is known.
+func (k *subBucketsOf) lookup(name string) (document []byte, known bool) {
+	if k == nil {
+		return nil, false
+	}
+	if document, ok := k.documents[name]; ok {
+		return document, true
+	}
+	if _, ok := k.absent[name]; ok {
+		return nil, true
+	}
+	return nil, k.complete
+}
+
+// learn keeps what a read of the one sub-bucket name found: subs holds it,
+// or it is not registered. What it was parsed to before is forgotten.
+func (k *subBucketsOf) learn(name string, subs []bucket.SubBucket) {
+	delete(k.read, name)
+	for _, sub := range subs {
+		if sub.Name == name {
+			k.documents[name] = sub.Policy
+			delete(k.absent, name)
+			return
+		}
+	}
+	delete(k.documents, name)
+	k.absent[name] = struct{}{}
+}
+
+// readAccess reads the policy of a bucket and, when sub is not empty, the
+// sub-bucket of that name - only that one, whatever the number the bucket
+// has (ADR-0043) - in one consistent read. A bucket that is not there has
+// neither. Any other failure is an error: the request is refused, because
+// either policy might have denied it. A sub-bucket the read finds gone, or
+// without a policy, is forgotten by the memory of parsed policies.
+func (a *Authorizer) readAccess(ctx context.Context, source ports.BucketAccessReader, bucketName, sub string) (ports.BucketAccess, error) {
+	access, err := source.GetSubBucketAccess(ctx, bucketName, sub)
 	if errors.Is(err, domain.ErrBucketNotFound) {
 		access, err = ports.BucketAccess{}, nil
 	}
 	if err != nil {
-		return ports.BucketAccess{}, nil, fmt.Errorf("bucket access: %w", err)
+		return ports.BucketAccess{}, fmt.Errorf("bucket access: %w", err)
 	}
-	known := newSubBucketsOf(access.SubBuckets)
-	// What is remembered of a sub-bucket that is no longer listed is of
-	// no use any more.
-	a.parsed.keepSubBuckets(bucketName, known.documents)
-	return access, known, nil
+	if sub != "" && !slices.ContainsFunc(access.SubBuckets, func(s bucket.SubBucket) bool { return s.Name == sub && len(s.Policy) > 0 }) {
+		a.parsed.dropSubBucketPolicy(bucketName, sub)
+	}
+	return access, nil
 }
 
 // subBucketPolicy returns the policy of the sub-bucket the request is in:
 // nil when it is in no registered sub-bucket, or in one without a policy,
-// or when no policy binds the request. The sub-buckets are those the request
-// scope knows: read with the policy of the bucket (scopedPolicy), or told by
-// a search (primeSubBuckets). Only in a walk of the policies of all buckets
-// that was told none are they read here. A policy is parsed only when the
-// authorizer does not remember what a document of that hash was parsed to.
+// or when no policy binds the request. The scope knows a sub-bucket when it
+// was read with the policy of the bucket (scopedPolicy), read here before,
+// or told by a list (primeSubBuckets); one it does not know is read here,
+// alone - never judged absent because a list did not hold it. A policy is
+// parsed only when the authorizer does not remember what a document of that
+// hash was parsed to.
 //
 // A stored policy that does not parse is an error wrapping
 // domain.ErrIntegrity, and says nothing of what the document holds; one
@@ -172,16 +223,18 @@ func (a *Authorizer) subBucketPolicy(ctx context.Context, scope *requestScope, r
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
 	known := scope.subBuckets[bucketName]
-	if known == nil {
-		var err error
-		if _, known, err = a.readAccess(ctx, *source, bucketName); err != nil {
+	document, ok := known.lookup(name)
+	if !ok {
+		access, err := a.readAccess(ctx, *source, bucketName, name)
+		if err != nil {
 			return nil, err
 		}
-		scope.keepSubBuckets(bucketName, known)
+		known = scope.learnSubBucket(bucketName, name, access.SubBuckets)
+		document, _ = known.lookup(name)
 	}
 	read, ok := known.read[name]
 	if !ok {
-		read = a.parseSubBucketPolicy(bucketName, name, known.documents[name])
+		read = a.parseSubBucketPolicy(bucketName, name, document)
 		known.read[name] = read
 	}
 	return read.policy, read.err
@@ -256,7 +309,8 @@ func storedBucketPolicy(raw []byte, bucketName string) (*iam.BucketPolicy, error
 // policies are 16 KiB each, or every bucket of a deployment of 100 000 with
 // policies of 1 KiB. Past either bound the policies that found no room are
 // parsed again by every search that reads them - about half a millisecond for
-// one of 16 KiB: slower, never wrong.
+// one of 16 KiB: slower, never wrong. The policies of sub-buckets take at
+// most half of either bound (policyCache).
 const (
 	maxParsedPolicies    = 1 << 17
 	maxParsedPolicyBytes = 128 << 20
@@ -271,12 +325,16 @@ const (
 // never remembered - not as a policy and not as the absence of one.
 //
 // It is bounded in entries and in bytes of documents, the two kinds
-// together; what finds no room is not remembered. What a walk of all
-// policies did not come by - the policy of a bucket that was deleted, a
-// policy that was removed - is dropped when that walk ends, and so is the
-// policy of every sub-bucket no request asked about since that walk began.
-// The policy of a sub-bucket that a listing of its bucket's sub-buckets no
-// longer shows is dropped when that listing is read.
+// together; what finds no room is not remembered. A bucket may have any
+// number of sub-buckets (ADR-0043), so their policies are bounded besides
+// by half of either bound: past it the policy of the sub-bucket asked about
+// least recently is forgotten to make room, and the policies of buckets
+// always keep the other half. What a walk of all policies did not come by -
+// the policy of a bucket that was deleted, a policy that was removed - is
+// dropped when that walk ends, and so is the policy of every sub-bucket no
+// request asked about since that walk began. The policy of a sub-bucket
+// that a read finds gone, or without a policy, is dropped by that read.
+// Nothing here is pruned by a list of sub-buckets: no list is read whole.
 type policyCache struct {
 	maxEntries int
 	maxBytes   int
@@ -284,10 +342,14 @@ type policyCache struct {
 	mu      sync.Mutex
 	entries map[string]parsedPolicy
 	// subBuckets holds the policies of sub-buckets by bucket, then by
-	// sub-bucket; subBucketCount is how many there are.
-	subBuckets     map[string]map[string]parsedPolicy
-	subBucketCount int
-	bytes          int
+	// sub-bucket; each element is a *parsedSubBucket of recent, which
+	// orders them from the one asked about last to the one asked about
+	// least recently. subBucketBytes is the size of their documents.
+	subBuckets     map[string]map[string]*list.Element
+	recent         list.List
+	subBucketBytes int
+	// bytes is the size of all documents, of buckets and sub-buckets.
+	bytes int
 	// walk numbers the walks of all policies that have begun.
 	walk uint64
 }
@@ -303,9 +365,16 @@ type parsedPolicy struct {
 	seen uint64
 }
 
+// parsedSubBucket is the remembered policy of one sub-bucket, with the
+// names it is remembered under.
+type parsedSubBucket struct {
+	bucket, name string
+	parsedPolicy
+}
+
 // full reports whether a document of size more finds no room.
 func (c *policyCache) full(size int) bool {
-	return len(c.entries)+c.subBucketCount >= c.maxEntries || c.bytes+size > c.maxBytes
+	return len(c.entries)+c.recent.Len() >= c.maxEntries || c.bytes+size > c.maxBytes
 }
 
 // begin numbers a walk of all policies.
@@ -356,57 +425,70 @@ func (c *policyCache) put(bucketName string, sum [sha256.Size]byte, size int, po
 func (c *policyCache) getSubBucket(bucketName, name string, sum [sha256.Size]byte) (*iam.SubBucketPolicy, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry, ok := c.subBuckets[bucketName][name]
-	if !ok || entry.sum != sum {
+	element, ok := c.subBuckets[bucketName][name]
+	if !ok {
+		return nil, false
+	}
+	entry, _ := element.Value.(*parsedSubBucket)
+	if entry == nil || entry.sum != sum {
 		return nil, false
 	}
 	entry.seen = c.walk
-	c.subBuckets[bucketName][name] = entry
+	c.recent.MoveToFront(element)
 	return entry.subBucket, true
 }
 
 // putSubBucket remembers what the policy of a sub-bucket was parsed to, as
-// put does the policy of a bucket.
+// put does the policy of a bucket, forgetting the policies of the
+// sub-buckets asked about least recently while those take more than half
+// of either bound.
 func (c *policyCache) putSubBucket(bucketName, name string, sum [sha256.Size]byte, size int, policy *iam.SubBucketPolicy) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.dropSubBucket(bucketName, name)
+	maxEntries, maxBytes := c.maxEntries/2, c.maxBytes/2
+	if maxEntries == 0 || size > maxBytes {
+		return false
+	}
+	for c.recent.Len() >= maxEntries || c.subBucketBytes+size > maxBytes {
+		oldest, _ := c.recent.Back().Value.(*parsedSubBucket)
+		c.dropSubBucket(oldest.bucket, oldest.name)
+	}
 	if c.full(size) {
 		return false
 	}
 	if c.subBuckets == nil {
-		c.subBuckets = map[string]map[string]parsedPolicy{}
+		c.subBuckets = map[string]map[string]*list.Element{}
 	}
 	if c.subBuckets[bucketName] == nil {
-		c.subBuckets[bucketName] = map[string]parsedPolicy{}
+		c.subBuckets[bucketName] = map[string]*list.Element{}
 	}
-	c.subBuckets[bucketName][name] = parsedPolicy{sum: sum, subBucket: policy, size: size, seen: c.walk}
-	c.subBucketCount++
+	entry := &parsedSubBucket{bucket: bucketName, name: name, parsedPolicy: parsedPolicy{sum: sum, subBucket: policy, size: size, seen: c.walk}}
+	c.subBuckets[bucketName][name] = c.recent.PushFront(entry)
+	c.subBucketBytes += size
 	c.bytes += size
 	return true
 }
 
-// keepSubBuckets forgets the policies of the sub-buckets of a bucket that are
-// not among those listed, which is what the bucket has now.
-func (c *policyCache) keepSubBuckets(bucketName string, listed map[string][]byte) {
+// dropSubBucketPolicy forgets the policy of a sub-bucket: a read found it
+// gone, or without a policy.
+func (c *policyCache) dropSubBucketPolicy(bucketName, name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for name := range c.subBuckets[bucketName] {
-		if _, ok := listed[name]; !ok {
-			c.dropSubBucket(bucketName, name)
-		}
-	}
+	c.dropSubBucket(bucketName, name)
 }
 
 // dropSubBucket forgets the policy of a sub-bucket. The lock is held.
 func (c *policyCache) dropSubBucket(bucketName, name string) {
 	subs := c.subBuckets[bucketName]
-	old, ok := subs[name]
+	element, ok := subs[name]
 	if !ok {
 		return
 	}
-	c.bytes -= old.size
-	c.subBucketCount--
+	if old, _ := c.recent.Remove(element).(*parsedSubBucket); old != nil {
+		c.bytes -= old.size
+		c.subBucketBytes -= old.size
+	}
 	delete(subs, name)
 	if len(subs) == 0 {
 		delete(c.subBuckets, bucketName)
@@ -423,12 +505,12 @@ func (c *policyCache) dropSubBucket(bucketName, name string) {
 func (c *policyCache) end(began uint64, remembered int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for bucketName, subs := range c.subBuckets {
-		for name, entry := range subs {
-			if entry.seen < began {
-				c.dropSubBucket(bucketName, name)
-			}
+	for element := c.recent.Back(); element != nil; {
+		previous := element.Prev()
+		if entry, _ := element.Value.(*parsedSubBucket); entry != nil && entry.seen < began {
+			c.dropSubBucket(entry.bucket, entry.name)
 		}
+		element = previous
 	}
 	if remembered >= len(c.entries) {
 		return
@@ -446,15 +528,18 @@ func (c *policyCache) end(began uint64, remembered int) {
 type requestScopeKey struct{}
 
 // requestScope remembers the policies of the buckets one request has asked
-// about, and the sub-buckets of those buckets. A request is decided against
-// one reading of a bucket's policy and one of its sub-buckets: a
-// DeleteObjects of a thousand keys reads each once, not a thousand times.
+// about, and what it learned of the sub-buckets of those buckets. A request
+// is decided against one reading of a bucket's policy, and one of each
+// sub-bucket it is about: a DeleteObjects of a thousand keys reads the
+// bucket's policy once, and each sub-bucket its keys lie in once - never
+// the bucket's whole list of them (ADR-0043).
 type requestScope struct {
 	mu       sync.Mutex
 	policies map[string]*iam.BucketPolicy
-	// subBuckets are the sub-buckets of buckets, by bucket. In a scope
-	// that walks the policies of all buckets, those of one bucket at a
-	// time.
+	// subBuckets are what the scope knows of the sub-buckets of buckets -
+	// those it read or was told of, and those it read and found not
+	// registered - by bucket. In a scope that walks the policies of all
+	// buckets, those of one bucket at a time.
 	subBuckets map[string]*subBucketsOf
 	// walk, when given, is where this request takes the policies of all
 	// buckets from, page by page. The authorizer's own source is then not
@@ -501,32 +586,57 @@ func newRequestScope() *requestScope {
 	return &requestScope{policies: map[string]*iam.BucketPolicy{}, subBuckets: map[string]*subBucketsOf{}}
 }
 
-// keepSubBuckets remembers what the scope knows of the sub-buckets of a
-// bucket. A scope that walks the policies of all buckets keeps those of one
-// bucket only, as it keeps one page of their policies. The lock is held.
-func (s *requestScope) keepSubBuckets(bucketName string, known *subBucketsOf) {
+// knownOf returns what the scope knows of the sub-buckets of a bucket,
+// made empty when it knows nothing yet. A scope that walks the policies of
+// all buckets keeps what it knows of one bucket only, as it keeps one page
+// of their policies. The lock is held.
+func (s *requestScope) knownOf(bucketName string) *subBucketsOf {
+	if known := s.subBuckets[bucketName]; known != nil {
+		return known
+	}
 	if s.walk != nil {
 		clear(s.subBuckets)
 	}
+	known := newSubBucketsOf(nil, false)
 	s.subBuckets[bucketName] = known
+	return known
 }
 
-// primeSubBuckets tells the request scope of ctx what the sub-buckets of a
-// bucket are, as the caller has just read them, so that the authorizer
-// decides the requests of this scope about that bucket from that reading
-// instead of reading them itself. That is how a search, which reads them
-// from this node's state as it reads the policies of buckets, asks about
-// every sub-bucket of a bucket without a question to the leader. It changes
-// where the authorizer finds the sub-buckets and nothing of how it decides.
-// Without a request scope it does nothing.
-func primeSubBuckets(ctx context.Context, bucketName string, subs []bucket.SubBucket) {
+// learnSubBucket keeps what a read of the one sub-bucket name of a bucket
+// found, and returns what the scope now knows of that bucket. The lock is
+// held.
+func (s *requestScope) learnSubBucket(bucketName, name string, subs []bucket.SubBucket) *subBucketsOf {
+	known := s.knownOf(bucketName)
+	known.learn(name, subs)
+	return known
+}
+
+// primeSubBuckets tells the request scope of ctx of the sub-buckets of a
+// bucket the caller has just read - one page of them - so that the
+// authorizer decides the requests of this scope about those sub-buckets
+// from that reading instead of reading each itself. That is how a search,
+// which reads them from this node's state as it reads the policies of
+// buckets, asks about every sub-bucket of a page without a question to the
+// leader for each. What the scope knew of the bucket before is replaced: a
+// scope keeps one page.
+//
+// complete says that subs are every sub-bucket the bucket has - a first
+// page of no prefix with nothing after it. Only then does the authorizer
+// take a key in a sub-bucket the page does not hold to be in none; from any
+// other page it reads that sub-bucket (ADR-0043): one the page did not hold
+// could carry a Deny. It changes where the authorizer finds the sub-buckets
+// and nothing of how it decides. Without a request scope it does nothing.
+func primeSubBuckets(ctx context.Context, bucketName string, subs []bucket.SubBucket, complete bool) {
 	scope, _ := ctx.Value(requestScopeKey{}).(*requestScope)
 	if scope == nil {
 		return
 	}
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
-	scope.keepSubBuckets(bucketName, newSubBucketsOf(subs))
+	if scope.walk != nil {
+		clear(scope.subBuckets)
+	}
+	scope.subBuckets[bucketName] = newSubBucketsOf(subs, complete)
 }
 
 // primeBucketPolicies tells the request scope of ctx where the policies of
@@ -560,9 +670,10 @@ func primeBucketPolicies(ctx context.Context, all ports.BucketPolicies) {
 // scopedPolicy returns the policy of the bucket a request is about, read
 // once per request scope - or, when the scope was told where the policies of
 // all buckets are, taken from the walk of them all. An authorizer given a
-// ports.BucketAccessReader reads the bucket's sub-buckets in the same read
-// and keeps them in the scope for subBucketPolicy, unless the scope was
-// told them already: one consistent read per scope and bucket.
+// ports.BucketAccessReader reads, in the same read, the one sub-bucket the
+// request is in, unless the scope knows it already, and keeps what it found
+// in the scope for subBucketPolicy: a request about one key costs one
+// consistent read, whatever the number of sub-buckets (ADR-0043).
 func (a *Authorizer) scopedPolicy(ctx context.Context, scope *requestScope, req iam.Request) (*iam.BucketPolicy, error) {
 	if !a.bound(req) {
 		return nil, nil
@@ -578,17 +689,23 @@ func (a *Authorizer) scopedPolicy(ctx context.Context, scope *requestScope, req 
 	}
 	var policy *iam.BucketPolicy
 	if source := a.access.Load(); source != nil {
-		access, known, err := a.readAccess(ctx, *source, bucketName)
+		// The sub-bucket the request is in, read with the policy unless
+		// the scope knows it; none for a request in none.
+		asked := ""
+		if name, in := subBucketOf(req); in {
+			if _, known := scope.subBuckets[bucketName].lookup(name); !known {
+				asked = name
+			}
+		}
+		access, err := a.readAccess(ctx, *source, bucketName, asked)
 		if err != nil {
 			return nil, err
 		}
 		if policy, err = storedBucketPolicy(access.Policy, bucketName); err != nil {
 			return nil, err
 		}
-		if scope.subBuckets[bucketName] == nil {
-			// A search that told the scope the sub-buckets decides from
-			// what it told.
-			scope.keepSubBuckets(bucketName, known)
+		if asked != "" {
+			scope.learnSubBucket(bucketName, asked, access.SubBuckets)
 		}
 	} else {
 		var err error

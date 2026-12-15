@@ -8,7 +8,9 @@ import (
 
 // OutboxState is where delivery stands as the metadata has it.
 type OutboxState struct {
-	// Cursors are the cursors of all targets, in name order.
+	// Cursors are the cursors of all targets, in name order - and, from
+	// metadata level 11, those of the transformations of buckets, named
+	// "t:<bucket>" (see Outbox).
 	Cursors []delivery.Cursor
 	// Rows is how many rows the outbox holds: at most
 	// delivery.MaxOutboxRows.
@@ -29,6 +31,23 @@ type OutboxState struct {
 // Delivery is at least once: a row is acknowledged after its target took
 // it, so what is sent twice is what one node had sent and not yet
 // acknowledged when another came to lead.
+//
+// The transformations of a bucket (ADR-0044, from metadata level 11) are a
+// consumer beside the targets, and have a cursor of their own, named
+// "t:<bucket>" - a name no target can have:
+//
+//   - The cursor is made, beginning at that change, when the bucket is
+//     given its first transformations document (bucket.ConfigTransformations);
+//     a replacement keeps it where it is. It goes, with the rows only it
+//     held back, when the document is removed or the bucket deleted.
+//   - While the bucket has a document, the store appends a row for
+//     "t:<bucket>" (delivery.Item.Transformed) for every put and every
+//     completed upload of a version that is no replica: never for a delete
+//     marker, a delete, or a change of tags, retention or legal hold.
+//   - ReadOutbox, AckOutbox and OutboxCursors take and give it as they do a
+//     target's, but AckOutbox refuses results for it
+//     (domain.ErrInvalidArgument) and it is sent no audit trail. A row
+//     pushed out at the bound is counted as lost to it once.
 type Outbox interface {
 	// ReadOutbox returns the rows after the place after that are for the
 	// target named, in ascending order, at most limit of them - and upto,
@@ -45,7 +64,8 @@ type Outbox interface {
 	//
 	// limit is from 1 to delivery.MaxOutboxRead: domain.ErrInvalidArgument
 	// otherwise. The error wraps domain.ErrEntityNotFound when there is
-	// no such target.
+	// no such target. target may be the cursor "t:<bucket>" of a bucket's
+	// transformations: its rows are those for them.
 	ReadOutbox(ctx context.Context, target string, after delivery.Seq, limit int) (items []delivery.Item, upto delivery.Seq, err error)
 	// AckOutbox says that the target named has been delivered everything
 	// up to upto, or was passed it, and of the audit trail everything up
@@ -78,9 +98,12 @@ type Outbox interface {
 	// More than delivery.MaxAckResults results, and a result that
 	// delivery.Result.Validate refuses, refuse the acknowledgement whole
 	// and wrap domain.ErrInvalidArgument. The error wraps
-	// domain.ErrEntityNotFound when there is no such target.
+	// domain.ErrEntityNotFound when there is no such target. target may be
+	// the cursor "t:<bucket>" of a bucket's transformations, acknowledged
+	// without results: any is domain.ErrInvalidArgument.
 	AckOutbox(ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result) (unrelated int, err error)
-	// OutboxCursors returns the cursor of every target, and the counts of
-	// the outbox.
+	// OutboxCursors returns the cursor of every target and of the
+	// transformations of every bucket that has them ("t:<bucket>"), and the
+	// counts of the outbox.
 	OutboxCursors(ctx context.Context) (OutboxState, error)
 }

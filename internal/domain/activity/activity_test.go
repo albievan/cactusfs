@@ -107,6 +107,7 @@ func TestKinds(t *testing.T) {
 	for kind, deletion := range map[activity.Kind]bool{
 		activity.KindDeleteKeys: true, activity.KindDeleteAll: true, activity.KindUpload: false, activity.KindScrub: false,
 		activity.KindHeal: false, activity.KindLifecycle: false, activity.KindGC: false, activity.KindResync: false,
+		activity.KindTransform: false, activity.KindTransformRun: false,
 	} {
 		if kind.Deletion() != deletion {
 			t.Errorf("%s.Deletion() = %v", kind, kind.Deletion())

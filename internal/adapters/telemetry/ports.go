@@ -542,6 +542,14 @@ func (b *bucketAccess) GetBucketAccess(ctx context.Context, bucketName string) (
 	return access, err
 }
 
+// GetSubBucketAccess implements ports.BucketAccessReader.
+func (b *bucketAccess) GetSubBucketAccess(ctx context.Context, bucketName, sub string) (ports.BucketAccess, error) {
+	ctx, done := b.t.call(ctx, portMetadata, "GetSubBucketAccess")
+	access, err := b.next.GetSubBucketAccess(ctx, bucketName, sub)
+	done(err)
+	return access, err
+}
+
 // InstrumentSubBucketStore returns the replicated store of sub-buckets
 // wrapped so that every call is traced and counted as one of the metadata
 // store. Neither a name nor a policy is a label or an attribute. It is no
@@ -606,6 +614,16 @@ func (s *subBucketStore) ListSubBuckets(ctx context.Context, bucketName string) 
 	return subs, err
 }
 
+// ListSubBucketsPage implements ports.SubBucketStore.
+func (s *subBucketStore) ListSubBucketsPage(
+	ctx context.Context, bucketName, startAfter, namePrefix string, limit int,
+) ([]bucket.SubBucket, string, error) {
+	ctx, done := s.t.call(ctx, portMetadata, "ListSubBucketsPage")
+	subs, next, err := s.next.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
+	done(err)
+	return subs, next, err
+}
+
 // InstrumentLocalSubBuckets returns a lister of sub-buckets that reads this
 // node's own copy of the state wrapped so that every call is traced and
 // counted under the port of such reads, as InstrumentLocalConfig does.
@@ -626,6 +644,16 @@ func (s *subBuckets) ListSubBuckets(ctx context.Context, bucketName string) ([]b
 	subs, err := s.next.ListSubBuckets(ctx, bucketName)
 	done(err)
 	return subs, err
+}
+
+// ListSubBucketsPage implements ports.SubBucketLister.
+func (s *subBuckets) ListSubBucketsPage(
+	ctx context.Context, bucketName, startAfter, namePrefix string, limit int,
+) ([]bucket.SubBucket, string, error) {
+	ctx, done := s.t.call(ctx, portLocalConfig, "ListSubBucketsPage")
+	subs, next, err := s.next.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
+	done(err)
+	return subs, next, err
 }
 
 // InstrumentNodeSettings returns next wrapped so that every question to

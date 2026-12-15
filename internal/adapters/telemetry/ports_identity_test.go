@@ -251,6 +251,13 @@ func TestRemainingPortsAreCountedAndTraced(t *testing.T) {
 	if _, err := access.GetBucketAccess(ctx, "absent-sentinel"); !errors.Is(err, domain.ErrBucketNotFound) {
 		t.Fatalf("error not passed through: %v", err)
 	}
+	if read, err := access.GetSubBucketAccess(ctx, "bucket-sentinel", "sub-sentinel"); err != nil || string(read.Policy) != "policy-sentinel" ||
+		len(read.SubBuckets) != 1 || read.SubBuckets[0].Name != "sub-sentinel" {
+		t.Fatalf("GetSubBucketAccess = %+v, %v", read, err)
+	}
+	if _, err := access.GetSubBucketAccess(ctx, "absent-sentinel", "sub-sentinel"); !errors.Is(err, domain.ErrBucketNotFound) {
+		t.Fatalf("error not passed through: %v", err)
+	}
 	subs := tel.InstrumentLocalSubBuckets(mem)
 	if _, ok := subs.(ports.BucketAccessReader); ok {
 		t.Fatal("the decorator of this node's sub-buckets reads for the authorizer")
@@ -259,6 +266,12 @@ func TestRemainingPortsAreCountedAndTraced(t *testing.T) {
 		t.Fatalf("ListSubBuckets = %+v, %v", listed, err)
 	}
 	if _, err := subs.ListSubBuckets(ctx, "absent-sentinel"); !errors.Is(err, domain.ErrBucketNotFound) {
+		t.Fatalf("error not passed through: %v", err)
+	}
+	if page, next, err := subs.ListSubBucketsPage(ctx, "bucket-sentinel", "", "sub-", 1); err != nil || len(page) != 1 || page[0].Name != "sub-sentinel" || next != "" {
+		t.Fatalf("ListSubBucketsPage = %+v, %q, %v", page, next, err)
+	}
+	if _, _, err := subs.ListSubBucketsPage(ctx, "absent-sentinel", "", "", 1); !errors.Is(err, domain.ErrBucketNotFound) {
 		t.Fatalf("error not passed through: %v", err)
 	}
 
@@ -282,6 +295,12 @@ func TestRemainingPortsAreCountedAndTraced(t *testing.T) {
 		t.Fatalf("ListSubBuckets = %+v, %v", listed, err)
 	}
 	if _, err := store.ListSubBuckets(ctx, "absent-sentinel"); !errors.Is(err, domain.ErrBucketNotFound) {
+		t.Fatalf("error not passed through: %v", err)
+	}
+	if page, next, err := store.ListSubBucketsPage(ctx, "bucket-sentinel", "", "", 1); err != nil || len(page) != 1 || page[0].Name != "put-sentinel" || next != "put-sentinel" {
+		t.Fatalf("ListSubBucketsPage = %+v, %q, %v", page, next, err)
+	}
+	if _, _, err := store.ListSubBucketsPage(ctx, "bucket-sentinel", "", "", 0); !errors.Is(err, domain.ErrInvalidArgument) {
 		t.Fatalf("error not passed through: %v", err)
 	}
 	if err := store.DeleteSubBucket(ctx, "bucket-sentinel", "put-sentinel", audit.Record{}); err != nil {

@@ -374,7 +374,7 @@ func dropOldest(tx *bbolt.Tx, rows *bbolt.Bucket) (bool, error) {
 		return false, err
 	}
 	for _, consumer := range item.To {
-		cursor, defined, err := readCursor(tx, consumer.Target)
+		cursor, defined, err := readCursor(tx, cursorOf(consumer))
 		if err != nil {
 			return false, err
 		}
@@ -382,7 +382,13 @@ func dropOldest(tx *bbolt.Tx, rows *bbolt.Bucket) (bool, error) {
 			// Its target was deleted since: nobody is waiting for it.
 			continue
 		}
-		if next := cursor.Dropped(item); next != cursor {
+		next := cursor.Dropped(item)
+		if consumer.Kind == delivery.ConsumerTransform && cursor.Pending(item.Seq) {
+			// The transformations of a bucket are no target, and
+			// Cursor.Dropped knows only targets (schema 11).
+			next.Lost++
+		}
+		if next != cursor {
 			if err := writeCursor(tx, next); err != nil {
 				return false, err
 			}
@@ -494,6 +500,11 @@ func lastRow(tx *bbolt.Tx) (delivery.Seq, bool, error) {
 //
 // All of it is part of the replicated format.
 func applyAckOutbox(tx *bbolt.Tx, cmd ackOutboxCmd, now applied) (applyResult, error) {
+	if now.schema >= entrySchema11 && transformCursor(cmd.Target) {
+		// The cursor of a bucket's transformations (schema11.go); in an
+		// entry of an older schema the name is that of no target.
+		return applyAckTransform(tx, cmd)
+	}
 	cursor, defined, err := readCursor(tx, cmd.Target)
 	if err != nil {
 		return applyResult{}, err

@@ -117,6 +117,29 @@ func TestItem(t *testing.T) {
 	if _, ok := item.For("other"); ok {
 		t.Error("an item is for a target it does not name")
 	}
+	if item.Transformed() {
+		t.Error("an item is for transformations it does not name")
+	}
+	// The transformations of the row's bucket: a consumer besides the
+	// targets, even one of the same name, and never a target's.
+	transformed := item.Clone()
+	transformed.To = append(transformed.To,
+		delivery.Consumer{Kind: delivery.ConsumerTransform, Target: "photos"},
+		delivery.Consumer{Kind: delivery.ConsumerNotification, Target: "photos"})
+	if err := transformed.Validate(); err != nil {
+		t.Errorf("Validate of a row for transformations: %v", err)
+	}
+	if !transformed.Transformed() {
+		t.Error("a row for the transformations of its bucket is not for them")
+	}
+	if kind, ok := transformed.For("photos"); !ok || kind != delivery.ConsumerNotification {
+		t.Errorf("For(photos) = %q, %v: the transformations of a bucket were taken for a target", kind, ok)
+	}
+	onlyTransformed := item.Clone()
+	onlyTransformed.To = []delivery.Consumer{{Kind: delivery.ConsumerTransform, Target: "photos"}}
+	if _, ok := onlyTransformed.For("photos"); ok {
+		t.Error("the transformations of a bucket were taken for a target")
+	}
 	clone := item.Clone()
 	clone.To[0].Target = "changed"
 	if item.To[0].Target != "hook" {
@@ -152,6 +175,17 @@ func TestItem(t *testing.T) {
 		"a consumer of no kind":   change(func(i *delivery.Item) { i.To[0].Kind = "x" }),
 		"a consumer of no target": change(func(i *delivery.Item) { i.To[0].Target = "" }),
 		"a target twice":          change(func(i *delivery.Item) { i.To[1].Target = "hook" }),
+		"another bucket's transformations": change(func(i *delivery.Item) {
+			i.To = append(i.To, delivery.Consumer{Kind: delivery.ConsumerTransform, Target: "other"})
+		}),
+		"transformations twice": change(func(i *delivery.Item) {
+			t := delivery.Consumer{Kind: delivery.ConsumerTransform, Target: "photos"}
+			i.To = append(i.To, t, t)
+		}),
+		"transformations of no bucket name": change(func(i *delivery.Item) {
+			i.Bucket = "a"
+			i.To = []delivery.Consumer{{Kind: delivery.ConsumerTransform, Target: "a"}}
+		}),
 	} {
 		if err := bad.Validate(); !errors.Is(err, domain.ErrInvalidArgument) || strings.Contains(err.Error(), "a+b") {
 			t.Errorf("%s: Validate = %v", name, err)

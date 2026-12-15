@@ -115,6 +115,13 @@ type Version struct {
 	// whoever commits the version and is not kept: what is stored of it
 	// is Seq, and Replication, which is ReplicationReplica.
 	Replica *Replica
+	// IfAbsent says that the version is to be committed only if its key
+	// holds no live object then: none, or a delete marker as its newest
+	// version. It is decided where the change is committed, so that two
+	// puts of one key cannot both pass it (ADR-0044: a transformation's
+	// copy is written once). It is said by whoever commits the version and
+	// is not kept.
+	IfAbsent bool
 }
 
 // ReplicationStatus is where a version stands in replication between

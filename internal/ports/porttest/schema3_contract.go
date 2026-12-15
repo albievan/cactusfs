@@ -776,38 +776,6 @@ func Schema3Contract(t *testing.T, open func(t *testing.T) Schema3) {
 		}
 	})
 
-	t.Run("a bucket has at most ten sub-buckets", func(t *testing.T) {
-		t.Parallel()
-		s := withBucket(t, "b", "other")
-		for i := range bucket.MaxSubBuckets {
-			if err := s.PutSubBucket(ctx, "b", bucket.SubBucket{Name: fmt.Sprintf("sub-%02d", i), CreatedAt: contractTime}, noAudit); err != nil {
-				t.Fatalf("sub-bucket %d: %v", i+1, err)
-			}
-		}
-		eleventh := bucket.SubBucket{Name: "one-too-many", CreatedAt: contractTime}
-		if err := s.PutSubBucket(ctx, "b", eleventh, noAudit); !errors.Is(err, domain.ErrTooManySubBuckets) {
-			t.Fatalf("the eleventh sub-bucket = %v, want %v", err, domain.ErrTooManySubBuckets)
-		}
-		if got, err := s.ListSubBuckets(ctx, "b"); err != nil || len(got) != bucket.MaxSubBuckets {
-			t.Errorf("after the refusal there are %d, %v", len(got), err)
-		}
-		// The bound is on how many there are: one of the ten can still be
-		// replaced, another bucket has its own ten, and when one goes
-		// there is room for one.
-		if err := s.PutSubBucket(ctx, "b", bucket.SubBucket{Name: "sub-03", Policy: []byte("{}")}, noAudit); err != nil {
-			t.Errorf("replacing one of ten: %v", err)
-		}
-		if err := s.PutSubBucket(ctx, "other", eleventh, noAudit); err != nil {
-			t.Errorf("a sub-bucket of another bucket: %v", err)
-		}
-		if err := s.DeleteSubBucket(ctx, "b", "sub-00", noAudit); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.PutSubBucket(ctx, "b", eleventh, noAudit); err != nil {
-			t.Errorf("a tenth sub-bucket after one was deleted: %v", err)
-		}
-	})
-
 	t.Run("a sub-bucket is deleted only when it holds nothing", func(t *testing.T) {
 		t.Parallel()
 		marker := func(t *testing.T, s Schema3, key string, fill byte) object.Version {
@@ -1179,6 +1147,58 @@ func Schema3Contract(t *testing.T, open func(t *testing.T) Schema3) {
 		}
 		if err := s.DeleteTagDefinition(ctx, "stage", bad); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("a deletion with an audit record that cannot be kept = %v, want %v", err, domain.ErrInvalidArgument)
+		}
+	})
+}
+
+// SubBucketLimitContract is the limit of the entry schemas 3 to 10 (ADR-0017):
+// at most bucket.MaxSubBuckets sub-buckets a bucket. open returns a new,
+// empty store of a cluster at a metadata level from 3 to 10 - one member of
+// which does not know entry schema 11 (ADR-0043). From level 11 there is no
+// limit (Schema11Contract).
+func SubBucketLimitContract(t *testing.T, open func(t *testing.T) Schema3) {
+	t.Helper()
+	ctx := context.Background()
+	noAudit := audit.Record{}
+	withBucket := func(t *testing.T, names ...string) Schema3 {
+		t.Helper()
+		s := open(t)
+		for _, name := range names {
+			if err := s.CreateBucket(ctx, bucket.Bucket{Name: name, CreatedAt: contractTime}); err != nil {
+				t.Fatalf("CreateBucket %s: %v", name, err)
+			}
+		}
+		return s
+	}
+	t.Run("a bucket has at most ten sub-buckets below level 11", func(t *testing.T) {
+		t.Parallel()
+		s := withBucket(t, "b", "other")
+		for i := range bucket.MaxSubBuckets {
+			if err := s.PutSubBucket(ctx, "b", bucket.SubBucket{Name: fmt.Sprintf("sub-%02d", i), CreatedAt: contractTime}, noAudit); err != nil {
+				t.Fatalf("sub-bucket %d: %v", i+1, err)
+			}
+		}
+		eleventh := bucket.SubBucket{Name: "one-too-many", CreatedAt: contractTime}
+		if err := s.PutSubBucket(ctx, "b", eleventh, noAudit); !errors.Is(err, domain.ErrTooManySubBuckets) {
+			t.Fatalf("the eleventh sub-bucket = %v, want %v", err, domain.ErrTooManySubBuckets)
+		}
+		if got, err := s.ListSubBuckets(ctx, "b"); err != nil || len(got) != bucket.MaxSubBuckets {
+			t.Errorf("after the refusal there are %d, %v", len(got), err)
+		}
+		// The bound is on how many there are: one of the ten can still be
+		// replaced, another bucket has its own ten, and when one goes
+		// there is room for one.
+		if err := s.PutSubBucket(ctx, "b", bucket.SubBucket{Name: "sub-03", Policy: []byte("{}")}, noAudit); err != nil {
+			t.Errorf("replacing one of ten: %v", err)
+		}
+		if err := s.PutSubBucket(ctx, "other", eleventh, noAudit); err != nil {
+			t.Errorf("a sub-bucket of another bucket: %v", err)
+		}
+		if err := s.DeleteSubBucket(ctx, "b", "sub-00", noAudit); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutSubBucket(ctx, "b", eleventh, noAudit); err != nil {
+			t.Errorf("a tenth sub-bucket after one was deleted: %v", err)
 		}
 	})
 }

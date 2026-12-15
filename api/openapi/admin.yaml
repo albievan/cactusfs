@@ -1019,6 +1019,91 @@ paths:
           description: Removed, or there were none.
         default:
           $ref: '#/components/responses/Problem'
+  /buckets/{bucket}/lifecycle:
+    get:
+      operationId: getBucketLifecycle
+      tags: [buckets]
+      summary: Get the lifecycle rules of a bucket
+      description: |
+        The rules by which the bucket's objects expire, older versions and lone delete markers are removed, and
+        unfinished multipart uploads are aborted (ADR-0013) - the same document S3's
+        `GetBucketLifecycleConfiguration` reads (`GET /{bucket}?lifecycle`). A bucket without rules is answered
+        too, with none: where S3 answers `404 NoSuchLifecycleConfiguration`, this API answers an empty list,
+        as it does for tags and notifications.
+      x-cactusfs-action: s3:GetLifecycleConfiguration
+      parameters:
+        - $ref: '#/components/parameters/BucketName'
+      responses:
+        '200':
+          description: The rules, in the order they were given, or that there are none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketLifecycle'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: putBucketLifecycle
+      tags: [buckets]
+      summary: Set the lifecycle rules of a bucket
+      description: |
+        Replaces the bucket's lifecycle rules: the document S3's `GetBucketLifecycleConfiguration` answers from
+        then on. A bucket has 1 to 1000 rules. A rule has an ID of at most 255 characters, given once in the
+        bucket (it may be left out), a prefix of at most 1024 bytes (none is every key), and does at least
+        one thing: expire the current version after `expiration_days` or on `expiration_date` (midnight UTC
+        of that day), or remove a delete marker that is all that is left of its key
+        (`expired_object_delete_marker`) - at most one of these three - and remove older versions
+        `noncurrent_days` after they were replaced, and abort multipart uploads `abort_incomplete_days` after
+        they began. A number of days is 1 to 100000. Rules only remove: there are no transitions and no
+        filters on tags or sizes.
+
+        An expiration date in the past expires everything under the prefix on the next pass, as in S3.
+        Nothing retained or held by Object Lock is removed by a rule. Rules that do not keep to these rules
+        are refused with 400 and the problem code `InvalidArgument`, and the rules the bucket had are kept.
+        The change is audited: rules delete data.
+      x-cactusfs-action: s3:PutLifecycleConfiguration
+      parameters:
+        - $ref: '#/components/parameters/BucketName'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BucketLifecyclePut'
+      responses:
+        '200':
+          description: Set. The rules as they are kept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketLifecycle'
+        '400':
+          description: The rules cannot be kept (`code` is `InvalidArgument`); `detail` says why.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: deleteBucketLifecycle
+      tags: [buckets]
+      summary: Remove the lifecycle rules of a bucket
+      description: |
+        Removes every lifecycle rule of the bucket: nothing is removed by a rule from then on. As in S3, it is
+        asked as setting them is.
+      x-cactusfs-action: s3:PutLifecycleConfiguration
+      parameters:
+        - $ref: '#/components/parameters/BucketName'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Removed, or there were none.
+        default:
+          $ref: '#/components/responses/Problem'
   /buckets/{bucket}/notifications:
     get:
       operationId: getBucketNotifications
@@ -4150,6 +4235,69 @@ components:
           $ref: '#/components/schemas/TagKey'
         value:
           $ref: '#/components/schemas/TagValue'
+    LifecycleRule:
+      type: object
+      description: |
+        One lifecycle rule (ADR-0013): what becomes of the objects whose keys begin with `prefix` when they are
+        old enough. A field that is left out does nothing. A rule only ever removes.
+      required: [enabled]
+      properties:
+        id:
+          type: string
+          maxLength: 255
+          description: The rule's name, given once in the bucket. It may be left out.
+        enabled:
+          type: boolean
+          description: Whether the rule is carried out. A rule that is not removes nothing.
+        prefix:
+          type: string
+          maxLength: 1024
+          description: The keys the rule is about. Left out, or empty, it is every key of the bucket.
+        expiration_days:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          description: |
+            Expires the current version of an object that many days after it was made, from the first midnight
+            UTC after. Where versions are kept, expiring makes a delete marker.
+        expiration_date:
+          type: string
+          format: date
+          description: Expires the current version of every object the rule is about at midnight UTC of that day.
+        expired_object_delete_marker:
+          type: boolean
+          description: Removes a delete marker that is the only version left of its key.
+        noncurrent_days:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          description: Removes a version for good that many days after a newer one took its place.
+        abort_incomplete_days:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          description: Aborts a multipart upload that many days after it began.
+    BucketLifecycle:
+      type: object
+      description: The lifecycle rules of a bucket, in the order they were given; none is an empty list.
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/LifecycleRule'
+    BucketLifecyclePut:
+      type: object
+      description: What the lifecycle rules of a bucket are to be. To have none, remove them.
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/LifecycleRule'
     BucketTags:
       type: object
       description: The tags of a bucket, in key order.

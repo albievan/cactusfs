@@ -547,6 +547,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/buckets/{bucket}/lifecycle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the lifecycle rules of a bucket
+         * @description The rules by which the bucket's objects expire, older versions and lone delete markers are removed, and
+         *     unfinished multipart uploads are aborted (ADR-0013) - the same document S3's
+         *     `GetBucketLifecycleConfiguration` reads (`GET /{bucket}?lifecycle`). A bucket without rules is answered
+         *     too, with none: where S3 answers `404 NoSuchLifecycleConfiguration`, this API answers an empty list,
+         *     as it does for tags and notifications.
+         */
+        get: operations["getBucketLifecycle"];
+        /**
+         * Set the lifecycle rules of a bucket
+         * @description Replaces the bucket's lifecycle rules: the document S3's `GetBucketLifecycleConfiguration` answers from
+         *     then on. A bucket has 1 to 1000 rules. A rule has an ID of at most 255 characters, given once in the
+         *     bucket (it may be left out), a prefix of at most 1024 bytes (none is every key), and does at least
+         *     one thing: expire the current version after `expiration_days` or on `expiration_date` (midnight UTC
+         *     of that day), or remove a delete marker that is all that is left of its key
+         *     (`expired_object_delete_marker`) - at most one of these three - and remove older versions
+         *     `noncurrent_days` after they were replaced, and abort multipart uploads `abort_incomplete_days` after
+         *     they began. A number of days is 1 to 100000. Rules only remove: there are no transitions and no
+         *     filters on tags or sizes.
+         *
+         *     An expiration date in the past expires everything under the prefix on the next pass, as in S3.
+         *     Nothing retained or held by Object Lock is removed by a rule. Rules that do not keep to these rules
+         *     are refused with 400 and the problem code `InvalidArgument`, and the rules the bucket had are kept.
+         *     The change is audited: rules delete data.
+         */
+        put: operations["putBucketLifecycle"];
+        post?: never;
+        /**
+         * Remove the lifecycle rules of a bucket
+         * @description Removes every lifecycle rule of the bucket: nothing is removed by a rule from then on. As in S3, it is
+         *     asked as setting them is.
+         */
+        delete: operations["deleteBucketLifecycle"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/buckets/{bucket}/notifications": {
         parameters: {
             query?: never;
@@ -2231,6 +2277,42 @@ export interface components {
         Tag: {
             key: components["schemas"]["TagKey"];
             value: components["schemas"]["TagValue"];
+        };
+        /**
+         * @description One lifecycle rule (ADR-0013): what becomes of the objects whose keys begin with `prefix` when they are
+         *     old enough. A field that is left out does nothing. A rule only ever removes.
+         */
+        LifecycleRule: {
+            /** @description The rule's name, given once in the bucket. It may be left out. */
+            id?: string;
+            /** @description Whether the rule is carried out. A rule that is not removes nothing. */
+            enabled: boolean;
+            /** @description The keys the rule is about. Left out, or empty, it is every key of the bucket. */
+            prefix?: string;
+            /**
+             * @description Expires the current version of an object that many days after it was made, from the first midnight
+             *     UTC after. Where versions are kept, expiring makes a delete marker.
+             */
+            expiration_days?: number;
+            /**
+             * Format: date
+             * @description Expires the current version of every object the rule is about at midnight UTC of that day.
+             */
+            expiration_date?: string;
+            /** @description Removes a delete marker that is the only version left of its key. */
+            expired_object_delete_marker?: boolean;
+            /** @description Removes a version for good that many days after a newer one took its place. */
+            noncurrent_days?: number;
+            /** @description Aborts a multipart upload that many days after it began. */
+            abort_incomplete_days?: number;
+        };
+        /** @description The lifecycle rules of a bucket, in the order they were given; none is an empty list. */
+        BucketLifecycle: {
+            rules: components["schemas"]["LifecycleRule"][];
+        };
+        /** @description What the lifecycle rules of a bucket are to be. To have none, remove them. */
+        BucketLifecyclePut: {
+            rules: components["schemas"]["LifecycleRule"][];
         };
         /** @description The tags of a bucket, in key order. */
         BucketTags: {
@@ -4885,6 +4967,96 @@ export interface operations {
         };
     };
     deleteBucketTagRules: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed, or there were none. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBucketLifecycle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rules, in the order they were given, or that there are none. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketLifecycle"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putBucketLifecycle: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BucketLifecyclePut"];
+            };
+        };
+        responses: {
+            /** @description Set. The rules as they are kept. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketLifecycle"];
+                };
+            };
+            /** @description The rules cannot be kept (`code` is `InvalidArgument`); `detail` says why. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteBucketLifecycle: {
         parameters: {
             query?: never;
             header?: {

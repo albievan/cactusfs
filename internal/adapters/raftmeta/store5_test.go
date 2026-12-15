@@ -480,7 +480,7 @@ func TestTheGoldenFilesOfSchema5AreFrozen(t *testing.T) {
 			t.Errorf("testdata/%s was changed (SHA-256 %x): the bytes of schema 5 are frozen since it was announced, and a change of them needs a schema 6", name, sum)
 		}
 	}
-	if MetadataVersion != entrySchema10 {
-		t.Errorf("MetadataVersion = %d: when a schema above 10 is announced, its golden files are frozen beside these", MetadataVersion)
+	if MetadataVersion != entrySchema11 {
+		t.Errorf("MetadataVersion = %d: when a schema above 11 is announced, its golden files are frozen beside these", MetadataVersion)
 	}
 }

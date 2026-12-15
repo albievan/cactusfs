@@ -17,6 +17,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/ports"
 )
 
 // The operations of bucket policies and sub-buckets (ADR-0017, PLAN C.6).
@@ -419,11 +420,13 @@ func TestSubBuckets(t *testing.T) {
 	}
 }
 
-// TestTheEleventhSubBucketIsRefused: 409 TooManySubBuckets, and a sub-bucket
-// that is there can still be put again.
+// TestTheEleventhSubBucketIsRefused: below metadata level 11 (ADR-0043),
+// 409 TooManySubBuckets, and a sub-bucket that is there can still be put
+// again.
 func TestTheEleventhSubBucketIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.meta.Level = ports.Level11 - 1
 	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "some-bucket"}})
 	for i := range 10 {
 		f.must(http.StatusOK, call{method: "PUT", path: fmt.Sprintf("/buckets/some-bucket/subbuckets/s%d", i), body: map[string]any{}})
@@ -434,6 +437,20 @@ func TestTheEleventhSubBucketIsRefused(t *testing.T) {
 	}
 	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/s3", body: map[string]any{}})
 	f.must(http.StatusNotFound, call{method: "GET", path: "/buckets/some-bucket/subbuckets/s10"})
+}
+
+// TestSubBucketsHaveNoLimitAtLevel11: from metadata level 11 a bucket has as
+// many sub-buckets as are made (ADR-0043), and one that is there is put
+// again, not made twice.
+func TestSubBucketsHaveNoLimitAtLevel11(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "some-bucket"}})
+	for i := range 25 {
+		f.must(http.StatusOK, call{method: "PUT", path: fmt.Sprintf("/buckets/some-bucket/subbuckets/s%d", i), body: map[string]any{}})
+	}
+	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/s3", body: map[string]any{}})
+	f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket/subbuckets/s24"})
 }
 
 // TestSubBucketsAreAuthorized: 401 without a credential; 403 to a caller

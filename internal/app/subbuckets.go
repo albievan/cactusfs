@@ -49,7 +49,8 @@ func summaries(subs []bucket.SubBucket) []bucket.SubBucket {
 
 // withScope returns ctx with a request scope, unless it has one: every
 // decision of one call is then made against one reading of the bucket's
-// policy and its sub-buckets, and not one reading a decision.
+// policy, and of each sub-bucket it is about, and not one reading a
+// decision.
 func withScope(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(requestScopeKey{}).(*requestScope); ok {
 		return ctx
@@ -67,21 +68,69 @@ func (s *SubBucketService) record(principal iam.Principal, action iam.Action, bu
 	return s.auditor.Record(principal, action, iam.Resource{Bucket: bucketName}, audit.Succeeded, details), nil
 }
 
-// List returns the sub-buckets of a bucket in name order, without their
-// policies, and an empty list - never nil - when there are none to show. A
-// caller who holds
-// s3:ListSubBuckets on the bucket is given every one. Any other caller is
-// given those whose keys they may list - each decided as a listing of the
-// bucket with the sub-bucket's prefix is (ObjectService.List), from the
-// bucket's policy and the sub-bucket's - and a sub-bucket they may not list
-// is left out, not refused: it is invisible.
+// ListedSubBuckets is how many sub-buckets List answers: the first of the
+// bucket, as many as a bucket could have before entry schema 11. A bucket
+// may have any number now (ADR-0043); ListPage reaches them all.
+const ListedSubBuckets = bucket.MaxSubBuckets
+
+// SubBucketPage is one page of the sub-buckets of a bucket, in name order,
+// without their policies.
+type SubBucketPage struct {
+	// SubBuckets are those of the page; never nil.
+	SubBuckets []bucket.SubBucket
+	// Next is what to give ListPage as startAfter for the page that
+	// follows, and "" when none does. It is always the name of a
+	// sub-bucket of this page: a continuation never names one the caller
+	// was not shown.
+	Next string
+}
+
+// List returns the first ListedSubBuckets sub-buckets of a bucket that the
+// caller is shown, as ListPage does from the start; ListPage reaches the
+// others. It is what the deprecated listing of the admin API answers
+// (ADR-0043).
+func (s *SubBucketService) List(ctx context.Context, principal iam.Principal, bucketName string) ([]bucket.SubBucket, error) {
+	page, err := s.listPage(ctx, principal, bucketName, "", "", ListedSubBuckets)
+	if err != nil {
+		return nil, fmt.Errorf("subbucket.List: %w", err)
+	}
+	return page.SubBuckets, nil
+}
+
+// ListPage returns a page of at most limit sub-buckets of a bucket - 1 to
+// ports.MaxSubBucketPage; 0 is the most - in name order, after startAfter
+// and of names that begin with namePrefix, without their policies. A
+// caller who holds s3:ListSubBuckets on the bucket, or may list the bucket
+// (ADR-0038), is given every one. Any other caller is given those whose
+// keys they may list - each decided as a listing of the bucket with the
+// sub-bucket's prefix is (ObjectService.List), from the bucket's policy and
+// the sub-bucket's - and a sub-bucket they may not list is left out, not
+// refused: it is invisible, and no continuation names it (ADR-0017).
 //
 // A caller to whom nothing of the bucket is visible - who may neither list
 // the sub-buckets, nor the bucket, nor the keys of any of its sub-buckets -
 // is refused s3:ListSubBuckets, and the refusal is audited; such a caller is
-// not told whether the bucket is there either. The error wraps
-// domain.ErrBucketNotFound otherwise.
-func (s *SubBucketService) List(ctx context.Context, principal iam.Principal, bucketName string) ([]bucket.SubBucket, error) {
+// not told whether the bucket is there either. That is decided of the whole
+// bucket, not of the page: a page with nothing to show for one who sees
+// sub-buckets elsewhere is an empty page. The error wraps
+// domain.ErrBucketNotFound or, for a limit out of range,
+// domain.ErrInvalidArgument.
+func (s *SubBucketService) ListPage(ctx context.Context, principal iam.Principal, bucketName, startAfter, namePrefix string, limit int) (SubBucketPage, error) {
+	switch {
+	case limit == 0:
+		limit = ports.MaxSubBucketPage
+	case limit < 0 || limit > ports.MaxSubBucketPage:
+		return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w: a page holds 1 to %d sub-buckets", domain.ErrInvalidArgument, ports.MaxSubBucketPage)
+	}
+	page, err := s.listPage(ctx, principal, bucketName, startAfter, namePrefix, limit)
+	if err != nil {
+		return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w", err)
+	}
+	return page, nil
+}
+
+// listPage is ListPage with a limit that was checked.
+func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal, bucketName, startAfter, namePrefix string, limit int) (SubBucketPage, error) {
 	ctx = withScope(ctx)
 	asked := bucketRequest(principal, iam.ActionListSubBuckets, bucketName)
 	// A sub-bucket follows its bucket (PLAN Goal AB, ADR-0038): who may
@@ -92,68 +141,118 @@ func (s *SubBucketService) List(ctx context.Context, principal iam.Principal, bu
 	followed.Follows = &whole
 	everything, err := s.authz.Allowed(ctx, followed)
 	if err != nil {
-		return nil, fmt.Errorf("subbucket.List: %w", err)
+		return SubBucketPage{}, err
 	}
 	if everything {
-		subs, err := s.store.ListSubBuckets(ctx, bucketName)
+		subs, next, err := s.store.ListSubBucketsPage(ctx, bucketName, startAfter, namePrefix, limit)
 		if err != nil {
-			return nil, fmt.Errorf("subbucket.List: %w", err)
+			return SubBucketPage{}, err
 		}
-		return summaries(subs), nil
+		return SubBucketPage{SubBuckets: summaries(subs), Next: next}, nil
 	}
 	// Who may list the bucket and still not its sub-buckets is refused them
 	// by a Deny, which holds whatever the bucket allows: refused through the
 	// gate, audited.
 	listsBucket, err := s.authz.Allowed(ctx, whole)
 	if err != nil {
-		return nil, fmt.Errorf("subbucket.List: %w", err)
+		return SubBucketPage{}, err
 	}
 	if listsBucket {
 		if err := s.authz.Authorize(ctx, followed); err != nil {
-			return nil, fmt.Errorf("subbucket.List: %w", err)
+			return SubBucketPage{}, err
 		}
 	}
-	subs, err := s.store.ListSubBuckets(ctx, bucketName)
+	visible, next, err := s.mayList(ctx, principal, bucketName, startAfter, namePrefix, limit)
 	switch {
 	case errors.Is(err, domain.ErrBucketNotFound) && !listsBucket:
-		return nil, s.refuse(ctx, asked, err)
+		return SubBucketPage{}, s.refuse(ctx, asked, err)
 	case err != nil:
-		return nil, fmt.Errorf("subbucket.List: %w", err)
-	}
-	visible, err := s.mayList(ctx, principal, bucketName, subs)
-	if err != nil {
-		return nil, fmt.Errorf("subbucket.List: %w", err)
+		return SubBucketPage{}, err
 	}
 	if len(visible) == 0 && !listsBucket {
-		if err := s.refuse(ctx, asked, nil); err != nil {
-			return nil, err
+		// Nothing on this page. Whoever sees nothing of the whole bucket is
+		// refused; a page of nothing from the start, of no prefix, says
+		// that already.
+		seesSome := false
+		if startAfter != "" || namePrefix != "" {
+			some, _, err := s.mayList(ctx, principal, bucketName, "", "", 1)
+			switch {
+			case errors.Is(err, domain.ErrBucketNotFound):
+				return SubBucketPage{}, s.refuse(ctx, asked, err)
+			case err != nil:
+				return SubBucketPage{}, err
+			}
+			seesSome = len(some) > 0
+		}
+		if !seesSome {
+			if err := s.refuse(ctx, asked, nil); err != nil {
+				return SubBucketPage{}, err
+			}
 		}
 	}
-	return summaries(visible), nil
+	return SubBucketPage{SubBuckets: summaries(visible), Next: next}, nil
 }
 
-// mayList returns those of the sub-buckets the caller may list the keys of.
-// The authorizer decides from the same reading of the sub-buckets.
-func (s *SubBucketService) mayList(ctx context.Context, principal iam.Principal, bucketName string, subs []bucket.SubBucket) ([]bucket.SubBucket, error) {
-	primeSubBuckets(ctx, bucketName, subs)
+// mayList returns, in name order, at most limit of the sub-buckets after
+// startAfter and of names that begin with namePrefix that the caller may
+// list the keys of, and the name of the last of them when more sub-buckets
+// follow it - visible or not - "" otherwise. It reads the store a page of
+// ports.MaxSubBucketPage at a time, for as long as it takes to find limit
+// or to come to the end, and tells the authorizer each page it read, so
+// that it decides from that reading (primeSubBuckets): never from a page
+// that it is all there is, unless it is.
+//
+// It begins no new page after MaxSearchTime: it answers what it found by
+// then with a continuation, and when that is nothing the error wraps
+// domain.ErrUnavailable - it cannot say where it stopped without naming a
+// sub-bucket the caller may not see.
+func (s *SubBucketService) mayList(ctx context.Context, principal iam.Principal, bucketName, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
+	began := s.clock.Now()
 	visible := []bucket.SubBucket{}
-	for _, sub := range subs {
-		listing := listRequest(principal, bucketName)
-		listing.ListPrefix = sub.Prefix()
-		allowed, err := s.authz.Allowed(ctx, listing)
-		switch {
-		case errors.Is(err, domain.ErrIntegrity):
-			// The stored policy of this sub-bucket is damaged, which the
-			// authorizer has logged; a listing of it is refused, and so it
-			// is not shown.
-			continue
-		case err != nil:
-			return nil, err
-		case allowed:
-			visible = append(visible, sub)
+	after := startAfter
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
 		}
+		subs, more, err := s.store.ListSubBucketsPage(ctx, bucketName, after, namePrefix, ports.MaxSubBucketPage)
+		if err != nil {
+			return nil, "", err
+		}
+		primeSubBuckets(ctx, bucketName, subs, after == "" && namePrefix == "" && more == "")
+		for i, sub := range subs {
+			listing := listRequest(principal, bucketName)
+			listing.ListPrefix = sub.Prefix()
+			allowed, err := s.authz.Allowed(ctx, listing)
+			switch {
+			case errors.Is(err, domain.ErrIntegrity):
+				// The stored policy of this sub-bucket is damaged, which the
+				// authorizer has logged; a listing of it is refused, and so it
+				// is not shown.
+				continue
+			case err != nil:
+				return nil, "", err
+			case !allowed:
+				continue
+			}
+			visible = append(visible, sub)
+			if len(visible) == limit {
+				if i < len(subs)-1 || more != "" {
+					return visible, sub.Name, nil
+				}
+				return visible, "", nil
+			}
+		}
+		if more == "" {
+			return visible, "", nil
+		}
+		if s.clock.Now().Sub(began) >= MaxSearchTime {
+			if len(visible) == 0 {
+				return nil, "", fmt.Errorf("%w: the sub-buckets of %s could not be decided in time", domain.ErrUnavailable, bucketName)
+			}
+			return visible, visible[len(visible)-1].Name, nil
+		}
+		after = more
 	}
-	return visible, nil
 }
 
 // refuse asks the authorizer the question a caller was found to see nothing
@@ -163,12 +262,9 @@ func (s *SubBucketService) mayList(ctx context.Context, principal iam.Principal,
 // otherwise an empty list.
 func (s *SubBucketService) refuse(ctx context.Context, asked iam.Request, notFound error) error {
 	if err := s.authz.Authorize(ctx, asked); err != nil {
-		return fmt.Errorf("subbucket.List: %w", err)
+		return fmt.Errorf("refused: %w", err)
 	}
-	if notFound != nil {
-		return fmt.Errorf("subbucket.List: %w", notFound)
-	}
-	return nil
+	return notFound
 }
 
 // follow asks the authorizer a request for a sub-bucket that follows a

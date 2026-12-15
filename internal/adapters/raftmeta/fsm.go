@@ -632,6 +632,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema11 {
+			// And for the release of schema 10 (ADR-0043). What a bucket
+			// record may hold under the name of the kind that only now
+			// means something goes first (schema11.go).
+			if err := enterSchema11(tx); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -770,6 +778,10 @@ func applyCreateBucket(tx *bbolt.Tx, b bucketRecord, now applied) (applyResult, 
 	if readStateSchema(tx) >= stateSchema5 {
 		stripDelivered(&b)
 	}
+	// So for the transformations, from schema 11 (enterSchema11).
+	if readStateSchema(tx) >= stateSchema11 {
+		stripTransformations(&b)
+	}
 	// Who created it is kept as it was said, when it can be: a name is
 	// judged by its bytes alone, as every build judges it (and only an entry
 	// of schema 4 still has one here).
@@ -856,6 +868,11 @@ func applyDeleteBucket(tx *bbolt.Tx, name string) (applyResult, error) {
 		return applyResult{}, err
 	}
 	if err := dropResync(tx, name); err != nil {
+		return applyResult{}, err
+	}
+	// The cursor of its transformations goes with it (schema 11), and the
+	// rows only that cursor held back.
+	if err := dropTransformCursor(tx, name); err != nil {
 		return applyResult{}, err
 	}
 	if err := buckets.Delete([]byte(name)); err != nil {

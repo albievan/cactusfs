@@ -68,7 +68,20 @@ func TestConsumersAndARNs(t *testing.T) {
 			t.Errorf("ParseARN(%q) = %+v, %v", tt.arn, got, err)
 		}
 	}
-	for _, text := range []string{"", "hook", "n:", ":hook", "x:hook", "n:Hook", "n:a:b", "N:hook", "n:hook ", "r:-a"} {
+	// The transformations of a bucket: named by the bucket, by no ARN.
+	for _, name := range []string{"photos", "my.photos-2026", "abc", strings.Repeat("b", 63)} {
+		transform := delivery.Consumer{Kind: delivery.ConsumerTransform, Target: name}
+		if got, err := delivery.ParseConsumer("t:" + name); err != nil || got != transform || got.String() != "t:"+name {
+			t.Errorf("ParseConsumer(t:%s) = %+v, %v", name, got, err)
+		}
+		if arn := transform.ARN(); arn != "" {
+			t.Errorf("the transformations of %s have the ARN %q", name, arn)
+		}
+	}
+	for _, text := range []string{
+		"", "hook", "n:", ":hook", "x:hook", "n:Hook", "n:a:b", "N:hook", "n:hook ", "r:-a", "n:a.b",
+		"t:", "t:ab", "t:Photos", "t:a_b", "t:a/b", "t:" + strings.Repeat("b", 64), "T:photos", "t:photos:x",
+	} {
 		if _, err := delivery.ParseConsumer(text); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("ParseConsumer(%q) = %v, want %v", text, err, domain.ErrInvalidArgument)
 		}
@@ -91,6 +104,7 @@ func FuzzParseARN(f *testing.F) {
 	f.Add("arn:cactusfs:replication:::site-b")
 	f.Add("arn:aws:sqs:eu-west-1:123456789012:queue")
 	f.Add("n:hook")
+	f.Add("t:photos")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, text string) {
 		consumer, err := delivery.ParseARN(text)
@@ -112,6 +126,13 @@ func FuzzParseARN(f *testing.F) {
 		}
 		if row.String() != text {
 			t.Fatalf("ParseConsumer(%q) = %+v, which is written %q", text, row, row.String())
+		}
+		if row.Kind == delivery.ConsumerTransform {
+			// The transformations of a bucket have no ARN.
+			if row.ARN() != "" {
+				t.Fatalf("%+v has the ARN %q", row, row.ARN())
+			}
+			return
 		}
 		if again, err := delivery.ParseARN(row.ARN()); err != nil || again != row {
 			t.Fatalf("the ARN of %+v reads as %+v, %v", row, again, err)

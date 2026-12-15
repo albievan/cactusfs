@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/oapi-codegen/runtime"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 const (
@@ -1174,6 +1175,16 @@ type BucketDetails struct {
 	PolicyIncluded bool `json:"policy_included"`
 }
 
+// BucketLifecycle The lifecycle rules of a bucket, in the order they were given; none is an empty list.
+type BucketLifecycle struct {
+	Rules []LifecycleRule `json:"rules"`
+}
+
+// BucketLifecyclePut What the lifecycle rules of a bucket are to be. To have none, remove them.
+type BucketLifecyclePut struct {
+	Rules []LifecycleRule `json:"rules"`
+}
+
 // BucketLinks defines model for BucketLinks.
 type BucketLinks struct {
 	// Arn The full resource name of the bucket, `arn:aws:s3:::<bucket>`.
@@ -1682,6 +1693,35 @@ type IdentityVia string
 type KeyPolicyVerdict struct {
 	Allowed    bool             `json:"allowed"`
 	Statements []CitedStatement `json:"statements"`
+}
+
+// LifecycleRule One lifecycle rule (ADR-0013): what becomes of the objects whose keys begin with `prefix` when they are
+// old enough. A field that is left out does nothing. A rule only ever removes.
+type LifecycleRule struct {
+	// AbortIncompleteDays Aborts a multipart upload that many days after it began.
+	AbortIncompleteDays *int `json:"abort_incomplete_days,omitempty"`
+
+	// Enabled Whether the rule is carried out. A rule that is not removes nothing.
+	Enabled bool `json:"enabled"`
+
+	// ExpirationDate Expires the current version of every object the rule is about at midnight UTC of that day.
+	ExpirationDate *openapi_types.Date `json:"expiration_date,omitempty"`
+
+	// ExpirationDays Expires the current version of an object that many days after it was made, from the first midnight
+	// UTC after. Where versions are kept, expiring makes a delete marker.
+	ExpirationDays *int `json:"expiration_days,omitempty"`
+
+	// ExpiredObjectDeleteMarker Removes a delete marker that is the only version left of its key.
+	ExpiredObjectDeleteMarker *bool `json:"expired_object_delete_marker,omitempty"`
+
+	// Id The rule's name, given once in the bucket. It may be left out.
+	Id *string `json:"id,omitempty"`
+
+	// NoncurrentDays Removes a version for good that many days after a newer one took its place.
+	NoncurrentDays *int `json:"noncurrent_days,omitempty"`
+
+	// Prefix The keys the rule is about. Left out, or empty, it is every key of the bucket.
+	Prefix *string `json:"prefix,omitempty"`
 }
 
 // LinkedGroup defines model for LinkedGroup.
@@ -3270,6 +3310,24 @@ type StartDeletionParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// DeleteBucketLifecycleParams defines parameters for DeleteBucketLifecycle.
+type DeleteBucketLifecycleParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// PutBucketLifecycleParams defines parameters for PutBucketLifecycle.
+type PutBucketLifecycleParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // DeleteBucketNotificationsParams defines parameters for DeleteBucketNotifications.
 type DeleteBucketNotificationsParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -3881,6 +3939,9 @@ type CreateBucketJSONRequestBody = BucketCreate
 // StartDeletionJSONRequestBody defines body for StartDeletion for application/json ContentType.
 type StartDeletionJSONRequestBody = DeletionRequest
 
+// PutBucketLifecycleJSONRequestBody defines body for PutBucketLifecycle for application/json ContentType.
+type PutBucketLifecycleJSONRequestBody = BucketLifecyclePut
+
 // PutBucketNotificationsJSONRequestBody defines body for PutBucketNotifications for application/json ContentType.
 type PutBucketNotificationsJSONRequestBody = BucketNotificationsPut
 
@@ -4006,6 +4067,15 @@ type ServerInterface interface {
 	// StartDeletion Delete objects in the background
 	// (POST /buckets/{bucket}/deletions)
 	StartDeletion(w http.ResponseWriter, r *http.Request, bucket BucketName, params StartDeletionParams)
+	// DeleteBucketLifecycle Remove the lifecycle rules of a bucket
+	// (DELETE /buckets/{bucket}/lifecycle)
+	DeleteBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket BucketName, params DeleteBucketLifecycleParams)
+	// GetBucketLifecycle Get the lifecycle rules of a bucket
+	// (GET /buckets/{bucket}/lifecycle)
+	GetBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket BucketName)
+	// PutBucketLifecycle Set the lifecycle rules of a bucket
+	// (PUT /buckets/{bucket}/lifecycle)
+	PutBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket BucketName, params PutBucketLifecycleParams)
 	// GetBucketLinks What is linked to a bucket - policies, roles, groups and users - and its full resource names
 	// (GET /buckets/{bucket}/links)
 	GetBucketLinks(w http.ResponseWriter, r *http.Request, bucket BucketName)
@@ -4973,6 +5043,191 @@ func (siw *ServerInterfaceWrapper) StartDeletion(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StartDeletion(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteBucketLifecycle operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBucketLifecycle(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteBucketLifecycleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBucketLifecycle(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBucketLifecycle operation middleware
+func (siw *ServerInterfaceWrapper) GetBucketLifecycle(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBucketLifecycle(w, r, bucket)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutBucketLifecycle operation middleware
+func (siw *ServerInterfaceWrapper) PutBucketLifecycle(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutBucketLifecycleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutBucketLifecycle(w, r, bucket, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -10661,6 +10916,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/tag-rules", wrapper.DeleteBucketTagRules)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/tag-rules", wrapper.GetBucketTagRules)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/tag-rules", wrapper.PutBucketTagRules)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/lifecycle", wrapper.DeleteBucketLifecycle)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/lifecycle", wrapper.GetBucketLifecycle)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/lifecycle", wrapper.PutBucketLifecycle)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/notifications", wrapper.DeleteBucketNotifications)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/notifications", wrapper.GetBucketNotifications)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/notifications", wrapper.PutBucketNotifications)
@@ -11175,6 +11433,127 @@ type StartDeletiondefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response StartDeletiondefaultApplicationProblemPlusJSONResponse) VisitStartDeletionResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBucketLifecycleRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params DeleteBucketLifecycleParams
+}
+
+type DeleteBucketLifecycleResponseObject interface {
+	VisitDeleteBucketLifecycleResponse(w http.ResponseWriter) error
+}
+
+type DeleteBucketLifecycle204Response struct{}
+
+func (response DeleteBucketLifecycle204Response) VisitDeleteBucketLifecycleResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBucketLifecycledefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteBucketLifecycledefaultApplicationProblemPlusJSONResponse) VisitDeleteBucketLifecycleResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketLifecycleRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+}
+
+type GetBucketLifecycleResponseObject interface {
+	VisitGetBucketLifecycleResponse(w http.ResponseWriter) error
+}
+
+type GetBucketLifecycle200JSONResponse BucketLifecycle
+
+func (response GetBucketLifecycle200JSONResponse) VisitGetBucketLifecycleResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketLifecycledefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetBucketLifecycledefaultApplicationProblemPlusJSONResponse) VisitGetBucketLifecycleResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBucketLifecycleRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params PutBucketLifecycleParams
+	Body   *PutBucketLifecycleJSONRequestBody
+}
+
+type PutBucketLifecycleResponseObject interface {
+	VisitPutBucketLifecycleResponse(w http.ResponseWriter) error
+}
+
+type PutBucketLifecycle200JSONResponse BucketLifecycle
+
+func (response PutBucketLifecycle200JSONResponse) VisitPutBucketLifecycleResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBucketLifecycle400ApplicationProblemPlusJSONResponse Problem
+
+func (response PutBucketLifecycle400ApplicationProblemPlusJSONResponse) VisitPutBucketLifecycleResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBucketLifecycledefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutBucketLifecycledefaultApplicationProblemPlusJSONResponse) VisitPutBucketLifecycleResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -15535,6 +15914,15 @@ type StrictServerInterface interface {
 	// StartDeletion Delete objects in the background
 	// (POST /buckets/{bucket}/deletions)
 	StartDeletion(ctx context.Context, request StartDeletionRequestObject) (StartDeletionResponseObject, error)
+	// DeleteBucketLifecycle Remove the lifecycle rules of a bucket
+	// (DELETE /buckets/{bucket}/lifecycle)
+	DeleteBucketLifecycle(ctx context.Context, request DeleteBucketLifecycleRequestObject) (DeleteBucketLifecycleResponseObject, error)
+	// GetBucketLifecycle Get the lifecycle rules of a bucket
+	// (GET /buckets/{bucket}/lifecycle)
+	GetBucketLifecycle(ctx context.Context, request GetBucketLifecycleRequestObject) (GetBucketLifecycleResponseObject, error)
+	// PutBucketLifecycle Set the lifecycle rules of a bucket
+	// (PUT /buckets/{bucket}/lifecycle)
+	PutBucketLifecycle(ctx context.Context, request PutBucketLifecycleRequestObject) (PutBucketLifecycleResponseObject, error)
 	// GetBucketLinks What is linked to a bucket - policies, roles, groups and users - and its full resource names
 	// (GET /buckets/{bucket}/links)
 	GetBucketLinks(ctx context.Context, request GetBucketLinksRequestObject) (GetBucketLinksResponseObject, error)
@@ -16136,6 +16524,93 @@ func (sh *strictHandler) StartDeletion(w http.ResponseWriter, r *http.Request, b
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(StartDeletionResponseObject); ok {
 		if err := validResponse.VisitStartDeletionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteBucketLifecycle operation middleware
+func (sh *strictHandler) DeleteBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket BucketName, params DeleteBucketLifecycleParams) {
+	var request DeleteBucketLifecycleRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteBucketLifecycle(ctx, request.(DeleteBucketLifecycleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBucketLifecycle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBucketLifecycleResponseObject); ok {
+		if err := validResponse.VisitDeleteBucketLifecycleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBucketLifecycle operation middleware
+func (sh *strictHandler) GetBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket BucketName) {
+	var request GetBucketLifecycleRequestObject
+
+	request.Bucket = bucket
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetBucketLifecycle(ctx, request.(GetBucketLifecycleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBucketLifecycle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBucketLifecycleResponseObject); ok {
+		if err := validResponse.VisitGetBucketLifecycleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutBucketLifecycle operation middleware
+func (sh *strictHandler) PutBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket BucketName, params PutBucketLifecycleParams) {
+	var request PutBucketLifecycleRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	var body PutBucketLifecycleJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutBucketLifecycle(ctx, request.(PutBucketLifecycleRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutBucketLifecycle")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutBucketLifecycleResponseObject); ok {
+		if err := validResponse.VisitPutBucketLifecycleResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

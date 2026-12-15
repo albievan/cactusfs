@@ -442,7 +442,9 @@ func TestTheSchema4FixtureIsCountedToItsManifest(t *testing.T) {
 	if got := rawState(t, store.fsm, bucketUsageBucket()); !reflect.DeepEqual(got, records) {
 		t.Errorf("after a restart the usage records are\n%v\nwant\n%v", got, records)
 	}
-	if got := stateSchema(t, store.fsm); got != stateSchema5 {
+	// This binary writes a put as schema 11 (ADR-0043), and the first
+	// entry of schema 11 makes the state schema 11.
+	if got := stateSchema(t, store.fsm); got != stateSchema11 {
 		t.Errorf("after a restart the state is of schema %d", got)
 	}
 	for i, u := range usages(names...) {
