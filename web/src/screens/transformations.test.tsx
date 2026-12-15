@@ -493,6 +493,47 @@ describe('the name transformations of a bucket', () => {
     });
   });
 
+  it('sends no target sub-bucket once the bucket itself is chosen for a rule saved with one', async () => {
+    const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
+    const api = node([saved], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    await screen.findByRole('list', { name: 'Name transformations of bucket photos' });
+    fireEvent.click(within(rowOf('items')).getByRole('button', { name: 'Edit items' }));
+    await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    await within(targetTree('catalogue')).findByRole('treeitem', { name: 'b' });
+    chooseInTree('catalogue', 'catalogue');
+    expect(within(targetTree('catalogue')).getByRole('treeitem', { name: 'catalogue' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    expect(whereTheCopiesGo()).toBe('catalogue › <item>/<GUID>.<ext>');
+    expect(form().textContent).toContain('are copied to catalogue/023123/<GUID>.jpg');
+    // The depth was read once for the form.
+    expect(api.callsTo('GET', '/settings/sub-buckets')).toHaveLength(1);
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    expect(sent).toEqual(ALBIE);
+    expect(sent !== undefined && 'target_sub_bucket' in sent).toBe(false);
+  });
+
+  it('reads the depth once for the form, not again for each bucket chosen', async () => {
+    const api = node([], TREE_ROUTES);
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    const target = await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    fireEvent.change(target, { target: { value: 'catalogue' } });
+    fireEvent.change(target, { target: { value: 'archive' } });
+    fireEvent.change(target, { target: { value: 'catalogue' } });
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/settings/sub-buckets')).toHaveLength(1);
+    });
+    expect(api.calls.filter((call) => call.path.endsWith('/subbucket-pages'))).toHaveLength(0);
+  });
+
   it('edits a rule in its place, keeping its ID', async () => {
     const api = node([ALBIE, SCANS], { 'PUT /buckets/photos/transformations': kept });
     render(<TransformationsSection bucket="photos" />);

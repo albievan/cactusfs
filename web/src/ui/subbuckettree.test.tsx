@@ -48,12 +48,9 @@ function pages(tree: Record<string, string[]>, denied: string[] = []): Handler {
   };
 }
 
-/** A node whose sub-buckets are those of `tree`, nesting at most `maxDepth` levels. */
-function node(tree = TREE, { maxDepth = 15, denied = [] as string[] } = {}): FakeApi {
-  return fakeApi({
-    'GET /settings/sub-buckets': () => json(200, { max_depth: maxDepth }),
-    'GET /buckets/catalogue/subbucket-pages': pages(tree, denied),
-  });
+/** A node whose sub-buckets are those of `tree`; the paths in `denied` are refused with 403. */
+function node(tree = TREE, { denied = [] as string[] } = {}): FakeApi {
+  return fakeApi({ 'GET /buckets/catalogue/subbucket-pages': pages(tree, denied) });
 }
 
 /** The reads of pages so far, with the parent each was of. */
@@ -63,12 +60,14 @@ function readsOf(api: FakeApi): Call[] {
 
 interface HarnessProps {
   initial?: string;
+  /** The deployment's depth, as the caller read it; undefined when it could not be. */
+  maxDepth?: number;
   onChoose?: (path: string) => void;
   pageSize?: number;
 }
 
 /** The tree as a form keeps it: the path chosen is the value shown. */
-function Harness({ initial = '', onChoose, pageSize }: HarnessProps) {
+function Harness({ initial = '', onChoose, pageSize, maxDepth = 15 }: HarnessProps) {
   const [value, setValue] = useState(initial);
   return (
     <SubBucketTree
@@ -78,6 +77,7 @@ function Harness({ initial = '', onChoose, pageSize }: HarnessProps) {
       crumbsLabel="Where the copies go"
       tail="<item>/<GUID>.<ext>"
       pageSize={pageSize}
+      maxDepth={maxDepth}
       onChange={(path) => {
         onChoose?.(path);
         setValue(path);
@@ -129,7 +129,7 @@ function focusedName(): string | null {
 }
 
 describe('the tree of sub-buckets', () => {
-  it('is all closed at first, the bucket its root and chosen, and reads nothing but the depth', async () => {
+  it('is all closed at first, the bucket its root and chosen, and reads nothing', async () => {
     const api = node();
     render(<Harness />);
 
@@ -143,10 +143,9 @@ describe('the tree of sub-buckets', () => {
     expect(within(tree()).getAllByRole('treeitem')).toHaveLength(1);
     expect(within(tree()).queryByRole('group')).toBeNull();
     expect(crumbs()).toBe('catalogue › <item>/<GUID>.<ext>');
-    await waitFor(() => {
-      expect(api.callsTo('GET', '/settings/sub-buckets')).toHaveLength(1);
-    });
-    expect(readsOf(api)).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The depth is the caller's to read, once (Transformations reads it).
+    expect(api.calls).toHaveLength(0);
   });
 
   it('reads the sub-buckets inside a node when it is opened or chosen, with its parent, and shows them closed', async () => {
@@ -254,7 +253,7 @@ describe('the tree of sub-buckets', () => {
     expect(last?.query.get('start_after')).toBe('ca');
 
     fireEvent.change(filter, { target: { value: 'q' } });
-    expect(await screen.findByText('No sub-bucket of bucket catalogue you may see begins with q.')).toBeDefined();
+    expect(await within(tree()).findByText('No sub-bucket of bucket catalogue you may see begins with q.')).toBeDefined();
     // Filtered to nothing is not a leaf: the level keeps its toggle.
     expect(item('catalogue').getAttribute('aria-expanded')).toBe('true');
   });
@@ -368,8 +367,8 @@ describe('the tree of sub-buckets', () => {
     }
   });
 
-  it('never asks for an object: it reads only the pages of sub-buckets and the depth', async () => {
-    const api = node(TREE, { maxDepth: 15 });
+  it('never asks for an object: it reads only the pages of sub-buckets', async () => {
+    const api = node(TREE);
     render(<Harness pageSize={2} />);
     toggle('catalogue');
     await within(tree()).findByRole('treeitem', { name: 'a' });
@@ -389,15 +388,15 @@ describe('the tree of sub-buckets', () => {
     expect(api.calls.length).toBeGreaterThan(5);
     for (const call of api.calls) {
       expect(call.method).toBe('GET');
-      expect(['/settings/sub-buckets', '/buckets/catalogue/subbucket-pages']).toContain(call.path);
+      expect(call.path).toBe('/buckets/catalogue/subbucket-pages');
       expect(call.path).not.toMatch(/object/);
     }
   });
 
   it('shows a node at the deployment’s depth, and does not let it be chosen, saying why', async () => {
     const chosen = vi.fn();
-    node(TREE, { maxDepth: 2 });
-    render(<Harness onChoose={chosen} />);
+    node(TREE);
+    render(<Harness onChoose={chosen} maxDepth={2} />);
     toggle('catalogue');
     await within(tree()).findByRole('treeitem', { name: 'a' });
     choose('a');
@@ -426,13 +425,12 @@ describe('the tree of sub-buckets', () => {
     expect(item('catalogue').hasAttribute('aria-describedby')).toBe(false);
   });
 
-  it('lets the API decide when the depth cannot be read', async () => {
+  it('lets the API decide when the depth could not be read', async () => {
     const chosen = vi.fn();
-    fakeApi({
-      'GET /settings/sub-buckets': () => refusal(403, 'AccessDenied', 'Access denied'),
-      'GET /buckets/catalogue/subbucket-pages': pages(TREE),
-    });
-    render(<Harness onChoose={chosen} />);
+    node(TREE);
+    render(
+      <SubBucketTree bucket="catalogue" value="" label="Target sub-bucket" onChange={chosen} />,
+    );
     toggle('catalogue');
     await within(tree()).findByRole('treeitem', { name: 'a' });
     choose('a');
@@ -482,3 +480,336 @@ describe('the tree of sub-buckets', () => {
     });
   });
 });
+
+/** A request held by the fake API until the test answers it. */
+interface Held {
+  call: Call;
+  answer: (response: Response) => void;
+}
+
+/**
+ * A node whose answers are those of `tree`, except the requests `hold`
+ * picks: those wait until the test answers them, as a slow node would.
+ */
+function slowNode(tree: Record<string, string[]>, hold: (call: Call) => boolean): { api: FakeApi; held: Held[] } {
+  const held: Held[] = [];
+  const answer = pages(tree);
+  const api = fakeApi({
+    'GET /buckets/catalogue/subbucket-pages': (call) =>
+      hold(call)
+        ? (new Promise<Response>((resolve) => {
+            held.push({ call, answer: resolve });
+          }) as unknown as Response)
+        : answer(call),
+  });
+  return { api, held };
+}
+
+/** Lets the answers given so far be taken in. */
+async function settle() {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+function summaries(parent: string, names: string[]) {
+  return names.map((name) => ({ name, path: parent === '' ? name : `${parent}/${name}`, created_at: CREATED }));
+}
+
+function filterOf(where: string): HTMLElement {
+  return screen.getByRole('searchbox', { name: `Filter the sub-buckets of ${where}` });
+}
+
+describe('the tree of sub-buckets, when answers are slow, late or refused', () => {
+  const FOUR = { ...TREE, '': ['a', 'b', 'c', 'ca'] };
+
+  it('drops a Load more answered after the filter changed', async () => {
+    const { held } = slowNode(FOUR, (call) => call.query.get('start_after') === 'b' && !call.query.has('prefix'));
+    render(<Harness pageSize={2} />);
+    toggle('catalogue');
+    fireEvent.click(item(await nameOfMore()).querySelector('.sbt-row') ?? tree());
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+
+    fireEvent.change(filterOf('bucket catalogue'), { target: { value: 'c' } });
+    expect(await within(tree()).findByRole('treeitem', { name: 'ca' })).toBeDefined();
+    held[0]?.answer(json(200, { items: summaries('', ['zz']) }));
+    await settle();
+    expect(within(tree()).queryByRole('treeitem', { name: 'zz' })).toBeNull();
+    expect(within(tree()).getByRole('treeitem', { name: 'c' })).toBeDefined();
+  });
+
+  it('drops a Load more that failed after the filter changed', async () => {
+    const { held } = slowNode(FOUR, (call) => call.query.get('start_after') === 'b' && !call.query.has('prefix'));
+    render(<Harness pageSize={2} />);
+    toggle('catalogue');
+    fireEvent.click(item(await nameOfMore()).querySelector('.sbt-row') ?? tree());
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    fireEvent.change(filterOf('bucket catalogue'), { target: { value: 'c' } });
+    await within(tree()).findByRole('treeitem', { name: 'ca' });
+    held[0]?.answer(refusal(500, 'InternalError', 'Internal error'));
+    await settle();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it("keeps a later filter's answer when an earlier one's comes after it", async () => {
+    const { held } = slowNode(FOUR, (call) => call.query.get('prefix') === 'a');
+    render(<Harness pageSize={2} />);
+    toggle('catalogue');
+    await within(tree()).findByRole('treeitem', { name: /^Load more/ });
+
+    fireEvent.change(filterOf('bucket catalogue'), { target: { value: 'a' } });
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    fireEvent.change(filterOf('bucket catalogue'), { target: { value: 'c' } });
+    expect(await within(tree()).findByRole('treeitem', { name: 'ca' })).toBeDefined();
+    held[0]?.answer(json(200, { items: summaries('', ['a']) }));
+    await settle();
+    expect(within(tree()).queryByRole('treeitem', { name: 'a' })).toBeNull();
+    expect(within(tree()).getByRole('treeitem', { name: 'ca' })).toBeDefined();
+  });
+
+  it("keeps a later filter's answer when an earlier one fails after it", async () => {
+    const { held } = slowNode(FOUR, (call) => call.query.get('prefix') === 'a');
+    render(<Harness pageSize={2} />);
+    toggle('catalogue');
+    await within(tree()).findByRole('treeitem', { name: /^Load more/ });
+    fireEvent.change(filterOf('bucket catalogue'), { target: { value: 'a' } });
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    fireEvent.change(filterOf('bucket catalogue'), { target: { value: 'c' } });
+    await within(tree()).findByRole('treeitem', { name: 'ca' });
+    held[0]?.answer(refusal(503, 'Unavailable', 'Unavailable'));
+    await settle();
+    expect(within(tree()).queryByText(/could not be read/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('says that a nested level could not be read (503), and reads it again when asked', async () => {
+    let refuse = true;
+    const answer = pages(TREE);
+    fakeApi({
+      'GET /buckets/catalogue/subbucket-pages': (call) => {
+        if (call.query.get('parent') === 'a' && refuse) {
+          refuse = false;
+          return refusal(503, 'Unavailable', 'Unavailable');
+        }
+        return answer(call);
+      },
+    });
+    render(<Harness />);
+    toggle('catalogue');
+    await within(tree()).findByRole('treeitem', { name: 'a' });
+    choose('a');
+
+    expect(await within(item('a')).findByText('The sub-buckets of a could not be read.')).toBeDefined();
+    const why = document.getElementById(item('a').getAttribute('aria-describedby') ?? '');
+    expect(why?.textContent).toBe('The sub-buckets of a could not be read.');
+    expect((await screen.findByRole('alert')).textContent).toContain('metadata level 12');
+    // The way to read it again is outside the tree, whose groups hold only treeitems.
+    const again = screen.getByRole('button', { name: 'Try again' });
+    expect(tree().contains(again)).toBe(false);
+    fireEvent.click(again);
+    expect(await within(tree()).findByRole('treeitem', { name: 'x' })).toBeDefined();
+    expect(item('a').hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('goes on down a saved path once a level that failed is read again', async () => {
+    let refuse = true;
+    const answer = pages(TREE);
+    const api = fakeApi({
+      'GET /buckets/catalogue/subbucket-pages': (call) => {
+        if (!call.query.has('parent') && refuse) {
+          refuse = false;
+          return refusal(503, 'Unavailable', 'Unavailable');
+        }
+        return answer(call);
+      },
+    });
+    render(<Harness initial="a/x" />);
+    expect(await within(item('catalogue')).findByText('The sub-buckets of bucket catalogue could not be read.')).toBeDefined();
+    expect(readsOf(api)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    const x = await within(tree()).findByRole('treeitem', { name: 'x' });
+    expect(x.getAttribute('aria-selected')).toBe('true');
+    expect(item('a').getAttribute('aria-expanded')).toBe('true');
+    await waitFor(() => {
+      expect(readsOf(api).map((call) => call.query.get('parent'))).toEqual([null, null, 'a', 'a/x']);
+    });
+    expect(within(tree()).queryByText('Loading…')).toBeNull();
+  });
+
+  it('reads a level left unread when a saved path could not be followed, once it is opened', async () => {
+    // The root is refused: nothing below it is marked as being read, so
+    // opening by hand after the root is read again reads it.
+    let refuse = true;
+    const answer = pages(TREE);
+    fakeApi({
+      'GET /buckets/catalogue/subbucket-pages': (call) => {
+        if (call.query.get('prefix') === 'c' && refuse) {
+          refuse = false;
+          return refusal(500, 'InternalError', 'Internal error');
+        }
+        return answer(call);
+      },
+    });
+    // c is beyond the first page and cannot be found by its name: the walk ends at the bucket.
+    render(<Harness initial="c/z" pageSize={2} />);
+    await within(tree()).findByRole('treeitem', { name: 'b' });
+    await settle();
+    expect(within(tree()).queryByRole('treeitem', { name: 'c' })).toBeNull();
+    fireEvent.click(item('Load more sub-buckets of bucket catalogue').querySelector('.sbt-row') ?? tree());
+    await within(tree()).findByRole('treeitem', { name: 'c' });
+    toggle('c');
+    expect(await within(tree()).findByRole('treeitem', { name: 'z' })).toBeDefined();
+  });
+
+  it('gives up every read in flight when it goes, the search for a saved sub-bucket included', async () => {
+    const first = slowNode(TREE, () => true);
+    const view = render(<Harness />);
+    toggle('catalogue');
+    await waitFor(() => {
+      expect(first.held).toHaveLength(1);
+    });
+    view.unmount();
+    expect(first.held[0]?.call.signal.aborted).toBe(true);
+
+    const second = slowNode({ ...TREE, '': ['a', 'b', 'c'] }, (call) => call.query.get('prefix') === 'c');
+    const again = render(<Harness initial="c/z" pageSize={2} />);
+    await waitFor(() => {
+      expect(second.held).toHaveLength(1);
+    });
+    again.unmount();
+    expect(second.held[0]?.call.signal.aborted).toBe(true);
+  });
+});
+
+describe('the tree of sub-buckets, further', () => {
+  it('says to assistive technology what it learns of the level the keyboard is in', async () => {
+    node(TREE, { denied: ['c'] });
+    render(<Harness />);
+    toggle('catalogue');
+    await within(tree()).findByRole('treeitem', { name: 'c' });
+    choose('c');
+    const said = screen.getByRole('status', { name: 'Sub-buckets of the place in the tree' });
+    await waitFor(() => {
+      expect(said.textContent).toBe('You may not see the sub-buckets of c.');
+    });
+    expect(document.getElementById(item('c').getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+      'You may not see the sub-buckets of c.',
+    );
+  });
+
+  it('goes to a node by the first letters of its name, and opens the siblings of one with *', async () => {
+    node({ ...TREE, '': ['alpha', 'beta', 'bravo', 'c'], alpha: ['x'], beta: [], bravo: ['q'] });
+    render(<Harness />);
+    item('catalogue').focus();
+    press('ArrowRight');
+    await within(tree()).findByRole('treeitem', { name: 'alpha' });
+
+    // A letter goes to the next name beginning with it, the same letter again to the one after.
+    const pauseTyping = () => new Promise((resolve) => setTimeout(resolve, 600));
+    press('b');
+    expect(focusedName()).toBe('beta');
+    press('b');
+    expect(focusedName()).toBe('bravo');
+    // After a pause, a new search.
+    await pauseTyping();
+    press('c');
+    expect(focusedName()).toBe('c');
+    // Letters typed together are one name's beginning.
+    await pauseTyping();
+    press('Home');
+    press('b');
+    press('r');
+    expect(focusedName()).toBe('bravo');
+
+    press('*');
+    expect(await within(tree()).findByRole('treeitem', { name: 'x' })).toBeDefined();
+    expect(await within(tree()).findByRole('treeitem', { name: 'q' })).toBeDefined();
+    expect(item('alpha').getAttribute('aria-expanded')).toBe('true');
+    expect(item('bravo').getAttribute('aria-expanded')).toBe('true');
+    await waitFor(() => {
+      expect(item('beta').hasAttribute('aria-expanded')).toBe(false);
+    });
+  });
+
+  it('is marked disabled, and chooses nothing, while disabled', async () => {
+    node();
+    const chosen = vi.fn();
+    render(<SubBucketTree bucket="catalogue" value="" label="Target sub-bucket" disabled onChange={chosen} />);
+    expect(tree().getAttribute('aria-disabled')).toBe('true');
+    toggle('catalogue');
+    await within(tree()).findByRole('treeitem', { name: 'a' });
+    choose('a');
+    expect(chosen).not.toHaveBeenCalled();
+  });
+
+  it('shows a node at the deepest level a sub-bucket can have without a toggle, and never lists inside it', async () => {
+    const chain = Array.from({ length: 15 }, (_, index) => `l${String(index + 1)}`);
+    const deep: Record<string, string[]> = { '': ['l1'] };
+    for (let index = 0; index < chain.length; index += 1) {
+      const below = chain[index + 1];
+      deep[chain.slice(0, index + 1).join('/')] = below === undefined ? [] : [below];
+    }
+    const api = node(deep);
+    render(<Harness initial={chain.slice(0, 14).join('/')} />);
+    const last = await within(tree()).findByRole('treeitem', { name: 'l15' });
+    expect(last.hasAttribute('aria-expanded')).toBe(false);
+    expect(last.querySelector('.bi-caret-right-fill')).toBeNull();
+    choose('l15');
+    last.focus();
+    fireEvent.keyDown(last, { key: 'ArrowRight' });
+    await settle();
+    expect(readsOf(api).every((call) => (call.query.get('parent') ?? '').split('/').length <= 14)).toBe(true);
+    expect(last.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('starts afresh for another bucket', async () => {
+    fakeApi({
+      'GET /buckets/catalogue/subbucket-pages': pages(TREE),
+      'GET /buckets/archive/subbucket-pages': pages({ '': ['old'], old: [] }),
+    });
+    const onChange = vi.fn();
+    const view = render(<SubBucketTree bucket="catalogue" value="" label="Target sub-bucket" onChange={onChange} />);
+    toggle('catalogue');
+    await within(tree()).findByRole('treeitem', { name: 'a' });
+    view.rerender(<SubBucketTree bucket="archive" value="" label="Target sub-bucket" onChange={onChange} />);
+    expect(within(tree()).getAllByRole('treeitem')).toHaveLength(1);
+    expect(item('archive').getAttribute('aria-expanded')).toBe('false');
+    toggle('archive');
+    expect(await within(tree()).findByRole('treeitem', { name: 'old' })).toBeDefined();
+  });
+
+  it('gives the keyboard to the level when Load more brought nothing and nothing follows', async () => {
+    fakeApi({
+      'GET /buckets/catalogue/subbucket-pages': (call) =>
+        call.query.has('start_after')
+          ? json(200, { items: [] })
+          : json(200, { items: summaries('', ['a', 'b']), next_start_after: 'b' }),
+    });
+    render(<Harness pageSize={2} />);
+    item('catalogue').focus();
+    press('ArrowRight');
+    await within(tree()).findByRole('treeitem', { name: /^Load more/ });
+    press('End');
+    press('Enter');
+    await waitFor(() => {
+      expect(within(tree()).queryByRole('treeitem', { name: /^Load more/ })).toBeNull();
+    });
+    await waitFor(() => {
+      expect(focusedName()).toBe('catalogue');
+    });
+  });
+});
+
+/** The name of the Load more row of the bucket's level, once it is shown. */
+async function nameOfMore(): Promise<string> {
+  const more = await within(tree()).findByRole('treeitem', { name: /^Load more/ });
+  return more.getAttribute('aria-label') ?? '';
+}

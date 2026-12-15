@@ -4707,18 +4707,22 @@ details[open] > summary .node-card-mark {
   text-decoration: underline;
 }
 
+/* What is said of an open node's level, under its row and above its
+   children: the node's description, not an item of its group. */
 .sbt-note {
-  padding: 0.15rem 0.4rem 0.15rem 0.35rem;
+  padding: 0.15rem 0.4rem 0.15rem 1.6rem;
   font-size: 0.875rem;
   color: var(--muted);
 }
 
-.sbt-note .loading {
-  margin: 0;
-}
-
-.sbt-filter {
-  padding: 0.2rem 0 0.2rem 0.35rem;
+/* The filter of the level the keyboard is in, and a way to read it again:
+   under the tree, outside it. */
+.sbt-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: flex-start;
+  margin-top: 0.4rem;
 }
 
 .sbt-filter-input {

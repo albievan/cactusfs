@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type Dispatch,
+  type KeyboardEvent,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
 
 import type { SubBucketPage } from '../api/client';
-import { Loading } from './Loading';
 import { firstOf, LoadFailure, olderNode, refused, type Explain } from './sections';
 import {
   childPath,
@@ -11,7 +19,6 @@ import {
   readSubBucketPage,
   SUB_BUCKET_PAGE_SIZE,
   useDebounced,
-  useSubBucketDepth,
 } from './subBucketPages';
 
 /** A sub-bucket shown in the tree: the last segment of its path, and the path. */
@@ -39,6 +46,8 @@ interface Level {
   /** Children found by name to show a saved path beyond the pages read; kept whatever is read. */
   revealed: Child[];
 }
+
+type Levels = Record<string, Level>;
 
 /** A level that is being read, for the first time or again with `asked`. */
 function loadingLevel(previous: Level | undefined, asked: string): Level {
@@ -85,6 +94,15 @@ function isLeaf(level: Level | undefined): boolean {
   );
 }
 
+/**
+ * Whether the sub-buckets inside a node can be listed at all: `parent` is a
+ * path of at most 14 segments in the contract, so a node at the deepest
+ * level a sub-bucket can have (15) has none, and is not read.
+ */
+function canOpen(path: string): boolean {
+  return depthOf(path) < MAX_SUB_BUCKET_DEPTH;
+}
+
 /** The path a node is in: `a` for `a/b`, the bucket ("") for `a`. */
 function parentOf(path: string): string {
   const slash = path.lastIndexOf('/');
@@ -120,6 +138,221 @@ export function tooDeepWords(path: string, maxDepth: number): string {
   return `${path} cannot be chosen: what is made inside it would be at level ${String(depthOf(path) + 1)}, deeper than the ${String(maxDepth)} levels this deployment allows.`;
 }
 
+/** What is said of a level, in the tree and to assistive technology, or null for nothing. */
+function noteOf(where: string, level: Level): string | null {
+  switch (level.state) {
+    case 'loading':
+      return 'Loading…';
+    case 'denied':
+      return `You may not see the sub-buckets of ${where}.`;
+    case 'failed':
+      return `The sub-buckets of ${where} could not be read.`;
+    default:
+      return level.asked !== '' && shownOf(level).length === 0
+        ? `No sub-bucket of ${where} you may see begins with ${level.asked}.`
+        : null;
+  }
+}
+
+/**
+ * The reads of one tree: each level's in flight, so that a newer read of a
+ * level gives the older up and an answer that comes after it is dropped,
+ * and the walk down a saved path. Every read takes a signal; all are given
+ * up when the tree goes. It holds no state that is shown: what it learns is
+ * set into the tree's state.
+ */
+class TreeReads {
+  private readonly slots = new Map<string, AbortController>();
+  private readonly bucket: string;
+  private readonly pageSize: number;
+  private readonly setLevels: Dispatch<SetStateAction<Levels>>;
+  private readonly setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  /** The saved path still to be shown opened; "" once it is, or once the walk stopped. */
+  private revealing: string;
+
+  constructor(
+    bucket: string,
+    pageSize: number,
+    setLevels: Dispatch<SetStateAction<Levels>>,
+    setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>,
+    revealing: string,
+  ) {
+    this.bucket = bucket;
+    this.pageSize = pageSize;
+    this.setLevels = setLevels;
+    this.setExpanded = setExpanded;
+    this.revealing = revealing;
+  }
+
+  /** Begins the walk down the saved path: the bucket's level, marked as being read already. */
+  start(): void {
+    if (this.revealing !== '') {
+      this.fetch('', '');
+    }
+  }
+
+  /** Gives every read up: the tree is going. */
+  abortAll(): void {
+    for (const controller of this.slots.values()) {
+      controller.abort();
+    }
+    this.slots.clear();
+  }
+
+  /** Whether a read of the level is in flight. */
+  inFlight(path: string): boolean {
+    return this.slots.has(path);
+  }
+
+  /** Stops the walk down the saved path: somebody chose another place. */
+  stopRevealing(): void {
+    this.revealing = '';
+  }
+
+  /** Reads a level from its first page, for the names beginning with `asked`. */
+  read(path: string, asked: string): void {
+    this.setLevels((previous) => ({ ...previous, [path]: loadingLevel(previous[path], asked) }));
+    this.fetch(path, asked);
+  }
+
+  /** Reads the page after `startAfter`; `onDone` is told what it brought, unless it was given up. */
+  loadMore(path: string, asked: string, startAfter: string, onDone: (children: Child[], next: string | undefined) => void): void {
+    const controller = this.take(path);
+    this.update(path, (level) => ({ ...level, loadingMore: true, moreError: null }));
+    readSubBucketPage(this.bucket, { parent: path, prefix: asked, startAfter, limit: this.pageSize }, controller.signal).then(
+      (page) => {
+        this.done(path, controller);
+        if (controller.signal.aborted) {
+          return;
+        }
+        const children = childrenOf(page, path);
+        this.update(path, (level) => ({
+          ...level,
+          items: [...level.items, ...children],
+          next: page.next_start_after,
+          loadingMore: false,
+        }));
+        onDone(children, page.next_start_after);
+      },
+      (error: unknown) => {
+        this.done(path, controller);
+        if (controller.signal.aborted) {
+          return;
+        }
+        this.update(path, (level) => ({ ...level, loadingMore: false, moreError: error }));
+      },
+    );
+  }
+
+  private take(key: string): AbortController {
+    this.slots.get(key)?.abort();
+    const controller = new AbortController();
+    this.slots.set(key, controller);
+    return controller;
+  }
+
+  private done(key: string, controller: AbortController): void {
+    if (this.slots.get(key) === controller) {
+      this.slots.delete(key);
+    }
+  }
+
+  private update(path: string, change: (level: Level) => Level): void {
+    this.setLevels((previous) => {
+      const level = previous[path];
+      return level === undefined ? previous : { ...previous, [path]: change(level) };
+    });
+  }
+
+  private fetch(path: string, asked: string): void {
+    const controller = this.take(path);
+    readSubBucketPage(this.bucket, { parent: path, prefix: asked, limit: this.pageSize }, controller.signal).then(
+      (page) => {
+        this.done(path, controller);
+        if (controller.signal.aborted) {
+          return;
+        }
+        const children = childrenOf(page, path);
+        this.update(path, (level) => ({
+          ...level,
+          state: 'ready',
+          error: null,
+          items: children,
+          next: page.next_start_after,
+          paged: level.paged || page.next_start_after !== undefined,
+        }));
+        if (asked === '') {
+          this.advance(path, children);
+        }
+      },
+      (error: unknown) => {
+        this.done(path, controller);
+        if (controller.signal.aborted) {
+          return;
+        }
+        this.update(path, (level) => ({ ...level, state: refused(error) ? 'denied' : 'failed', error }));
+      },
+    );
+  }
+
+  /**
+   * One step down the saved path, once the level `path` on it was read: the
+   * next sub-bucket on it is opened - found by its name when it is beyond
+   * the first page (the first name with it as a prefix is it). A level that
+   * fails to read holds the walk where it is: read again, it goes on. A
+   * sub-bucket on the path that is not there ends it.
+   */
+  private advance(path: string, children: Child[]): void {
+    const target = this.revealing;
+    const prefix = path === '' ? '' : `${path}/`;
+    if (target === '' || !target.startsWith(prefix)) {
+      return;
+    }
+    if (path === target) {
+      this.revealing = '';
+      return;
+    }
+    const segment = target.slice(prefix.length).split('/')[0] ?? '';
+    const next = childPath(path, segment);
+    if (children.some((child) => child.path === next)) {
+      this.open(next);
+      return;
+    }
+    const key = `?${path}`;
+    const controller = this.take(key);
+    readSubBucketPage(this.bucket, { parent: path, prefix: segment, limit: 1 }, controller.signal).then(
+      (page) => {
+        this.done(key, controller);
+        if (controller.signal.aborted) {
+          return;
+        }
+        const found = childrenOf(page, path).find((child) => child.name === segment);
+        if (found === undefined) {
+          this.revealing = '';
+          return;
+        }
+        this.update(path, (level) => ({ ...level, revealed: [...level.revealed, found] }));
+        this.open(next);
+      },
+      () => {
+        this.done(key, controller);
+        if (!controller.signal.aborted) {
+          this.revealing = '';
+        }
+      },
+    );
+  }
+
+  private open(path: string): void {
+    if (!canOpen(path)) {
+      this.revealing = '';
+      return;
+    }
+    this.setExpanded((previous) => new Set(previous).add(path));
+    this.read(path, '');
+  }
+}
+
 interface SubBucketTreeProps {
   /** The bucket at the root of the tree. */
   bucket: string;
@@ -129,6 +362,12 @@ interface SubBucketTreeProps {
   onChange: (path: string) => void;
   /** The name of the tree, for assistive technology. */
   label: string;
+  /**
+   * The deployment's maximum depth of sub-buckets (`GET /settings/sub-buckets`),
+   * read by the caller once; undefined when it could not be read - the tree
+   * then goes by what the contract allows (15), and the API decides.
+   */
+  maxDepth?: number;
   /** What the breadcrumb under the tree ends with: `<item>/<GUID>.<ext>`; none for nothing. */
   tail?: string;
   /** The name of the breadcrumb. */
@@ -147,149 +386,69 @@ interface SubBucketTreeProps {
  * and a level with more pages offers "Load more" and a filter. A node whose
  * read came back empty loses its toggle. A WAI-ARIA tree with one tab stop:
  * the arrows, Home and End move, Right opens, Left closes, Enter and Space
- * choose. A node at the deployment's depth is shown and cannot be chosen,
- * since what is made inside it would be too deep. With a saved `value` the
- * tree opens along its path, finding each sub-bucket on it by name where it
- * is beyond the first page. Who may see which is the API's to say.
+ * choose, a typed name goes to it and `*` opens a node's siblings. A node at
+ * the deployment's depth is shown and cannot be chosen, since what is made
+ * inside it would be too deep. With a saved `value` the tree opens along its
+ * path, finding each sub-bucket on it by name where it is beyond the first
+ * page. Another bucket starts a fresh tree. Who may see which is the API's to
+ * say.
  */
-export function SubBucketTree({
+export function SubBucketTree(props: SubBucketTreeProps) {
+  return <TreeOfBucket key={props.bucket} {...props} />;
+}
+
+function TreeOfBucket({
   bucket,
   value,
   onChange,
   label,
+  maxDepth: setting,
   tail,
   crumbsLabel = 'The place chosen',
   disabled = false,
   pageSize = SUB_BUCKET_PAGE_SIZE,
 }: SubBucketTreeProps) {
   const baseId = useId();
-  const depth = useSubBucketDepth();
-  // What the setting says, or - while it is read and when it cannot be -
-  // what the contract allows: the API then decides.
-  const maxDepth = depth.maxDepth ?? MAX_SUB_BUCKET_DEPTH;
+  const maxDepth = setting ?? MAX_SUB_BUCKET_DEPTH;
   // The path the tree opened with: it is shown opened along it.
   const [initialPath] = useState(value);
-  const [levels, setLevels] = useState<Record<string, Level>>(() =>
-    initialPath === '' ? {} : Object.fromEntries(chainOf(initialPath).map((path) => [path, loadingLevel(undefined, '')])),
-  );
+  // Only the bucket's level is known to be read at first; each level below
+  // it is made just before it is read, so none waits for a read never made.
+  const [levels, setLevels] = useState<Levels>((): Levels => (initialPath === '' ? {} : { '': loadingLevel(undefined, '') }));
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() =>
-    initialPath === '' ? new Set() : new Set(chainOf(initialPath)),
+    initialPath === '' ? new Set() : new Set(['']),
   );
+  const [reads] = useState(() => new TreeReads(bucket, pageSize, setLevels, setExpanded, initialPath));
   const [focused, setFocused] = useState(nodeRow(initialPath));
   const [why, setWhy] = useState<string | null>(null);
   const treeRef = useRef<HTMLUListElement>(null);
   const focusWanted = useRef(false);
-  // The read in flight for each level: a newer one gives the older up.
-  const slots = useRef(new Map<string, AbortController>());
+  const typed = useRef({ text: '', at: 0 });
 
   useEffect(() => {
-    const inFlight = slots.current;
+    reads.start();
     return () => {
-      for (const controller of inFlight.values()) {
-        controller.abort();
-      }
+      reads.abortAll();
     };
-  }, []);
+  }, [reads]);
 
-  const slot = useCallback((path: string): AbortController => {
-    slots.current.get(path)?.abort();
-    const controller = new AbortController();
-    slots.current.set(path, controller);
-    return controller;
-  }, []);
-
-  const update = useCallback((path: string, change: (level: Level) => Level) => {
-    setLevels((previous) => {
-      const level = previous[path];
-      return level === undefined ? previous : { ...previous, [path]: change(level) };
-    });
-  }, []);
-
-  /** Reads the first page of a level, already marked as being read; the children read, or undefined. */
-  const fetchLevel = useCallback(
-    (path: string, asked: string): Promise<Child[] | undefined> => {
-      const controller = slot(path);
-      return readSubBucketPage(bucket, { parent: path, prefix: asked, limit: pageSize }, controller.signal).then(
-        (page) => {
-          if (controller.signal.aborted) {
-            return undefined;
-          }
-          const children = childrenOf(page, path);
-          update(path, (level) => ({
-            ...level,
-            state: 'ready',
-            error: null,
-            items: children,
-            next: page.next_start_after,
-            paged: level.paged || page.next_start_after !== undefined,
-          }));
-          return children;
-        },
-        (error: unknown) => {
-          if (!controller.signal.aborted) {
-            update(path, (level) => ({ ...level, state: refused(error) ? 'denied' : 'failed', error }));
-          }
-          return undefined;
-        },
-      );
-    },
-    [bucket, pageSize, slot, update],
-  );
-
-  /** Finds a child by its name, wherever it is in the pages: the first name that begins with it is it, if it is there. */
-  const findChild = useCallback(
-    (parent: string, name: string): Promise<Child | undefined> =>
-      readSubBucketPage(bucket, { parent, prefix: name, limit: 1 }).then(
-        (page) => childrenOf(page, parent).find((child) => child.name === name),
-        () => undefined,
-      ),
-    [bucket],
-  );
-
-  // A saved path is shown opened: each level on it is read in turn, and a
-  // sub-bucket on it beyond the first page is found by its name.
-  useEffect(() => {
-    if (initialPath === '') {
-      return;
-    }
-    let gone = false;
-    const segments = initialPath.split('/');
-    const walk = async () => {
-      let parent = '';
-      for (let index = 0; ; index += 1) {
-        const children = await fetchLevel(parent, '');
-        const segment = segments[index];
-        if (gone || children === undefined || segment === undefined) {
-          return;
-        }
-        const path = childPath(parent, segment);
-        if (!children.some((child) => child.path === path)) {
-          const found = await findChild(parent, segment);
-          if (gone || found === undefined) {
-            return;
-          }
-          update(parent, (level) => ({ ...level, revealed: [...level.revealed, found] }));
-        }
-        parent = path;
-      }
-    };
-    void walk();
-    return () => {
-      gone = true;
-    };
-  }, [initialPath, fetchLevel, findChild, update]);
-
-  /** Reads a level from its first page, for a filter or again. */
-  const read = (path: string, asked: string) => {
-    setLevels((previous) => ({ ...previous, [path]: loadingLevel(previous[path], asked) }));
-    void fetchLevel(path, asked);
-  };
+  const whereOf = (path: string) => (path === '' ? `bucket ${bucket}` : path);
+  const nameOf = (path: string) => (path === '' ? bucket : (path.split('/').pop() ?? path));
 
   const expand = (path: string) => {
+    if (!canOpen(path)) {
+      return;
+    }
     setExpanded((previous) => new Set(previous).add(path));
     const level = levels[path];
-    if (level === undefined || level.state === 'failed') {
-      read(path, level?.asked ?? '');
+    // Not read yet, failed, or left marked as being read with nothing in
+    // flight: read now.
+    if (
+      level === undefined ||
+      level.state === 'failed' ||
+      (level.state === 'loading' && !reads.inFlight(path))
+    ) {
+      reads.read(path, level?.asked ?? '');
     }
   };
 
@@ -309,10 +468,19 @@ export function SubBucketTree({
       return;
     }
     setWhy(null);
+    reads.stopRevealing();
     if (!disabled) {
       onChange(path);
     }
     expand(path);
+  };
+
+  const moveTo = (row: string | undefined) => {
+    if (row === undefined) {
+      return;
+    }
+    focusWanted.current = true;
+    setFocused(row);
   };
 
   const loadMore = (path: string) => {
@@ -320,44 +488,30 @@ export function SubBucketTree({
     if (level === undefined || level.next === undefined || level.loadingMore) {
       return;
     }
-    const hadFocus = focused === moreRow(path);
-    const controller = slot(path);
-    update(path, (previous) => ({ ...previous, loadingMore: true, moreError: null }));
-    readSubBucketPage(
-      bucket,
-      { parent: path, prefix: level.asked, startAfter: level.next, limit: pageSize },
-      controller.signal,
-    ).then(
-      (page) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        const children = childrenOf(page, path);
-        update(path, (previous) => ({
-          ...previous,
-          items: [...previous.items, ...children],
-          next: page.next_start_after,
-          loadingMore: false,
-        }));
-        const first = children[0];
-        if (hadFocus && first !== undefined) {
-          focusWanted.current = true;
-          setFocused(nodeRow(first.path));
-        }
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) {
-          update(path, (previous) => ({ ...previous, loadingMore: false, moreError: error }));
-        }
-      },
-    );
+    reads.loadMore(path, level.asked, level.next, (children, next) => {
+      // The keyboard goes on from the row it was on, if it is still there:
+      // to the first sub-bucket the page brought, else - nothing came and
+      // nothing follows, so the row went - to the node the level is of.
+      const at = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.row : undefined;
+      if (at !== moreRow(path)) {
+        return;
+      }
+      const first = children[0];
+      if (first !== undefined) {
+        moveTo(nodeRow(first.path));
+      } else if (next === undefined) {
+        moveTo(nodeRow(path));
+      }
+    });
   };
+
+  const isLeafNode = (path: string) => !canOpen(path) || isLeaf(levels[path]);
 
   /** The rows shown, in order: what the arrows move through. */
   const rowsOf = (path: string): string[] => {
     const rows = [nodeRow(path)];
     const level = levels[path];
-    if (!expanded.has(path) || level === undefined || isLeaf(level)) {
+    if (!expanded.has(path) || level === undefined || isLeafNode(path)) {
       return rows;
     }
     for (const child of shownOf(level)) {
@@ -383,12 +537,32 @@ export function SubBucketTree({
     row?.focus();
   });
 
-  const moveTo = (row: string | undefined) => {
-    if (row === undefined) {
-      return;
+  /** The level the row the keyboard is on belongs to: an open node's own, else the one it is in. */
+  const contextOf = (row: string): string => {
+    const path = row.slice(2);
+    if (row.startsWith('m:')) {
+      return path;
     }
-    focusWanted.current = true;
-    setFocused(row);
+    return expanded.has(path) && levels[path] !== undefined && !isLeafNode(path) ? path : parentOf(path);
+  };
+  const context = contextOf(active);
+  const contextLevel = expanded.has(context) ? levels[context] : undefined;
+
+  /** Goes to the next node whose name begins with what was typed, as a file tree does. */
+  const typeAhead = (key: string, at: number, now: number) => {
+    const state = typed.current;
+    state.text = now - state.at > 500 ? key.toLowerCase() : state.text + key.toLowerCase();
+    state.at = now;
+    // One letter typed again and again goes from name to name beginning with it.
+    const sought = [...state.text].every((letter) => letter === state.text[0]) ? key.toLowerCase() : state.text;
+    const from = sought.length === 1 ? at + 1 : at;
+    for (let step = 0; step < rows.length; step += 1) {
+      const row = rows[(from + step) % rows.length];
+      if (row !== undefined && row.startsWith('n:') && nameOf(row.slice(2)).toLowerCase().startsWith(sought)) {
+        moveTo(row);
+        return;
+      }
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
@@ -415,16 +589,16 @@ export function SubBucketTree({
         moveTo(rows[rows.length - 1]);
         break;
       case 'ArrowRight':
-        if (isNode && !isLeaf(level)) {
-          if (!expanded.has(path)) {
+        if (isNode && !isLeafNode(path)) {
+          if (!expanded.has(path) || level === undefined || level.state === 'failed') {
             expand(path);
-          } else if (level !== undefined && (shownOf(level).length > 0 || level.next !== undefined)) {
+          } else if (shownOf(level).length > 0 || level.next !== undefined) {
             moveTo(rows[at + 1]);
           }
         }
         break;
       case 'ArrowLeft':
-        if (isNode && expanded.has(path) && !isLeaf(level)) {
+        if (isNode && expanded.has(path) && !isLeafNode(path)) {
           collapse(path);
         } else if (!isNode) {
           moveTo(nodeRow(path));
@@ -440,21 +614,42 @@ export function SubBucketTree({
           loadMore(path);
         }
         break;
+      case '*':
+        // Every sibling of the node is opened (WAI-ARIA tree).
+        if (isNode) {
+          for (const sibling of rows) {
+            const other = sibling.slice(2);
+            if (sibling.startsWith('n:') && (path === '' ? other === '' : other !== '' && parentOf(other) === parentOf(path))) {
+              if (!isLeafNode(other)) {
+                expand(other);
+              }
+            }
+          }
+        }
+        break;
       default:
-        return;
+        if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) {
+          return;
+        }
+        typeAhead(event.key, at, event.timeStamp);
     }
     event.preventDefault();
     event.stopPropagation();
   };
 
-  const nodeOf = (path: string, name: string, ariaLevel: number): ReactNode => {
+  const nodeOf = (path: string, ariaLevel: number): ReactNode => {
     const level = levels[path];
     const open = expanded.has(path);
-    const leaf = isLeaf(level);
+    const leaf = isLeafNode(path);
     const chosen = value === path;
     const canChoose = choosable(path);
     const row = nodeRow(path);
     const reasonId = `${baseId}-why-${path}`;
+    const noteId = `${baseId}-note-${path}`;
+    const note = open && !leaf && level !== undefined ? noteOf(whereOf(path), level) : null;
+    const describedBy = [canChoose ? null : reasonId, note === null ? null : noteId].filter((id) => id !== null).join(' ');
+    const shown = open && !leaf && level !== undefined ? shownOf(level) : [];
+    const more = open && !leaf && level !== undefined && level.next !== undefined && level.moreError === null;
     const icon = path === '' ? 'bi-bucket' : open && !leaf ? 'bi-folder2-open' : 'bi-folder';
     return (
       <li
@@ -465,16 +660,15 @@ export function SubBucketTree({
         aria-level={ariaLevel}
         aria-expanded={leaf ? undefined : open}
         aria-selected={chosen}
-        aria-label={path === '' ? bucket : name}
-        aria-describedby={canChoose ? undefined : reasonId}
+        aria-label={nameOf(path)}
+        aria-describedby={describedBy === '' ? undefined : describedBy}
         tabIndex={active === row ? 0 : -1}
       >
         <div
           className="sbt-row"
           title={path === '' ? `Bucket ${bucket} itself` : canChoose ? path : tooDeepWords(path, maxDepth)}
           onClick={() => {
-            setFocused(row);
-            focusWanted.current = true;
+            moveTo(row);
             choose(path);
           }}
         >
@@ -486,8 +680,7 @@ export function SubBucketTree({
               aria-hidden="true"
               onClick={(event) => {
                 event.stopPropagation();
-                setFocused(row);
-                focusWanted.current = true;
+                moveTo(row);
                 if (open) {
                   collapse(path);
                 } else {
@@ -499,7 +692,7 @@ export function SubBucketTree({
             </span>
           )}
           <i className={`bi ${icon} sbt-icon`} aria-hidden="true" />
-          <span className="sbt-name">{path === '' ? bucket : name}</span>
+          <span className="sbt-name">{nameOf(path)}</span>
           {canChoose ? null : (
             <>
               <span className="sbt-note-inline" aria-hidden="true">
@@ -511,99 +704,99 @@ export function SubBucketTree({
             </>
           )}
         </div>
-        {open && !leaf && level !== undefined ? groupOf(path, level, ariaLevel + 1) : null}
-      </li>
-    );
-  };
-
-  const groupOf = (path: string, level: Level, ariaLevel: number): ReactNode => {
-    const shown = shownOf(level);
-    const where = path === '' ? `bucket ${bucket}` : path;
-    return (
-      <ul role="group" className="sbt-group">
-        {level.paged ? (
-          <li role="none" className="sbt-line sbt-filter">
-            <LevelFilter
-              label={`Filter the sub-buckets of ${where}`}
-              asked={level.asked}
-              onAsk={(asked) => {
-                read(path, asked);
-              }}
-            />
-          </li>
-        ) : null}
-        {shown.map((child) => nodeOf(child.path, child.name, ariaLevel))}
-        {level.state === 'loading' ? (
-          <li role="none" className="sbt-line sbt-note">
-            <Loading />
-          </li>
-        ) : null}
-        {level.state === 'denied' ? (
-          <li role="none" className="sbt-line sbt-note">
-            You may not see the sub-buckets of {where}.
-          </li>
-        ) : null}
-        {level.state === 'failed' ? (
-          <li role="none" className="sbt-line sbt-note">
-            <LoadFailure
-              error={level.error}
-              explain={explainOf(path)}
-              onRetry={() => {
-                read(path, level.asked);
-              }}
-              what={`the sub-buckets of ${where}`}
-            />
-          </li>
-        ) : null}
-        {level.state === 'ready' && shown.length === 0 && level.asked !== '' ? (
-          <li role="none" className="sbt-line sbt-note">
-            No sub-bucket of {where} you may see begins with {level.asked}.
-          </li>
-        ) : null}
-        {level.next !== undefined && level.moreError === null ? (
-          <li
-            role="treeitem"
-            className="sbt-item sbt-more"
-            data-row={moreRow(path)}
-            aria-level={ariaLevel}
-            aria-label={`Load more sub-buckets of ${where}`}
-            tabIndex={active === moreRow(path) ? 0 : -1}
-          >
-            <div
-              className="sbt-row"
-              title={`Show the sub-buckets of ${where} that follow those shown`}
-              onClick={() => {
-                setFocused(moreRow(path));
-                loadMore(path);
-              }}
-            >
-              <span className="sbt-toggle" aria-hidden="true" />
-              <i className="bi bi-three-dots sbt-icon" aria-hidden="true" />
-              <span className="sbt-name">{level.loadingMore ? 'Loading…' : 'Load more'}</span>
-            </div>
-          </li>
-        ) : null}
-        {level.moreError === null ? null : (
-          <li role="none" className="sbt-line sbt-note">
-            <LoadFailure
-              error={level.moreError}
-              explain={explainOf(path)}
-              onRetry={() => {
-                loadMore(path);
-              }}
-              what={`the next sub-buckets of ${where}`}
-            />
-          </li>
+        {/* What is said of the level is the node's description: the group holds only treeitems. */}
+        {note === null ? null : (
+          <div id={noteId} className="sbt-note" aria-hidden="true">
+            {level?.state === 'loading' ? (
+              <span className="spinner-border spinner-border-sm me-1" aria-hidden="true" />
+            ) : null}
+            {note}
+          </div>
         )}
-      </ul>
+        {shown.length === 0 && !more ? null : (
+          <ul role="group" className="sbt-group">
+            {shown.map((child) => nodeOf(child.path, ariaLevel + 1))}
+            {more && level !== undefined ? (
+              <li
+                role="treeitem"
+                className="sbt-item sbt-more"
+                data-row={moreRow(path)}
+                aria-level={ariaLevel + 1}
+                aria-label={`Load more sub-buckets of ${whereOf(path)}`}
+                aria-busy={level.loadingMore}
+                tabIndex={active === moreRow(path) ? 0 : -1}
+              >
+                <div
+                  className="sbt-row"
+                  title={`Show the sub-buckets of ${whereOf(path)} that follow those shown`}
+                  onClick={() => {
+                    moveTo(moreRow(path));
+                    loadMore(path);
+                  }}
+                >
+                  <span className="sbt-toggle" aria-hidden="true" />
+                  <i className="bi bi-three-dots sbt-icon" aria-hidden="true" />
+                  <span className="sbt-name">{level.loadingMore ? 'Loading…' : 'Load more'}</span>
+                </div>
+              </li>
+            ) : null}
+          </ul>
+        )}
+      </li>
     );
   };
 
   return (
     <div className="sbt-frame">
-      <ul ref={treeRef} role="tree" aria-label={label} className="sbt" onKeyDown={onKeyDown}>
-        {nodeOf('', bucket, 1)}
+      <ul
+        ref={treeRef}
+        role="tree"
+        aria-label={label}
+        aria-disabled={disabled ? true : undefined}
+        className="sbt"
+        onKeyDown={onKeyDown}
+      >
+        {nodeOf('', 1)}
       </ul>
+      {/* The level the keyboard is in: its filter, and a way to read it again - outside the tree. */}
+      {contextLevel === undefined ? null : (
+        <div className="sbt-tools">
+          {contextLevel.paged ? (
+            <LevelFilter
+              key={context}
+              label={`Filter the sub-buckets of ${whereOf(context)}`}
+              asked={contextLevel.asked}
+              onAsk={(asked) => {
+                reads.read(context, asked);
+              }}
+            />
+          ) : null}
+          {contextLevel.state === 'failed' ? (
+            <LoadFailure
+              error={contextLevel.error}
+              explain={explainOf(context)}
+              onRetry={() => {
+                reads.read(context, contextLevel.asked);
+              }}
+              what={`the sub-buckets of ${whereOf(context)}`}
+            />
+          ) : null}
+          {contextLevel.moreError === null ? null : (
+            <LoadFailure
+              error={contextLevel.moreError}
+              explain={explainOf(context)}
+              onRetry={() => {
+                loadMore(context);
+              }}
+              what={`the next sub-buckets of ${whereOf(context)}`}
+            />
+          )}
+        </div>
+      )}
+      {/* Said as it changes: what is known of the level the keyboard is in. */}
+      <div className="visually-hidden" role="status" aria-label="Sub-buckets of the place in the tree">
+        {contextLevel === undefined ? null : noteOf(whereOf(context), contextLevel)}
+      </div>
       <div className="notice-region" role="status">
         {why === null ? null : <p className="form-hint sbt-why">{why}</p>}
       </div>

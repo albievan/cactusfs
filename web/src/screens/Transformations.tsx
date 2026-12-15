@@ -17,6 +17,7 @@ import { formatTime } from '../ui/format';
 import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { useSubBucketDepth } from '../ui/subBucketPages';
 import { SubBucketTree } from '../ui/SubBucketTree';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
 import {
@@ -669,24 +670,15 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
         }}
       />
       {draft.target === '' ? null : (
-        <div className="field-full transform-target-tree">
-          <span className="form-hint">
-            Where in {draft.target} the copies go: the bucket itself, or a sub-bucket of it. Choose one to see the
-            sub-buckets inside it.
-          </span>
-          <SubBucketTree
-            key={draft.target}
-            bucket={draft.target}
-            value={draft.targetSubBucket}
-            disabled={busy}
-            label={`Target sub-bucket in bucket ${draft.target}`}
-            crumbsLabel="Where the copies go"
-            tail={`<item>/<GUID>${draft.extension === 'none' ? '' : '.<ext>'}`}
-            onChange={(targetSubBucket) => {
-              change({ targetSubBucket });
-            }}
-          />
-        </div>
+        <TargetTree
+          bucket={draft.target}
+          value={draft.targetSubBucket}
+          disabled={busy}
+          tail={`<item>/<GUID>${draft.extension === 'none' ? '' : '.<ext>'}`}
+          onChange={(targetSubBucket) => {
+            change({ targetSubBucket });
+          }}
+        />
       )}
       <div className="field-full lifecycle-summary" id={summaryId} aria-live="polite">
         <span className="form-hint">This rule says: </span>
@@ -722,6 +714,42 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
         </button>
       </div>
     </form>
+  );
+}
+
+interface TargetTreeProps {
+  bucket: string;
+  value: string;
+  disabled: boolean;
+  tail: string;
+  onChange: (path: string) => void;
+}
+
+/**
+ * Where in the target bucket the copies go: the tree of its sub-buckets
+ * (ADR-0045). Shown while a target bucket is chosen, it reads the
+ * deployment's depth once - not for each bucket, nor at each key of a typed
+ * name - and the tree starts afresh for each bucket.
+ */
+function TargetTree({ bucket, value, disabled, tail, onChange }: TargetTreeProps) {
+  const depth = useSubBucketDepth();
+  return (
+    <div className="field-full transform-target-tree">
+      <span className="form-hint">
+        Where in {bucket} the copies go: the bucket itself, or a sub-bucket of it. Choose one to see the sub-buckets
+        inside it.
+      </span>
+      <SubBucketTree
+        bucket={bucket}
+        value={value}
+        maxDepth={depth.maxDepth}
+        disabled={disabled}
+        label={`Target sub-bucket in bucket ${bucket}`}
+        crumbsLabel="Where the copies go"
+        tail={tail}
+        onChange={onChange}
+      />
+    </div>
   );
 }
 
