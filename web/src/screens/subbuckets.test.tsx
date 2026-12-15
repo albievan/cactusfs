@@ -3,8 +3,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { CSRF_TOKEN, json, noContent, refusal, signedIn as signedInNode, type Call, type Handler } from '../test/fakeApi';
 import { formatPolicyDocument, MOST_POLICY_BYTES, utf8Bytes } from '../ui/format';
+import { SUB_BUCKET_FILTER_DELAY_MS } from '../ui/subBucketPages';
 import { BucketDetails, type BucketFacts } from './BucketDetails';
 import { BucketPolicySection, SubBucketsSection } from './SubBuckets';
+
+/** One page of sub-buckets, the last: what `GET /buckets/{bucket}/subbucket-pages` answers. */
+function subBucketPage(items: unknown[]): Response {
+  return json(200, { items });
+}
 
 const CREATED = '2026-11-01T00:00:00Z';
 const LATER = '2026-11-02T09:30:00Z';
@@ -158,7 +164,7 @@ describe("the policy and the sub-buckets in a bucket's details", () => {
   it('are folded, and ask the API nothing until they are unfolded', async () => {
     const api = signedIn({
       'GET /buckets/photos/policy': () => json(200, { document: BUCKET_POLICY }),
-      'GET /buckets/photos/subbuckets': () => json(200, [sub('reports')]),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('reports')]),
     });
     const facts: BucketFacts = {
       bucket: { data: { name: 'photos', created_at: CREATED }, error: null, loading: false, reload: () => undefined },
@@ -183,7 +189,7 @@ describe("the policy and the sub-buckets in a bucket's details", () => {
     fireEvent.click(subsToggle);
     expect(subsToggle.getAttribute('aria-expanded')).toBe('true');
     expect(await within(subs).findByText('reports')).toBeTruthy();
-    expect(api.callsTo('GET', '/buckets/photos/subbuckets')).toHaveLength(1);
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
     expect(api.callsTo('GET', '/buckets/photos/policy')).toHaveLength(0);
 
     fireEvent.click(policyToggle);
@@ -197,7 +203,7 @@ describe("the policy and the sub-buckets in a bucket's details", () => {
     expect(body?.hidden).toBe(true);
     fireEvent.click(subsToggle);
     expect(body?.hidden).toBe(false);
-    expect(api.callsTo('GET', '/buckets/photos/subbuckets')).toHaveLength(1);
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
   });
 });
 
@@ -402,8 +408,100 @@ describe('the policy of a bucket', () => {
 });
 
 describe('the list of sub-buckets', () => {
+  it('asks for a page at a time, and the next page with Load more', async () => {
+    const api = signedIn({
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('start_after') === 'b'
+          ? subBucketPage([sub('c')])
+          : json(200, { items: [sub('a'), sub('b')], next_start_after: 'b' }),
+    });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+
+    await screen.findByRole('table');
+    const [first] = api.callsTo('GET', '/buckets/photos/subbucket-pages');
+    expect(first?.query.get('limit')).toBe('100');
+    expect(first?.query.has('start_after')).toBe(false);
+    expect(first?.query.has('prefix')).toBe(false);
+    expect(rowOf('a')).toBeTruthy();
+    expect(screen.queryByText('c')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => {
+      expect(rowOf('c')).toBeTruthy();
+    });
+    const second = api.callsTo('GET', '/buckets/photos/subbucket-pages')[1];
+    expect(second?.query.get('start_after')).toBe('b');
+    // The rows read before stay; the last page has no Load more.
+    expect(rowOf('a')).toBeTruthy();
+    expect(rowOf('b')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    expectEveryButtonHasATitle();
+  });
+
+  it('says why the next page could not be read, and asks again', async () => {
+    let refuse = true;
+    const api = signedIn({
+      'GET /buckets/photos/subbucket-pages': (call) => {
+        if (call.query.get('start_after') !== 'a') {
+          return json(200, { items: [sub('a')], next_start_after: 'a' });
+        }
+        return refuse ? UNAVAILABLE() : subBucketPage([sub('b')]);
+      },
+    });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Temporarily unavailable');
+    refuse = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => {
+      expect(rowOf('b')).toBeTruthy();
+    });
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(3);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('asks for the names that begin with what is typed in the filter', async () => {
+    const api = signedIn({
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('prefix') === 'rep' ? subBucketPage([sub('reports')]) : subBucketPage([sub('reports'), sub('scans')]),
+    });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+
+    await screen.findByRole('table');
+    expect(rowOf('scans')).toBeTruthy();
+    // What is typed is asked for once the typing stops, not at every key.
+    const asked = () =>
+      api.callsTo('GET', '/buckets/photos/subbucket-pages').filter((call) => call.query.has('prefix')).length;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Names beginning with' }), { target: { value: 're' } });
+      await vi.advanceTimersByTimeAsync(SUB_BUCKET_FILTER_DELAY_MS - 100);
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Names beginning with' }), { target: { value: 'rep' } });
+      await vi.advanceTimersByTimeAsync(SUB_BUCKET_FILTER_DELAY_MS - 100);
+      expect(asked()).toBe(0);
+      await vi.advanceTimersByTimeAsync(100);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => {
+      expect(screen.queryByText('scans')).toBeNull();
+    });
+    expect(asked()).toBe(1);
+    expect(rowOf('reports')).toBeTruthy();
+    const calls = api.callsTo('GET', '/buckets/photos/subbucket-pages');
+    expect(calls[calls.length - 1]?.query.get('prefix')).toBe('rep');
+
+    api.on({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([]) });
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Names beginning with' }), { target: { value: 'x' } });
+    expect(await screen.findByText('There are no sub-buckets you may see whose names begin with x.')).toBeTruthy();
+  });
+
   it('shows each by name and when it was made, in a grid that is cards on a phone', async () => {
-    signedIn({ 'GET /buckets/photos/subbuckets': () => json(200, [sub('reports'), sub('scans', LATER)]) });
+    signedIn({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('reports'), sub('scans', LATER)]) });
     render(<SubBucketsSection bucket="photos" />);
     unfold('Sub-buckets');
 
@@ -424,12 +522,12 @@ describe('the list of sub-buckets', () => {
     const open = within(reports).getByRole('button', { name: 'Open sub-bucket reports' });
     expect(open.querySelector('.btn-text')?.textContent).toBe('Policy');
     expect(open.getAttribute('title')).not.toBeNull();
-    expect(screen.getByText(/A bucket has at most 10/)).toBeTruthy();
+    expect(screen.getByText(/A bucket may have any number of them/)).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('says that there is none the caller may see', async () => {
-    signedIn({ 'GET /buckets/photos/subbuckets': () => json(200, []) });
+    signedIn({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([]) });
     render(<SubBucketsSection bucket="photos" />);
     unfold('Sub-buckets');
 
@@ -441,7 +539,7 @@ describe('the list of sub-buckets', () => {
   it('shows a failed reading again above the list it had, and asks again', async () => {
     let listed = [sub('reports'), sub('scans')];
     const api = signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, listed),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage(listed),
       'DELETE /buckets/photos/subbuckets/reports': () => {
         listed = [sub('scans')];
         return noContent();
@@ -452,7 +550,7 @@ describe('the list of sub-buckets', () => {
     await screen.findByRole('table');
 
     // The deletion is done; reading the list after it is not.
-    api.on({ 'GET /buckets/photos/subbuckets': UNAVAILABLE });
+    api.on({ 'GET /buckets/photos/subbucket-pages': UNAVAILABLE });
     fireEvent.click(within(rowOf('reports')).getByRole('button', { name: 'Delete' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete' }));
 
@@ -463,7 +561,7 @@ describe('the list of sub-buckets', () => {
     expect(alert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open sub-bucket scans' })).toBeTruthy();
 
-    api.on({ 'GET /buckets/photos/subbuckets': () => json(200, listed) });
+    api.on({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage(listed) });
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Open sub-bucket reports' })).toBeNull();
@@ -472,7 +570,7 @@ describe('the list of sub-buckets', () => {
   });
 
   it('says, without an alert, that a caller refused (403) may not see the sub-buckets', async () => {
-    signedIn({ 'GET /buckets/photos/subbuckets': () => refusal(403, 'AccessDenied', 'Access denied') });
+    signedIn({ 'GET /buckets/photos/subbucket-pages': () => refusal(403, 'AccessDenied', 'Access denied') });
     render(<SubBucketsSection bucket="photos" />);
     unfold('Sub-buckets');
 
@@ -488,7 +586,7 @@ describe('creating a sub-bucket', () => {
   it('sends its policy as typed, with the CSRF token and an Idempotency-Key, and lists it', async () => {
     let listed = [] as ReturnType<typeof sub>[];
     const api = signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, listed),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage(listed),
       'PUT /buckets/photos/subbuckets/reports': (call) => {
         listed = [sub('reports')];
         return json(200, { ...sub('reports'), policy: (JSON.parse(call.body) as { policy: unknown }).policy });
@@ -518,7 +616,7 @@ describe('creating a sub-bucket', () => {
 
   it('sends no policy when none is typed', async () => {
     const api = signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, []),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([]),
       'PUT /buckets/photos/subbuckets/scans': () => json(200, sub('scans')),
     });
     render(<SubBucketsSection bucket="photos" />);
@@ -529,7 +627,7 @@ describe('creating a sub-bucket', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create sub-bucket' }));
 
     await waitFor(() => {
-      expect(api.callsTo('GET', '/buckets/photos/subbuckets')).toHaveLength(2);
+      expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(2);
     });
     expect(api.callsTo('PUT', '/buckets/photos/subbuckets/scans')[0]?.body).toBe('{}');
     // Create only (PLAN Goal U): a sub-bucket the list could not show is never replaced.
@@ -540,7 +638,7 @@ describe('creating a sub-bucket', () => {
   it('says that a sub-bucket is there already, and that it was left as it is (PLAN Goal U)', async () => {
     signedIn({
       // A caller who may create sub-buckets and not list them.
-      'GET /buckets/photos/subbuckets': () => refusal(403, 'AccessDenied', 'Access denied'),
+      'GET /buckets/photos/subbucket-pages': () => refusal(403, 'AccessDenied', 'Access denied'),
       'PUT /buckets/photos/subbuckets/scans': () => refusal(412, 'SubBucketExists', 'The sub-bucket is there already'),
     });
     render(<SubBucketsSection bucket="photos" />);
@@ -556,7 +654,7 @@ describe('creating a sub-bucket', () => {
       code: 'TooManySubBuckets',
       title: 'Too many sub-buckets',
       detail: 'the bucket has 10 sub-buckets',
-      said: 'A bucket has at most 10 sub-buckets, and photos has as many already: delete one before creating reports.',
+      said: 'Bucket photos has 10 sub-buckets already, the most a bucket may have while a node of an older release remains: finish the upgrade, or delete one, before creating reports.',
     },
     {
       status: 400,
@@ -574,7 +672,7 @@ describe('creating a sub-bucket', () => {
     },
   ])('says why the API refused it: $status $code', async ({ status, code, title, detail, said }) => {
     const api = signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, []),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([]),
       'PUT /buckets/photos/subbuckets/reports': () => refusedWith(status, code, title, detail),
     });
     render(<SubBucketsSection bucket="photos" />);
@@ -593,11 +691,11 @@ describe('creating a sub-bucket', () => {
     // What was typed is kept, and nothing is listed.
     expect((screen.getByLabelText(NEW_SUB_NAME) as HTMLInputElement).value).toBe('reports');
     expect(textOf(NEW_SUB_POLICY)).toBe(TYPED);
-    expect(api.callsTo('GET', '/buckets/photos/subbuckets')).toHaveLength(1);
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
   });
 
   it('does not send a name that is in the list already: that would replace its policy', async () => {
-    const api = signedIn({ 'GET /buckets/photos/subbuckets': () => json(200, [sub('reports')]) });
+    const api = signedIn({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('reports')]) });
     render(<SubBucketsSection bucket="photos" />);
     unfold('Sub-buckets');
     await screen.findByRole('table');
@@ -610,7 +708,7 @@ describe('creating a sub-bucket', () => {
   });
 
   it('does not send a name the address cannot carry', async () => {
-    const api = signedIn({ 'GET /buckets/photos/subbuckets': () => json(200, []) });
+    const api = signedIn({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([]) });
     render(<SubBucketsSection bucket="photos" />);
     unfold('Sub-buckets');
     await screen.findByText('There are no sub-buckets you may see.');
@@ -628,7 +726,7 @@ describe("a sub-bucket's policy", () => {
   function withReports() {
     let policy: unknown = SUB_POLICY;
     const api = signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, [sub('reports')]),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('reports')]),
       'GET /buckets/photos/subbuckets/reports': () =>
         json(200, policy === undefined ? sub('reports') : { ...sub('reports'), policy }),
       'PUT /buckets/photos/subbuckets/reports': (call) => {
@@ -851,7 +949,7 @@ describe("a sub-bucket's policy", () => {
     });
 
     // The list read after the save no longer has reports: someone else deleted it.
-    api.on({ 'GET /buckets/photos/subbuckets': () => json(200, [sub('scans')]) });
+    api.on({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('scans')]) });
     typeInto(LABEL, TYPED);
     fireEvent.click(region.getByRole('button', { name: 'Save policy' }));
     await screen.findByRole('button', { name: 'Open sub-bucket scans' });
@@ -867,7 +965,7 @@ describe("a sub-bucket's policy", () => {
     const api = withReports();
     api.on({
       'DELETE /buckets/photos/subbuckets/reports': () => {
-        api.on({ 'GET /buckets/photos/subbuckets': () => json(200, [sub('scans')]) });
+        api.on({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('scans')]) });
         return noContent();
       },
     });
@@ -895,7 +993,7 @@ describe('the buttons of the opened sections', () => {
   it('each have a hint, questions included', async () => {
     signedIn({
       'GET /buckets/photos/policy': () => json(200, { document: BUCKET_POLICY }),
-      'GET /buckets/photos/subbuckets': () => json(200, [sub('reports')]),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('reports')]),
       'GET /buckets/photos/subbuckets/reports': () => json(200, { ...sub('reports'), policy: SUB_POLICY }),
     });
     render(
@@ -928,7 +1026,7 @@ describe('deleting a sub-bucket', () => {
   it('asks first, then deletes it and lists what is left', async () => {
     let listed = [sub('reports'), sub('scans')];
     const api = signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, listed),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage(listed),
       'DELETE /buckets/photos/subbuckets/reports': () => {
         listed = [sub('scans')];
         return noContent();
@@ -956,7 +1054,7 @@ describe('deleting a sub-bucket', () => {
 
   it('explains that one that is not empty is not deleted (409 SubBucketNotEmpty)', async () => {
     signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, [sub('reports')]),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('reports')]),
       'DELETE /buckets/photos/subbuckets/reports': () =>
         refusedWith(409, 'SubBucketNotEmpty', 'Sub-bucket not empty', 'the sub-bucket is not empty'),
     });
@@ -980,7 +1078,7 @@ describe('deleting a sub-bucket that is gone', () => {
   it('says that it is not there any more (404 NoSuchSubBucket), and lists what is there', async () => {
     let listed = [sub('reports')];
     const api = signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, listed),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage(listed),
       'DELETE /buckets/photos/subbuckets/reports': () => {
         listed = [];
         return refusedWith(404, 'NoSuchSubBucket', 'No such sub-bucket', 'there is no sub-bucket reports');
@@ -998,13 +1096,13 @@ describe('deleting a sub-bucket that is gone', () => {
     expect(alert.textContent).toContain('there is no sub-bucket reports');
     expect(alert.textContent).not.toContain('older release');
     expect(await screen.findByText('There are no sub-buckets you may see.')).toBeTruthy();
-    expect(api.callsTo('GET', '/buckets/photos/subbuckets')).toHaveLength(2);
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(2);
   });
 });
 
 describe('a node of an older release (404 NotFound)', () => {
   it('is said of the list of sub-buckets, which is asked for again', async () => {
-    const api = signedIn({ 'GET /buckets/photos/subbuckets': NO_SUCH_ENDPOINT });
+    const api = signedIn({ 'GET /buckets/photos/subbucket-pages': NO_SUCH_ENDPOINT });
     render(<SubBucketsSection bucket="photos" />);
     unfold('Sub-buckets');
 
@@ -1013,7 +1111,7 @@ describe('a node of an older release (404 NotFound)', () => {
     expect(alert.textContent).toContain('No such endpoint');
 
     // Asked again, the request may reach a node that has the route.
-    api.on({ 'GET /buckets/photos/subbuckets': () => json(200, [sub('reports')]) });
+    api.on({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([sub('reports')]) });
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('button', { name: 'Open sub-bucket reports' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -1030,7 +1128,7 @@ describe('a node of an older release (404 NotFound)', () => {
 
   it('is said of a change, too', async () => {
     signedIn({
-      'GET /buckets/photos/subbuckets': () => json(200, []),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([]),
       'PUT /buckets/photos/subbuckets/reports': NO_SUCH_ENDPOINT,
     });
     render(<SubBucketsSection bucket="photos" />);
@@ -1044,7 +1142,7 @@ describe('a node of an older release (404 NotFound)', () => {
   });
 
   it('is not said of a bucket that is not there (404 NoSuchBucket)', async () => {
-    signedIn({ 'GET /buckets/photos/subbuckets': () => refusal(404, 'NoSuchBucket', 'No such bucket') });
+    signedIn({ 'GET /buckets/photos/subbucket-pages': () => refusal(404, 'NoSuchBucket', 'No such bucket') });
     render(<SubBucketsSection bucket="photos" />);
     unfold('Sub-buckets');
 

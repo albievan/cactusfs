@@ -130,6 +130,28 @@ func (g replicationGauges) ReplicationState() (telemetry.ReplicationState, bool)
 	}, true
 }
 
+// transformGauges is the delivery worker as the gauge of name
+// transformations reads it (ADR-0044): the rows that wait for the
+// transformations of every bucket together, no bucket named - one bucket's is
+// GET /buckets/{bucket}/transformations/status. It says something on the
+// node that leads only.
+type transformGauges struct {
+	worker *app.DeliveryWorker
+}
+
+// TransformPending implements telemetry.TransformSource.
+func (g transformGauges) TransformPending() (uint64, bool) {
+	pending, ok := g.worker.TransformPending()
+	if !ok {
+		return 0, false
+	}
+	var total uint64
+	for _, n := range pending {
+		total += n
+	}
+	return total, true
+}
+
 // quotaGauges is the use case of quotas as the gauges of quotas read it:
 // counts of buckets, none named. It cannot say below metadata level 5, or
 // when the buckets cannot be read.

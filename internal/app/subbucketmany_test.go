@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
@@ -350,7 +352,12 @@ func TestSubBucketServiceListPage(t *testing.T) {
 		err    error
 		denied bool
 	}{
-		"root, pages of the most":         {principal: porttest.Root(), want: all, pages: 3},
+		"root, pages of the most":   {principal: porttest.Root(), limit: ports.MaxSubBucketPage, want: all, pages: 3},
+		"root, the most by default": {principal: porttest.Root(), want: all, pages: 3},
+		"bob, the most by default":  {principal: subBob, want: bobs, pages: 1},
+		// The tenth of his under s01 is followed by hidden ones only: no
+		// continuation says that some follow.
+		"bob, his last on a full page":    {principal: subBob, prefix: "s01", limit: 10, want: bobs[9:19], pages: 1},
 		"a page of less than one":         {principal: porttest.Root(), limit: -1, err: domain.ErrInvalidArgument},
 		"too many to a page":              {principal: porttest.Root(), limit: ports.MaxSubBucketPage + 1, err: domain.ErrInvalidArgument},
 		"who may list them, pages of 700": {principal: subViewer, limit: 700, want: all, pages: 4},
@@ -379,7 +386,7 @@ func TestSubBucketServiceListPage(t *testing.T) {
 			var got []string
 			after, pages := tt.startAfter, 0
 			for {
-				page, err := f.subs.ListPage(ctx, tt.principal, "site", after, tt.prefix, limit)
+				page, err := f.subs.ListPage(ctx, tt.principal, "site", after, tt.prefix, tt.limit)
 				if tt.err != nil {
 					if !errors.Is(err, tt.err) {
 						t.Fatalf("ListPage = %+v, %v; want %v", page, err, tt.err)
@@ -462,20 +469,60 @@ func TestSubBucketServiceListIsTheFirstTen(t *testing.T) {
 	}
 }
 
+// stepClock is a clock that moves on by step every time it is read, so that
+// the time of a call runs out after a number of pages.
+type stepClock struct {
+	mu   sync.Mutex
+	now  time.Time
+	step time.Duration
+}
+
+func (c *stepClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now
+	c.now = now.Add(c.step)
+	return now
+}
+
 // TestVisibilityWalksThePagesOfSubBuckets: a bucket that a caller sees only
-// through one sub-bucket, beyond the first page of them, is in the
-// caller's list of buckets and searched by them; a Deny of a sub-bucket on
-// a later page holds there as well.
+// through one sub-bucket, beyond the first page of them, is in the caller's
+// list of buckets and searched by them - all buckets, or that one named; a
+// Deny of a sub-bucket on a later page holds there as well. The sub-buckets
+// on the pages are decided from the pages, not read again one by one. When
+// the time of the call runs out before the sub-bucket is come to, the list
+// of buckets fails, and a search of the bucket named is refused through the
+// gate and audited - never told that the bucket is there.
 func TestVisibilityWalksThePagesOfSubBuckets(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
 		policies map[string]string
-		want     []string
+		// step, when set, is how far the clock of the call moves at every
+		// reading: the time runs out on the third page.
+		step time.Duration
+		// want are the buckets listed; nil is refused.
+		want []string
+		// found are what a search of the bucket site finds; nil is
+		// refused.
+		found []string
+		// listErr is what the list of buckets fails with, when it does
+		// for want of time.
+		listErr error
 	}{
-		"seen through the last":           {policies: map[string]string{"s02400": listForBobIn()}, want: []string{"site"}},
-		"seen through the first":          {policies: map[string]string{"s00001": listForBobIn()}, want: []string{"site"}},
-		"seen through none":               {policies: map[string]string{"s02400": denyBobIn("s02400")}},
-		"one shown, one denied, on pages": {policies: map[string]string{"s00005": listForBobIn(), "s02400": denyBobIn("s02400")}, want: []string{"site"}},
+		"seen through the last": {
+			policies: map[string]string{"s02400": listForBobIn()}, want: []string{"site"}, found: []string{"o:site/s02400/report.txt"},
+		},
+		"seen through the first": {
+			policies: map[string]string{"s00001": listForBobIn()}, want: []string{"site"}, found: []string{"o:site/s00001/report.txt"},
+		},
+		"seen through none": {policies: map[string]string{"s02400": denyBobIn("s02400")}},
+		"one shown, one denied, on pages": {
+			policies: map[string]string{"s00005": listForBobIn(), "s02400": denyBobIn("s02400")},
+			want:     []string{"site"}, found: []string{"o:site/s00005/report.txt"},
+		},
+		"the time runs out before the one seen": {
+			policies: map[string]string{"s02400": listForBobIn()}, step: 600 * time.Millisecond, listErr: domain.ErrUnavailable,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -485,18 +532,33 @@ func TestVisibilityWalksThePagesOfSubBuckets(t *testing.T) {
 			f.createBucket(t, "site")
 			f.createBucket(t, "other")
 			manySubBuckets(t, f.meta, 2500, tt.policies)
+			for _, sub := range []string{"s00001", "s00005", "s02400"} {
+				f.put(t, "site", sub+"/report.txt", []byte("r"))
+			}
 			reads := newAccessReads(f.meta)
-			authz := app.NewAuthorizer(slog.New(slog.DiscardHandler), f.clock, nil).WithSubBuckets(reads)
-			buckets := app.NewBucketService(f.meta, authz, f.clock).WithUndo(f.meta, f.meta, slog.New(slog.DiscardHandler))
+			trail := porttest.NewMemIAM()
+			logger := slog.New(slog.DiscardHandler)
+			auditor := app.NewAuditor(trail, f.clock, logger)
+			authz := app.NewAuthorizer(logger, f.clock, auditor).WithSubBuckets(reads)
+			var clock ports.Clock = f.clock
+			if tt.step != 0 {
+				clock = &stepClock{now: testNow, step: tt.step}
+			}
+
+			buckets := app.NewBucketService(f.meta, authz, clock).WithUndo(f.meta, f.meta, logger)
 			got, err := buckets.List(ctx, subBob)
-			if tt.want == nil {
+			switch {
+			case tt.listErr != nil:
+				if !errors.Is(err, tt.listErr) {
+					t.Errorf("List = %v, %v; want %v", got, err, tt.listErr)
+				}
+			case tt.want == nil:
 				if !errors.Is(err, domain.ErrAccessDenied) {
-					t.Fatalf("List = %v, %v; want it refused", got, err)
+					t.Errorf("List = %v, %v; want it refused", got, err)
 				}
-			} else {
-				if err != nil {
-					t.Fatal(err)
-				}
+			case err != nil:
+				t.Errorf("List: %v", err)
+			default:
 				names := []string{}
 				for _, b := range got {
 					names = append(names, b.Name)
@@ -505,17 +567,169 @@ func TestVisibilityWalksThePagesOfSubBuckets(t *testing.T) {
 					t.Errorf("List = %v, want %v", names, tt.want)
 				}
 			}
+
+			search, err := app.NewSearchService(app.SearchServiceConfig{
+				Buckets: f.meta, Index: f.meta, Policies: f.meta, SubBuckets: f.meta, Authz: authz, Clock: clock, Logger: logger,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.step != 0 {
+				// The search's own time: the third page of sub-buckets is not
+				// begun.
+				search.WithSearchBounds(app.MaxSearchExamined, app.MaxSearchBuckets, app.SearchChunk, tt.step*3/2)
+			}
+			for _, in := range []app.SearchInput{{Query: "report", Bucket: "site"}, {Query: "report"}} {
+				if in.Bucket == "" && tt.step != 0 {
+					// Of all buckets the call fails, as the list does.
+					continue
+				}
+				out, err := search.Search(ctx, subBob, in)
+				if tt.found == nil {
+					if !errors.Is(err, domain.ErrAccessDenied) {
+						t.Errorf("Search(%+v) = %+v, %v; want it refused", in, out, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("Search(%+v): %v", in, err)
+					continue
+				}
+				if names := found(out.Results); !slices.Equal(names, tt.found) {
+					t.Errorf("Search(%+v) found %v, want %v", in, names, tt.found)
+				}
+			}
+			auditor.Flush(ctx)
+			records, err := trail.ListAudit(ctx, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.found == nil && !slices.ContainsFunc(records, func(r audit.Record) bool {
+				return r.Outcome == audit.Denied && r.Action == string(iam.ActionListBucket) && r.Resource == "arn:aws:s3:::site"
+			}) {
+				t.Errorf("the refusal of the search is not audited: %+v", records)
+			}
+
 			if reads.whole.Load() != 0 {
 				t.Error("the authorizer read every sub-bucket of a bucket")
 			}
-			// Decided from the pages the walk read: the sub-buckets on them
-			// are not read again one by one.
-			if one := reads.one.Load(); one > 2 {
-				t.Errorf("the sub-buckets were read one by one: %d reads", one)
-			}
 			for _, sub := range reads.asked {
-				if strings.HasPrefix(sub, "s") {
+				if strings.HasPrefix(sub, "s0") {
 					t.Errorf("a sub-bucket the walk had read was read again: %s", sub)
+				}
+			}
+		})
+	}
+}
+
+// TestSubBucketServiceListPageInTheTimeOfACall: ListPage begins no page of
+// the store after MaxSearchTime. What it found by then is a page with a
+// continuation after it; when that is nothing, whoever may not list the
+// bucket is refused - audited, and not told that the bucket is there - and
+// so is an empty page after a name whose look for anything shown runs out.
+func TestSubBucketServiceListPageInTheTimeOfACall(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		policies   map[string]string
+		startAfter string
+		want       []string
+		next       string
+		denied     bool
+	}{
+		"found before the time ran out": {
+			policies: map[string]string{"s00100": listForBobIn(), "s02400": listForBobIn()}, want: []string{"s00100"}, next: "s00100",
+		},
+		"nothing found by then": {policies: map[string]string{"s02400": listForBobIn()}, denied: true},
+		"after his last, nothing found by then": {
+			policies: map[string]string{"s02400": listForBobIn()}, startAfter: "s02400", denied: true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newSubBucketFixture(t)
+			manySubBuckets(t, f.meta, 2500, tt.policies)
+			// A second a reading: the third page is not begun.
+			subs := app.NewSubBucketService(f.meta, f.authz, f.auditor, &stepClock{now: testNow, step: time.Second}, slog.New(slog.DiscardHandler))
+			page, err := subs.ListPage(ctx, subBob, "site", tt.startAfter, "", 10)
+			if tt.denied {
+				if !errors.Is(err, domain.ErrAccessDenied) || errors.Is(err, domain.ErrUnavailable) {
+					t.Fatalf("ListPage = %+v, %v; want it refused", page, err)
+				}
+				wantRecord(t, f.records(t), iam.ActionListSubBuckets, audit.Denied)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := []string{}
+			for _, sub := range page.SubBuckets {
+				names = append(names, sub.Name)
+			}
+			if !slices.Equal(names, tt.want) || page.Next != tt.next {
+				t.Errorf("ListPage = %v next %q, want %v next %q", names, page.Next, tt.want, tt.next)
+			}
+		})
+	}
+}
+
+// TestASubBucketIsNotPairedWithAnotherBucketPolicy: a request scope decides
+// every request about a bucket from the policy of the bucket it read first.
+// A sub-bucket read later comes with the bucket's policy as that read saw
+// it; when that is another document - a Deny moved from the sub-bucket into
+// the bucket's policy in between - the request is refused with
+// domain.ErrUnavailable and never allowed by a pair of policies no state
+// ever had.
+func TestASubBucketIsNotPairedWithAnotherBucketPolicy(t *testing.T) {
+	t.Parallel()
+	bucketDeny := `{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam:::user/bob"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::site/s00002/*"}]}`
+	tests := map[string]struct {
+		// move moves the Deny from sub-bucket s00002 into the bucket's
+		// policy between the two requests.
+		move bool
+		// second is the key of the second request.
+		second string
+		want   error
+	}{
+		"the Deny moved, a key of its sub-bucket":   {move: true, second: "s00002/x", want: domain.ErrUnavailable},
+		"nothing moved, a key of its sub-bucket":    {second: "s00002/x", want: domain.ErrAccessDenied},
+		"the Deny moved, a key in no sub-bucket":    {move: true, second: "top.txt"},
+		"the Deny moved, a sub-bucket read already": {move: true, second: "s00001/y"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			meta := porttest.NewMemMetadata()
+			if err := meta.CreateBucket(ctx, bucket.Bucket{Name: "site", CreatedAt: testNow}); err != nil {
+				t.Fatal(err)
+			}
+			manySubBuckets(t, meta, 3, map[string]string{"s00002": denyBobIn("s00002")})
+			authz := app.NewAuthorizer(slog.New(slog.DiscardHandler), porttest.NewClock(testNow), nil).WithSubBuckets(meta)
+			get := func(ctx context.Context, key string) error {
+				return authz.Authorize(ctx, iam.Request{Principal: bobMayAll, Action: iam.ActionGetObject, Resource: iam.Resource{Bucket: "site", Key: key}})
+			}
+			scope := app.WithRequestScope(ctx)
+			if err := get(scope, "s00001/x"); err != nil {
+				t.Fatalf("the first request: %v", err)
+			}
+			if tt.move {
+				if err := meta.SetBucketConfig(ctx, "site", bucket.ConfigPolicy, []byte(bucketDeny)); err != nil {
+					t.Fatal(err)
+				}
+				if err := meta.PutSubBucket(ctx, "site", bucket.SubBucket{Name: "s00002", CreatedAt: testNow}, audit.Record{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := get(scope, tt.second)
+			if (tt.want == nil) != (err == nil) || (tt.want != nil && !errors.Is(err, tt.want)) {
+				t.Fatalf("the second request = %v, want %v", err, tt.want)
+			}
+			// A new scope reads the state as it is now: the Deny holds.
+			if tt.move && tt.second == "s00002/x" {
+				if err := get(app.WithRequestScope(ctx), tt.second); !errors.Is(err, domain.ErrAccessDenied) {
+					t.Errorf("in a new scope = %v, want the bucket's Deny", err)
 				}
 			}
 		})

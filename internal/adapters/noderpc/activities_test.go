@@ -66,9 +66,17 @@ func TestActivitiesAcrossNodes(t *testing.T) {
 		Initiator: activity.Initiator{Via: activity.ViaService, Service: "scrub"}, State: activity.StateRunning,
 		CreatedAt: at, StartedAt: at, Total: -1, Listed: 9, Deleted: 9, Threads: 1, Connections: 1, Bytes: 900, BytesTotal: -1,
 	}
+	// A run of name transformations carries what it copied and found
+	// copied (PLAN AJ.10).
+	transformRun := activity.Activity{
+		ID: "00000000000000000000000000000002", Node: "storage-1", Kind: activity.KindTransformRun, Bucket: "photos",
+		Initiator: activity.Initiator{User: "alice", UserCreatedAt: at.Add(-time.Hour), Via: activity.ViaConsole}, State: activity.StateDone,
+		CreatedAt: at, StartedAt: at, EndedAt: at.Add(time.Minute), Total: 6, Listed: 6, Deleted: 6, Copied: 3, Already: 3,
+		BytesTotal: -1,
+	}
 	source := &activitySource{report: activity.NodeReport{
 		Load:       activity.Load{Node: "storage-1", Uploads: 2, Downloads: 1, Budget: 22, Max: 32, Threads: 7, Connections: 6},
-		Activities: []activity.Activity{running, ended, scrub},
+		Activities: []activity.Activity{running, ended, scrub, transformRun},
 	}}
 	p := newPKI(t)
 	node := serveWith(t, p, "storage-1", func(cfg *noderpc.ServerConfig) { cfg.Activities = source })

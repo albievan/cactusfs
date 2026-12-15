@@ -68,6 +68,8 @@ type PasswordResetService struct {
 	clock    ports.Clock
 	entropy  io.Reader
 	logger   *slog.Logger
+	// sessionsEnded is PasswordResetServiceConfig.SessionsEnded.
+	sessionsEnded SessionsEnded
 
 	queue chan resetRequest
 
@@ -90,6 +92,9 @@ type PasswordResetServiceConfig struct {
 	Clock    ports.Clock
 	Entropy  io.Reader
 	Logger   *slog.Logger
+	// SessionsEnded, when set, is told once a new password has ended the
+	// user's sessions (IAMService.WithSessionsEnded).
+	SessionsEnded SessionsEnded
 }
 
 type resetRequest struct {
@@ -101,7 +106,7 @@ type resetRequest struct {
 func NewPasswordResetService(cfg PasswordResetServiceConfig) *PasswordResetService {
 	return &PasswordResetService{
 		users: cfg.Users, authz: cfg.Authz, resets: cfg.Resets, settings: cfg.Settings, mailer: cfg.Mailer, hasher: cfg.Hasher,
-		auditor: cfg.Auditor, clock: cfg.Clock, entropy: cfg.Entropy, logger: cfg.Logger,
+		auditor: cfg.Auditor, clock: cfg.Clock, entropy: cfg.Entropy, logger: cfg.Logger, sessionsEnded: cfg.SessionsEnded,
 		queue: make(chan resetRequest, resetQueue), bySource: map[string][]time.Time{}, byUser: map[string][]time.Time{},
 	}
 }
@@ -369,6 +374,17 @@ func (s *PasswordResetService) Confirm(ctx context.Context, token, password stri
 			s.auditor.AuthenticationFailed(ctx, string(ActionRedeemResetLink), "", session, "an invalid link")
 		}
 		return fmt.Errorf("passwordreset.Confirm: %w", err)
+	}
+	// The password is set and the sessions are ended; then what the user
+	// set that outlives the mark is stopped. Meanwhile the mark keeps it
+	// from acting, and a failure is audited and said.
+	if s.sessionsEnded != nil {
+		if err := s.sessionsEnded(ctx, found.User, now); err != nil {
+			s.auditor.Succeeded(ctx, s.auditor.Record(user, ActionEndSessions, iam.Resource{Admin: "user/" + found.User}, audit.Failed,
+				map[string]string{"reason": "the password is set, but the transformations the user set are not stopped", "error": errorKind(err)}))
+			return fmt.Errorf("passwordreset.Confirm: the password is set, but the transformations the user set are not stopped yet; "+
+				"they are tried again: %w: %w", domain.ErrOwnedNotStopped, err)
+		}
 	}
 	return nil
 }

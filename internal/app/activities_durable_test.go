@@ -13,17 +13,22 @@ import (
 	"github.com/albievan/cactusfs/internal/ports/porttest"
 )
 
-// budgeted lets a number of deletes through to the objects, then holds the
-// rest until the gate is opened: a node that is cut off partway.
+// budgeted lets the deletes of the keys before from through to the objects,
+// and holds those of from and after until the gate is opened: a node that
+// is cut off partway. The cut is by key, not by how many deletes came
+// first: workers that take keys in order may call Delete out of order, and
+// a count could hold a key below the cut forever - a hole the watermark of
+// the run never passes, so that no checkpoint by count would come. With
+// no from nothing is held.
 type budgeted struct {
 	*activityObjects
-	left    atomic.Int64
+	from    string
 	gate    chan struct{}
 	deletes atomic.Int64
 }
 
 func (b *budgeted) Delete(ctx context.Context, p iam.Principal, in app.DeleteInput) (app.DeleteOutput, error) {
-	if b.left.Add(-1) < 0 {
+	if b.from != "" && in.Key >= b.from {
 		select {
 		case <-b.gate:
 		case <-ctx.Done():
@@ -108,7 +113,7 @@ func TestAStoredDeletionResumesOnAnotherNode(t *testing.T) {
 	store := porttest.NewMemActivities(clock.Now)
 	objects := newActivityObjects(3000, "k")
 	cut := &budgeted{activityObjects: objects, gate: make(chan struct{})}
-	cut.left.Store(1500)
+	cut.from = objects.keys[1500]
 	first := durableNode(t, "n1", cut, store, clock, f.identities)
 	a, err := first.StartDeletion(t.Context(), consoleUser("alice"), app.DeletionInput{Bucket: "b", All: true})
 	if err != nil {
@@ -159,7 +164,7 @@ func TestANodeTakesItsOwnDeletionBack(t *testing.T) {
 	objects := newActivityObjects(600, "k")
 	keys := append([]string(nil), objects.keys...)
 	cut := &budgeted{activityObjects: objects, gate: make(chan struct{})}
-	cut.left.Store(300)
+	cut.from = keys[300]
 	before := durableNode(t, "n1", cut, store, clock, f.identities)
 	a, err := before.StartDeletion(t.Context(), consoleUser("alice"), app.DeletionInput{Bucket: "b", Keys: keys[:600]})
 	if err != nil {
@@ -181,7 +186,6 @@ func TestANodeTakesItsOwnDeletionBack(t *testing.T) {
 	}
 	// Started again, it takes its own back at once - before the lease.
 	counting := &budgeted{activityObjects: objects, gate: make(chan struct{})}
-	counting.left.Store(1 << 30)
 	after := durableNode(t, "n1", counting, store, clock, f.identities)
 	t.Cleanup(func() { _ = after.Close(10 * time.Second) })
 	after.Resume(t.Context())

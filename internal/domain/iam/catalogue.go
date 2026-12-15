@@ -310,6 +310,8 @@ func s3Entries() []entry {
 		{ActionPutBucketTagRules, groupBucketConfig, "Set or remove the tag rules of a bucket.", bucket, false},
 		{ActionGetLifecycle, groupBucketConfig, "Read the lifecycle rules of a bucket.", bucket, true},
 		{ActionPutLifecycle, groupBucketConfig, "Set or remove the lifecycle rules of a bucket.", bucket, false},
+		{ActionGetBucketTransformation, groupBucketConfig, "Read the name transformations of a bucket.", bucket, true},
+		{ActionPutBucketTransformation, groupBucketConfig, "Set or remove the name transformations of a bucket; each target bucket also needs s3:PutObject.", bucket, false},
 		{ActionGetBucketNotification, groupBucketConfig, "Read the notification rules of a bucket.", bucket, true},
 		{ActionPutBucketNotification, groupBucketConfig, "Set or remove the notification rules of a bucket.", bucket, false},
 

@@ -341,8 +341,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the sub-buckets of a bucket
-         * @description The sub-buckets of the bucket (ADR-0017), in name order, at most 10. A sub-bucket is a named
+         * List the first sub-buckets of a bucket
+         * @deprecated
+         * @description Deprecated: a bucket may have any number of sub-buckets from metadata level 11 (ADR-0043), and this
+         *     answers only the first 10 the caller is shown - the first page of `listSubBucketPages` with a limit
+         *     of 10, and nothing says that more follow. Use `GET /buckets/{bucket}/subbucket-pages`, which reaches
+         *     them all.
+         *
+         *     The sub-buckets of the bucket (ADR-0017), in name order, at most 10. A sub-bucket is a named
          *     first-level prefix of its bucket: its objects are the keys that begin with its name and a slash, and
          *     S3 clients address them as keys of the bucket. A caller who holds `s3:ListSubBuckets` on the bucket
          *     is given every one. Any other caller is given those whose keys they may list; one they may not is
@@ -355,6 +361,40 @@ export interface paths {
          *     the bucket or its sub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there.
          */
         get: operations["listSubBuckets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/buckets/{bucket}/subbucket-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the sub-buckets of a bucket, a page at a time
+         * @description One page of the sub-buckets of the bucket (ADR-0017, ADR-0043), in name order, without their policies:
+         *     at most `limit`, after `start_after`, of names that begin with `prefix`. A bucket may have any number
+         *     of sub-buckets; the pages reach them all. The next page is asked with `start_after` set to the
+         *     `next_start_after` of this one; a page without `next_start_after` is the last.
+         *
+         *     Who is shown what is decided as for `listSubBuckets`: a caller who holds `s3:ListSubBuckets` on the
+         *     bucket, or may list the bucket, is given every one. Any other caller is given those whose keys they
+         *     may list; one they may not is left out, nothing says it is there, and `next_start_after` is always
+         *     the name of a sub-bucket of the page, never of one the caller was not shown. A page may therefore
+         *     hold fewer than `limit` and still be followed by another.
+         *
+         *     A caller to whom nothing of the bucket is visible is refused with 403 (`code` is `AccessDenied`),
+         *     audited, and is not told whether the bucket is there. A caller who may list the bucket or its
+         *     sub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there. 400 (`code` is
+         *     `InvalidArgument`) for a limit out of its range; 503 when the metadata cannot be read now.
+         */
+        get: operations["listSubBucketPages"];
         put?: never;
         post?: never;
         delete?: never;
@@ -379,8 +419,9 @@ export interface paths {
          *     `policy` the sub-bucket has no policy of its own, and one it had is removed. Registering a sub-bucket
          *     over keys that exist adopts them: nothing is moved, copied or renamed.
          *
-         *     A bucket has at most 10 sub-buckets: an 11th is refused with 409 and the problem code
-         *     `TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,
+         *     A bucket may have any number of sub-buckets from metadata level 11 (ADR-0043). Below it - while a
+         *     member of an older release remains - a bucket has at most 10: an 11th is refused with 409 and the
+         *     problem code `TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,
          *     digits and hyphens, beginning and ending with a letter or digit; sub-buckets do not nest.
          *
          *     The policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:
@@ -432,7 +473,7 @@ export interface paths {
          *     what each of its statements does (ADR-0032). Nothing is stored, and nothing is changed. A policy
          *     that is refused is answered 200 with `valid: false` and its faults - never 400; the faults are those
          *     a `putSubBucket` with the same policy is refused with. A put of a valid policy can still be refused
-         *     for what is not in it: a bucket that is not there, or an 11th sub-bucket, say.
+         *     for what is not in it: a bucket that is not there, or an 11th sub-bucket below metadata level 11, say.
          *
          *     The body is the put's own, with `policy` required: a sub-bucket without a policy has nothing to
          *     validate. It is authorized as the put is, `s3:PutSubBucket` on the bucket, and neither the bucket
@@ -588,6 +629,138 @@ export interface paths {
          *     asked as setting them is.
          */
         delete: operations["deleteBucketLifecycle"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/buckets/{bucket}/transformations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the name transformations of a bucket
+         * @description The rules by which objects of the bucket whose file names fit a pattern are copied into a sub-bucket of
+         *     a target bucket (ADR-0044), in the order they were given, with who set them and when. The copies are
+         *     made as `owner`. A bucket without rules is answered too, with none and no `owner`, as for lifecycle
+         *     rules.
+         */
+        get: operations["getBucketTransformations"];
+        /**
+         * Set the name transformations of a bucket
+         * @description Replaces the bucket's name transformations (ADR-0044) with 1 to 100 rules. A rule copies each new object
+         *     whose key begins with `prefix` and whose file name - the part of the key after its last slash - fits
+         *     `pattern` into `target_bucket`, as `<item>/<uuid>.<extension>`: into the sub-bucket named by the item,
+         *     which is created when it is missing and reused when it is there. The UUID is made by the server from
+         *     the rule and the write, so that the same write is never copied twice; the source is never changed.
+         *
+         *     A rule without `id` is new, and the server gives it one. A rule with `id` keeps it, and must be one
+         *     of the bucket's rules already (otherwise 400): keep the IDs of the rules that are edited, so that the
+         *     copies they make keep their names. A label is at most 128 bytes of text, a prefix at most 1024 bytes.
+         *
+         *     The caller becomes the owner of every rule, as they authenticated - a user of the console, an API
+         *     key, or the root key - and every copy is made as them, rebuilt at each copy: what they may not do the
+         *     rules do not do, and they stop when the key is revoked or the user removed. The caller must hold
+         *     `s3:PutBucketTransformation` on the bucket and `s3:PutObject` on every target bucket (403 otherwise,
+         *     audited); a target that is not there is refused with 400. Rules that do not keep to these rules are
+         *     refused with 400 and the problem code `InvalidArgument`, and the rules the bucket had are kept. Needs
+         *     metadata level 11: while a member of an older release remains, it is refused with 503. The change is
+         *     audited.
+         */
+        put: operations["putBucketTransformations"];
+        post?: never;
+        /**
+         * Remove the name transformations of a bucket
+         * @description Removes every name transformation of the bucket: nothing is copied by a rule from then on, and what was
+         *     waiting to be copied is not. Copies already made stay. It is asked as setting them is. The change is
+         *     audited.
+         */
+        delete: operations["deleteBucketTransformations"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/buckets/{bucket}/transformations/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try a name against the name transformations of a bucket
+         * @description Says what each enabled rule of the bucket makes of `name` - a key, or a bare file name, which is a key
+         *     without a slash: whether it matches, the parts it reads, and the shape of the copy's key, with
+         *     `00000000-0000-8000-8000-000000000000` in place of the UUID a write would be given. It reads the rules
+         *     only: no object is read, and nothing is written. A bucket without enabled rules is answered with no
+         *     results. It is authorized as reading the rules is, `s3:GetBucketTransformation` on the bucket.
+         *
+         *     `Idempotency-Key` is accepted and has no effect, since nothing is changed, as for the validations of
+         *     policies. With a session the CSRF token is required, as for every POST.
+         */
+        post: operations["testBucketTransformations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/buckets/{bucket}/transformations/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How the name transformations of a bucket are getting on
+         * @description What the node that leads the metadata group, which makes the copies of new objects, says of the
+         *     bucket's transformations: what waits, what was copied, and what was not and why - by fixed reasons,
+         *     never with keys. Any node answers; it asks the leader. The counts are the leader's own and begin
+         *     again when another node comes to lead, but for `pending` and `lost`, which the metadata keeps. A
+         *     copy made by `startBucketTransformationRun` is counted in its activity, not here. 503 when there is
+         *     no leader to ask.
+         */
+        get: operations["getBucketTransformationStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/buckets/{bucket}/transformations/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run the name transformations of a bucket over its objects now
+         * @description Starts an activity (`transform-run`, ADR-0040) that walks the current objects of the bucket - or those
+         *     under `prefix` - and applies the enabled rules to them, or only the rule `rule_id`. It is how objects
+         *     that were there before the rules are copied; one copied already is found and counted, never copied
+         *     twice. It is answered at once with 202 and goes on in the node that took it, under the node's
+         *     governor, after the caller has gone. Follow it in `GET /activities/{id}` and stop it with
+         *     `POST /activities/{id}/cancel`.
+         *
+         *     Starting it needs `s3:PutBucketTransformation` on the bucket and listing it (403 otherwise,
+         *     audited); the copies are still made as the rules' owner, each asked of the authorizer as a copy of a
+         *     new object is. 400 when `rule_id` is not an enabled rule of the bucket, or the bucket has no rules.
+         *     429 when the caller has 8 activities under way on the node, or the node 256.
+         */
+        post: operations["startBucketTransformationRun"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1151,6 +1324,11 @@ export interface paths {
          *     password ends every console session of the user at once - locked ones too, and that of the caller
          *     when the caller changes their own: the next request of such a session answers 401. With `If-Match`
          *     the change is made only while the user is of that `version` (412 `PreconditionFailed` otherwise).
+         *     When the sessions are ended - a new password, the user disabled - the name transformations the user
+         *     set through the console are turned off (ADR-0044); when that cannot be done now the answer is 503
+         *     with the problem code `OwnedNotStopped`: the change itself was made, and turning them off is tried
+         *     again in the background; if that keeps failing, an administrator should disable the user or remove
+         *     the rules.
          */
         put: operations["updateUser"];
         post?: never;
@@ -1178,7 +1356,11 @@ export interface paths {
          *     `admin:PutUser` and `admin:DeleteAPIKey` on the user, both asked before anything is done - a refusal
          *     of either is audited and nothing is changed. The sessions are ended in one change, recorded in the
          *     audit trail; each key is deleted with a record of its own. It is not one change: a key that could
-         *     not be deleted, or was made meanwhile, is listed in `keys_left`, and asking again revokes it.
+         *     not be deleted, or was made meanwhile, is listed in `keys_left`, and asking again revokes it. The
+         *     name transformations the user set through the console are turned off (ADR-0044); when that cannot
+         *     be done now, `transformations_not_stopped` is true, turning them off is tried again in the background,
+         *     and asking again tries at once.
+         *     If it keeps failing, an administrator should disable the user or remove the rules.
          */
         post: operations["revokeUser"];
         delete?: never;
@@ -1595,7 +1777,11 @@ export interface paths {
          * @description Sets a new password with the token of a link. A token that is unknown, used, expired, or of a user who
          *     can no longer have it is refused the same way, `InvalidResetToken`. On success every session of the
          *     user ends and every other link of theirs stops working. Too many attempts from one address are a 429.
-         *     `Idempotency-Key` is accepted and has no effect.
+         *     `Idempotency-Key` is accepted and has no effect. The name transformations the user set through the
+         *     console are turned off (ADR-0044); when that cannot be done now the answer is 503 with the problem
+         *     code `OwnedNotStopped`: the password was set and the link is used; turning the rules off is tried
+         *     again in the background, and if that keeps failing an administrator should disable the user or
+         *     remove the rules.
          */
         post: operations["confirmPasswordReset"];
         delete?: never;
@@ -2269,6 +2455,18 @@ export interface components {
         SubBucketPut: {
             policy?: components["schemas"]["PolicyDocument"];
         };
+        /**
+         * @description One page of the sub-buckets of a bucket, in name order, without their policies.
+         *     `next_start_after` is absent on the last page.
+         */
+        SubBucketPage: {
+            items: components["schemas"]["SubBucketSummary"][];
+            /**
+             * @description What to give `start_after` for the page that follows: the name of the last sub-bucket of this
+             *     page. Absent when no page follows.
+             */
+            next_start_after?: string;
+        };
         /** @description The key of a tag: 1 to 128 characters - letters, digits, spaces and `+ - = . _ : / @`. */
         TagKey: string;
         /** @description The value of a tag - at most 256 characters, of those a key may have. */
@@ -2313,6 +2511,201 @@ export interface components {
         /** @description What the lifecycle rules of a bucket are to be. To have none, remove them. */
         BucketLifecyclePut: {
             rules: components["schemas"]["LifecycleRule"][];
+        };
+        /**
+         * @description The ID of a name transformation's rule: 32 lower-case hex characters, given by the server when the rule
+         *     is made and kept while it is edited. It is part of what the names of the copies are made from. Left
+         *     out of a new rule; given, with the rule's own ID, to keep an existing rule when the rules are set
+         *     again. Always present in an answer. In a run, only that rule is applied; left out, every enabled rule.
+         */
+        TransformRuleID: string;
+        /**
+         * @description What a file name must be for a rule to copy it (ADR-0044): exactly an item of `item_length` characters
+         *     of `item_class`, then `sequence_length` digits, then - as `extension` says - a dot and an extension of
+         *     1 to 16 letters and digits. Not a regular expression: it is read in one pass. An item of letters is
+         *     lower-cased; an item that cannot name a sub-bucket is not matched. The file name `0231231.jpg` fits
+         *     item 6 digits, sequence 1, extension required, and gives the item `023123`, the sequence `1` and the
+         *     extension `jpg`.
+         */
+        NamePattern: {
+            /** @description How many characters the item has; it names the sub-bucket. */
+            item_length: number;
+            /**
+             * @description `digits`: digits only; `alnum`: letters and digits, the letters lower-cased.
+             * @enum {string}
+             */
+            item_class: "digits" | "alnum";
+            /** @description How many digits follow the item; 0 for none. They are kept in the copy's metadata. */
+            sequence_length: number;
+            /**
+             * @description `required`: only a name with an extension; `optional`: with one or without; `none`: only a name
+             *     without a dot.
+             * @enum {string}
+             */
+            extension: "required" | "optional" | "none";
+        };
+        /**
+         * @description One name transformation (ADR-0044): each object whose key begins with `prefix` and whose file name fits
+         *     `pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an
+         *     extension), into the sub-bucket of the item, created when it is missing.
+         */
+        TransformRule: {
+            id?: components["schemas"]["TransformRuleID"];
+            /** @description What the rule is called, for people - at most 128 bytes of text. */
+            label?: string;
+            /** @description Whether the rule is carried out. A rule that is not copies nothing. */
+            enabled: boolean;
+            /** @description The keys the rule is about. Left out, or empty, it is every key of the bucket. */
+            prefix?: string;
+            pattern: components["schemas"]["NamePattern"];
+            /** @description The bucket the copies go to; it may be the bucket itself. */
+            target_bucket: string;
+        };
+        /**
+         * @description Who set the rules, as they authenticated; the copies are made as them. Nothing secret: an API key is
+         *     named by its public ID.
+         */
+        TransformOwner: {
+            /** @description The user; absent for the root key. */
+            user?: string;
+            /** @description The public ID of the API key, or the root key, the rules were set with. */
+            access_key_id?: string;
+            /** @description How they were signed in. More ways may be added; a client shows one it does not know as it is. */
+            via: string;
+        };
+        /**
+         * @description The name transformations of a bucket, in the order they were given; none is an empty list, without
+         *     `owner` and `set_at`.
+         */
+        BucketTransformations: {
+            rules: components["schemas"]["TransformRule"][];
+            owner?: components["schemas"]["TransformOwner"];
+            /**
+             * Format: date-time
+             * @description When the rules were set.
+             */
+            readonly set_at?: string;
+        };
+        /** @description What the name transformations of a bucket are to be. To have none, remove them. */
+        BucketTransformationsPut: {
+            rules: components["schemas"]["TransformRule"][];
+        };
+        TransformTestRequest: {
+            /** @description A key, or a bare file name, to try. */
+            name: string;
+        };
+        /** @description What one enabled rule makes of the name tried. */
+        TransformTest: {
+            rule_id: components["schemas"]["TransformRuleID"];
+            label?: string;
+            target_bucket: string;
+            /** @description Whether the rule would copy an object of this name. */
+            matched: boolean;
+            /** @description When it matched, the item - the sub-bucket the copy goes to. */
+            item?: string;
+            /** @description When it matched, the digits after the item; empty for a pattern without them. */
+            sequence?: string;
+            /** @description When it matched, the extension, without its dot; empty for a name without one. */
+            extension?: string;
+            /**
+             * @description When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the
+             *     UUID a write is given.
+             */
+            target_key?: string;
+            /**
+             * @description When it did not match, why: `prefix` - the key does not begin with the rule's prefix; `pattern` -
+             *     the file name does not fit the pattern. More reasons may be added; a client shows one it does not
+             *     know as it is.
+             */
+            reason?: string;
+        };
+        TransformTestResults: {
+            results: components["schemas"]["TransformTest"][];
+        };
+        TransformSkip: {
+            /**
+             * @description Why objects were not copied, a reason that does not heal by itself, so the object is not tried
+             *     again: `no_match` - no enabled rule is about it; `owner_gone` - the owner of the rules is no longer
+             *     who set them (removed, disabled, a key revoked or expired, a password changed); `access_denied` -
+             *     the owner may not read the object, create the sub-bucket or write the copy; `no_target_bucket`;
+             *     `quota` - the target has no room; `sse_c` - an object under a customer's key, which is never read;
+             *     `transform_output` - a copy a transformation made; `source_gone` - the version is no longer the
+             *     object's (a newer write is copied by its own row); `replica` - a version that arrived by
+             *     replication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -
+             *     a new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,
+             *     and is not tried again (a run over the bucket may copy it). More reasons may be added; a client
+             *     shows one it does not know as it is.
+             */
+            reason: string;
+            /** Format: int64 */
+            count: number;
+        };
+        /**
+         * @description The name transformations of one bucket, as the node that leads the metadata group has them. A node of
+         *     an older release that leads cannot be asked: `state` is then `unsupported` and the figures are 0.
+         */
+        TransformStatus: {
+            /**
+             * @description `ok` when the last attempt succeeded or nothing waits; `retrying` after a failure that is tried
+             *     again, with a growing pause; `stalled` when copies fail on every attempt and somebody has to act;
+             *     `unsupported` when the leader is of a release that cannot say. A newer release may add to the
+             *     list.
+             */
+            state: string;
+            /**
+             * Format: int64
+             * @description New objects waiting to be dealt with, as the metadata counts them.
+             */
+            pending: number;
+            /**
+             * Format: date-time
+             * @description When the oldest of them was written. Absent when nothing waits.
+             */
+            oldest_pending_at?: string;
+            /**
+             * Format: int64
+             * @description Copies made since the leader came to lead.
+             */
+            copied: number;
+            /**
+             * Format: int64
+             * @description Objects whose copy was there already - made before by another delivery, a leader before, or a run -
+             *     since the leader came to lead.
+             */
+            already: number;
+            /**
+             * Format: int64
+             * @description Attempts that failed for a reason that may heal - the metadata or the drives unavailable - and are
+             *     tried again, since the leader came to lead.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description New objects that were never dealt with, because more waited than the deployment keeps. Kept in the
+             *     metadata; it does not begin again. A run over the bucket copies them.
+             */
+            lost: number;
+            /** @description Objects not copied, by fixed reasons - never with their keys - since the leader came to lead. */
+            skipped: components["schemas"]["TransformSkip"][];
+            /**
+             * Format: date-time
+             * @description When the leader last dealt with an object. Absent when it has not since it came to lead.
+             */
+            last_success_at?: string;
+            /**
+             * @description The class of the last failure that is tried again - never its words, a key or a name. Among them
+             *     `unavailable` (the metadata, the drives or the node that leads could not be reached), `timeout`,
+             *     `integrity` (the source failed its checksums and waits to be healed), `key_unavailable` (the KMS
+             *     key of the object could not be had), `unsupported_format` and `internal`. Absent when the last
+             *     attempt succeeded. The list is not closed.
+             */
+            last_error_class?: string;
+        };
+        /** @description What a run over the objects of a bucket applies; both may be left out. */
+        TransformRunRequest: {
+            rule_id?: components["schemas"]["TransformRuleID"];
+            /** @description Only the objects whose keys begin with this; left out, every object of the bucket. */
+            prefix?: string;
         };
         /** @description The tags of a bucket, in key order. */
         BucketTags: {
@@ -3069,6 +3462,12 @@ export interface components {
             keys_revoked: string[];
             /** @description The access key IDs of keys that could not be deleted; asking again deletes them. */
             keys_left: string[];
+            /**
+             * @description The name transformations the user set through the console could not be turned off now (ADR-0044);
+             *     it is tried again in the background, and asking again tries at once. Absent when they were, or
+             *     there were none.
+             */
+            transformations_not_stopped?: boolean;
         };
         UserUpdate: {
             /** @description When given, the policies the user holds as their own; an empty list takes them all away. When absent, they are kept. */
@@ -3941,8 +4340,11 @@ export interface components {
             /**
              * @description A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own
              *     work (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads
-             *     before each object. Of the last, `deleted` counts the objects dealt with. More kinds may be added; a client
-             *     shows one it does not know as it is.
+             *     before each object. Of the last, `deleted` counts the objects dealt with. `transform` is the leader's
+             *     copying of a bucket's new objects by its name transformations, and `transform-run` a run of them over
+             *     the objects there are (`startBucketTransformationRun`); of these, `deleted` counts the objects dealt
+             *     with and `refusals` those not copied, by the reasons of `TransformSkip`. More kinds may be added; a
+             *     client shows one it does not know as it is.
              */
             kind: string;
             /** @description The bucket it works in; empty for a pass over every bucket. */
@@ -3991,6 +4393,19 @@ export interface components {
              * @description The bytes it has to move; -1 when it is not known.
              */
             bytes_total: number;
+            /**
+             * Format: int64
+             * @description Of a `transform-run`, the copies it made. Absent, or 0, for other kinds and from a node of an older
+             *     release.
+             */
+            copied?: number;
+            /**
+             * Format: int64
+             * @description Of a `transform-run`, the objects whose copy was there already - made before by the leader, or by
+             *     an earlier run - and so were not copied again. Absent, or 0, for other kinds and from a node of an
+             *     older release.
+             */
+            already?: number;
             /** @description Whether the caller may stop it. */
             may_cancel: boolean;
             /**
@@ -4612,6 +5027,45 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    listSubBucketPages: {
+        parameters: {
+            query?: {
+                /** @description The `next_start_after` of the previous page; left out, the list begins at the first name. */
+                start_after?: string;
+                /** @description Only sub-buckets whose names begin with this. */
+                prefix?: string;
+                /** @description The most sub-buckets to return. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the sub-buckets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubBucketPage"];
+                };
+            };
+            /** @description A limit out of its range, or a name no bucket can have (`code` is `InvalidArgument`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     getSubBucket: {
         parameters: {
             query?: never;
@@ -4695,7 +5149,11 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The bucket has 10 sub-buckets already (`code` is `TooManySubBuckets`). */
+            /**
+             * @description Only below metadata level 11 (ADR-0043): the bucket has 10 sub-buckets already (`code` is
+             *     `TooManySubBuckets`). From level 11 on a bucket has no limit of sub-buckets and this is not
+             *     answered.
+             */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5078,6 +5536,220 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBucketTransformations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rules, in the order they were given, or that there are none. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketTransformations"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putBucketTransformations: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BucketTransformationsPut"];
+            };
+        };
+        responses: {
+            /** @description Set. The rules as they are kept, each with its ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketTransformations"];
+                };
+            };
+            /**
+             * @description The rules cannot be kept, a rule's `id` is not one of the bucket's, or a target bucket is not there
+             *     (`code` is `InvalidArgument`); `detail` says why.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description A member of the cluster is of a release below metadata level 11 and could not apply the rules, or
+             *     the metadata cannot be changed now (`code` is `ServiceUnavailable`). Nothing was changed.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteBucketTransformations: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed, or there were none. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    testBucketTransformations: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransformTestRequest"];
+            };
+        };
+        responses: {
+            /** @description What each enabled rule makes of the name, in the order of the rules. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformTestResults"];
+                };
+            };
+            /** @description The name cannot be a key (`code` is `InvalidArgument`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBucketTransformationStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the transformations as the leader has it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformStatus"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    startBucketTransformationRun: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransformRunRequest"];
+            };
+        };
+        responses: {
+            /** @description The run was started; `Location` is where it is followed. */
+            202: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Activity"];
+                };
+            };
+            /**
+             * @description `rule_id` is not an enabled rule of the bucket, or the bucket has no rules (`code` is
+             *     `InvalidArgument`).
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             default: components["responses"]["Problem"];
         };

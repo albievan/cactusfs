@@ -6,6 +6,8 @@ import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
+import { useDebounced, useSubBucketPages } from '../ui/subBucketPages';
+import { LoadMoreSubBuckets } from './SubBuckets';
 
 const LIFECYCLE_ON_AN_OLDER_NODE = olderNode('Lifecycle rules are');
 
@@ -812,50 +814,39 @@ interface SubBucketPickerProps {
 }
 
 /**
- * The sub-buckets of the bucket to choose from, as the API lists them to the
- * caller. Where it lists none, or does not list them, the name is typed.
+ * A sub-bucket, typed or chosen. What is typed is also the beginning of the
+ * names the API is asked for, a page at a time (a bucket may have any number
+ * of sub-buckets, ADR-0043); one of those may be chosen instead. A name that
+ * is typed is sent as it is: whether it names a sub-bucket is not the form's
+ * to decide.
  */
 function SubBucketPicker({ bucket, value, disabled, onChange }: SubBucketPickerProps) {
   const hintId = useId();
-  const load = useCallback(
-    (signal: AbortSignal) => unwrap(api.GET('/buckets/{bucket}/subbuckets', { params: { path: { bucket } }, signal })),
-    [bucket],
-  );
-  const subBuckets = useLoad(load);
-  if (subBuckets.data === undefined && subBuckets.loading) {
-    return <Loading />;
-  }
-  const names = subBuckets.data?.map((one) => one.name) ?? [];
-  if (names.length > 0) {
-    return (
-      <label className="field">
-        <span>Sub-bucket</span>
-        <select
-          className="form-select"
-          name="sub_bucket"
-          disabled={disabled}
-          value={value}
-          onChange={(event) => {
-            onChange(event.target.value);
-          }}
-        >
-          <option value="">Choose a sub-bucket</option>
-          {names.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
-    );
+  // The names are asked for once the typing stops, not at every key.
+  const asked = useDebounced(value);
+  const pages = useSubBucketPages(bucket, asked);
+  const names = pages.items?.map((one) => one.name) ?? [];
+  let hint: string;
+  if (pages.items === undefined) {
+    hint = pages.loading
+      ? 'Reading the sub-buckets of this bucket…'
+      : 'The sub-buckets of this bucket could not be listed: type the name of one.';
+  } else if (names.length === 0) {
+    hint =
+      asked === ''
+        ? 'This bucket has no sub-buckets you may see: type the name of one.'
+        : `No sub-bucket you may see begins with ${asked}; the name is kept as typed.`;
+  } else {
+    hint = 'Type a name, or the beginning of one to narrow the list, and choose from the list.';
   }
   return (
     <>
       <label className="field">
-        <span>Sub-bucket</span>
+        <span>Sub-bucket name</span>
         <input
           className="form-control"
           name="sub_bucket"
+          maxLength={63}
           autoCapitalize="none"
           autoComplete="off"
           spellCheck={false}
@@ -867,11 +858,33 @@ function SubBucketPicker({ bucket, value, disabled, onChange }: SubBucketPickerP
           }}
         />
       </label>
-      <p id={hintId} className="form-hint">
-        {subBuckets.data === undefined
-          ? 'The sub-buckets of this bucket could not be listed: type the name of one.'
-          : 'This bucket has no sub-buckets you may see: type the name of one.'}
+      {names.length > 0 ? (
+        <label className="field">
+          <span>Sub-bucket</span>
+          <select
+            className="form-select"
+            name="sub_bucket_choice"
+            disabled={disabled}
+            value={names.includes(value) ? value : ''}
+            onChange={(event) => {
+              onChange(event.target.value);
+            }}
+          >
+            <option value="">Choose a sub-bucket</option>
+            {names.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <p id={hintId} className="form-hint field-full">
+        {hint}
       </p>
+      <div className="field-full">
+        <LoadMoreSubBuckets pages={pages} />
+      </div>
     </>
   );
 }

@@ -227,6 +227,11 @@ type PutInput struct {
 	// encrypted under this deployment's default key: it asks for no
 	// SSE-KMS or SSE-C.
 	Replica *ReplicaWrite
+
+	// ifAbsent commits the version only if its key holds no live object
+	// then (object.Version.IfAbsent): a transformation's copy, which is
+	// written once (ADR-0044). Only this package sets it.
+	ifAbsent bool
 }
 
 // Put stores an object and returns its committed version. The order is the
@@ -297,6 +302,7 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 		CreatedBy:   actorOf(principal),
 		ContentType: in.ContentType, ContentEncoding: in.ContentEncoding, ContentDisposition: in.ContentDisposition,
 		ContentLanguage: in.ContentLanguage, CacheControl: in.CacheControl, UserMetadata: in.UserMetadata,
+		IfAbsent: in.ifAbsent,
 	}
 	if err := in.SSE.Validate(); err != nil {
 		return object.Version{}, err
@@ -1709,6 +1715,36 @@ func (s *ObjectService) Copy(ctx context.Context, principal iam.Principal, in Co
 	// The destination is committed: the source was read, as a copy.
 	s.access.Copy(principal, source)
 	return CopyOutput{Source: source, Version: version}, nil
+}
+
+// copyIfAbsent is the copy a transformation makes (ADR-0044): the source
+// is read as Copy reads it, as principal, and dest says from the version
+// that was read what the copy is - its key, its metadata - or why there is
+// none; the copy keeps the source's tags and is committed only if its key
+// holds no live object (domain.ErrPreconditionFailed otherwise), under a
+// data ID of its own each time. It is not counted as an upload: the caller
+// counts it as background work (Governor.Background).
+func (s *ObjectService) copyIfAbsent(
+	ctx context.Context, principal iam.Principal, source GetInput,
+	digest func(body io.Reader) (io.Reader, func() (string, error)), dest func(source object.Version) (PutInput, error),
+) (CopyOutput, error) {
+	out, err := s.copySource(ctx, principal, CopyInput{Source: source})
+	if err != nil {
+		return CopyOutput{}, fmt.Errorf("object.copyIfAbsent: %w", err)
+	}
+	defer func() { _ = out.Body.Close() }()
+	in, err := dest(out.Version)
+	if err != nil {
+		return CopyOutput{}, fmt.Errorf("object.copyIfAbsent: %w", err)
+	}
+	body, verify := digest(out.Body)
+	in.Body, in.Size, in.Verify, in.ifAbsent, in.Replica = body, out.Range.Length, verify, true, nil
+	version, err := s.put(ctx, principal, in, out.Version.Tags)
+	if err != nil {
+		return CopyOutput{}, fmt.Errorf("object.copyIfAbsent: %w", err)
+	}
+	s.access.Copy(principal, out.Version)
+	return CopyOutput{Source: out.Version, Version: version}, nil
 }
 
 // copySource opens what a copy reads. Tags that travel with the copy are

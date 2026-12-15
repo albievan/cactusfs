@@ -325,8 +325,17 @@ func (s *ActivityService) sweep(ctx context.Context, own bool) {
 }
 
 // adopt claims a stored deletion and runs it from its cursor, as its
-// initiator. One asked to stop, or with nothing left to do, ends at once.
+// initiator. One asked to stop, or with nothing left to do, ends at once. A
+// record of any kind but a deletion is not adopted: only deletions are
+// stored.
 func (s *ActivityService) adopt(ctx context.Context, rec activity.Record) {
+	if !rec.Kind.Deletion() {
+		if s.cfg.Logger != nil {
+			s.cfg.Logger.WarnContext(ctx, "a stored activity that is no deletion is not resumed",
+				slog.String("activity", rec.ID), slog.String("kind", string(rec.Kind)))
+		}
+		return
+	}
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()

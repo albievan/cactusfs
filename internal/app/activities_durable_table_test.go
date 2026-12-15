@@ -120,7 +120,7 @@ func TestDurableDeletions(t *testing.T) {
 		{"a node whose checkpoints are not taken begins no new delete, and goes on once one is", func(t *testing.T, f *activityFixture, store *scriptedStore, clock *porttest.Clock) {
 			objects := newActivityObjects(2000, "k")
 			cut := &budgeted{activityObjects: objects, gate: make(chan struct{})}
-			cut.left.Store(100)
+			cut.from = objects.keys[100]
 			svc := withStore(t, "n1", cut, store, clock, f)
 			a, err := svc.StartDeletion(t.Context(), consoleUser("alice"), app.DeletionInput{Bucket: "b", All: true})
 			if err != nil {
@@ -147,7 +147,7 @@ func TestDurableDeletions(t *testing.T) {
 		{"a node whose epoch has passed drops the deletion and ends nothing", func(t *testing.T, f *activityFixture, store *scriptedStore, clock *porttest.Clock) {
 			objects := newActivityObjects(3000, "k")
 			cut := &budgeted{activityObjects: objects, gate: make(chan struct{})}
-			cut.left.Store(10)
+			cut.from = objects.keys[10]
 			svc := withStore(t, "n1", cut, store, clock, f)
 			a, err := svc.StartDeletion(t.Context(), consoleUser("alice"), app.DeletionInput{Bucket: "b", All: true})
 			if err != nil {

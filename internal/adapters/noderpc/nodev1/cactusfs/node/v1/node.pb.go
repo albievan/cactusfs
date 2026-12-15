@@ -364,7 +364,11 @@ type Activity struct {
 	Bytes                        int64                  `protobuf:"varint,25,opt,name=bytes,proto3" json:"bytes,omitempty"`
 	BytesTotal                   int64                  `protobuf:"varint,26,opt,name=bytes_total,json=bytesTotal,proto3" json:"bytes_total,omitempty"`
 	// Whether it is a record of the replicated state (ADR-0041).
-	Durable       bool `protobuf:"varint,27,opt,name=durable,proto3" json:"durable,omitempty"`
+	Durable bool `protobuf:"varint,27,opt,name=durable,proto3" json:"durable,omitempty"`
+	// Of a run of name transformations, the copies it made and those it found
+	// made (ADR-0044); 0 from a node of a release without them.
+	Copied        int64 `protobuf:"varint,28,opt,name=copied,proto3" json:"copied,omitempty"`
+	Already       int64 `protobuf:"varint,29,opt,name=already,proto3" json:"already,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -586,6 +590,20 @@ func (x *Activity) GetDurable() bool {
 		return x.Durable
 	}
 	return false
+}
+
+func (x *Activity) GetCopied() int64 {
+	if x != nil {
+		return x.Copied
+	}
+	return 0
+}
+
+func (x *Activity) GetAlready() int64 {
+	if x != nil {
+		return x.Already
+	}
+	return 0
 }
 
 type ActivityRefusal struct {
@@ -2067,6 +2085,295 @@ func (x *TargetDelivery) GetResyncNeeded() bool {
 	return false
 }
 
+type TransformStatusRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The source bucket whose transformations are asked about.
+	Bucket        string `protobuf:"bytes,1,opt,name=bucket,proto3" json:"bucket,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransformStatusRequest) Reset() {
+	*x = TransformStatusRequest{}
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransformStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransformStatusRequest) ProtoMessage() {}
+
+func (x *TransformStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransformStatusRequest.ProtoReflect.Descriptor instead.
+func (*TransformStatusRequest) Descriptor() ([]byte, []int) {
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *TransformStatusRequest) GetBucket() string {
+	if x != nil {
+		return x.Bucket
+	}
+	return ""
+}
+
+type TransformStatusResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Error         *Error                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	Status        *TransformDelivery     `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransformStatusResponse) Reset() {
+	*x = TransformStatusResponse{}
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransformStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransformStatusResponse) ProtoMessage() {}
+
+func (x *TransformStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransformStatusResponse.ProtoReflect.Descriptor instead.
+func (*TransformStatusResponse) Descriptor() ([]byte, []int) {
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *TransformStatusResponse) GetError() *Error {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+func (x *TransformStatusResponse) GetStatus() *TransformDelivery {
+	if x != nil {
+		return x.Status
+	}
+	return nil
+}
+
+// TransformDelivery is how the name transformations of one bucket stand. The
+// words of state, of a reason and of the class of an error travel as
+// strings, so that a release that adds one is still understood.
+type TransformDelivery struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Bucket string                 `protobuf:"bytes,1,opt,name=bucket,proto3" json:"bucket,omitempty"`
+	// "ok", "retrying" or "stalled".
+	State string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	// Rows of the outbox for the bucket's transformations not yet
+	// acknowledged.
+	Pending uint64 `protobuf:"varint,3,opt,name=pending,proto3" json:"pending,omitempty"`
+	// When the oldest of them was made, in seconds since the Unix epoch; 0
+	// when nothing waits.
+	OldestPendingUnix int64 `protobuf:"varint,4,opt,name=oldest_pending_unix,json=oldestPendingUnix,proto3" json:"oldest_pending_unix,omitempty"`
+	// When the leader last dealt with a row, in seconds since the Unix epoch;
+	// 0 when it has not since it came to lead.
+	LastSuccessUnix int64 `protobuf:"varint,5,opt,name=last_success_unix,json=lastSuccessUnix,proto3" json:"last_success_unix,omitempty"`
+	// Copies made, and found made, since the leader came to lead.
+	Copied  uint64 `protobuf:"varint,6,opt,name=copied,proto3" json:"copied,omitempty"`
+	Already uint64 `protobuf:"varint,7,opt,name=already,proto3" json:"already,omitempty"`
+	// Objects not copied, by fixed reasons, in reason order.
+	Skipped []*TransformSkipped `protobuf:"bytes,8,rep,name=skipped,proto3" json:"skipped,omitempty"`
+	// Attempts that failed and were tried again.
+	Failed uint64 `protobuf:"varint,9,opt,name=failed,proto3" json:"failed,omitempty"`
+	// Rows dropped before they were applied, as the metadata counts them.
+	Lost uint64 `protobuf:"varint,10,opt,name=lost,proto3" json:"lost,omitempty"`
+	// The class of the last failure, such as "unavailable" or "internal";
+	// empty when the last attempt succeeded. Never the text of the error.
+	LastErrorClass string `protobuf:"bytes,11,opt,name=last_error_class,json=lastErrorClass,proto3" json:"last_error_class,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *TransformDelivery) Reset() {
+	*x = TransformDelivery{}
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransformDelivery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransformDelivery) ProtoMessage() {}
+
+func (x *TransformDelivery) ProtoReflect() protoreflect.Message {
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransformDelivery.ProtoReflect.Descriptor instead.
+func (*TransformDelivery) Descriptor() ([]byte, []int) {
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *TransformDelivery) GetBucket() string {
+	if x != nil {
+		return x.Bucket
+	}
+	return ""
+}
+
+func (x *TransformDelivery) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *TransformDelivery) GetPending() uint64 {
+	if x != nil {
+		return x.Pending
+	}
+	return 0
+}
+
+func (x *TransformDelivery) GetOldestPendingUnix() int64 {
+	if x != nil {
+		return x.OldestPendingUnix
+	}
+	return 0
+}
+
+func (x *TransformDelivery) GetLastSuccessUnix() int64 {
+	if x != nil {
+		return x.LastSuccessUnix
+	}
+	return 0
+}
+
+func (x *TransformDelivery) GetCopied() uint64 {
+	if x != nil {
+		return x.Copied
+	}
+	return 0
+}
+
+func (x *TransformDelivery) GetAlready() uint64 {
+	if x != nil {
+		return x.Already
+	}
+	return 0
+}
+
+func (x *TransformDelivery) GetSkipped() []*TransformSkipped {
+	if x != nil {
+		return x.Skipped
+	}
+	return nil
+}
+
+func (x *TransformDelivery) GetFailed() uint64 {
+	if x != nil {
+		return x.Failed
+	}
+	return 0
+}
+
+func (x *TransformDelivery) GetLost() uint64 {
+	if x != nil {
+		return x.Lost
+	}
+	return 0
+}
+
+func (x *TransformDelivery) GetLastErrorClass() string {
+	if x != nil {
+		return x.LastErrorClass
+	}
+	return ""
+}
+
+type TransformSkipped struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	Count         uint64                 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransformSkipped) Reset() {
+	*x = TransformSkipped{}
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransformSkipped) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransformSkipped) ProtoMessage() {}
+
+func (x *TransformSkipped) ProtoReflect() protoreflect.Message {
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransformSkipped.ProtoReflect.Descriptor instead.
+func (*TransformSkipped) Descriptor() ([]byte, []int) {
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *TransformSkipped) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *TransformSkipped) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
 type ProposeRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The entry in the metadata log format: one version byte, then the body.
@@ -2077,7 +2384,7 @@ type ProposeRequest struct {
 
 func (x *ProposeRequest) Reset() {
 	*x = ProposeRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[26]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2089,7 +2396,7 @@ func (x *ProposeRequest) String() string {
 func (*ProposeRequest) ProtoMessage() {}
 
 func (x *ProposeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[26]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2102,7 +2409,7 @@ func (x *ProposeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProposeRequest.ProtoReflect.Descriptor instead.
 func (*ProposeRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{26}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ProposeRequest) GetEntry() []byte {
@@ -2124,7 +2431,7 @@ type ProposeResponse struct {
 
 func (x *ProposeResponse) Reset() {
 	*x = ProposeResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[27]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2136,7 +2443,7 @@ func (x *ProposeResponse) String() string {
 func (*ProposeResponse) ProtoMessage() {}
 
 func (x *ProposeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[27]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2149,7 +2456,7 @@ func (x *ProposeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProposeResponse.ProtoReflect.Descriptor instead.
 func (*ProposeResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{27}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ProposeResponse) GetError() *Error {
@@ -2174,7 +2481,7 @@ type ReadIndexRequest struct {
 
 func (x *ReadIndexRequest) Reset() {
 	*x = ReadIndexRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[28]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2186,7 +2493,7 @@ func (x *ReadIndexRequest) String() string {
 func (*ReadIndexRequest) ProtoMessage() {}
 
 func (x *ReadIndexRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[28]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2199,7 +2506,7 @@ func (x *ReadIndexRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadIndexRequest.ProtoReflect.Descriptor instead.
 func (*ReadIndexRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{28}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{32}
 }
 
 type ReadIndexResponse struct {
@@ -2212,7 +2519,7 @@ type ReadIndexResponse struct {
 
 func (x *ReadIndexResponse) Reset() {
 	*x = ReadIndexResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[29]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2224,7 +2531,7 @@ func (x *ReadIndexResponse) String() string {
 func (*ReadIndexResponse) ProtoMessage() {}
 
 func (x *ReadIndexResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[29]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2237,7 +2544,7 @@ func (x *ReadIndexResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadIndexResponse.ProtoReflect.Descriptor instead.
 func (*ReadIndexResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{29}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ReadIndexResponse) GetError() *Error {
@@ -2262,7 +2569,7 @@ type TermRequest struct {
 
 func (x *TermRequest) Reset() {
 	*x = TermRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[30]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2274,7 +2581,7 @@ func (x *TermRequest) String() string {
 func (*TermRequest) ProtoMessage() {}
 
 func (x *TermRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[30]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2287,7 +2594,7 @@ func (x *TermRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TermRequest.ProtoReflect.Descriptor instead.
 func (*TermRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{30}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{34}
 }
 
 type TermResponse struct {
@@ -2300,7 +2607,7 @@ type TermResponse struct {
 
 func (x *TermResponse) Reset() {
 	*x = TermResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[31]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2312,7 +2619,7 @@ func (x *TermResponse) String() string {
 func (*TermResponse) ProtoMessage() {}
 
 func (x *TermResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[31]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2325,7 +2632,7 @@ func (x *TermResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TermResponse.ProtoReflect.Descriptor instead.
 func (*TermResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{31}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *TermResponse) GetError() *Error {
@@ -2355,7 +2662,7 @@ type JoinRequest struct {
 
 func (x *JoinRequest) Reset() {
 	*x = JoinRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[32]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2367,7 +2674,7 @@ func (x *JoinRequest) String() string {
 func (*JoinRequest) ProtoMessage() {}
 
 func (x *JoinRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[32]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2380,7 +2687,7 @@ func (x *JoinRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinRequest.ProtoReflect.Descriptor instead.
 func (*JoinRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{32}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *JoinRequest) GetNodeId() string {
@@ -2413,7 +2720,7 @@ type JoinResponse struct {
 
 func (x *JoinResponse) Reset() {
 	*x = JoinResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[33]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2425,7 +2732,7 @@ func (x *JoinResponse) String() string {
 func (*JoinResponse) ProtoMessage() {}
 
 func (x *JoinResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[33]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2438,7 +2745,7 @@ func (x *JoinResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinResponse.ProtoReflect.Descriptor instead.
 func (*JoinResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{33}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *JoinResponse) GetError() *Error {
@@ -2457,7 +2764,7 @@ type LeaveRequest struct {
 
 func (x *LeaveRequest) Reset() {
 	*x = LeaveRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[34]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2469,7 +2776,7 @@ func (x *LeaveRequest) String() string {
 func (*LeaveRequest) ProtoMessage() {}
 
 func (x *LeaveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[34]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2482,7 +2789,7 @@ func (x *LeaveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveRequest.ProtoReflect.Descriptor instead.
 func (*LeaveRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{34}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *LeaveRequest) GetNodeId() string {
@@ -2501,7 +2808,7 @@ type LeaveResponse struct {
 
 func (x *LeaveResponse) Reset() {
 	*x = LeaveResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[35]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2513,7 +2820,7 @@ func (x *LeaveResponse) String() string {
 func (*LeaveResponse) ProtoMessage() {}
 
 func (x *LeaveResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[35]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2526,7 +2833,7 @@ func (x *LeaveResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveResponse.ProtoReflect.Descriptor instead.
 func (*LeaveResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{35}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *LeaveResponse) GetError() *Error {
@@ -2550,7 +2857,7 @@ type WriteShardRequest struct {
 
 func (x *WriteShardRequest) Reset() {
 	*x = WriteShardRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[36]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2562,7 +2869,7 @@ func (x *WriteShardRequest) String() string {
 func (*WriteShardRequest) ProtoMessage() {}
 
 func (x *WriteShardRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[36]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2575,7 +2882,7 @@ func (x *WriteShardRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteShardRequest.ProtoReflect.Descriptor instead.
 func (*WriteShardRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{36}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *WriteShardRequest) GetStep() isWriteShardRequest_Step {
@@ -2647,7 +2954,7 @@ type WriteShardHeader struct {
 
 func (x *WriteShardHeader) Reset() {
 	*x = WriteShardHeader{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[37]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2659,7 +2966,7 @@ func (x *WriteShardHeader) String() string {
 func (*WriteShardHeader) ProtoMessage() {}
 
 func (x *WriteShardHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[37]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2672,7 +2979,7 @@ func (x *WriteShardHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteShardHeader.ProtoReflect.Descriptor instead.
 func (*WriteShardHeader) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{37}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *WriteShardHeader) GetDriveId() string {
@@ -2704,7 +3011,7 @@ type WriteShardCommit struct {
 
 func (x *WriteShardCommit) Reset() {
 	*x = WriteShardCommit{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[38]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2716,7 +3023,7 @@ func (x *WriteShardCommit) String() string {
 func (*WriteShardCommit) ProtoMessage() {}
 
 func (x *WriteShardCommit) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[38]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2729,7 +3036,7 @@ func (x *WriteShardCommit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteShardCommit.ProtoReflect.Descriptor instead.
 func (*WriteShardCommit) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{38}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{42}
 }
 
 type WriteShardResponse struct {
@@ -2741,7 +3048,7 @@ type WriteShardResponse struct {
 
 func (x *WriteShardResponse) Reset() {
 	*x = WriteShardResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[39]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2753,7 +3060,7 @@ func (x *WriteShardResponse) String() string {
 func (*WriteShardResponse) ProtoMessage() {}
 
 func (x *WriteShardResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[39]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2766,7 +3073,7 @@ func (x *WriteShardResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteShardResponse.ProtoReflect.Descriptor instead.
 func (*WriteShardResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{39}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *WriteShardResponse) GetError() *Error {
@@ -2786,7 +3093,7 @@ type StatShardRequest struct {
 
 func (x *StatShardRequest) Reset() {
 	*x = StatShardRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[40]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2798,7 +3105,7 @@ func (x *StatShardRequest) String() string {
 func (*StatShardRequest) ProtoMessage() {}
 
 func (x *StatShardRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[40]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2811,7 +3118,7 @@ func (x *StatShardRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatShardRequest.ProtoReflect.Descriptor instead.
 func (*StatShardRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{40}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *StatShardRequest) GetDriveId() string {
@@ -2838,7 +3145,7 @@ type StatShardResponse struct {
 
 func (x *StatShardResponse) Reset() {
 	*x = StatShardResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[41]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2850,7 +3157,7 @@ func (x *StatShardResponse) String() string {
 func (*StatShardResponse) ProtoMessage() {}
 
 func (x *StatShardResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[41]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2863,7 +3170,7 @@ func (x *StatShardResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatShardResponse.ProtoReflect.Descriptor instead.
 func (*StatShardResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{41}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *StatShardResponse) GetError() *Error {
@@ -2893,7 +3200,7 @@ type ReadShardRequest struct {
 
 func (x *ReadShardRequest) Reset() {
 	*x = ReadShardRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[42]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2905,7 +3212,7 @@ func (x *ReadShardRequest) String() string {
 func (*ReadShardRequest) ProtoMessage() {}
 
 func (x *ReadShardRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[42]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2918,7 +3225,7 @@ func (x *ReadShardRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadShardRequest.ProtoReflect.Descriptor instead.
 func (*ReadShardRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{42}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ReadShardRequest) GetDriveId() string {
@@ -2961,7 +3268,7 @@ type ReadShardResponse struct {
 
 func (x *ReadShardResponse) Reset() {
 	*x = ReadShardResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[43]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2973,7 +3280,7 @@ func (x *ReadShardResponse) String() string {
 func (*ReadShardResponse) ProtoMessage() {}
 
 func (x *ReadShardResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[43]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2986,7 +3293,7 @@ func (x *ReadShardResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadShardResponse.ProtoReflect.Descriptor instead.
 func (*ReadShardResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{43}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ReadShardResponse) GetError() *Error {
@@ -3020,7 +3327,7 @@ type DeleteShardRequest struct {
 
 func (x *DeleteShardRequest) Reset() {
 	*x = DeleteShardRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[44]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3032,7 +3339,7 @@ func (x *DeleteShardRequest) String() string {
 func (*DeleteShardRequest) ProtoMessage() {}
 
 func (x *DeleteShardRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[44]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3045,7 +3352,7 @@ func (x *DeleteShardRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteShardRequest.ProtoReflect.Descriptor instead.
 func (*DeleteShardRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{44}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *DeleteShardRequest) GetDriveId() string {
@@ -3071,7 +3378,7 @@ type DeleteShardResponse struct {
 
 func (x *DeleteShardResponse) Reset() {
 	*x = DeleteShardResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[45]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3083,7 +3390,7 @@ func (x *DeleteShardResponse) String() string {
 func (*DeleteShardResponse) ProtoMessage() {}
 
 func (x *DeleteShardResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[45]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3096,7 +3403,7 @@ func (x *DeleteShardResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteShardResponse.ProtoReflect.Descriptor instead.
 func (*DeleteShardResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{45}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *DeleteShardResponse) GetError() *Error {
@@ -3115,7 +3422,7 @@ type ListShardsRequest struct {
 
 func (x *ListShardsRequest) Reset() {
 	*x = ListShardsRequest{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[46]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3127,7 +3434,7 @@ func (x *ListShardsRequest) String() string {
 func (*ListShardsRequest) ProtoMessage() {}
 
 func (x *ListShardsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[46]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3140,7 +3447,7 @@ func (x *ListShardsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListShardsRequest.ProtoReflect.Descriptor instead.
 func (*ListShardsRequest) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{46}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ListShardsRequest) GetDriveId() string {
@@ -3160,7 +3467,7 @@ type ListShardsResponse struct {
 
 func (x *ListShardsResponse) Reset() {
 	*x = ListShardsResponse{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[47]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3172,7 +3479,7 @@ func (x *ListShardsResponse) String() string {
 func (*ListShardsResponse) ProtoMessage() {}
 
 func (x *ListShardsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[47]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3185,7 +3492,7 @@ func (x *ListShardsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListShardsResponse.ProtoReflect.Descriptor instead.
 func (*ListShardsResponse) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{47}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ListShardsResponse) GetError() *Error {
@@ -3218,7 +3525,7 @@ type ShardInfo struct {
 
 func (x *ShardInfo) Reset() {
 	*x = ShardInfo{}
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[48]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3230,7 +3537,7 @@ func (x *ShardInfo) String() string {
 func (*ShardInfo) ProtoMessage() {}
 
 func (x *ShardInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_cactusfs_node_v1_node_proto_msgTypes[48]
+	mi := &file_cactusfs_node_v1_node_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3243,7 +3550,7 @@ func (x *ShardInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShardInfo.ProtoReflect.Descriptor instead.
 func (*ShardInfo) Descriptor() ([]byte, []int) {
-	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{48}
+	return file_cactusfs_node_v1_node_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *ShardInfo) GetShard() *ShardId {
@@ -3292,7 +3599,7 @@ const file_cactusfs_node_v1_node_proto_rawDesc = "" +
 	"\x06budget\x18\x04 \x01(\x05R\x06budget\x12\x10\n" +
 	"\x03max\x18\x05 \x01(\x05R\x03max\x12\x18\n" +
 	"\athreads\x18\x06 \x01(\x05R\athreads\x12 \n" +
-	"\vconnections\x18\a \x01(\x05R\vconnections\"\x8f\a\n" +
+	"\vconnections\x18\a \x01(\x05R\vconnections\"\xc1\a\n" +
 	"\bActivity\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\anode_id\x18\x02 \x01(\tR\x06nodeId\x12\x12\n" +
@@ -3323,7 +3630,9 @@ const file_cactusfs_node_v1_node_proto_rawDesc = "" +
 	"\x05bytes\x18\x19 \x01(\x03R\x05bytes\x12\x1f\n" +
 	"\vbytes_total\x18\x1a \x01(\x03R\n" +
 	"bytesTotal\x12\x18\n" +
-	"\adurable\x18\x1b \x01(\bR\adurable\"?\n" +
+	"\adurable\x18\x1b \x01(\bR\adurable\x12\x16\n" +
+	"\x06copied\x18\x1c \x01(\x03R\x06copied\x12\x18\n" +
+	"\aalready\x18\x1d \x01(\x03R\aalready\"?\n" +
 	"\x0fActivityRefusal\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\x03R\x05count\"7\n" +
@@ -3441,7 +3750,28 @@ const file_cactusfs_node_v1_node_proto_rawDesc = "" +
 	"\brejected\x18\t \x01(\x04R\brejected\x12\x16\n" +
 	"\x06failed\x18\n" +
 	" \x01(\x04R\x06failed\x12#\n" +
-	"\rresync_needed\x18\v \x01(\bR\fresyncNeeded\"&\n" +
+	"\rresync_needed\x18\v \x01(\bR\fresyncNeeded\"0\n" +
+	"\x16TransformStatusRequest\x12\x16\n" +
+	"\x06bucket\x18\x01 \x01(\tR\x06bucket\"\x85\x01\n" +
+	"\x17TransformStatusResponse\x12-\n" +
+	"\x05error\x18\x01 \x01(\v2\x17.cactusfs.node.v1.ErrorR\x05error\x12;\n" +
+	"\x06status\x18\x02 \x01(\v2#.cactusfs.node.v1.TransformDeliveryR\x06status\"\xfd\x02\n" +
+	"\x11TransformDelivery\x12\x16\n" +
+	"\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x18\n" +
+	"\apending\x18\x03 \x01(\x04R\apending\x12.\n" +
+	"\x13oldest_pending_unix\x18\x04 \x01(\x03R\x11oldestPendingUnix\x12*\n" +
+	"\x11last_success_unix\x18\x05 \x01(\x03R\x0flastSuccessUnix\x12\x16\n" +
+	"\x06copied\x18\x06 \x01(\x04R\x06copied\x12\x18\n" +
+	"\aalready\x18\a \x01(\x04R\aalready\x12<\n" +
+	"\askipped\x18\b \x03(\v2\".cactusfs.node.v1.TransformSkippedR\askipped\x12\x16\n" +
+	"\x06failed\x18\t \x01(\x04R\x06failed\x12\x12\n" +
+	"\x04lost\x18\n" +
+	" \x01(\x04R\x04lost\x12(\n" +
+	"\x10last_error_class\x18\v \x01(\tR\x0elastErrorClass\"@\n" +
+	"\x10TransformSkipped\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x14\n" +
+	"\x05count\x18\x02 \x01(\x04R\x05count\"&\n" +
 	"\x0eProposeRequest\x12\x14\n" +
 	"\x05entry\x18\x01 \x01(\fR\x05entry\"X\n" +
 	"\x0fProposeResponse\x12-\n" +
@@ -3505,7 +3835,7 @@ const file_cactusfs_node_v1_node_proto_rawDesc = "" +
 	"\tShardInfo\x12/\n" +
 	"\x05shard\x18\x01 \x01(\v2\x19.cactusfs.node.v1.ShardIdR\x05shard\x12,\n" +
 	"\x12modified_unix_nano\x18\x02 \x01(\x03R\x10modifiedUnixNano\x12\x1b\n" +
-	"\tage_nanos\x18\x03 \x01(\x03R\bageNanos2\x9d\x04\n" +
+	"\tage_nanos\x18\x03 \x01(\x03R\bageNanos2\x85\x05\n" +
 	"\vNodeService\x12E\n" +
 	"\x04Info\x12\x1d.cactusfs.node.v1.InfoRequest\x1a\x1e.cactusfs.node.v1.InfoResponse\x12Q\n" +
 	"\bInFlight\x12!.cactusfs.node.v1.InFlightRequest\x1a\".cactusfs.node.v1.InFlightResponse\x12Q\n" +
@@ -3513,7 +3843,8 @@ const file_cactusfs_node_v1_node_proto_rawDesc = "" +
 	"\x0eDeliveryStatus\x12'.cactusfs.node.v1.DeliveryStatusRequest\x1a(.cactusfs.node.v1.DeliveryStatusResponse\x12W\n" +
 	"\n" +
 	"Activities\x12#.cactusfs.node.v1.ActivitiesRequest\x1a$.cactusfs.node.v1.ActivitiesResponse\x12c\n" +
-	"\x0eCancelActivity\x12'.cactusfs.node.v1.CancelActivityRequest\x1a(.cactusfs.node.v1.CancelActivityResponse2\x8b\x03\n" +
+	"\x0eCancelActivity\x12'.cactusfs.node.v1.CancelActivityRequest\x1a(.cactusfs.node.v1.CancelActivityResponse\x12f\n" +
+	"\x0fTransformStatus\x12(.cactusfs.node.v1.TransformStatusRequest\x1a).cactusfs.node.v1.TransformStatusResponse2\x8b\x03\n" +
 	"\vMetaService\x12N\n" +
 	"\aPropose\x12 .cactusfs.node.v1.ProposeRequest\x1a!.cactusfs.node.v1.ProposeResponse\x12T\n" +
 	"\tReadIndex\x12\".cactusfs.node.v1.ReadIndexRequest\x1a#.cactusfs.node.v1.ReadIndexResponse\x12E\n" +
@@ -3542,58 +3873,62 @@ func file_cactusfs_node_v1_node_proto_rawDescGZIP() []byte {
 }
 
 var (
-	file_cactusfs_node_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
+	file_cactusfs_node_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
 	file_cactusfs_node_v1_node_proto_goTypes  = []any{
-		(*Error)(nil),                  // 0: cactusfs.node.v1.Error
-		(*ShardId)(nil),                // 1: cactusfs.node.v1.ShardId
-		(*ActivitiesRequest)(nil),      // 2: cactusfs.node.v1.ActivitiesRequest
-		(*ActivitiesResponse)(nil),     // 3: cactusfs.node.v1.ActivitiesResponse
-		(*NodeLoad)(nil),               // 4: cactusfs.node.v1.NodeLoad
-		(*Activity)(nil),               // 5: cactusfs.node.v1.Activity
-		(*ActivityRefusal)(nil),        // 6: cactusfs.node.v1.ActivityRefusal
-		(*CancelActivityRequest)(nil),  // 7: cactusfs.node.v1.CancelActivityRequest
-		(*CancelActivityResponse)(nil), // 8: cactusfs.node.v1.CancelActivityResponse
-		(*InfoRequest)(nil),            // 9: cactusfs.node.v1.InfoRequest
-		(*InfoResponse)(nil),           // 10: cactusfs.node.v1.InfoResponse
-		(*Drive)(nil),                  // 11: cactusfs.node.v1.Drive
-		(*InFlightRequest)(nil),        // 12: cactusfs.node.v1.InFlightRequest
-		(*InFlightResponse)(nil),       // 13: cactusfs.node.v1.InFlightResponse
-		(*SettingsRequest)(nil),        // 14: cactusfs.node.v1.SettingsRequest
-		(*SettingsResponse)(nil),       // 15: cactusfs.node.v1.SettingsResponse
-		(*Build)(nil),                  // 16: cactusfs.node.v1.Build
-		(*Setting)(nil),                // 17: cactusfs.node.v1.Setting
-		(*Filesystem)(nil),             // 18: cactusfs.node.v1.Filesystem
-		(*Volume)(nil),                 // 19: cactusfs.node.v1.Volume
-		(*HostLocation)(nil),           // 20: cactusfs.node.v1.HostLocation
-		(*DriveSettings)(nil),          // 21: cactusfs.node.v1.DriveSettings
-		(*Certificate)(nil),            // 22: cactusfs.node.v1.Certificate
-		(*DeliveryStatusRequest)(nil),  // 23: cactusfs.node.v1.DeliveryStatusRequest
-		(*DeliveryStatusResponse)(nil), // 24: cactusfs.node.v1.DeliveryStatusResponse
-		(*TargetDelivery)(nil),         // 25: cactusfs.node.v1.TargetDelivery
-		(*ProposeRequest)(nil),         // 26: cactusfs.node.v1.ProposeRequest
-		(*ProposeResponse)(nil),        // 27: cactusfs.node.v1.ProposeResponse
-		(*ReadIndexRequest)(nil),       // 28: cactusfs.node.v1.ReadIndexRequest
-		(*ReadIndexResponse)(nil),      // 29: cactusfs.node.v1.ReadIndexResponse
-		(*TermRequest)(nil),            // 30: cactusfs.node.v1.TermRequest
-		(*TermResponse)(nil),           // 31: cactusfs.node.v1.TermResponse
-		(*JoinRequest)(nil),            // 32: cactusfs.node.v1.JoinRequest
-		(*JoinResponse)(nil),           // 33: cactusfs.node.v1.JoinResponse
-		(*LeaveRequest)(nil),           // 34: cactusfs.node.v1.LeaveRequest
-		(*LeaveResponse)(nil),          // 35: cactusfs.node.v1.LeaveResponse
-		(*WriteShardRequest)(nil),      // 36: cactusfs.node.v1.WriteShardRequest
-		(*WriteShardHeader)(nil),       // 37: cactusfs.node.v1.WriteShardHeader
-		(*WriteShardCommit)(nil),       // 38: cactusfs.node.v1.WriteShardCommit
-		(*WriteShardResponse)(nil),     // 39: cactusfs.node.v1.WriteShardResponse
-		(*StatShardRequest)(nil),       // 40: cactusfs.node.v1.StatShardRequest
-		(*StatShardResponse)(nil),      // 41: cactusfs.node.v1.StatShardResponse
-		(*ReadShardRequest)(nil),       // 42: cactusfs.node.v1.ReadShardRequest
-		(*ReadShardResponse)(nil),      // 43: cactusfs.node.v1.ReadShardResponse
-		(*DeleteShardRequest)(nil),     // 44: cactusfs.node.v1.DeleteShardRequest
-		(*DeleteShardResponse)(nil),    // 45: cactusfs.node.v1.DeleteShardResponse
-		(*ListShardsRequest)(nil),      // 46: cactusfs.node.v1.ListShardsRequest
-		(*ListShardsResponse)(nil),     // 47: cactusfs.node.v1.ListShardsResponse
-		(*ShardInfo)(nil),              // 48: cactusfs.node.v1.ShardInfo
-		nil,                            // 49: cactusfs.node.v1.SettingsResponse.LabelsEntry
+		(*Error)(nil),                   // 0: cactusfs.node.v1.Error
+		(*ShardId)(nil),                 // 1: cactusfs.node.v1.ShardId
+		(*ActivitiesRequest)(nil),       // 2: cactusfs.node.v1.ActivitiesRequest
+		(*ActivitiesResponse)(nil),      // 3: cactusfs.node.v1.ActivitiesResponse
+		(*NodeLoad)(nil),                // 4: cactusfs.node.v1.NodeLoad
+		(*Activity)(nil),                // 5: cactusfs.node.v1.Activity
+		(*ActivityRefusal)(nil),         // 6: cactusfs.node.v1.ActivityRefusal
+		(*CancelActivityRequest)(nil),   // 7: cactusfs.node.v1.CancelActivityRequest
+		(*CancelActivityResponse)(nil),  // 8: cactusfs.node.v1.CancelActivityResponse
+		(*InfoRequest)(nil),             // 9: cactusfs.node.v1.InfoRequest
+		(*InfoResponse)(nil),            // 10: cactusfs.node.v1.InfoResponse
+		(*Drive)(nil),                   // 11: cactusfs.node.v1.Drive
+		(*InFlightRequest)(nil),         // 12: cactusfs.node.v1.InFlightRequest
+		(*InFlightResponse)(nil),        // 13: cactusfs.node.v1.InFlightResponse
+		(*SettingsRequest)(nil),         // 14: cactusfs.node.v1.SettingsRequest
+		(*SettingsResponse)(nil),        // 15: cactusfs.node.v1.SettingsResponse
+		(*Build)(nil),                   // 16: cactusfs.node.v1.Build
+		(*Setting)(nil),                 // 17: cactusfs.node.v1.Setting
+		(*Filesystem)(nil),              // 18: cactusfs.node.v1.Filesystem
+		(*Volume)(nil),                  // 19: cactusfs.node.v1.Volume
+		(*HostLocation)(nil),            // 20: cactusfs.node.v1.HostLocation
+		(*DriveSettings)(nil),           // 21: cactusfs.node.v1.DriveSettings
+		(*Certificate)(nil),             // 22: cactusfs.node.v1.Certificate
+		(*DeliveryStatusRequest)(nil),   // 23: cactusfs.node.v1.DeliveryStatusRequest
+		(*DeliveryStatusResponse)(nil),  // 24: cactusfs.node.v1.DeliveryStatusResponse
+		(*TargetDelivery)(nil),          // 25: cactusfs.node.v1.TargetDelivery
+		(*TransformStatusRequest)(nil),  // 26: cactusfs.node.v1.TransformStatusRequest
+		(*TransformStatusResponse)(nil), // 27: cactusfs.node.v1.TransformStatusResponse
+		(*TransformDelivery)(nil),       // 28: cactusfs.node.v1.TransformDelivery
+		(*TransformSkipped)(nil),        // 29: cactusfs.node.v1.TransformSkipped
+		(*ProposeRequest)(nil),          // 30: cactusfs.node.v1.ProposeRequest
+		(*ProposeResponse)(nil),         // 31: cactusfs.node.v1.ProposeResponse
+		(*ReadIndexRequest)(nil),        // 32: cactusfs.node.v1.ReadIndexRequest
+		(*ReadIndexResponse)(nil),       // 33: cactusfs.node.v1.ReadIndexResponse
+		(*TermRequest)(nil),             // 34: cactusfs.node.v1.TermRequest
+		(*TermResponse)(nil),            // 35: cactusfs.node.v1.TermResponse
+		(*JoinRequest)(nil),             // 36: cactusfs.node.v1.JoinRequest
+		(*JoinResponse)(nil),            // 37: cactusfs.node.v1.JoinResponse
+		(*LeaveRequest)(nil),            // 38: cactusfs.node.v1.LeaveRequest
+		(*LeaveResponse)(nil),           // 39: cactusfs.node.v1.LeaveResponse
+		(*WriteShardRequest)(nil),       // 40: cactusfs.node.v1.WriteShardRequest
+		(*WriteShardHeader)(nil),        // 41: cactusfs.node.v1.WriteShardHeader
+		(*WriteShardCommit)(nil),        // 42: cactusfs.node.v1.WriteShardCommit
+		(*WriteShardResponse)(nil),      // 43: cactusfs.node.v1.WriteShardResponse
+		(*StatShardRequest)(nil),        // 44: cactusfs.node.v1.StatShardRequest
+		(*StatShardResponse)(nil),       // 45: cactusfs.node.v1.StatShardResponse
+		(*ReadShardRequest)(nil),        // 46: cactusfs.node.v1.ReadShardRequest
+		(*ReadShardResponse)(nil),       // 47: cactusfs.node.v1.ReadShardResponse
+		(*DeleteShardRequest)(nil),      // 48: cactusfs.node.v1.DeleteShardRequest
+		(*DeleteShardResponse)(nil),     // 49: cactusfs.node.v1.DeleteShardResponse
+		(*ListShardsRequest)(nil),       // 50: cactusfs.node.v1.ListShardsRequest
+		(*ListShardsResponse)(nil),      // 51: cactusfs.node.v1.ListShardsResponse
+		(*ShardInfo)(nil),               // 52: cactusfs.node.v1.ShardInfo
+		nil,                             // 53: cactusfs.node.v1.SettingsResponse.LabelsEntry
 	}
 )
 
@@ -3613,67 +3948,72 @@ var file_cactusfs_node_v1_node_proto_depIdxs = []int32{
 	21, // 12: cactusfs.node.v1.SettingsResponse.drives:type_name -> cactusfs.node.v1.DriveSettings
 	19, // 13: cactusfs.node.v1.SettingsResponse.metadata:type_name -> cactusfs.node.v1.Volume
 	22, // 14: cactusfs.node.v1.SettingsResponse.certificates:type_name -> cactusfs.node.v1.Certificate
-	49, // 15: cactusfs.node.v1.SettingsResponse.labels:type_name -> cactusfs.node.v1.SettingsResponse.LabelsEntry
+	53, // 15: cactusfs.node.v1.SettingsResponse.labels:type_name -> cactusfs.node.v1.SettingsResponse.LabelsEntry
 	18, // 16: cactusfs.node.v1.Volume.filesystem:type_name -> cactusfs.node.v1.Filesystem
 	20, // 17: cactusfs.node.v1.Volume.host:type_name -> cactusfs.node.v1.HostLocation
 	19, // 18: cactusfs.node.v1.DriveSettings.volume:type_name -> cactusfs.node.v1.Volume
 	0,  // 19: cactusfs.node.v1.DeliveryStatusResponse.error:type_name -> cactusfs.node.v1.Error
 	25, // 20: cactusfs.node.v1.DeliveryStatusResponse.targets:type_name -> cactusfs.node.v1.TargetDelivery
-	0,  // 21: cactusfs.node.v1.ProposeResponse.error:type_name -> cactusfs.node.v1.Error
-	0,  // 22: cactusfs.node.v1.ReadIndexResponse.error:type_name -> cactusfs.node.v1.Error
-	0,  // 23: cactusfs.node.v1.TermResponse.error:type_name -> cactusfs.node.v1.Error
-	0,  // 24: cactusfs.node.v1.JoinResponse.error:type_name -> cactusfs.node.v1.Error
-	0,  // 25: cactusfs.node.v1.LeaveResponse.error:type_name -> cactusfs.node.v1.Error
-	37, // 26: cactusfs.node.v1.WriteShardRequest.header:type_name -> cactusfs.node.v1.WriteShardHeader
-	38, // 27: cactusfs.node.v1.WriteShardRequest.commit:type_name -> cactusfs.node.v1.WriteShardCommit
-	1,  // 28: cactusfs.node.v1.WriteShardHeader.shard:type_name -> cactusfs.node.v1.ShardId
-	0,  // 29: cactusfs.node.v1.WriteShardResponse.error:type_name -> cactusfs.node.v1.Error
-	1,  // 30: cactusfs.node.v1.StatShardRequest.shard:type_name -> cactusfs.node.v1.ShardId
-	0,  // 31: cactusfs.node.v1.StatShardResponse.error:type_name -> cactusfs.node.v1.Error
-	1,  // 32: cactusfs.node.v1.ReadShardRequest.shard:type_name -> cactusfs.node.v1.ShardId
-	0,  // 33: cactusfs.node.v1.ReadShardResponse.error:type_name -> cactusfs.node.v1.Error
-	1,  // 34: cactusfs.node.v1.DeleteShardRequest.shard:type_name -> cactusfs.node.v1.ShardId
-	0,  // 35: cactusfs.node.v1.DeleteShardResponse.error:type_name -> cactusfs.node.v1.Error
-	0,  // 36: cactusfs.node.v1.ListShardsResponse.error:type_name -> cactusfs.node.v1.Error
-	48, // 37: cactusfs.node.v1.ListShardsResponse.shards:type_name -> cactusfs.node.v1.ShardInfo
-	1,  // 38: cactusfs.node.v1.ShardInfo.shard:type_name -> cactusfs.node.v1.ShardId
-	9,  // 39: cactusfs.node.v1.NodeService.Info:input_type -> cactusfs.node.v1.InfoRequest
-	12, // 40: cactusfs.node.v1.NodeService.InFlight:input_type -> cactusfs.node.v1.InFlightRequest
-	14, // 41: cactusfs.node.v1.NodeService.Settings:input_type -> cactusfs.node.v1.SettingsRequest
-	23, // 42: cactusfs.node.v1.NodeService.DeliveryStatus:input_type -> cactusfs.node.v1.DeliveryStatusRequest
-	2,  // 43: cactusfs.node.v1.NodeService.Activities:input_type -> cactusfs.node.v1.ActivitiesRequest
-	7,  // 44: cactusfs.node.v1.NodeService.CancelActivity:input_type -> cactusfs.node.v1.CancelActivityRequest
-	26, // 45: cactusfs.node.v1.MetaService.Propose:input_type -> cactusfs.node.v1.ProposeRequest
-	28, // 46: cactusfs.node.v1.MetaService.ReadIndex:input_type -> cactusfs.node.v1.ReadIndexRequest
-	30, // 47: cactusfs.node.v1.MetaService.Term:input_type -> cactusfs.node.v1.TermRequest
-	32, // 48: cactusfs.node.v1.MetaService.Join:input_type -> cactusfs.node.v1.JoinRequest
-	34, // 49: cactusfs.node.v1.MetaService.Leave:input_type -> cactusfs.node.v1.LeaveRequest
-	36, // 50: cactusfs.node.v1.StorageService.WriteShard:input_type -> cactusfs.node.v1.WriteShardRequest
-	40, // 51: cactusfs.node.v1.StorageService.StatShard:input_type -> cactusfs.node.v1.StatShardRequest
-	42, // 52: cactusfs.node.v1.StorageService.ReadShard:input_type -> cactusfs.node.v1.ReadShardRequest
-	44, // 53: cactusfs.node.v1.StorageService.DeleteShard:input_type -> cactusfs.node.v1.DeleteShardRequest
-	46, // 54: cactusfs.node.v1.StorageService.ListShards:input_type -> cactusfs.node.v1.ListShardsRequest
-	10, // 55: cactusfs.node.v1.NodeService.Info:output_type -> cactusfs.node.v1.InfoResponse
-	13, // 56: cactusfs.node.v1.NodeService.InFlight:output_type -> cactusfs.node.v1.InFlightResponse
-	15, // 57: cactusfs.node.v1.NodeService.Settings:output_type -> cactusfs.node.v1.SettingsResponse
-	24, // 58: cactusfs.node.v1.NodeService.DeliveryStatus:output_type -> cactusfs.node.v1.DeliveryStatusResponse
-	3,  // 59: cactusfs.node.v1.NodeService.Activities:output_type -> cactusfs.node.v1.ActivitiesResponse
-	8,  // 60: cactusfs.node.v1.NodeService.CancelActivity:output_type -> cactusfs.node.v1.CancelActivityResponse
-	27, // 61: cactusfs.node.v1.MetaService.Propose:output_type -> cactusfs.node.v1.ProposeResponse
-	29, // 62: cactusfs.node.v1.MetaService.ReadIndex:output_type -> cactusfs.node.v1.ReadIndexResponse
-	31, // 63: cactusfs.node.v1.MetaService.Term:output_type -> cactusfs.node.v1.TermResponse
-	33, // 64: cactusfs.node.v1.MetaService.Join:output_type -> cactusfs.node.v1.JoinResponse
-	35, // 65: cactusfs.node.v1.MetaService.Leave:output_type -> cactusfs.node.v1.LeaveResponse
-	39, // 66: cactusfs.node.v1.StorageService.WriteShard:output_type -> cactusfs.node.v1.WriteShardResponse
-	41, // 67: cactusfs.node.v1.StorageService.StatShard:output_type -> cactusfs.node.v1.StatShardResponse
-	43, // 68: cactusfs.node.v1.StorageService.ReadShard:output_type -> cactusfs.node.v1.ReadShardResponse
-	45, // 69: cactusfs.node.v1.StorageService.DeleteShard:output_type -> cactusfs.node.v1.DeleteShardResponse
-	47, // 70: cactusfs.node.v1.StorageService.ListShards:output_type -> cactusfs.node.v1.ListShardsResponse
-	55, // [55:71] is the sub-list for method output_type
-	39, // [39:55] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	0,  // 21: cactusfs.node.v1.TransformStatusResponse.error:type_name -> cactusfs.node.v1.Error
+	28, // 22: cactusfs.node.v1.TransformStatusResponse.status:type_name -> cactusfs.node.v1.TransformDelivery
+	29, // 23: cactusfs.node.v1.TransformDelivery.skipped:type_name -> cactusfs.node.v1.TransformSkipped
+	0,  // 24: cactusfs.node.v1.ProposeResponse.error:type_name -> cactusfs.node.v1.Error
+	0,  // 25: cactusfs.node.v1.ReadIndexResponse.error:type_name -> cactusfs.node.v1.Error
+	0,  // 26: cactusfs.node.v1.TermResponse.error:type_name -> cactusfs.node.v1.Error
+	0,  // 27: cactusfs.node.v1.JoinResponse.error:type_name -> cactusfs.node.v1.Error
+	0,  // 28: cactusfs.node.v1.LeaveResponse.error:type_name -> cactusfs.node.v1.Error
+	41, // 29: cactusfs.node.v1.WriteShardRequest.header:type_name -> cactusfs.node.v1.WriteShardHeader
+	42, // 30: cactusfs.node.v1.WriteShardRequest.commit:type_name -> cactusfs.node.v1.WriteShardCommit
+	1,  // 31: cactusfs.node.v1.WriteShardHeader.shard:type_name -> cactusfs.node.v1.ShardId
+	0,  // 32: cactusfs.node.v1.WriteShardResponse.error:type_name -> cactusfs.node.v1.Error
+	1,  // 33: cactusfs.node.v1.StatShardRequest.shard:type_name -> cactusfs.node.v1.ShardId
+	0,  // 34: cactusfs.node.v1.StatShardResponse.error:type_name -> cactusfs.node.v1.Error
+	1,  // 35: cactusfs.node.v1.ReadShardRequest.shard:type_name -> cactusfs.node.v1.ShardId
+	0,  // 36: cactusfs.node.v1.ReadShardResponse.error:type_name -> cactusfs.node.v1.Error
+	1,  // 37: cactusfs.node.v1.DeleteShardRequest.shard:type_name -> cactusfs.node.v1.ShardId
+	0,  // 38: cactusfs.node.v1.DeleteShardResponse.error:type_name -> cactusfs.node.v1.Error
+	0,  // 39: cactusfs.node.v1.ListShardsResponse.error:type_name -> cactusfs.node.v1.Error
+	52, // 40: cactusfs.node.v1.ListShardsResponse.shards:type_name -> cactusfs.node.v1.ShardInfo
+	1,  // 41: cactusfs.node.v1.ShardInfo.shard:type_name -> cactusfs.node.v1.ShardId
+	9,  // 42: cactusfs.node.v1.NodeService.Info:input_type -> cactusfs.node.v1.InfoRequest
+	12, // 43: cactusfs.node.v1.NodeService.InFlight:input_type -> cactusfs.node.v1.InFlightRequest
+	14, // 44: cactusfs.node.v1.NodeService.Settings:input_type -> cactusfs.node.v1.SettingsRequest
+	23, // 45: cactusfs.node.v1.NodeService.DeliveryStatus:input_type -> cactusfs.node.v1.DeliveryStatusRequest
+	2,  // 46: cactusfs.node.v1.NodeService.Activities:input_type -> cactusfs.node.v1.ActivitiesRequest
+	7,  // 47: cactusfs.node.v1.NodeService.CancelActivity:input_type -> cactusfs.node.v1.CancelActivityRequest
+	26, // 48: cactusfs.node.v1.NodeService.TransformStatus:input_type -> cactusfs.node.v1.TransformStatusRequest
+	30, // 49: cactusfs.node.v1.MetaService.Propose:input_type -> cactusfs.node.v1.ProposeRequest
+	32, // 50: cactusfs.node.v1.MetaService.ReadIndex:input_type -> cactusfs.node.v1.ReadIndexRequest
+	34, // 51: cactusfs.node.v1.MetaService.Term:input_type -> cactusfs.node.v1.TermRequest
+	36, // 52: cactusfs.node.v1.MetaService.Join:input_type -> cactusfs.node.v1.JoinRequest
+	38, // 53: cactusfs.node.v1.MetaService.Leave:input_type -> cactusfs.node.v1.LeaveRequest
+	40, // 54: cactusfs.node.v1.StorageService.WriteShard:input_type -> cactusfs.node.v1.WriteShardRequest
+	44, // 55: cactusfs.node.v1.StorageService.StatShard:input_type -> cactusfs.node.v1.StatShardRequest
+	46, // 56: cactusfs.node.v1.StorageService.ReadShard:input_type -> cactusfs.node.v1.ReadShardRequest
+	48, // 57: cactusfs.node.v1.StorageService.DeleteShard:input_type -> cactusfs.node.v1.DeleteShardRequest
+	50, // 58: cactusfs.node.v1.StorageService.ListShards:input_type -> cactusfs.node.v1.ListShardsRequest
+	10, // 59: cactusfs.node.v1.NodeService.Info:output_type -> cactusfs.node.v1.InfoResponse
+	13, // 60: cactusfs.node.v1.NodeService.InFlight:output_type -> cactusfs.node.v1.InFlightResponse
+	15, // 61: cactusfs.node.v1.NodeService.Settings:output_type -> cactusfs.node.v1.SettingsResponse
+	24, // 62: cactusfs.node.v1.NodeService.DeliveryStatus:output_type -> cactusfs.node.v1.DeliveryStatusResponse
+	3,  // 63: cactusfs.node.v1.NodeService.Activities:output_type -> cactusfs.node.v1.ActivitiesResponse
+	8,  // 64: cactusfs.node.v1.NodeService.CancelActivity:output_type -> cactusfs.node.v1.CancelActivityResponse
+	27, // 65: cactusfs.node.v1.NodeService.TransformStatus:output_type -> cactusfs.node.v1.TransformStatusResponse
+	31, // 66: cactusfs.node.v1.MetaService.Propose:output_type -> cactusfs.node.v1.ProposeResponse
+	33, // 67: cactusfs.node.v1.MetaService.ReadIndex:output_type -> cactusfs.node.v1.ReadIndexResponse
+	35, // 68: cactusfs.node.v1.MetaService.Term:output_type -> cactusfs.node.v1.TermResponse
+	37, // 69: cactusfs.node.v1.MetaService.Join:output_type -> cactusfs.node.v1.JoinResponse
+	39, // 70: cactusfs.node.v1.MetaService.Leave:output_type -> cactusfs.node.v1.LeaveResponse
+	43, // 71: cactusfs.node.v1.StorageService.WriteShard:output_type -> cactusfs.node.v1.WriteShardResponse
+	45, // 72: cactusfs.node.v1.StorageService.StatShard:output_type -> cactusfs.node.v1.StatShardResponse
+	47, // 73: cactusfs.node.v1.StorageService.ReadShard:output_type -> cactusfs.node.v1.ReadShardResponse
+	49, // 74: cactusfs.node.v1.StorageService.DeleteShard:output_type -> cactusfs.node.v1.DeleteShardResponse
+	51, // 75: cactusfs.node.v1.StorageService.ListShards:output_type -> cactusfs.node.v1.ListShardsResponse
+	59, // [59:76] is the sub-list for method output_type
+	42, // [42:59] is the sub-list for method input_type
+	42, // [42:42] is the sub-list for extension type_name
+	42, // [42:42] is the sub-list for extension extendee
+	0,  // [0:42] is the sub-list for field type_name
 }
 
 func init() { file_cactusfs_node_v1_node_proto_init() }
@@ -3681,7 +4021,7 @@ func file_cactusfs_node_v1_node_proto_init() {
 	if File_cactusfs_node_v1_node_proto != nil {
 		return
 	}
-	file_cactusfs_node_v1_node_proto_msgTypes[36].OneofWrappers = []any{
+	file_cactusfs_node_v1_node_proto_msgTypes[40].OneofWrappers = []any{
 		(*WriteShardRequest_Header)(nil),
 		(*WriteShardRequest_Chunk)(nil),
 		(*WriteShardRequest_Commit)(nil),
@@ -3692,7 +4032,7 @@ func file_cactusfs_node_v1_node_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cactusfs_node_v1_node_proto_rawDesc), len(file_cactusfs_node_v1_node_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   50,
+			NumMessages:   54,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

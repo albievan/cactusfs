@@ -202,6 +202,14 @@ func directive(header http.Header, name string) (replace bool, err error) {
 	}
 }
 
+// ETagDigest computes the entity tag S3 gives bytes written in one piece, as
+// they pass: what a copy made outside a request of this adapter - a name
+// transformation's (app.TransformExecutorConfig.Digest, ADR-0044) - is to be
+// given, so that its entity tag is what a client of S3 expects of it.
+func ETagDigest(body io.Reader) (io.Reader, func() (string, error)) {
+	return etagDigest(body)
+}
+
 // etagDigest computes the entity tag of bytes as they pass.
 func etagDigest(body io.Reader) (io.Reader, func() (string, error)) {
 	sum := newETagHash()

@@ -116,6 +116,32 @@ describe('users', () => {
     });
   });
 
+  it("says, with a revocation or a disabling that was made, that the user's name transformations are not off yet", async () => {
+    fakeApi({
+      'GET /users': () => json(200, [user()]),
+      'GET /users/bob': () => json(200, user()),
+      'PUT /users/bob': () => refusal(503, 'OwnedNotStopped', 'Name transformations not stopped'),
+      'POST /users/bob/revoke': () =>
+        json(200, { sessions_ended: true, keys_revoked: ['AK1'], keys_left: [], transformations_not_stopped: true }),
+    });
+    render(<UsersScreen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke bob' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    expect(
+      await screen.findByText(
+        'Revoked: every session ended, 1 API key deleted. But their name transformations could not be turned off yet - they will be retried; revoke again if this stays.',
+      ),
+    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable bob' }));
+    expect(
+      await screen.findByText(
+        'Disabled bob; their sessions are ended. Their name transformations could not be turned off yet - they will be retried; save again if this stays.',
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('says on the row why an action was refused', async () => {
     fakeApi({
       'GET /users': () => json(200, [user()]),
@@ -200,6 +226,40 @@ describe('users', () => {
       groups: [],
       disabled: true,
       password: 'another long password',
+    });
+    expect(
+      (screen.getByLabelText('New console password (leave empty to keep the current one)') as HTMLInputElement).value,
+    ).toBe('');
+  });
+
+  it("says a change was saved when only turning off the user's name transformations is left", async () => {
+    let reads = 0;
+    const api = fakeApi({
+      'GET /users/bob': () => {
+        reads += 1;
+        return json(200, user({ disabled: reads > 1 }));
+      },
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
+      'PUT /users/bob': () => refusal(503, 'OwnedNotStopped', 'Name transformations not stopped'),
+    });
+    render(<UserScreen name="bob" />);
+
+    await screen.findByRole('button', { name: 'Save changes' });
+    typeInto('New console password (leave empty to keep the current one)', 'another long password');
+    fireEvent.click(screen.getByLabelText('Disabled'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    expect(
+      await screen.findByText(
+        'Saved. Their name transformations could not be turned off yet - they will be retried; save again if this stays.',
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+    // The user is read again: the change was made.
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/users/bob').length).toBeGreaterThan(1);
     });
     expect(
       (screen.getByLabelText('New console password (leave empty to keep the current one)') as HTMLInputElement).value,

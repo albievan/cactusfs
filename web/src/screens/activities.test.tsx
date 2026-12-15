@@ -148,6 +148,55 @@ describe('the Activities page', () => {
     expect(screen.getByRole('note').textContent).toContain('keep the tab open until your uploads are over');
   });
 
+  it('names the work of name transformations, counts what it dealt with, and says what it skipped in words', async () => {
+    const copying = activity('a-transform', {
+      kind: 'transform',
+      bucket: 'photos',
+      initiator: { via: 'service', service: 'transform' },
+      deleted: 40,
+      failed: 2,
+      refusals: [
+        { reason: 'no_match', count: 5 },
+        { reason: 'quota', count: 1 },
+        { reason: 'something_new', count: 3 },
+      ],
+    });
+    const run = activity('a-run', {
+      kind: 'transform-run',
+      bucket: 'photos',
+      prefix: 'incoming/',
+      deleted: 7,
+      failed: 1,
+      copied: 4,
+      already: 1,
+      refusals: [{ reason: 'owner_gone', count: 2 }],
+    });
+    const older = activity('a-older-run', { kind: 'transform-run', bucket: 'docs', deleted: 3, failed: 0, refusals: [] });
+    fakeApi({ 'GET /activities': () => json(200, list([copying, run, older])) });
+    render(
+      <NoticesProvider>
+        <ActivitiesScreen />
+      </NoticesProvider>,
+    );
+    const running = within(await screen.findByRole('region', { name: 'Running' }));
+    const [first, second, third] = rows(running.getByRole('table'));
+    const text = (row: HTMLElement | undefined, label: string) =>
+      (row as HTMLElement).querySelector(`[data-label="${label}"]`)?.textContent ?? '';
+    expect(text(first, 'Activity')).toBe('Transformation in photos');
+    expect(text(first, 'Progress')).toContain('Dealt with: 40 · 2 failed');
+    expect(text(first, 'Progress')).toContain(
+      'Skipped: no enabled rule fits the name (5); the target bucket has no room left under its quota (1); something_new (3)',
+    );
+    expect(text(second, 'Activity')).toBe('Transformation run in photos under incoming/');
+    expect(text(second, 'Progress')).toContain('Copied: 4 · copied before: 1 · dealt with: 7 · 1 failed');
+    // From a node of an older release, which does not count copies: 0.
+    expect(text(third, 'Progress')).toContain('Copied: 0 · copied before: 0 · dealt with: 3');
+    expect(text(second, 'Progress')).toContain(
+      'Skipped: the owner of the rules no longer has the access they set them with (2)',
+    );
+    expect(text(second, 'Progress')).not.toContain('deleted');
+  });
+
   it('shows who started each activity, how far it is, its threads and connections, and each node\'s load', async () => {
     fakeApi({ 'GET /activities': () => json(200, list([RUNNING, BY_KEY, FINISHED])) });
     render(

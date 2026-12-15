@@ -714,14 +714,66 @@ func (o *operations) DeleteUser(ctx context.Context, request api.DeleteUserReque
 // RevokeUser implements api.StrictServerInterface.
 func (o *operations) RevokeUser(ctx context.Context, request api.RevokeUserRequestObject) (api.RevokeUserResponseObject, error) {
 	done, err := o.h.cfg.IAM.RevokeUser(ctx, who(ctx), request.Name)
+	notStopped := false
 	if err != nil {
-		return nil, err
+		// The sessions ended and the keys dealt with, but the user's name
+		// transformations not turned off (ADR-0044): the revocation was
+		// made, and is answered as made, with that said. Any other failure
+		// beside it is a failure.
+		if !onlyOwnedNotStopped(err) || !done.SessionsEnded {
+			return nil, err
+		}
+		notStopped = true
 	}
-	return api.RevokeUser200JSONResponse{
+	out := api.RevokeUser200JSONResponse{
 		SessionsEnded: done.SessionsEnded,
 		KeysRevoked:   orEmpty(done.KeysRevoked),
 		KeysLeft:      orEmpty(done.KeysLeft),
-	}, nil
+	}
+	if notStopped {
+		out.TransformationsNotStopped = &notStopped
+	}
+	return out, nil
+}
+
+// onlyOwnedNotStopped reports whether err says only that what a user owns
+// was not stopped: it is domain.ErrOwnedNotStopped told beside its cause
+// ("...: %w: %w", the sentinel one of the two), or wraps such an error, or
+// joins only such errors. An error joined beside it that is not one - keys
+// that could not be listed - makes it false.
+func onlyOwnedNotStopped(err error) bool {
+	if err == nil {
+		return false
+	}
+	var multi interface{ Unwrap() []error }
+	if !errors.As(err, &multi) {
+		return errors.Is(err, domain.ErrOwnedNotStopped)
+	}
+	children := multi.Unwrap()
+	for _, child := range children {
+		if theOwnedNotStopped(child) {
+			// The sentinel itself, beside its cause.
+			return true
+		}
+	}
+	some := false
+	for _, child := range children {
+		if child == nil {
+			continue
+		}
+		if !onlyOwnedNotStopped(child) {
+			return false
+		}
+		some = true
+	}
+	return some
+}
+
+// theOwnedNotStopped reports whether err is domain.ErrOwnedNotStopped
+// itself, wrapping nothing.
+func theOwnedNotStopped(err error) bool {
+	var multi interface{ Unwrap() []error }
+	return errors.Is(err, domain.ErrOwnedNotStopped) && errors.Unwrap(err) == nil && !errors.As(err, &multi)
 }
 
 // orEmpty is a list that is never null in JSON.

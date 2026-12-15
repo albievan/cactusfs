@@ -181,6 +181,11 @@ type DeliveryWorkerConfig struct {
 	// Nil sends the trail to no target, and leaves their cursors where
 	// they are.
 	AuditExport *AuditExporter
+	// Transforms, when not nil, applies the name transformations of every
+	// bucket that has them to the rows of its cursor "t:<bucket>"
+	// (ADR-0044; transform_delivery.go). Nil leaves those cursors where
+	// they are.
+	Transforms *TransformDeliveryConfig
 }
 
 // DeliveryWorker delivers the rows of the outbox to their targets, on the
@@ -213,6 +218,7 @@ type DeliveryWorker struct {
 	resyncs        ResyncHolds
 	auditor        *Auditor
 	auditExport    *AuditExporter
+	transforms     *TransformDeliveryConfig
 
 	entropyMu sync.Mutex
 	entropy   io.Reader
@@ -233,7 +239,7 @@ func NewDeliveryWorker(cfg DeliveryWorkerConfig) *DeliveryWorker {
 	w := &DeliveryWorker{
 		targets: cfg.Targets, outbox: cfg.Outbox, deliverers: map[delivery.ConsumerKind]Deliverer{}, active: cfg.Active,
 		clock: cfg.Clock, logger: cfg.Logger, attemptTimeout: cfg.AttemptTimeout, onAttempt: cfg.OnAttempt, entropy: cfg.Entropy,
-		auditor: cfg.Auditor, auditExport: cfg.AuditExport, resyncs: cfg.Resyncs,
+		auditor: cfg.Auditor, auditExport: cfg.AuditExport, resyncs: cfg.Resyncs, transforms: cfg.Transforms,
 		timeouts: map[delivery.ConsumerKind]func(delivery.Item) time.Duration{}, parallel: map[delivery.ConsumerKind]int{},
 	}
 	for kind, timeout := range cfg.AttemptTimeouts {
@@ -333,6 +339,9 @@ type deliverySession struct {
 	// closed says that the session ended: no loop is started any more.
 	closed bool
 	runs   map[string]*targetRun
+	// transforms are the runs of the transformations of buckets, by the
+	// name of the bucket (transform_delivery.go).
+	transforms map[string]*transformRun
 	// rows and dropped are the counts of the outbox; outboxKnown says
 	// whether they were read.
 	rows, dropped uint64
@@ -513,6 +522,9 @@ func (w *DeliveryWorker) refresh(ctx context.Context, s *deliverySession) {
 			run.cancel()
 			delete(s.runs, name)
 		}
+	}
+	if stateErr == nil {
+		w.refreshTransformsLocked(ctx, s, state.Cursors)
 	}
 }
 
@@ -912,7 +924,20 @@ type targetLoop struct {
 // every deliveryLook: a lead lost for a moment, between two of Run's looks,
 // leaves the loop in place; one lost for real ends the session, and ctx.
 func (w *DeliveryWorker) deliverTo(ctx context.Context, run *targetRun, from delivery.Seq) bool {
+	return w.follow(ctx, run, from, nil)
+}
+
+// follow is the loop of a cursor, from the place it is at: deliverTo's,
+// with each batch handed to each - or, when each is nil, delivered to the
+// target (deliverAll). each reports false when the loop is to stop before
+// the end of the batch; it moves the position over what it is done with.
+func (w *DeliveryWorker) follow(ctx context.Context, run *targetRun, from delivery.Seq,
+	each func(ctx context.Context, l *targetLoop, items []delivery.Item) bool,
+) bool {
 	l := &targetLoop{w: w, run: run, name: run.current().Name, read: from, acked: from, position: from, ackedAt: w.clock.Now()}
+	if each == nil {
+		each = func(ctx context.Context, l *targetLoop, items []delivery.Item) bool { return l.deliverAll(ctx, items) }
+	}
 	defer l.finish(ctx)
 	for ctx.Err() == nil && !l.gone.Load() {
 		if !w.isActive() {
@@ -955,7 +980,7 @@ func (w *DeliveryWorker) deliverTo(ctx context.Context, run *targetRun, from del
 		if len(items) == DeliveryBatch {
 			l.countAhead(ctx, upto)
 		}
-		if !l.deliverAll(ctx, items) {
+		if !each(ctx, l, items) {
 			continue
 		}
 		l.read, l.position = upto, upto
@@ -1141,15 +1166,22 @@ func (l *targetLoop) attempt(ctx context.Context, deliverer Deliverer, target de
 	if deliverer == nil {
 		return "", delivery.Failed(delivery.ClassInternal, errNoDeliverer)
 	}
-	timeout := l.w.attemptTimeout
-	if kind, _ := item.For(l.name); l.w.timeouts[kind] != nil {
-		if of := l.w.timeouts[kind](item); of > 0 {
-			timeout = of
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	kind, _ := item.For(l.name)
+	ctx, cancel := context.WithTimeout(ctx, l.w.AttemptTimeout(kind, item))
 	defer cancel()
 	return deliverer.Deliver(ctx, target, item.Clone())
+}
+
+// AttemptTimeout returns the deadline of one attempt at a row of the outbox
+// for a consumer of the kind: DeliveryWorkerConfig.AttemptTimeouts' of the
+// kind when it gives one, AttemptTimeout otherwise.
+func (w *DeliveryWorker) AttemptTimeout(kind delivery.ConsumerKind, item delivery.Item) time.Duration {
+	if of := w.timeouts[kind]; of != nil {
+		if d := of(item); d > 0 {
+			return d
+		}
+	}
+	return w.attemptTimeout
 }
 
 // ackIfDue acknowledges when a batch was delivered, or a delivered item has

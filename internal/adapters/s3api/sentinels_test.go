@@ -107,6 +107,8 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrSessionLocked:        {403, "AccessDenied"},
 		// No request here is made by a console session; a denial all the same.
 		domain.ErrCSRFTokenRefused: {403, "AccessDenied"},
+		// No change of a user is made through S3.
+		domain.ErrOwnedNotStopped: {500, "InternalError"},
 	}
 	sentinels := domain.Sentinels()
 	if len(sentinels) != len(answers) {

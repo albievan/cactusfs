@@ -7,6 +7,7 @@ import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { ownedNotStopped, RULES_NOT_STOPPED_ON_REVOKE, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
 import { atVersion, ifMatch } from '../ui/version';
 
 function loadUsers() {
@@ -177,18 +178,31 @@ function UserRowActions({ user, onChanged }: { user: User; onChanged: () => void
       // another administrator changed since are not written back.
       // At the version read (PLAN Goal AA): a change that comes between
       // the read and the write is read again, not written over.
-      await atVersion(
-        () => unwrap(api.GET('/users/{name}', { params: { path: { name: user.name } } })),
-        async (current) => {
-          await unwrap(
-            api.PUT('/users/{name}', {
-              params: { path: { name: user.name }, header: ifMatch(current.version) },
-              body: { roles: current.roles, groups: current.groups, disabled: !user.disabled },
-            }),
-          );
-        },
+      // Made, but the user's name transformations not turned off yet (503
+      // OwnedNotStopped): said with the change, not as a failure.
+      let notStopped = false;
+      try {
+        await atVersion(
+          () => unwrap(api.GET('/users/{name}', { params: { path: { name: user.name } } })),
+          async (current) => {
+            await unwrap(
+              api.PUT('/users/{name}', {
+                params: { path: { name: user.name }, header: ifMatch(current.version) },
+                body: { roles: current.roles, groups: current.groups, disabled: !user.disabled },
+              }),
+            );
+          },
+        );
+      } catch (error) {
+        if (!ownedNotStopped(error)) {
+          throw error;
+        }
+        notStopped = true;
+      }
+      setSaid(
+        (user.disabled ? `Enabled ${user.name}.` : `Disabled ${user.name}; their sessions are ended.`) +
+          (notStopped ? ` ${RULES_NOT_STOPPED_ON_SAVE}` : ''),
       );
-      setSaid(user.disabled ? `Enabled ${user.name}.` : `Disabled ${user.name}; their sessions are ended.`);
       onChanged();
     });
   };
@@ -207,7 +221,8 @@ function UserRowActions({ user, onChanged }: { user: User; onChanged: () => void
       const keys = done.keys_revoked.length;
       setSaid(
         `Revoked: ${done.sessions_ended ? 'every session ended' : 'no sessions to end'}, ${String(keys)} API key${keys === 1 ? '' : 's'} deleted` +
-          (done.keys_left.length > 0 ? `; ${String(done.keys_left.length)} could not be deleted - revoke again.` : '.'),
+          (done.keys_left.length > 0 ? `; ${String(done.keys_left.length)} could not be deleted - revoke again.` : '.') +
+          (done.transformations_not_stopped === true ? ` But ${RULES_NOT_STOPPED_ON_REVOKE}.` : ''),
       );
       onChanged();
     });

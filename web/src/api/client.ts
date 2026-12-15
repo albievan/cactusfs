@@ -163,6 +163,22 @@ export type BucketNotifications = Schemas['BucketNotifications'];
 export type LifecycleRule = Schemas['LifecycleRule'];
 /** The lifecycle rules of a bucket, in the order they were given. */
 export type BucketLifecycle = Schemas['BucketLifecycle'];
+/** One name transformation of a bucket (ADR-0044): which file names are copied into a sub-bucket of which bucket. */
+export type TransformRule = Schemas['TransformRule'];
+/** What a file name must be for a transformation to copy it: an item, a sequence of digits, an extension. */
+export type NamePattern = Schemas['NamePattern'];
+/** Who set a bucket's name transformations: the copies are made as them. */
+export type TransformOwner = Schemas['TransformOwner'];
+/** The name transformations of a bucket, in the order they were given, with who set them and when. */
+export type BucketTransformations = Schemas['BucketTransformations'];
+/** What one enabled rule makes of a name tried against the transformations of a bucket. */
+export type TransformTest = Schemas['TransformTest'];
+/** How the name transformations of a bucket are getting on, as the node that leads has it. */
+export type TransformStatus = Schemas['TransformStatus'];
+/** How many objects a transformation did not copy, for one reason. */
+export type TransformSkip = Schemas['TransformSkip'];
+/** One page of the sub-buckets of a bucket, and where the next begins. */
+export type SubBucketPage = Schemas['SubBucketPage'];
 /** Where the versions of a bucket are copied to (ADR-0026): one target, one bucket there, and the rules. */
 export type BucketReplication = Schemas['BucketReplication'];
 /** One rule of a bucket's replication. */

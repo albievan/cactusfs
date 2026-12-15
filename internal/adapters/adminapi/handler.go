@@ -141,15 +141,22 @@ const (
 	patternValidateSubBucketPolicy = "POST " + BasePath + "/buckets/{bucket}/subbuckets/{name}/policy/validation"
 )
 
+// patternTestTransformations is the operation that tries a name against the
+// name transformations of a bucket (ADR-0044): it changes nothing.
+const patternTestTransformations = "POST " + BasePath + "/buckets/{bucket}/transformations/test"
+
 // keyIgnored are the operations that take Idempotency-Key and do nothing
 // with it, as signing in does: unlocking a session and starting an upgrade,
 // whose bodies hold a password (patternUnlock, patternUpgrade), and the
 // validations of a policy, which change nothing and so have nothing to
-// keep an answer of (ADR-0032). Each is carried out again whatever key it
-// comes with, and nothing of it is reserved.
+// keep an answer of (ADR-0032), and the test of a name against the name
+// transformations of a bucket, which changes nothing either (ADR-0044).
+// Each is carried out again whatever key it comes with, and nothing of it is
+// reserved.
 func keyIgnored(pattern string) bool {
 	switch pattern {
-	case patternUnlock, patternUpgrade, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy:
+	case patternUnlock, patternUpgrade, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy,
+		patternTestTransformations:
 		return true
 	}
 	return false
@@ -241,7 +248,11 @@ type Config struct {
 	// Activities runs and stops background work - bulk deletions (PLAN
 	// Goal AG). It may be nil on a node that was not given the use case:
 	// its operations then answer 501.
-	Activities  *app.ActivityService
+	Activities *app.ActivityService
+	// Transforms reads and changes the name transformations of buckets
+	// (ADR-0044). It may be nil on a node that was not given the use case:
+	// its operations then answer 501. Run now is Activities'.
+	Transforms  *app.TransformService
 	Idempotency *app.IdempotencyService
 	Identities  Identities
 	Clock       ports.Clock
@@ -719,6 +730,10 @@ func (h *Handler) idempotent(w http.ResponseWriter, r *http.Request, info *reque
 	}
 }
 
+// codeOwnedNotStopped is the code of the problem that says a change of a
+// user was made but the name transformations they set were not stopped.
+const codeOwnedNotStopped = "OwnedNotStopped"
+
 // codeTooManyRequests is the code of the problem that says "again in a
 // moment", as against the one that makes a caller wait after failed
 // sign-ins.
@@ -798,6 +813,17 @@ func problemOf(err error) problem {
 	is := func(target error) bool { return errors.Is(err, target) }
 	var tooLarge *http.MaxBytesError
 	switch {
+	case onlyOwnedNotStopped(err):
+		// Before every other: the change was made, and is not to be taken
+		// for failed whatever the cause beside it says (ADR-0044). The
+		// stop is tried again in the background. When something else
+		// failed beside it - keys that could not be revoked - that is
+		// what is answered, by the cases below.
+		return problem{
+			status: http.StatusServiceUnavailable, code: codeOwnedNotStopped, title: "Done, but the user's name transformations are not stopped",
+			detail: "the change was made; the name transformations the user set could not be stopped now and are tried again - " +
+				"if this persists, an administrator should disable the user or remove the rules",
+		}
 	case is(domain.ErrEntityTooLarge), errors.As(err, &tooLarge):
 		return problem{status: http.StatusRequestEntityTooLarge, code: "EntityTooLarge", title: "Request body too large"}
 	case is(errUnauthenticated), is(domain.ErrCredentialNotFound):

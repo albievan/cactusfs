@@ -344,7 +344,16 @@ func (s *SearchService) Search(ctx context.Context, principal iam.Principal, in 
 		// not learn whether it is there - a bucket that is not there has
 		// no sub-buckets either.
 		var into searchScope
-		if into, err = w.mayList(ctx, in.Bucket); err != nil {
+		into, err = w.mayList(ctx, in.Bucket)
+		switch {
+		case errors.Is(err, errSubBucketsOutOfTime):
+			// Nothing of the bucket was found the caller's to see in the
+			// time of the call: that is nothing seen, and refused below
+			// through the gate - fail-closed, audited - unless a listing
+			// allows it after all. Failing would tell that the bucket is
+			// there.
+			into = searchScope{}
+		case err != nil:
 			return SearchOutput{}, fmt.Errorf("search.Search: %w", err)
 		}
 		if in.Prefix != "" {

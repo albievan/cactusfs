@@ -168,6 +168,7 @@ func activityToWire(a activity.Activity) *nodev1.Activity {
 		StopReason: clip(a.StopReason, maxActivityText), CancelledBy: clipName(a.CancelledBy),
 		Threads: wire32(a.Threads), Connections: wire32(a.Connections),
 		InitiatorService: clipName(a.Initiator.Service), Bytes: a.Bytes, BytesTotal: a.BytesTotal, Durable: a.Durable,
+		Copied: a.Copied, Already: a.Already,
 	}
 	for i, r := range a.Refusals {
 		if i == activity.MaxRefusalReasons {
@@ -195,6 +196,7 @@ func activityFromWire(a *nodev1.Activity) activity.Activity {
 		Skipped: max(0, a.GetSkipped()), StopReason: clip(a.GetStopReason(), maxActivityText), CancelledBy: clipName(a.GetCancelledBy()),
 		Threads: count(a.GetThreads()), Connections: count(a.GetConnections()),
 		Bytes: max(0, a.GetBytes()), BytesTotal: max(-1, a.GetBytesTotal()), Durable: a.GetDurable(),
+		Copied: max(0, a.GetCopied()), Already: max(0, a.GetAlready()),
 	}
 	for i, r := range a.GetRefusals() {
 		if i == activity.MaxRefusalReasons {

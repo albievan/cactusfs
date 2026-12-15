@@ -122,9 +122,15 @@ func TestResettingAPasswordOverHTTP(t *testing.T) {
 		t.Fatalf("no link in %s", sent[0].Data)
 	}
 	confirm := call{method: "POST", path: "/password-reset/confirm", body: map[string]any{"token": token[1], "password": "a brand new password"}}
-	if r := f.do(confirm); r.status != http.StatusNoContent {
-		t.Fatalf("confirm = %d %s", r.status, r.body)
+	// The transformations carol set cannot be turned off now (ADR-0044):
+	// the password is set all the same, and the answer says what was not
+	// done, not that nothing was.
+	cause := fmt.Errorf("%w: the metadata cannot be changed now", domain.ErrUnavailable)
+	f.stopFails.Store(&cause)
+	if r := f.do(confirm); r.status != http.StatusServiceUnavailable || r.problem(t)["code"] != "OwnedNotStopped" {
+		t.Fatalf("confirm whose rules were not stopped = %d %s", r.status, r.body)
 	}
+	f.stopFails.Store(nil)
 	again := f.do(confirm)
 	if again.status != http.StatusBadRequest || again.problem(t)["code"] != "InvalidResetToken" {
 		t.Errorf("a link used twice = %d %s", again.status, again.body)

@@ -59,6 +59,9 @@ endif
 # The upgrade to entry schema 10 (ADR-0041) is from build 403, whose
 # MetadataVersion is 8:
 #   make test-rolling ROLLING_FROM_COMMIT=9546745 ROLLING_TEST=TestRollingUpgradeFromSchema8ToSchema10
+# The upgrade to entry schema 11 (ADR-0043) is from build 409, whose
+# MetadataVersion is 10:
+#   make test-rolling ROLLING_FROM_COMMIT=bd199f4 ROLLING_TEST=TestRollingUpgradeFromSchema10ToSchema11
 ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 

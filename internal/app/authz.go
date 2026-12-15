@@ -67,13 +67,17 @@ func (a *Authorizer) WithBucketPolicies(source BucketPolicySource) *Authorizer {
 
 // WithSubBuckets makes the authorizer take the policy of the sub-bucket a
 // request is in into its decision (ADR-0017), beside the policy of the
-// bucket. Both are read from source in one consistent read - the policy once
-// per request scope and bucket, and of the sub-buckets only the one the
-// request is in, never the bucket's list of them (ADR-0043): a request bound
-// by policies about one key costs one question to the leader, whatever the
-// number of sub-buckets its bucket has, and a Deny just put on either holds
-// for the next request. Only a walk of the policies of all
-// buckets (a search) takes the bucket's from elsewhere. A reader of a node's
+// bucket. The bucket's policy is read from source once per request scope and
+// bucket, in one consistent read with the sub-bucket the first request of
+// the scope is in - only that one, never the bucket's list of them
+// (ADR-0043). Each other sub-bucket the scope comes to is a consistent read
+// of its own, which also reads the bucket's policy: the sub-bucket is
+// decided beside the policy read first only when that read finds the same
+// document, and the request is refused with domain.ErrUnavailable when it
+// does not. A request bound by policies about one key costs one question to
+// the leader, whatever the number of sub-buckets its bucket has, and a Deny
+// just put on either holds for the next request. Only a walk of the
+// policies of all buckets (a search) takes the bucket's from elsewhere. A reader of a node's
 // own copy of the state is not a ports.BucketAccessReader, so it cannot be
 // given here by mistake. It may be called while the authorizer is in use.
 func (a *Authorizer) WithSubBuckets(source ports.BucketAccessReader) *Authorizer {
@@ -205,7 +209,9 @@ func (a *Authorizer) readAccess(ctx context.Context, source ports.BucketAccessRe
 // or when no policy binds the request. The scope knows a sub-bucket when it
 // was read with the policy of the bucket (scopedPolicy), read here before,
 // or told by a list (primeSubBuckets); one it does not know is read here,
-// alone - never judged absent because a list did not hold it. A policy is
+// alone - never judged absent because a list did not hold it - and is
+// decided beside the bucket's policy the scope read before only when this
+// read finds the same policy document. A policy is
 // parsed only when the authorizer does not remember what a document of that
 // hash was parsed to.
 //
@@ -228,6 +234,14 @@ func (a *Authorizer) subBucketPolicy(ctx context.Context, scope *requestScope, r
 		access, err := a.readAccess(ctx, *source, bucketName, name)
 		if err != nil {
 			return nil, err
+		}
+		// The sub-bucket is decided beside the bucket's policy this scope
+		// read before. Should the bucket's policy have changed between the
+		// two reads - a Deny moved from the sub-bucket into it - the pair
+		// would be a state that was never committed, and might allow what
+		// neither state does: the request is refused.
+		if sum, read := scope.policySums[bucketName]; read && sum != sha256.Sum256(access.Policy) {
+			return nil, fmt.Errorf("%w: the policy of bucket %s changed during the request", domain.ErrUnavailable, bucketName)
 		}
 		known = scope.learnSubBucket(bucketName, name, access.SubBuckets)
 		document, _ = known.lookup(name)
@@ -536,6 +550,12 @@ type requestScopeKey struct{}
 type requestScope struct {
 	mu       sync.Mutex
 	policies map[string]*iam.BucketPolicy
+	// policySums are the SHA-256 of the policy document - of none, when
+	// a bucket has none - each bucket's policy in policies was read as, by
+	// a ports.BucketAccessReader. A sub-bucket read later in the scope
+	// comes with the bucket's policy as that read saw it; when that is
+	// another document, the two are not paired (subBucketPolicy).
+	policySums map[string][sha256.Size]byte
 	// subBuckets are what the scope knows of the sub-buckets of buckets -
 	// those it read or was told of, and those it read and found not
 	// registered - by bucket. In a scope that walks the policies of all
@@ -583,7 +603,9 @@ func WithRequestScope(ctx context.Context) context.Context {
 
 // newRequestScope returns a request scope that knows nothing yet.
 func newRequestScope() *requestScope {
-	return &requestScope{policies: map[string]*iam.BucketPolicy{}, subBuckets: map[string]*subBucketsOf{}}
+	return &requestScope{
+		policies: map[string]*iam.BucketPolicy{}, policySums: map[string][sha256.Size]byte{}, subBuckets: map[string]*subBucketsOf{},
+	}
 }
 
 // knownOf returns what the scope knows of the sub-buckets of a bucket,
@@ -664,6 +686,7 @@ func primeBucketPolicies(ctx context.Context, all ports.BucketPolicies) {
 	scope.walk = &policyWalk{all: all}
 	// What was read before is older than what will be read now.
 	clear(scope.policies)
+	clear(scope.policySums)
 	clear(scope.subBuckets)
 }
 
@@ -707,6 +730,7 @@ func (a *Authorizer) scopedPolicy(ctx context.Context, scope *requestScope, req 
 		if asked != "" {
 			scope.learnSubBucket(bucketName, asked, access.SubBuckets)
 		}
+		scope.policySums[bucketName] = sha256.Sum256(access.Policy)
 	} else {
 		var err error
 		if policy, err = a.bucketPolicy(ctx, req); err != nil {

@@ -3,6 +3,7 @@ import { useCallback, useState, type FormEvent } from 'react';
 import { api, unwrap } from '../api/client';
 import { useAction, useLoad } from '../ui/hooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { ownedNotStopped } from '../ui/transforms';
 
 // Resetting a password by email (PLAN Goal W, ADR-0036). The console decides
 // nothing here: whether reset is offered, who gets a link and whether a link
@@ -95,6 +96,8 @@ export function ResetPassword({ token, onDone }: ResetPasswordProps) {
   const [again, setAgain] = useState('');
   const [shown, setShown] = useState(false);
   const [done, setDone] = useState(false);
+  // Set, but the name transformations of the user not turned off yet (503 OwnedNotStopped).
+  const [notStopped, setNotStopped] = useState(false);
   const action = useAction();
   const mismatch = again !== '' && again !== password;
 
@@ -104,7 +107,16 @@ export function ResetPassword({ token, onDone }: ResetPasswordProps) {
       return;
     }
     void action.run(async () => {
-      await unwrap(api.POST('/password-reset/confirm', { body: { token, password } }));
+      try {
+        await unwrap(api.POST('/password-reset/confirm', { body: { token, password } }));
+      } catch (error) {
+        // The password was set and the link used; only turning off the
+        // user's name transformations is left, and is tried again.
+        if (!ownedNotStopped(error)) {
+          throw error;
+        }
+        setNotStopped(true);
+      }
       setPassword('');
       setAgain('');
       setDone(true);
@@ -118,6 +130,11 @@ export function ResetPassword({ token, onDone }: ResetPasswordProps) {
         <p className="signin-ended" role="status">
           Your password is set. Every session you had has ended; sign in with the new password.
         </p>
+        {notStopped ? (
+          <p className="signin-ended">
+            Your name transformations could not be turned off yet; they will be retried.
+          </p>
+        ) : null}
         <button type="button" className="btn btn-primary btn-lg signin-submit" onClick={onDone}>
           <span className="btn-text">Sign in</span>
         </button>

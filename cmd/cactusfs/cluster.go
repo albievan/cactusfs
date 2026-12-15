@@ -15,9 +15,11 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
 	"github.com/albievan/cactusfs/internal/adapters/raftmeta"
 	"github.com/albievan/cactusfs/internal/adapters/telemetry"
+	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
+	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -175,6 +177,9 @@ func (n *node) openCluster(ctx context.Context, cfg serverConfig, logger *slog.L
 		// How delivery to targets stands, when this node leads, for the
 		// node that is asked GET /targets/{name}/status.
 		Delivery: nodeDelivery{node: n},
+		// How the name transformations of a bucket stand, when this node
+		// leads, for the node that is asked their status (ADR-0044).
+		Transforms: nodeTransforms{node: n},
 		// This node's activities, for the node that lists or stops them.
 		Activities: nodeActivities{node: n},
 		Meta:       metaRPC{node: n},
@@ -352,6 +357,74 @@ func (d leaderDelivery) DeliveryStatus(ctx context.Context, targets []string) ([
 		return nil, fmt.Errorf("%w: the metadata group has no leader to ask how delivery stands", domain.ErrUnavailable)
 	}
 	return d.node.rpc.DeliveryStatus(ctx, leader, targets)
+}
+
+// nodeTransforms is this node's name transformations as node RPC asks
+// them: it answers on the node that leads, and on every other - and before
+// the delivery worker exists, or after it stopped - says that it does not
+// lead.
+type nodeTransforms struct {
+	node *node
+}
+
+// TransformStatus implements ports.TransformStatusReader.
+func (d nodeTransforms) TransformStatus(ctx context.Context, bucketName string) (ports.TransformStatus, error) {
+	worker := d.node.delivering.Load()
+	if worker == nil {
+		return ports.TransformStatus{}, fmt.Errorf("%w: this node does not apply transformations now", domain.ErrNotLeader)
+	}
+	return worker.TransformStatus(ctx, bucketName)
+}
+
+// leaderTransforms asks the node that leads the metadata group how the name
+// transformations of a bucket stand: this node's own worker when it leads,
+// the leader over node RPC when another node does. It is the
+// ports.TransformStatusReader of the use case of transformations, so that
+// any node answers GET /buckets/{bucket}/transformations/status.
+type leaderTransforms struct {
+	node *node
+}
+
+// TransformStatus implements ports.TransformStatusReader.
+func (d leaderTransforms) TransformStatus(ctx context.Context, bucketName string) (ports.TransformStatus, error) {
+	meta := d.node.started.Load()
+	if meta == nil {
+		return ports.TransformStatus{}, fmt.Errorf("%w: the node is starting or stopping", domain.ErrUnavailable)
+	}
+	if meta.IsLeader() {
+		status, err := nodeTransforms(d).TransformStatus(ctx, bucketName)
+		if errors.Is(err, domain.ErrNotLeader) {
+			// It stepped down a moment ago: the next leader is asked by
+			// the next request.
+			return ports.TransformStatus{}, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
+		}
+		return status, err
+	}
+	leader := meta.Leader()
+	if leader == "" || leader == d.node.id || d.node.rpc == nil {
+		return ports.TransformStatus{}, fmt.Errorf("%w: the metadata group has no leader to ask how transformations stand", domain.ErrUnavailable)
+	}
+	return d.node.rpc.TransformStatus(ctx, leader, bucketName)
+}
+
+// transformAttemptTimeout is the deadline of one attempt at one rule for a
+// row of a bucket's name transformations: base, and as long again as the
+// object's size takes at app.ReplicationFloorRate, for the copy reads the
+// object and writes it once more (ADR-0044). Unlike replication's it has no
+// least of a day: a copy crosses no network outside the deployment, and an
+// attempt that hangs holds up the new objects of its bucket.
+func transformAttemptTimeout(base time.Duration) func(delivery.Item) time.Duration {
+	return func(item delivery.Item) time.Duration {
+		if item.Size <= 0 {
+			return base
+		}
+		const most = int64(1<<63-1) / int64(time.Second)
+		seconds := item.Size/app.ReplicationFloorRate + 1
+		if seconds > most-int64(base/time.Second) {
+			return time.Duration(1<<63 - 1)
+		}
+		return base + time.Duration(seconds)*time.Second
+	}
 }
 
 // deliveryAttemptTimeout is the deadline of one attempt at one item of the

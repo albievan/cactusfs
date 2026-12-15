@@ -87,6 +87,10 @@ type ActivityServiceConfig struct {
 	// resumed.
 	Store   ports.ActivityStore
 	RootKey func(ctx context.Context) (string, error)
+	// Transforms applies the rules of a Run now, and TransformRules reads
+	// them (transformrun.go); either nil is a node that runs none.
+	Transforms     TransformApplier
+	TransformRules TransformRules
 }
 
 // ActivityService runs the background work callers start - bulk deletions -
@@ -144,6 +148,8 @@ type run struct {
 	// notAfter, for a resumed delete-all, is when it started: what was
 	// written later is not its to delete.
 	notAfter time.Time
+	// transform is what a KindTransformRun applies (transformrun.go).
+	transform *transformJob
 }
 
 // NewActivityService returns an ActivityService.
@@ -305,13 +311,21 @@ func (s *ActivityService) auditStart(ctx context.Context, principal iam.Principa
 
 // initiatorOf names who starts an activity.
 func (s *ActivityService) initiatorOf(ctx context.Context, p iam.Principal) (activity.Initiator, error) {
+	return initiatorFor(ctx, s.cfg.IAM, p)
+}
+
+// initiatorFor names a principal as an initiator: a user by a console
+// session or by an API key, or the root key. Anyone else - a node's
+// service, an anonymous caller - is refused with domain.ErrAccessDenied:
+// only a user or the root key starts an activity or owns transformations.
+func initiatorFor(ctx context.Context, identities ActivityIdentities, p iam.Principal) (activity.Initiator, error) {
 	switch {
 	case p.Root:
 		return activity.Initiator{AccessKeyID: p.AccessKeyID, Via: activity.ViaRoot}, nil
-	case p.User == "":
+	case p.User == "" || p.Service != "" || p.NodeID != "":
 		return activity.Initiator{}, fmt.Errorf("%w: only a user or the root key starts an activity", domain.ErrAccessDenied)
 	case p.AccessKeyID != "":
-		identity, err := s.cfg.IAM.ResolveIdentity(ctx, p.AccessKeyID)
+		identity, err := identities.ResolveIdentity(ctx, p.AccessKeyID)
 		if err != nil {
 			return activity.Initiator{}, err
 		}
@@ -580,6 +594,16 @@ func (s *ActivityService) work(ctx context.Context, r *run, items <-chan item, e
 			leave()
 			return
 		}
+		switch {
+		case r.a.Kind == activity.KindTransformRun:
+			s.transformOne(ctx, r, it)
+			continue
+		case !r.a.Kind.Deletion():
+			// Nothing but a deletion deletes.
+			r.stop(activity.StateFailed, "the activity is not a deletion", "")
+			leave()
+			return
+		}
 		r.conns.Add(1)
 		s.cfg.Governor.connections.Add(1)
 		// A delete that has begun is let finish, even when the activity is
@@ -610,57 +634,87 @@ func (s *ActivityService) refresh(ctx context.Context, r *run) error {
 	r.mu.Lock()
 	initiator, created, old := r.a.Initiator, r.a.CreatedAt, r.principal
 	r.mu.Unlock()
-	var fresh iam.Principal
-	switch initiator.Via {
-	case activity.ViaRoot:
+	if initiator.Via == activity.ViaRoot {
 		return nil
-	case activity.ViaAPIKey:
-		identity, err := s.cfg.IAM.ResolveIdentity(ctx, initiator.AccessKeyID)
-		switch {
-		case errors.Is(err, domain.ErrCredentialNotFound), errors.Is(err, domain.ErrEntityNotFound):
-			return errors.New("the API key that started it was revoked")
-		case err != nil:
-			return nil // the next refresh tries again; the old principal stands
-		case identity.Key.Expired(s.cfg.Clock.Now()):
-			return errors.New("the API key that started it has expired")
-		case identity.User.Disabled:
-			return errors.New("the user who started it is disabled")
-		case !initiator.UserCreatedAt.IsZero() && !identity.User.CreatedAt.Equal(initiator.UserCreatedAt):
-			return errors.New("the user who started it was removed")
-		}
-		fresh = iam.Principal{
-			AccessKeyID: identity.Key.AccessKeyID, User: identity.User.Name, UserCreatedAt: identity.User.CreatedAt,
-			Policies: identity.Policies, PolicyNames: identity.PolicyNames, Boundary: identity.Key.InlinePolicy, Session: old.Session,
-		}
-	default:
-		identity, err := s.cfg.IAM.ResolveUser(ctx, initiator.User)
-		switch {
-		case errors.Is(err, domain.ErrEntityNotFound):
-			return errors.New("the user who started it was removed")
-		case err != nil:
-			return nil
-		case identity.User.Disabled:
-			return errors.New("the user who started it is disabled")
-		case !initiator.UserCreatedAt.IsZero() && !identity.User.CreatedAt.Equal(initiator.UserCreatedAt):
-			return errors.New("the user who started it was removed")
-		}
-		// A change of password, or a revocation, ends every session of the
-		// user that was there: so it ends what they started with one before
-		// it. A session made after the change is not ended by it, nor is
-		// what it starts.
-		mark, err := s.cfg.Sessions.GetSession(ctx, passwordChangeKey(initiator.User))
-		if err == nil && mark.User == initiator.User && mark.CreatedAt.After(created) {
-			return errors.New("the sessions of the user who started it were ended")
-		}
-		fresh = iam.Principal{
-			User: identity.User.Name, UserCreatedAt: identity.User.CreatedAt,
-			Policies: identity.Policies, PolicyNames: identity.PolicyNames, Session: old.Session,
-		}
+	}
+	fresh, err := initiatorNow(ctx, s.cfg.IAM, s.cfg.Sessions, s.cfg.Clock.Now(), initiator, created, old.Session)
+	switch {
+	case errors.Is(err, domain.ErrUnavailable):
+		return nil // the next refresh tries again; the old principal stands
+	case err != nil:
+		return err
 	}
 	r.mu.Lock()
 	r.principal = fresh
 	r.mu.Unlock()
 	return nil
+}
+
+// initiatorNow rebuilds a user who started something - by a console
+// session or by an API key - as they are now, with their policies and a
+// key's bound, under the conditions of session: never from a secret. What
+// they started was started at created; a change of password or a
+// revocation after it ends what a console session started. It is the one
+// way an activity (ADR-0040, ADR-0041) and a transformation (ADR-0044) find
+// whom they act as. An error that wraps domain.ErrUnavailable says it
+// cannot be told now; any other says, in fixed words, that the initiator is
+// gone: a key revoked or expired, a user removed or disabled. The root key
+// is not judged here.
+func initiatorNow(
+	ctx context.Context, identities ActivityIdentities, sessions ActivitySessions, now time.Time,
+	initiator activity.Initiator, created time.Time, session iam.Session,
+) (iam.Principal, error) {
+	if initiator.Via == activity.ViaAPIKey {
+		identity, err := identities.ResolveIdentity(ctx, initiator.AccessKeyID)
+		switch {
+		case errors.Is(err, domain.ErrCredentialNotFound), errors.Is(err, domain.ErrEntityNotFound):
+			return iam.Principal{}, errors.New("the API key that started it was revoked")
+		case err != nil:
+			return iam.Principal{}, fmt.Errorf("%w: the API key cannot be read now", domain.ErrUnavailable)
+		case identity.Key.Expired(now):
+			return iam.Principal{}, errors.New("the API key that started it has expired")
+		case identity.User.Disabled:
+			return iam.Principal{}, errors.New("the user who started it is disabled")
+		case !initiator.UserCreatedAt.IsZero() && !identity.User.CreatedAt.Equal(initiator.UserCreatedAt):
+			return iam.Principal{}, errors.New("the user who started it was removed")
+		}
+		return iam.Principal{
+			AccessKeyID: identity.Key.AccessKeyID, User: identity.User.Name, UserCreatedAt: identity.User.CreatedAt,
+			Policies: identity.Policies, PolicyNames: identity.PolicyNames, Boundary: identity.Key.InlinePolicy, Session: session,
+		}, nil
+	}
+	identity, err := identities.ResolveUser(ctx, initiator.User)
+	switch {
+	case errors.Is(err, domain.ErrEntityNotFound):
+		return iam.Principal{}, errors.New("the user who started it was removed")
+	case err != nil:
+		return iam.Principal{}, fmt.Errorf("%w: the user cannot be read now", domain.ErrUnavailable)
+	case identity.User.Disabled:
+		return iam.Principal{}, errors.New("the user who started it is disabled")
+	case !initiator.UserCreatedAt.IsZero() && !identity.User.CreatedAt.Equal(initiator.UserCreatedAt):
+		return iam.Principal{}, errors.New("the user who started it was removed")
+	}
+	// A change of password, or a revocation, ends every session of the
+	// user that was there: so it ends what they started with one before
+	// it. A session made after the change is not ended by it, nor is
+	// what it starts.
+	// Only a mark that is not there is no mark: one that cannot be read
+	// may be one that ends it, and stops it until it can be. What was
+	// started at the very moment of the mark, or up to
+	// PasswordChangeMargin after it, is ended as a session of then is
+	// (stateOf): the two times may be of two clocks.
+	mark, err := sessions.GetSession(ctx, passwordChangeKey(initiator.User))
+	switch {
+	case errors.Is(err, domain.ErrEntityNotFound):
+	case err != nil:
+		return iam.Principal{}, fmt.Errorf("%w: the mark of the user's ended sessions cannot be read now", domain.ErrUnavailable)
+	case mark.User == initiator.User && !created.After(mark.CreatedAt.Add(PasswordChangeMargin)):
+		return iam.Principal{}, errors.New("the sessions of the user who started it were ended")
+	}
+	return iam.Principal{
+		User: identity.User.Name, UserCreatedAt: identity.User.CreatedAt,
+		Policies: identity.Policies, PolicyNames: identity.PolicyNames, Session: session,
+	}, nil
 }
 
 // reasonOf says in fixed words why an object was not deleted: never its key
@@ -768,6 +822,10 @@ func (s *ActivityService) finish(ctx context.Context, r *run) {
 	s.prune(a.EndedAt)
 	s.startQueued()
 	s.mu.Unlock()
+	if a.Kind == activity.KindTransformRun {
+		s.auditTransformRunEnd(ctx, principal, a)
+		return
+	}
 	if !a.Kind.Deletion() {
 		return
 	}

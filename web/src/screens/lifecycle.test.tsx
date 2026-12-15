@@ -5,6 +5,11 @@ import type { LifecycleRule } from '../api/client';
 import { CSRF_TOKEN, json, noContent, refusal, signedIn, type Call } from '../test/fakeApi';
 import { DAYS_RULE, DELETE_OR_MARKERS, LIFECYCLE_SAVED, LifecycleSection, NOTHING_TO_DO, sentenceOf } from './Lifecycle';
 
+/** One page of sub-buckets, the last: what `GET /buckets/{bucket}/subbucket-pages` answers. */
+function subBucketPage(items: unknown[]): Response {
+  return json(200, { items });
+}
+
 /** What the API answers a caller it does not tell, or does not let change. */
 const DENIED = () => refusal(403, 'AccessDenied', 'Access denied');
 
@@ -188,8 +193,8 @@ describe('the lifecycle rules of a bucket', () => {
   it('fills the form from the presets, and scopes a rule to a chosen sub-bucket', async () => {
     const api = signedIn({
       'GET /buckets/photos/lifecycle': () => json(200, { rules: [] }),
-      'GET /buckets/photos/subbuckets': () =>
-        json(200, [
+      'GET /buckets/photos/subbucket-pages': () =>
+        subBucketPage([
           { name: 'raw', created_at: '2026-11-01T00:00:00Z' },
           { name: 'thumbs', created_at: '2026-11-01T00:00:00Z' },
         ]),
@@ -221,6 +226,58 @@ describe('the lifecycle rules of a bucket', () => {
     await screen.findByText(LIFECYCLE_SAVED);
     expect(bodyOf(api.callsTo('PUT', '/buckets/photos/lifecycle')[0])).toEqual({
       rules: [{ enabled: true, prefix: 'thumbs/', expiration_days: 30, noncurrent_days: 90, abort_incomplete_days: 7 }],
+    });
+  });
+
+  it('lets a sub-bucket be typed, narrows the list by it, and reaches more with Load more', async () => {
+    const api = signedIn({
+      'GET /buckets/photos/lifecycle': () => json(200, { rules: [] }),
+      'GET /buckets/photos/subbucket-pages': (call) => {
+        if (call.query.get('prefix') === 'item-0') {
+          return subBucketPage([{ name: 'item-0042', created_at: '2026-11-01T00:00:00Z' }]);
+        }
+        if (call.query.get('start_after') === 'b') {
+          return subBucketPage([{ name: 'c', created_at: '2026-11-01T00:00:00Z' }]);
+        }
+        return json(200, {
+          items: [
+            { name: 'a', created_at: '2026-11-01T00:00:00Z' },
+            { name: 'b', created_at: '2026-11-01T00:00:00Z' },
+          ],
+          next_start_after: 'b',
+        });
+      },
+      'PUT /buckets/photos/lifecycle': (call) => json(200, bodyOf(call)),
+    });
+    render(<LifecycleSection bucket="photos" />);
+    unfold();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    fireEvent.click(within(form()).getByRole('radio', { name: 'A sub-bucket' }));
+    const options = () =>
+      within(within(form()).getByRole('combobox', { name: 'Sub-bucket' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent);
+    await waitFor(() => {
+      expect(options()).toEqual(['Choose a sub-bucket', 'a', 'b']);
+    });
+    fireEvent.click(within(form()).getByRole('button', { name: 'Load more' }));
+    await waitFor(() => {
+      expect(options()).toEqual(['Choose a sub-bucket', 'a', 'b', 'c']);
+    });
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')[1]?.query.get('start_after')).toBe('b');
+
+    typeIn('Sub-bucket name', 'item-0');
+    await waitFor(() => {
+      expect(options()).toEqual(['Choose a sub-bucket', 'item-0042']);
+    });
+    typeIn('Sub-bucket name', 'item-0099');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Abort uploads after 7 days' }));
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+
+    await screen.findByText(LIFECYCLE_SAVED);
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/lifecycle')[0])).toEqual({
+      rules: [{ enabled: true, prefix: 'item-0099/', abort_incomplete_days: 7 }],
     });
   });
 

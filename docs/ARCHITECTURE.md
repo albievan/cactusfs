@@ -521,6 +521,8 @@ Prometheus client and are not listed.
 | `cactusfs_replication_lag_seconds` | gauge | - | how long the oldest of those rows has waited, 0 when none waits; the leader's, absent elsewhere (aggregate with `max`); `CactusFSReplicationLag` fires above 15 min |
 | `cactusfs_replication_resyncs` | gauge | `state` | resyncs the leader walks, by state: `walking`, `held` (by a failure, retrying or stalled), `waiting` (for a configuration, a target, an object the outbox sends, or the other buckets of the target); every state a series; the leader's, absent elsewhere (aggregate with `max`) |
 | `cactusfs_replication_resync_events_total` | counter | `event` | what befell the resyncs this node walked while it led: `held` (a pass held at a version), `preempted` (a send the outbox ended), `restarted` (a walk begun again because its target lost rows); every event a series from the start (sum over the nodes) |
+| `cactusfs_transform_copies_total` | counter | `outcome`, `reason` | what the name transformations this node applied came to (ADR-0044), from the outbox while it led and from the runs it ran: `outcome` is `copied`, `already`, `failed` (tried again) or `skipped`, and `reason` is `none` but for `skipped`, where it is the fixed reason (`no_match`, `owner_gone`, `access_denied`, `no_target_bucket`, `quota`, `sse_c`, `transform_output`, `replica`, `source_gone`, `rejected`, `gave_up`; a word this release does not know is `other`); every series from the start; no bucket, key or rule is named (sum over the nodes) |
+| `cactusfs_transform_pending` | gauge | - | rows of the outbox that wait for the name transformations of their bucket, every bucket together; the leader's, absent elsewhere (aggregate with `max`); one bucket's is `GET /api/v1/buckets/{bucket}/transformations/status` |
 | `cactusfs_update_checks_total` | counter | `outcome` | askings of the update source, asked for or periodic: `ok`, or why it could not be read (`unreachable`, `rate-limited`, `refused`, `invalid-answer`, `timeout`) |
 | `cactusfs_update_available` | gauge | - | 1 when the releases the update source last listed hold one that may be installed, else 0 |
 | `cactusfs_upgrade_runs_total` | counter | `outcome` | upgrades started from this node: `refused` by the upgrader, or the state the run ended in (`done`, `failed`, `restart-required`) |
@@ -529,7 +531,8 @@ Prometheus client and are not listed.
 The values of `port`: `kms`, `shards`, `metadata`, `local_config`, `object_access`,
 `bucket_activity`, `iam`, `sessions`, `idempotency`, `audit`, `events`,
 `identity_provider`, `passwords`, `cluster_view`, `node_settings`, `targets`, `release_source`,
-`release_verifier`, `upgrader`, `bucket_usage`, `outbox`, `delivery_status`, `replication`.
+`release_verifier`, `upgrader`, `bucket_usage`, `outbox`, `delivery_status`, `replication`,
+`transform_status`.
 
 Default ports, all configurable: S3 `9000`; admin API, Swagger UI and console `9001`;
 node RPC `9002`; Raft `9003`.

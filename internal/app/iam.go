@@ -34,6 +34,9 @@ type IAMService struct {
 	clock   ports.Clock
 	// sessions is where a change of password ends the user's sessions.
 	sessions ports.SessionStore
+	// sessionsEnded, when set, is told once the sessions of a user are
+	// ended (WithSessionsEnded).
+	sessionsEnded SessionsEnded
 
 	entropyMu sync.Mutex
 	entropy   io.Reader
@@ -62,6 +65,39 @@ func NewIAMService(cfg IAMServiceConfig) *IAMService {
 		store: cfg.Store, trail: cfg.Trail, authz: cfg.Authz, auditor: cfg.Auditor, kms: cfg.KMS,
 		hasher: cfg.Hasher, clock: cfg.Clock, entropy: cfg.Entropy, sessions: cfg.Sessions,
 	}
+}
+
+// WithSessionsEnded has what a user owns that outlives the mark which ends
+// their sessions stopped for good once the mark is written: their name
+// transformations (ADR-0044). It is called once, when the node is
+// assembled.
+func (s *IAMService) WithSessionsEnded(ended SessionsEnded) *IAMService {
+	s.sessionsEnded = ended
+	return s
+}
+
+// endSessions ends every session of a user: it writes the mark that ends
+// them, and returns its time for stopOwned. Nothing else is waited for: an
+// ended session is the stop that must hold first.
+func (s *IAMService) endSessions(ctx context.Context, user string, record audit.Record) (time.Time, error) {
+	now := s.clock.Now()
+	return now, endSessionsRecorded(ctx, s.sessions, user, now, record)
+}
+
+// stopOwned stops for good, after the sessions of a user were ended at at,
+// what they own that outlives the mark (WithSessionsEnded): their
+// transformations. Meanwhile the mark keeps them from making copies, and
+// asking again stops them; a failure is audited and returned.
+func (s *IAMService) stopOwned(ctx context.Context, p iam.Principal, user string, at time.Time) error {
+	if s.sessionsEnded == nil {
+		return nil
+	}
+	err := s.sessionsEnded(ctx, user, at)
+	if err != nil {
+		s.auditor.Succeeded(ctx, s.auditor.Record(p, ActionEndSessions, iam.Resource{Admin: "user/" + user}, audit.Failed,
+			map[string]string{"reason": "the sessions of the user are ended, but the transformations they set are not stopped", "error": errorKind(err)}))
+	}
+	return err
 }
 
 // allow asks the authorizer and, when it agrees, returns the audit record of
@@ -271,12 +307,16 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 		// suspension. Should this fail, the change is made and the
 		// sessions are not ended: the caller is told, the audit trail
 		// says so, and the same request again ends them.
-		if err := endSessionsOf(ctx, s.sessions, user.Name, s.clock.Now()); err != nil {
+		ended, err := s.endSessions(ctx, user.Name, audit.Record{})
+		if err != nil {
 			// Not the change of the user, which is recorded with it: what
 			// did not follow. The error says nothing of the password.
 			s.auditor.Succeeded(ctx, s.auditor.Record(p, ActionEndSessions, iam.Resource{Admin: "user/" + user.Name}, audit.Failed,
 				map[string]string{"reason": "the user is changed, but the sessions of the user are not ended", "error": err.Error()}))
 			return iam.User{}, fmt.Errorf("iam.UpdateUser: the user is changed, but the sessions of the user are not ended: %w", err)
+		}
+		if err := s.stopOwned(ctx, p, user.Name, ended); err != nil {
+			return iam.User{}, fmt.Errorf("iam.UpdateUser: the user is changed and their sessions ended, but the transformations they set are not stopped: %w: %w", domain.ErrOwnedNotStopped, err)
 		}
 	}
 	return redact(user), nil
@@ -717,12 +757,34 @@ func (s *IAMService) RevokeUser(ctx context.Context, p iam.Principal, name strin
 		return UserRevocation{}, fmt.Errorf("iam.RevokeUser: %w", err)
 	}
 	var done UserRevocation
-	if s.sessions != nil {
-		if err := endSessionsRecorded(ctx, s.sessions, name, s.clock.Now(), record); err != nil {
-			return done, fmt.Errorf("iam.RevokeUser: the sessions of the user are not ended: %w", err)
+	if s.sessions == nil {
+		// No sessions to end: the keys go, and what the user owns is
+		// stopped all the same.
+		keysErr := s.revokeKeys(ctx, p, name, &done)
+		if err := s.stopOwned(ctx, p, name, s.clock.Now()); err != nil {
+			return done, errors.Join(keysErr,
+				fmt.Errorf("iam.RevokeUser: the transformations the user set are not stopped: %w: %w", domain.ErrOwnedNotStopped, err))
 		}
-		done.SessionsEnded = true
+		return done, keysErr
 	}
+	ended, err := s.endSessions(ctx, name, record)
+	if err != nil {
+		return done, fmt.Errorf("iam.RevokeUser: the sessions of the user are not ended: %w", err)
+	}
+	done.SessionsEnded = true
+	// The keys go whether or not the rules can be stopped, and the rules
+	// are stopped whether or not every key could go.
+	keysErr := s.revokeKeys(ctx, p, name, &done)
+	if err := s.stopOwned(ctx, p, name, ended); err != nil {
+		return done, errors.Join(keysErr,
+			fmt.Errorf("iam.RevokeUser: the sessions are ended, the transformations the user set are not stopped: %w: %w", domain.ErrOwnedNotStopped, err))
+	}
+	return done, keysErr
+}
+
+// revokeKeys deletes every API key of a user for RevokeUser, saying in done
+// which went and which are left.
+func (s *IAMService) revokeKeys(ctx context.Context, p iam.Principal, name string, done *UserRevocation) error {
 	// The keys are listed again after each round: a key made while the
 	// others were deleted is deleted too, and whatever is still there at the
 	// end - made after the last round, or refused - is said in KeysLeft.
@@ -730,7 +792,7 @@ func (s *IAMService) RevokeUser(ctx context.Context, p iam.Principal, name strin
 	for round := 0; ; round++ {
 		keys, err := s.store.ListAPIKeys(ctx, name)
 		if err != nil {
-			return done, fmt.Errorf("iam.RevokeUser: the sessions are ended, the keys could not be listed: %w", err)
+			return fmt.Errorf("iam.RevokeUser: the keys could not be listed: %w", err)
 		}
 		var left []string
 		for _, key := range keys {
@@ -746,7 +808,7 @@ func (s *IAMService) RevokeUser(ctx context.Context, p iam.Principal, name strin
 				}
 			}
 			done.KeysLeft = left
-			return done, nil
+			return nil
 		}
 		for _, key := range keys {
 			if failed[key.AccessKeyID] {

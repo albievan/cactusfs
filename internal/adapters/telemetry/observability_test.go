@@ -114,6 +114,8 @@ func observedTelemetry(t *testing.T) *telemetry.Telemetry {
 	tel.ObserveReplicatedVersion(object.ReplicationCompleted)
 	tel.ObserveResyncEvent(app.ResyncEventHeld)
 	tel.ObserveReplication(fixedReplication{known: true})
+	tel.ObserveTransform(app.TransformCopied, "")
+	tel.ObserveTransforms(fixedTransforms{known: true})
 	return tel
 }
 

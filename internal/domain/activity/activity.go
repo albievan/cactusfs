@@ -178,7 +178,8 @@ type Activity struct {
 	Kind Kind
 	// Bucket is the bucket it works in.
 	Bucket string
-	// Prefix limits a KindDeleteAll to the keys under it; empty is all.
+	// Prefix limits a KindDeleteAll or a KindTransformRun to the keys
+	// under it; empty is all.
 	Prefix string
 	// Initiator is who started it.
 	Initiator Initiator
@@ -214,6 +215,11 @@ type Activity struct {
 	// of a scrub, those verified. BytesTotal is how many there are to move,
 	// or -1 when it is not known.
 	Bytes, BytesTotal int64
+	// Copied and Already count, of a KindTransformRun, the copies it made
+	// and those it found made before (ADR-0044). Its Deleted counts the
+	// objects it dealt with - every rule gave an outcome, none a refusal -
+	// and Refusals why the others were not.
+	Copied, Already int64
 }
 
 // Refuse counts one object refused for a reason; past MaxRefusalReasons

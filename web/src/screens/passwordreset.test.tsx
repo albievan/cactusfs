@@ -69,6 +69,23 @@ describe('forgot password', () => {
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeDefined();
   });
 
+  it("says the password was set when only turning off the user's name transformations is left", async () => {
+    window.location.hash = `#/reset-password?token=${TOKEN}`;
+    fakeApi({
+      'GET /session': () => problem(401, 'Not signed in'),
+      'GET /password-reset': () => json(200, { enabled: true }),
+      'POST /password-reset/confirm': () => refusal(503, 'OwnedNotStopped', 'Name transformations not stopped'),
+    });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Choose a new password' });
+    typeInto('New password', 'a brand new password');
+    typeInto('The same again', 'a brand new password');
+    fireEvent.click(screen.getByRole('button', { name: 'Set the password' }));
+    expect(await screen.findByRole('heading', { name: 'Password changed' })).toBeDefined();
+    expect(screen.getByText('Your name transformations could not be turned off yet; they will be retried.')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('says why a link is refused', async () => {
     window.location.hash = `#/reset-password?token=${TOKEN}`;
     fakeApi({

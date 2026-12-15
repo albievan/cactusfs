@@ -182,10 +182,11 @@ func (v bucketVisibility) mayList(ctx context.Context, principal iam.Principal, 
 //
 // A bucket may have any number of sub-buckets (ADR-0043): they are read a
 // page of ports.MaxSubBucketPage at a time, and the authorizer is told each
-// page as it was read - all there is only when it is the one page there is.
-// No page is begun once the time of the call, counted from since, is spent:
-// the call then fails, as it does when the buckets cannot be decided in
-// time.
+// page as it was read, never as all there is. No page is begun once the
+// time of the call, counted from since, is spent: the call then fails, as
+// it does when the buckets cannot be decided in time - with an error that
+// wraps errSubBucketsOutOfTime when nothing the caller may see was found by
+// then, which a search of one named bucket takes for nothing seen.
 func (v bucketVisibility) subBucketsMayList(ctx context.Context, principal iam.Principal, bucketName string, since time.Time) ([]string, error) {
 	if v.subBuckets == nil {
 		return nil, nil
@@ -197,6 +198,12 @@ func (v bucketVisibility) subBucketsMayList(ctx context.Context, principal iam.P
 			return nil, err
 		}
 		if after != "" && v.clock.Now().Sub(since) >= v.limit {
+			if len(prefixes) == 0 {
+				// Nothing found that the caller may see: a caller of one
+				// named bucket is then refused (Search), never told that
+				// the bucket is there.
+				return nil, fmt.Errorf("%w: %w: %w in a %s", domain.ErrUnavailable, domain.ErrTooManyBuckets, errSubBucketsOutOfTime, v.what)
+			}
 			return nil, fmt.Errorf("%w: %w: the sub-buckets of a bucket could not be decided in the time of a %s", domain.ErrUnavailable, domain.ErrTooManyBuckets, v.what)
 		}
 		subs, more, err := v.subBuckets.ListSubBucketsPage(ctx, bucketName, after, "", ports.MaxSubBucketPage)
@@ -215,8 +222,12 @@ func (v bucketVisibility) subBucketsMayList(ctx context.Context, principal iam.P
 		case err != nil:
 			return nil, err
 		}
-		// The authorizer decides from the same reading.
-		primeSubBuckets(ctx, bucketName, subs, after == "" && more == "")
+		// The authorizer decides from the same reading. The lister may read
+		// this node's own copy of the state, which can be behind the
+		// leader: no page of it is taken for all there is, and a
+		// sub-bucket it does not hold is read from the leader when asked
+		// about (ADR-0043).
+		primeSubBuckets(ctx, bucketName, subs, false)
 		for _, sub := range subs {
 			listing := listRequest(principal, bucketName)
 			listing.ListPrefix = sub.Prefix()

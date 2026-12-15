@@ -47,16 +47,37 @@ not.
    policy and only the sub-bucket the request's key or prefix lies in, in one consistent
    read. The decision is the one of ADR-0017 and ADR-0038; only what is read changes.
    Parsed sub-bucket policies are cached by their bytes in a bounded cache, never by a
-   count of sub-buckets.
+   count of sub-buckets: at most half of the authorizer's bounds of entries and bytes,
+   the one asked about least recently forgotten first. A request scope reads the
+   bucket's policy once, with the first sub-bucket it is about; each other sub-bucket
+   it comes to is a read of its own, and is decided beside the policy read first only
+   when that read finds the same policy document - otherwise the request is refused
+   (`ErrUnavailable`): a Deny moved from a sub-bucket into the bucket's policy between
+   the two reads must not be missed by both.
 3. **Lists are paged.** A new port read `ListSubBucketsPage(ctx, bucket, startAfter,
    namePrefix, limit)` and a new admin operation, `GET /buckets/{bucket}/subbucket-pages`,
    return at most 1000 names a page, after a name, filtered by a prefix. `listSubBuckets`
    is deprecated and answers the first 10 (raising its `maxItems` would be a breaking
    change for `oasdiff`). The visibility of buckets and the search walk pages.
-4. **No decision from a partial list.** Nothing primes the authorizer, or decides that a
-   key lies outside every sub-bucket, from a page or a truncated list: a sub-bucket the
-   page did not hold could carry a Deny. Where the decision needs a sub-bucket, it reads
-   that one.
+4. **No decision from a partial list.** A page primes the authorizer only with the
+   sub-buckets it holds, as present. It says that a key lies outside every sub-bucket
+   only when it is all the bucket has - the first page, of no prefix, with nothing after
+   it - and was read consistently. Any other key's sub-bucket is read, that one alone: a
+   sub-bucket the page did not hold could carry a Deny. The search and the list of
+   buckets read pages from the node's own copy of the state, which can be behind the
+   leader; those pages are never taken as complete, so a sub-bucket the copy does not
+   hold yet is read from the leader when asked about. What they decide from a page is
+   whether a listing of a sub-bucket is allowed, which a sub-bucket's policy can only
+   widen (a Deny cannot name a listing, ADR-0017): a page behind the leader can miss an
+   Allow, never a Deny.
+
+   A paged list of sub-buckets for a caller who sees only some of them names, as a
+   continuation, only a sub-bucket they were shown, and only when another they are
+   shown follows (it looks one ahead); only when the time of a call runs out is a
+   continuation given without knowing that. When the time runs out before anything the
+   caller may see is found, a caller who may not list the bucket is refused and the
+   refusal audited, as one who sees nothing is - never told `ErrUnavailable`, which
+   would say that the bucket is there. A search of one named bucket does the same.
 5. **What else schema 11 carries.** One schema change, one rolling upgrade:
    - the configuration kind `transformations` (ADR-0044), set only by an entry of 11;
    - outbox rows for the internal consumer `t:<bucket>` (ADR-0023's outbox), written

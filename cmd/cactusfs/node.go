@@ -28,6 +28,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
 	"github.com/albievan/cactusfs/internal/adapters/passwords"
 	"github.com/albievan/cactusfs/internal/adapters/raftmeta"
+	"github.com/albievan/cactusfs/internal/adapters/s3api"
 	"github.com/albievan/cactusfs/internal/adapters/telemetry"
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/buildinfo"
@@ -108,9 +109,17 @@ type node struct {
 	// governor shares out what the node can spare for background work, and
 	// activities runs that work - bulk deletions (PLAN Goal AG). shared is
 	// activities as node RPC reads it: the RPC server starts first.
-	governor    *app.Governor
-	activities  *app.ActivityService
-	shared      atomic.Pointer[app.ActivityService]
+	governor   *app.Governor
+	activities *app.ActivityService
+	shared     atomic.Pointer[app.ActivityService]
+	// transforms holds the name transformations of buckets, and
+	// transformer makes their copies - of new objects from the outbox, on
+	// the node that leads, and of the objects there are in a run (ADR-0044).
+	transforms  *app.TransformService
+	transformer *app.TransformExecutor
+	// ownedStops stops the transformations of a user whose sessions are
+	// ended, and tries again in the background when it cannot at once.
+	ownedStops  *app.OwnedStopper
 	idempotency *app.IdempotencyService
 	// targets defines the places outside the deployment that it sends to;
 	// delivery sends to them, while this node leads (ADR-0023).
@@ -381,6 +390,38 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Store: identities, Trail: trail, Authz: n.authorizer, Auditor: n.auditor, KMS: kms, Hasher: hasher,
 		Clock: n.clock, Entropy: rand.Reader, Sessions: sessionStore,
 	})
+	// The root key, as the owner of what it started is found again: an
+	// activity resumed (ADR-0041) and a copy of name transformations.
+	rootKey := func(ctx context.Context) (string, error) {
+		root, err := meta.GetRootCredential(ctx)
+		return root.AccessKeyID, err
+	}
+	// Name transformations (ADR-0044): rules a bucket keeps, set and read
+	// through the single authorizer; how they stand is the leader's to say.
+	// Each copy is made through the use cases as the owner of the rules -
+	// read, sub-bucket, write each asked of the authorizer - and is an
+	// ordinary write committed through Raft only if its key holds nothing;
+	// its entity tag is the one S3 gives a write in one piece.
+	n.transforms = app.NewTransformService(app.TransformServiceConfig{
+		Buckets: meta, Authz: n.authorizer, Auditor: n.auditor, IAM: identities, Clock: n.clock, Entropy: rand.Reader,
+		Status: n.telemetry.InstrumentTransformStatus(leaderTransforms{node: n}),
+	})
+	n.transformer, err = app.NewTransformExecutor(app.TransformExecutorConfig{
+		Objects: n.objects, SubBuckets: n.subBuckets, Lookup: subBucketStore, IAM: identities, Sessions: sessionStore,
+		RootKey: rootKey, Governor: n.governor, Clock: n.clock, Digest: s3api.ETagDigest, OnOutcome: n.telemetry.ObserveTransform,
+	})
+	if err != nil {
+		return err
+	}
+	// When the sessions of a user are ended - a password changed, the user
+	// disabled or revoked, a password reset - the rules they set through
+	// the console stop for good (PLAN AJ.7 review).
+	// What cannot be stopped at once is tried again until the mark of the
+	// ended sessions runs out: after a reset nobody can ask again.
+	n.ownedStops = app.NewOwnedStopper(app.OwnedStopperConfig{
+		Stop: n.transforms.StopOwner, Auditor: n.auditor, Clock: n.clock, Logger: logger,
+	})
+	n.iam.WithSessionsEnded(n.ownedStops.StopOwner)
 	n.policyTools = app.NewPolicyToolsService(n.authorizer, n.auditor)
 	n.bucketLinks = app.NewBucketLinksService(identities, meta, n.authorizer)
 	// Email goes out through the same outbound rules as a target's
@@ -392,7 +433,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	})
 	n.passwordResets = app.NewPasswordResetService(app.PasswordResetServiceConfig{
 		Users: identities, Authz: n.authorizer, Resets: mailStore, Settings: n.mailSettings, Mailer: mailer, Hasher: hasher, Auditor: n.auditor,
-		Clock: n.clock, Entropy: rand.Reader, Logger: logger,
+		Clock: n.clock, Entropy: rand.Reader, Logger: logger, SessionsEnded: n.ownedStops.StopOwner,
 	})
 	// The explanation of access (ADR-0032, Decision 3): the authorizer's
 	// decision and why, through the one explainer of the node, which no
@@ -475,6 +516,8 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		OnAttempt: n.telemetry.ObserveDeliveryAttempt, Auditor: n.auditor, Resyncs: n.resync,
 		AttemptTimeouts: map[delivery.ConsumerKind]func(delivery.Item) time.Duration{
 			delivery.ConsumerReplication: replicationTimeout,
+			// A copy of a large object takes as long as its size does.
+			delivery.ConsumerTransform: transformAttemptTimeout(deliveryAttemptTimeout(cfg.DeliveryTimeout)),
 		},
 		Parallel: map[delivery.ConsumerKind]int{delivery.ConsumerReplication: cfg.ReplicationWorkers},
 		Deliverers: map[delivery.ConsumerKind]app.Deliverer{
@@ -486,6 +529,11 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		// exporter to the node's output below is another consumer, and
 		// unchanged.
 		AuditExport: app.NewAuditExporter(app.AuditExporterConfig{Trail: trail, Publishers: n.publishers}),
+		// The name transformations of buckets, applied to their new objects
+		// from the cursors t:<bucket> (ADR-0044).
+		Transforms: &app.TransformDeliveryConfig{
+			Rules: meta, Applier: n.transformer, OnGaveUp: n.telemetry.ObserveTransformGaveUp,
+		},
 	})
 	n.delivering.Store(n.delivery)
 	n.telemetry.ObserveDelivery(deliveryGauges{worker: n.delivery})
@@ -514,6 +562,9 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	// from the delivery worker, and the walks of the resync worker; on the
 	// node that leads only.
 	n.telemetry.ObserveReplication(replicationGauges{delivery: n.delivery, resync: n.resync})
+	// The gauge of name transformations: the rows that wait for them, every
+	// bucket together; on the node that leads only.
+	n.telemetry.ObserveTransforms(transformGauges{worker: n.delivery})
 	n.cluster = app.NewClusterService(app.ClusterServiceConfig{
 		View: view, Authz: n.authorizer, NodeID: n.id, Leader: n.meta.Leader, Maintenance: n.maintenance,
 		Probe: func(ctx context.Context, slot cluster.Slot) bool { return driveAnswers(ctx, drives, slot) },
@@ -544,11 +595,11 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Auditor: n.auditor, Clock: n.clock, Entropy: rand.Reader, Logger: logger, Peers: peers,
 		// At metadata level 10 a deletion is stored and resumes when its
 		// node stops (ADR-0041).
-		Store: n.telemetry.InstrumentActivityStore(n.meta),
-		RootKey: func(ctx context.Context) (string, error) {
-			root, err := n.meta.GetRootCredential(ctx)
-			return root.AccessKeyID, err
-		},
+		Store:   n.telemetry.InstrumentActivityStore(n.meta),
+		RootKey: rootKey,
+		// Run now of name transformations (ADR-0044): an activity that
+		// copies as the owner of the rules.
+		Transforms: n.transformer, TransformRules: meta,
 		Nodes: func(ctx context.Context) ([]string, error) {
 			nodes, err := view.Nodes(ctx)
 			ids := make([]string, 0, len(nodes))
@@ -1017,6 +1068,11 @@ func (n *node) Close() error {
 		n.background.Wait()
 		n.stopBackground = nil
 	}
+	// The retries of stopping a user's transformations end before the
+	// auditor and the store they use.
+	if n.ownedStops != nil {
+		n.ownedStops.Close()
+	}
 	if n.stopAuditing != nil {
 		n.stopAuditing()
 		n.auditing.Wait()
@@ -1033,6 +1089,7 @@ func (n *node) Close() error {
 	n.telemetry.ObserveQuotas(nil)
 	n.telemetry.ObserveDelivery(nil)
 	n.telemetry.ObserveReplication(nil)
+	n.telemetry.ObserveTransforms(nil)
 	n.delivering.Store(nil)
 	n.telemetry.ObserveNodeCertificate(nil)
 	n.telemetry.ObserveTLS(telemetry.TLSUseNode, nil)

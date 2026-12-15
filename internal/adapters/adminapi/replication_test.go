@@ -183,9 +183,10 @@ func TestBucketReplication(t *testing.T) {
 }
 
 // TestTheRequiredFieldsOfARuleAreTheContracts: what the adapter requires of
-// each rule of a replication configuration and of a lifecycle configuration
-// is what the contract lists as required of ReplicationRule and
-// LifecycleRule, and each operation requires the array itself.
+// each rule of a replication configuration, of a lifecycle configuration and
+// of name transformations is what the contract lists as required of
+// ReplicationRule, LifecycleRule and TransformRule, and each operation
+// requires the array itself.
 func TestTheRequiredFieldsOfARuleAreTheContracts(t *testing.T) {
 	t.Parallel()
 	var doc struct {
@@ -201,6 +202,8 @@ func TestTheRequiredFieldsOfARuleAreTheContracts(t *testing.T) {
 	schemas := map[string]string{
 		"PUT " + adminapi.BasePath + "/buckets/{bucket}/replication": "ReplicationRule",
 		"PUT " + adminapi.BasePath + "/buckets/{bucket}/lifecycle":   "LifecycleRule",
+
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformations": "TransformRule",
 	}
 	items := adminapi.RequiredItemFields()
 	if len(items) != len(schemas) {

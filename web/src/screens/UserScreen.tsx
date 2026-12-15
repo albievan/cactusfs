@@ -8,6 +8,7 @@ import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { ownedNotStopped, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
 import { changedMeanwhile, ifMatch } from '../ui/version';
 import { ApiKeys } from './ApiKeys';
 import { UserPolicies } from './UserPolicies';
@@ -23,8 +24,8 @@ export function UserScreen({ name }: UserScreenProps) {
   const user = useLoad(load);
   const action = useAction();
   // Said by the form, kept here: the form is made anew when the user is
-  // read again after it saved.
-  const [said, setSaid] = useState(false);
+  // read again after it saved. Empty until a save was made.
+  const [said, setSaid] = useState('');
 
   const remove = () => {
     void action.run(async () => {
@@ -63,9 +64,9 @@ export function UserScreen({ name }: UserScreenProps) {
               action={action}
               onReload={user.reload}
               said={said}
-              onSaved={(done) => {
-                setSaid(done);
-                if (done) {
+              onSaved={(words) => {
+                setSaid(words);
+                if (words !== '') {
                   // Read again, so that the rest of the screen - the
                   // policies - goes on from the user's new version.
                   user.reload();
@@ -101,10 +102,10 @@ interface UserFormProps {
   action: Action;
   /** Reads the user again. */
   onReload: () => void;
-  /** Whether the last save was made. */
-  said: boolean;
-  /** Called with false when a save begins, and with true when it was made. */
-  onSaved: (done: boolean) => void;
+  /** What is said of the last save: empty until one was made. */
+  said: string;
+  /** Called with '' when a save begins, and with what is said of it when it was made. */
+  onSaved: (words: string) => void;
 }
 
 function UserForm({ user, action, onReload, said, onSaved }: UserFormProps) {
@@ -117,7 +118,7 @@ function UserForm({ user, action, onReload, said, onSaved }: UserFormProps) {
 
   const save = (event: FormEvent) => {
     event.preventDefault();
-    onSaved(false);
+    onSaved('');
     void action.run(async () => {
       // Made from the user as this form read them (PLAN Goal AA): changed by
       // somebody else since, it is refused, and the user is read again.
@@ -138,15 +139,26 @@ function UserForm({ user, action, onReload, said, onSaved }: UserFormProps) {
         if (changedMeanwhile(error)) {
           onReload();
         }
+        // Made - a password set, the user disabled - but their name
+        // transformations not turned off yet (503 OwnedNotStopped): the
+        // change is said as made, and the user is read again.
+        if (ownedNotStopped(error)) {
+          return undefined;
+        }
         throw error;
       });
+      if (changed === undefined) {
+        setPassword('');
+        onSaved(`Saved. ${RULES_NOT_STOPPED_ON_SAVE}`);
+        return;
+      }
       setSaved(changed);
       setEmail(changed.email ?? '');
       setRoles(changed.roles);
       setGroups(changed.groups);
       setDisabled(changed.disabled);
       setPassword('');
-      onSaved(true);
+      onSaved('Saved.');
     });
   };
 
@@ -203,7 +215,7 @@ function UserForm({ user, action, onReload, said, onSaved }: UserFormProps) {
         <button type="submit" className="btn btn-primary" disabled={action.busy} title="Save the changes">
           <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save changes</span>
         </button>
-        <span role="status">{said ? 'Saved.' : ''}</span>
+        <span role="status">{said}</span>
       </div>
     </form>
   );

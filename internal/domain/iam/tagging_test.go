@@ -39,6 +39,10 @@ func TestTagActionsOfTheBuiltInRoles(t *testing.T) {
 		// holds the other.
 		{"read a bucket's CORS rules", iam.ActionGetBucketCORS, bucket, bucketAdmins},
 		{"set a bucket's lifecycle rules", iam.ActionPutLifecycle, bucket, bucketAdmins},
+		// The name transformations (ADR-0044): no built-in role names
+		// them, so only s3:* holds them.
+		{"read a bucket's transformations", iam.ActionGetBucketTransformation, bucket, bucketAdmins},
+		{"set a bucket's transformations", iam.ActionPutBucketTransformation, bucket, bucketAdmins},
 		{"set a bucket's policy", iam.ActionPutBucketPolicy, bucket, bucketAdmins},
 	}
 	for _, tt := range tests {

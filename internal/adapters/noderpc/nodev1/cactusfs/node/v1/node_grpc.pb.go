@@ -32,12 +32,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	NodeService_Info_FullMethodName           = "/cactusfs.node.v1.NodeService/Info"
-	NodeService_InFlight_FullMethodName       = "/cactusfs.node.v1.NodeService/InFlight"
-	NodeService_Settings_FullMethodName       = "/cactusfs.node.v1.NodeService/Settings"
-	NodeService_DeliveryStatus_FullMethodName = "/cactusfs.node.v1.NodeService/DeliveryStatus"
-	NodeService_Activities_FullMethodName     = "/cactusfs.node.v1.NodeService/Activities"
-	NodeService_CancelActivity_FullMethodName = "/cactusfs.node.v1.NodeService/CancelActivity"
+	NodeService_Info_FullMethodName            = "/cactusfs.node.v1.NodeService/Info"
+	NodeService_InFlight_FullMethodName        = "/cactusfs.node.v1.NodeService/InFlight"
+	NodeService_Settings_FullMethodName        = "/cactusfs.node.v1.NodeService/Settings"
+	NodeService_DeliveryStatus_FullMethodName  = "/cactusfs.node.v1.NodeService/DeliveryStatus"
+	NodeService_Activities_FullMethodName      = "/cactusfs.node.v1.NodeService/Activities"
+	NodeService_CancelActivity_FullMethodName  = "/cactusfs.node.v1.NodeService/CancelActivity"
+	NodeService_TransformStatus_FullMethodName = "/cactusfs.node.v1.NodeService/TransformStatus"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -79,6 +80,15 @@ type NodeServiceClient interface {
 	// no such activity. A node of a release without this call answers the RPC
 	// with UNIMPLEMENTED.
 	CancelActivity(ctx context.Context, in *CancelActivityRequest, opts ...grpc.CallOption) (*CancelActivityResponse, error)
+	// TransformStatus reports how the name transformations of one bucket stand
+	// (ADR-0044). Only the node that leads the metadata group applies them, so
+	// only it can say; a node that does not lead answers with the error
+	// "not_leader", and "entity_not_found" when the bucket has none. What is
+	// reported is what the leader holds in memory since it came to lead, with
+	// the counts the metadata keeps; never a key, a name or the text of an
+	// error. A node of a release without this call answers the RPC with
+	// UNIMPLEMENTED.
+	TransformStatus(ctx context.Context, in *TransformStatusRequest, opts ...grpc.CallOption) (*TransformStatusResponse, error)
 }
 
 type nodeServiceClient struct {
@@ -149,6 +159,16 @@ func (c *nodeServiceClient) CancelActivity(ctx context.Context, in *CancelActivi
 	return out, nil
 }
 
+func (c *nodeServiceClient) TransformStatus(ctx context.Context, in *TransformStatusRequest, opts ...grpc.CallOption) (*TransformStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransformStatusResponse)
+	err := c.cc.Invoke(ctx, NodeService_TransformStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -188,6 +208,15 @@ type NodeServiceServer interface {
 	// no such activity. A node of a release without this call answers the RPC
 	// with UNIMPLEMENTED.
 	CancelActivity(context.Context, *CancelActivityRequest) (*CancelActivityResponse, error)
+	// TransformStatus reports how the name transformations of one bucket stand
+	// (ADR-0044). Only the node that leads the metadata group applies them, so
+	// only it can say; a node that does not lead answers with the error
+	// "not_leader", and "entity_not_found" when the bucket has none. What is
+	// reported is what the leader holds in memory since it came to lead, with
+	// the counts the metadata keeps; never a key, a name or the text of an
+	// error. A node of a release without this call answers the RPC with
+	// UNIMPLEMENTED.
+	TransformStatus(context.Context, *TransformStatusRequest) (*TransformStatusResponse, error)
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -220,6 +249,10 @@ func (UnimplementedNodeServiceServer) Activities(context.Context, *ActivitiesReq
 
 func (UnimplementedNodeServiceServer) CancelActivity(context.Context, *CancelActivityRequest) (*CancelActivityResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelActivity not implemented")
+}
+
+func (UnimplementedNodeServiceServer) TransformStatus(context.Context, *TransformStatusRequest) (*TransformStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TransformStatus not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -350,6 +383,24 @@ func _NodeService_CancelActivity_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeService_TransformStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransformStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).TransformStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_TransformStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).TransformStatus(ctx, req.(*TransformStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -380,6 +431,10 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CancelActivity",
 			Handler:    _NodeService_CancelActivity_Handler,
+		},
+		{
+			MethodName: "TransformStatus",
+			Handler:    _NodeService_TransformStatus_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

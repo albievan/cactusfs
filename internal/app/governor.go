@@ -221,6 +221,26 @@ func (g *Governor) Yield(ctx context.Context) error {
 	}
 }
 
+// Background gives way to the foreground (Yield) before one operation of
+// background work done on a caller's behalf - a copy a transformation makes
+// (ADR-0044) - and counts it among the node's background operations in
+// flight until release is called; calling that more than once counts it
+// once. It is never counted as an upload or a download. The error is ctx's,
+// and then nothing is counted. A nil Governor only checks ctx.
+func (g *Governor) Background(ctx context.Context) (release func(), err error) {
+	if err := g.Yield(ctx); err != nil {
+		return func() {}, err
+	}
+	if g == nil {
+		return func() {}, nil
+	}
+	g.connections.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() { g.connections.Add(-1) })
+	}, nil
+}
+
 // yieldFor is how long an item waits for the load of the moment.
 func (g *Governor) yieldFor() time.Duration {
 	return time.Duration(int64(yieldUnit) * int64(g.max-g.Budget()) / int64(g.max))

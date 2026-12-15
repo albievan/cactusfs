@@ -1,0 +1,731 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/activity"
+	"github.com/albievan/cactusfs/internal/domain/audit"
+	"github.com/albievan/cactusfs/internal/domain/bucket"
+	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/object"
+	"github.com/albievan/cactusfs/internal/ports"
+)
+
+// TransformServiceConfig is what a TransformService needs.
+type TransformServiceConfig struct {
+	Buckets ports.BucketStore
+	Authz   ports.Authorizer
+	// Auditor, when not nil, records every change of the rules.
+	Auditor *Auditor
+	// IAM finds the key a caller signed with, to name them as the owner
+	// of the rules.
+	IAM   ActivityIdentities
+	Clock ports.Clock
+	// Entropy must be a cryptographically secure random source: the IDs
+	// of the rules salt the names of the copies (ADR-0044).
+	Entropy io.Reader
+	// Status asks the node that leads how the transformations of a bucket
+	// stand; nil is a node that cannot ask.
+	Status ports.TransformStatusReader
+}
+
+// TransformService reads and changes the name transformations of a bucket
+// (PLAN Goal AJ, ADR-0044): rules that copy an object whose file name fits
+// a pattern into a sub-bucket of a target bucket. Whoever sets them owns
+// them, and the copies are made as them (TransformExecutor).
+type TransformService struct {
+	cfg TransformServiceConfig
+}
+
+// NewTransformService returns a TransformService.
+func NewTransformService(cfg TransformServiceConfig) *TransformService {
+	return &TransformService{cfg: cfg}
+}
+
+// Get returns the transformations of a bucket; the zero value, without
+// rules, when it has none. The caller must hold s3:GetBucketTransformation
+// on the bucket. The error wraps domain.ErrBucketNotFound.
+func (s *TransformService) Get(ctx context.Context, principal iam.Principal, bucketName string) (bucket.Transformations, error) {
+	if err := s.cfg.Authz.Authorize(ctx, bucketRequest(principal, iam.ActionGetBucketTransformation, bucketName)); err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Get: %w", err)
+	}
+	current, err := s.current(ctx, bucketName)
+	if err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Get: %w", err)
+	}
+	return current, nil
+}
+
+// current reads the stored transformations of a bucket.
+func (s *TransformService) current(ctx context.Context, bucketName string) (bucket.Transformations, error) {
+	document, err := s.cfg.Buckets.GetBucketConfig(ctx, bucketName, bucket.ConfigTransformations)
+	if err != nil {
+		return bucket.Transformations{}, err
+	}
+	current, err := bucket.ParseTransformations(document)
+	if errors.Is(err, domain.ErrInvalidArgument) {
+		return bucket.Transformations{}, fmt.Errorf("%w: the stored transformations: %w", domain.ErrIntegrity, err)
+	}
+	return current, err
+}
+
+// Put replaces the transformations of a bucket with rules, and returns them
+// as they were stored. A rule without an ID is new and is given one; a rule
+// with an ID must be one of the bucket's rules, and keeps it - so that the
+// names of the copies it makes stay what they were. The caller becomes the
+// owner of all of them, as they authenticated (a console user, an API key
+// within its bound, or the root key): the copies are made as them.
+//
+// The caller must hold s3:PutBucketTransformation on the bucket and
+// s3:PutObject on every target bucket (on "<target>/*"), each asked of the
+// single authorizer and refused - and audited - as any request is. A target
+// that does not exist wraps domain.ErrInvalidArgument. Below metadata
+// level 11 the store refuses with domain.ErrUnavailable. The change is
+// audited.
+func (s *TransformService) Put(ctx context.Context, principal iam.Principal, bucketName string, rules []bucket.TransformRule) (bucket.Transformations, error) {
+	if err := s.cfg.Authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutBucketTransformation, bucketName)); err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+	}
+	owner, err := s.ownerOf(ctx, principal)
+	if err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+	}
+	current, err := s.current(ctx, bucketName)
+	if err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+	}
+	next := bucket.Transformations{
+		Version: bucket.TransformationsVersion, Owner: owner, SetAt: s.cfg.Clock.Now().UTC(),
+		Rules: make([]bucket.TransformRule, 0, len(rules)),
+	}
+	for i, rule := range rules {
+		if rule.ID == "" {
+			if rule.ID, err = bucket.NewTransformRuleID(s.cfg.Entropy); err != nil {
+				return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+			}
+		} else if _, ok := current.Rule(rule.ID); !ok {
+			// An ID salts the names of the copies: one the caller chose
+			// would let them be guessed (ADR-0044).
+			return bucket.Transformations{}, fmt.Errorf("transform.Put: %w: rule %d: the bucket has no rule of that ID; a new rule is given one",
+				domain.ErrInvalidArgument, i)
+		}
+		next.Rules = append(next.Rules, rule)
+	}
+	document, err := next.Document()
+	if err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+	}
+	targets := transformTargets(next.Rules)
+	for _, target := range targets {
+		if err := s.admitTarget(ctx, principal, target); err != nil {
+			return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+		}
+	}
+	if err := s.cfg.Buckets.SetBucketConfig(ctx, bucketName, bucket.ConfigTransformations, document); err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+	}
+	s.audited(ctx, principal, bucketName, map[string]string{
+		"rules": strconv.Itoa(len(next.Rules)), "targets": strings.Join(targets, ","), "owner": owner.Owner(),
+	})
+	return next, nil
+}
+
+// ownerOf names the caller as the owner of rules. A console user is named
+// with the time the user was made, read when the session did not say it:
+// without it a user removed and made again under the name would own rules
+// they never set.
+func (s *TransformService) ownerOf(ctx context.Context, principal iam.Principal) (activity.Initiator, error) {
+	owner, err := initiatorFor(ctx, s.cfg.IAM, principal)
+	if err != nil || owner.Via != activity.ViaConsole || !owner.UserCreatedAt.IsZero() {
+		return owner, err
+	}
+	identity, err := s.cfg.IAM.ResolveUser(ctx, owner.User)
+	if err != nil {
+		return activity.Initiator{}, err
+	}
+	if identity.User.CreatedAt.IsZero() {
+		return activity.Initiator{}, fmt.Errorf("%w: when the user was made is not known", domain.ErrUnavailable)
+	}
+	owner.UserCreatedAt = identity.User.CreatedAt
+	return owner, nil
+}
+
+// transformTargets returns the target buckets of rules, each once, in name
+// order.
+func transformTargets(rules []bucket.TransformRule) []string {
+	targets := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		targets = append(targets, rule.TargetBucket)
+	}
+	slices.Sort(targets)
+	return slices.Compact(targets)
+}
+
+// admitTarget asks whether the owner of rules may write into a target -
+// first, so that whoever may not learns nothing of it - and then whether it
+// exists.
+func (s *TransformService) admitTarget(ctx context.Context, principal iam.Principal, target string) error {
+	resource := iam.Resource{Bucket: target, Key: "*"}
+	if err := s.cfg.Authz.Authorize(ctx, iam.Request{Principal: principal, Action: iam.ActionPutObject, Resource: resource}); err != nil {
+		return err
+	}
+	if _, err := s.cfg.Buckets.GetBucket(ctx, target); err != nil {
+		if errors.Is(err, domain.ErrBucketNotFound) {
+			return fmt.Errorf("%w: there is no target bucket %q", domain.ErrInvalidArgument, target)
+		}
+		return err
+	}
+	return nil
+}
+
+// Delete removes the transformations of a bucket; removing none is no
+// error. The caller must hold s3:PutBucketTransformation on the bucket. The
+// change is audited.
+func (s *TransformService) Delete(ctx context.Context, principal iam.Principal, bucketName string) error {
+	if err := s.cfg.Authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutBucketTransformation, bucketName)); err != nil {
+		return fmt.Errorf("transform.Delete: %w", err)
+	}
+	if err := s.cfg.Buckets.SetBucketConfig(ctx, bucketName, bucket.ConfigTransformations, nil); err != nil {
+		return fmt.Errorf("transform.Delete: %w", err)
+	}
+	s.audited(ctx, principal, bucketName, map[string]string{"transformations": "removed"})
+	return nil
+}
+
+// TransformStatusTimeout bounds how long Status waits for the node that
+// leads to answer.
+const TransformStatusTimeout = 5 * time.Second
+
+// Status returns how the transformations of a bucket stand, as the node that
+// leads the metadata group - which applies them to new objects - has them in
+// memory; any node answers, and asks the leader. When the leader is of a
+// release that cannot be asked the state is ports.DeliveryUnsupported and
+// the figures are zero. The caller must hold s3:GetBucketTransformation on
+// the bucket. The error wraps domain.ErrEntityNotFound when the bucket has
+// no transformations, and domain.ErrUnavailable when there is no leader to
+// ask or it did not answer in TransformStatusTimeout.
+func (s *TransformService) Status(ctx context.Context, principal iam.Principal, bucketName string) (ports.TransformStatus, error) {
+	if err := s.cfg.Authz.Authorize(ctx, bucketRequest(principal, iam.ActionGetBucketTransformation, bucketName)); err != nil {
+		return ports.TransformStatus{}, fmt.Errorf("transform.Status: %w", err)
+	}
+	current, err := s.current(ctx, bucketName)
+	if err != nil {
+		return ports.TransformStatus{}, fmt.Errorf("transform.Status: %w", err)
+	}
+	if len(current.Rules) == 0 {
+		return ports.TransformStatus{}, fmt.Errorf("transform.Status: %w: bucket %s has no transformations", domain.ErrEntityNotFound, bucketName)
+	}
+	if s.cfg.Status == nil {
+		return ports.TransformStatus{}, fmt.Errorf("transform.Status: %w: this node cannot ask how transformations stand", domain.ErrUnavailable)
+	}
+	askCtx, cancel := context.WithTimeout(ctx, TransformStatusTimeout)
+	defer cancel()
+	status, err := s.cfg.Status.TransformStatus(askCtx, bucketName)
+	switch {
+	case errors.Is(err, domain.ErrNotSupported):
+		return ports.TransformStatus{Bucket: bucketName, State: ports.DeliveryUnsupported, Skipped: map[string]uint64{}}, nil
+	case err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+		return ports.TransformStatus{}, fmt.Errorf("transform.Status: %w: the node that leads did not answer in time: %w", domain.ErrUnavailable, err)
+	case err != nil:
+		return ports.TransformStatus{}, fmt.Errorf("transform.Status: %w", err)
+	}
+	return status, nil
+}
+
+// SessionsEnded is told after the sessions of a user were ended - a change
+// of password, a user disabled, a revocation - with the time of the mark
+// that ended them, so that what the user owns and that outlives that mark
+// is stopped for good: the mark is kept only as long as a session can last
+// (SessionsEndHorizon), and the rules a console user set run until they are
+// changed. The sessions stay ended whatever it answers; an error is
+// audited and said, and while the mark is kept it holds what the user set
+// as their owner gone. Asking again is harmless.
+type SessionsEnded func(ctx context.Context, user string, at time.Time) error
+
+// StopOwner turns off, for good, every rule of every bucket whose
+// transformations a console user set at or before at: it is the
+// SessionsEnded of the IAM use cases. While the mark of the ended sessions
+// is kept a copy finds the owner gone (ReasonOwnerGone); after it, the rules
+// are off, and only a new Put - by someone who signs in again - turns them
+// back on, as its owner. Rules the user set by an API key are left as they
+// are: they stop when the key is revoked. Each document stopped is audited.
+// The rules are read and written back without a condition, as every change
+// of a bucket's configuration is: a Put between the two is overwritten.
+func (s *TransformService) StopOwner(ctx context.Context, user string, at time.Time) error {
+	buckets, err := s.cfg.Buckets.ListBuckets(ctx)
+	if err != nil {
+		return fmt.Errorf("transform.StopOwner: %w", err)
+	}
+	for _, b := range buckets {
+		if err := s.stopOwnerOf(ctx, b.Name, user, at); err != nil {
+			return fmt.Errorf("transform.StopOwner: %w", err)
+		}
+	}
+	return nil
+}
+
+// stopOwnerOf turns off the rules of one bucket when user set them, by the
+// console, at or before at. A bucket removed meanwhile has none.
+func (s *TransformService) stopOwnerOf(ctx context.Context, bucketName, user string, at time.Time) error {
+	current, err := s.current(ctx, bucketName)
+	switch {
+	case errors.Is(err, domain.ErrBucketNotFound):
+		return nil
+	case errors.Is(err, domain.ErrIntegrity), errors.Is(err, domain.ErrUnsupportedFormat):
+		// Rules that cannot be read make no copy either.
+		return nil
+	case err != nil:
+		return err
+	}
+	owner := current.Owner
+	// Rules set up to PasswordChangeMargin after the mark are of a session
+	// it ended, as stateOf judges sessions.
+	if len(current.Rules) == 0 || owner.Via != activity.ViaConsole || owner.User != user || current.SetAt.After(at.Add(PasswordChangeMargin)) {
+		return nil
+	}
+	stopped := 0
+	for i := range current.Rules {
+		if current.Rules[i].Enabled {
+			current.Rules[i].Enabled = false
+			stopped++
+		}
+	}
+	if stopped == 0 {
+		return nil
+	}
+	document, err := current.Document()
+	if err != nil {
+		return err
+	}
+	if err := s.cfg.Buckets.SetBucketConfig(ctx, bucketName, bucket.ConfigTransformations, document); err != nil {
+		if errors.Is(err, domain.ErrBucketNotFound) {
+			return nil
+		}
+		return err
+	}
+	if s.cfg.Auditor != nil {
+		s.cfg.Auditor.Succeeded(ctx, s.cfg.Auditor.System(string(iam.ActionPutBucketTransformation), iam.Resource{Bucket: bucketName}.String(),
+			map[string]string{"rules": "stopped", "stopped": strconv.Itoa(stopped), "owner": "user/" + user, "reason": "the sessions of their owner were ended"}))
+	}
+	return nil
+}
+
+// audited records a change of the rules.
+func (s *TransformService) audited(ctx context.Context, principal iam.Principal, bucketName string, details map[string]string) {
+	if s.cfg.Auditor != nil {
+		s.cfg.Auditor.Succeeded(ctx, s.cfg.Auditor.Record(principal, iam.ActionPutBucketTransformation, iam.Resource{Bucket: bucketName}, audit.Succeeded, details))
+	}
+}
+
+// TransformPlaceholderUUID stands for the UUID of a copy where a name is
+// tried and no write was made: the UUID is made from the write (ADR-0044).
+const TransformPlaceholderUUID = "00000000-0000-8000-8000-000000000000"
+
+// Why a rule does not match a name that is tried.
+const (
+	// TestNotUnderPrefix is a key that does not begin with the rule's
+	// prefix.
+	TestNotUnderPrefix = "prefix"
+	// TestNoPatternMatch is a file name that does not fit the pattern.
+	TestNoPatternMatch = "pattern"
+)
+
+// TransformTest is what one enabled rule makes of a name that is tried.
+type TransformTest struct {
+	// RuleID, Label and TargetBucket are the rule's.
+	RuleID       string
+	Label        string
+	TargetBucket string
+	// Matched says that the rule would copy an object of the name.
+	Matched bool
+	// Item, Sequence and Extension are the parts of the name, when it
+	// matched.
+	Item      string
+	Sequence  string
+	Extension string
+	// TargetKey is the shape of the copy's key, with
+	// TransformPlaceholderUUID for its UUID, when it matched.
+	TargetKey string
+	// Reason says why it did not match: TestNotUnderPrefix or
+	// TestNoPatternMatch.
+	Reason string
+}
+
+// Test says what each enabled rule of a bucket makes of a key - or a bare
+// file name, which is a key without a slash - reading nothing but the
+// rules: no object, and nothing is written. The caller must hold
+// s3:GetBucketTransformation on the bucket. The error wraps
+// domain.ErrInvalidObjectKey for a name that cannot be a key.
+func (s *TransformService) Test(ctx context.Context, principal iam.Principal, bucketName, name string) ([]TransformTest, error) {
+	current, err := s.Get(ctx, principal, bucketName)
+	if err != nil {
+		return nil, fmt.Errorf("transform.Test: %w", err)
+	}
+	if err := object.ValidateKey(name); err != nil {
+		return nil, fmt.Errorf("transform.Test: %w", err)
+	}
+	tests := []TransformTest{}
+	for _, rule := range current.Rules {
+		if !rule.Enabled {
+			continue
+		}
+		test := TransformTest{RuleID: rule.ID, Label: rule.Label, TargetBucket: rule.TargetBucket}
+		item, seq, ext, ok := rule.MatchKey(name)
+		switch {
+		case ok:
+			test.Matched, test.Item, test.Sequence, test.Extension = true, item, seq, ext
+			test.TargetKey = item + "/" + TransformPlaceholderUUID
+			if ext != "" {
+				test.TargetKey += "." + ext
+			}
+		case !strings.HasPrefix(name, rule.Prefix):
+			test.Reason = TestNotUnderPrefix
+		default:
+			test.Reason = TestNoPatternMatch
+		}
+		tests = append(tests, test)
+	}
+	return tests, nil
+}
+
+// TransformOutcome is what applying a rule to an object came to.
+type TransformOutcome string
+
+// The outcomes of TransformExecutor.Apply.
+const (
+	// TransformCopied is a copy that was made.
+	TransformCopied TransformOutcome = "copied"
+	// TransformAlready is a copy that had been made before: its key holds
+	// an object.
+	TransformAlready TransformOutcome = "already"
+	// TransformSkipped is an object that is not copied, for a
+	// TransformReason that will not heal by itself: it is not tried again.
+	TransformSkipped TransformOutcome = "skipped"
+	// TransformFailed is never an outcome Apply returns: it is what
+	// TransformExecutorConfig.OnOutcome is told of an attempt that ended
+	// in an error, which is tried again.
+	TransformFailed TransformOutcome = "failed"
+)
+
+// TransformReason says in fixed words why an object was not copied: never
+// a key, a name or the text of an error.
+type TransformReason string
+
+// The reasons of TransformSkipped.
+const (
+	// ReasonNoMatch is a key the rule is not about, or a rule that is not
+	// enabled.
+	ReasonNoMatch TransformReason = "no_match"
+	// ReasonOwnerGone is an owner of the rules who is no longer who set
+	// them: a user removed or disabled, an API key revoked or expired, a
+	// root key replaced, a console user whose sessions were ended since.
+	ReasonOwnerGone TransformReason = "owner_gone"
+	// ReasonAccessDenied is a read, a sub-bucket or a write the owner may
+	// not make.
+	ReasonAccessDenied TransformReason = "access_denied"
+	// ReasonNoTargetBucket is a target bucket that does not exist.
+	ReasonNoTargetBucket TransformReason = "no_target_bucket"
+	// ReasonQuota is a target whose quota has no room for the copy.
+	ReasonQuota TransformReason = "quota"
+	// ReasonSSEC is an object under a customer's key, which is never
+	// held: it cannot be read.
+	ReasonSSEC TransformReason = "sse_c"
+	// ReasonTransformOutput is a version a transformation made: never the
+	// input of one, so that no rule copies its copies.
+	ReasonTransformOutput TransformReason = "transform_output"
+	// ReasonReplica is a version that arrived by replication: never the
+	// input of a transformation (ADR-0044).
+	ReasonReplica TransformReason = "replica"
+	// ReasonSourceGone is a version that is no longer the object's: it was
+	// deleted or replaced (the newer one is transformed of its own), or
+	// its bucket is gone.
+	ReasonSourceGone TransformReason = "source_gone"
+	// ReasonRejected is a copy the target refused for a reason of the
+	// copy's own - its metadata, its tags, the state of the bucket - that
+	// a retry would not change.
+	ReasonRejected TransformReason = "rejected"
+)
+
+// TransformResult is what TransformExecutor.Apply did.
+type TransformResult struct {
+	Outcome TransformOutcome
+	// Reason is why, for TransformSkipped.
+	Reason TransformReason
+	// TargetBucket and TargetKey are the copy's, for TransformCopied and
+	// TransformAlready.
+	TargetBucket string
+	TargetKey    string
+	// Copy is the version that was made, for TransformCopied.
+	Copy object.Version
+}
+
+// TransformApply names a rule and the object it is applied to.
+type TransformApply struct {
+	// Bucket and Key name the source object.
+	Bucket string
+	Key    string
+	// Version, when not nil, is the version that is to be copied - that
+	// of a row of the outbox, or of a listing - and nothing is copied when
+	// it is no longer the object's current one. Nil copies the current
+	// one.
+	Version *object.VersionRef
+	// Rules are the bucket's transformations, read once for the rows they
+	// are applied to: their Owner is whom the copy is made as.
+	Rules bucket.Transformations
+	// Rule is the rule applied, one of Rules.
+	Rule bucket.TransformRule
+}
+
+// TransformSubBuckets reads whether a bucket has a sub-bucket.
+type TransformSubBuckets interface {
+	// GetSubBucket returns a sub-bucket. The error wraps
+	// domain.ErrBucketNotFound or domain.ErrSubBucketNotFound.
+	GetSubBucket(ctx context.Context, bucketName, name string) (bucket.SubBucket, error)
+}
+
+// TransformExecutorConfig is what a TransformExecutor needs.
+type TransformExecutorConfig struct {
+	// Objects reads the sources and writes the copies.
+	Objects *ObjectService
+	// SubBuckets creates the sub-bucket of an item, as its owner; Lookup
+	// asks first whether it is there.
+	SubBuckets *SubBucketService
+	Lookup     TransformSubBuckets
+	// IAM and Sessions find the owner of rules again, as they are now.
+	IAM      ActivityIdentities
+	Sessions ActivitySessions
+	// RootKey gives the access key ID of the root key, for rules the root
+	// key set.
+	RootKey func(ctx context.Context) (string, error)
+	// Governor is what each copy gives way to; nil gives way to nothing.
+	Governor *Governor
+	Clock    ports.Clock
+	// Digest wraps the bytes of a copy and yields its entity tag once they
+	// have all passed: what an entity tag is, is protocol, so the inbound
+	// adapter's (as for CopyInput.Digest).
+	Digest func(body io.Reader) (io.Reader, func() (string, error))
+	// OnOutcome, when not nil, is told what every attempt came to - an
+	// outcome and, for TransformSkipped, its reason; TransformFailed for
+	// an error - whichever path made it: the outbox or Run now. It is
+	// what the metrics count (cactusfs_transform_copies_total); it must
+	// not block.
+	OnOutcome func(outcome TransformOutcome, reason TransformReason)
+}
+
+// TransformExecutor applies a rule of name transformations to an object
+// (ADR-0044): the one path of the outbox's consumer of new objects and of
+// Run now over the objects already there. Each copy is made as the owner of
+// the rules as they are now, through the use cases, so that the single
+// authorizer judges its read, its sub-bucket and its write; it is an
+// ordinary write - encrypted, erasure-coded, durable on a quorum and
+// committed through Raft - committed only if its key holds no live object,
+// so that a copy made twice is one.
+type TransformExecutor struct {
+	cfg TransformExecutorConfig
+}
+
+// NewTransformExecutor returns a TransformExecutor. The error wraps
+// domain.ErrInvalidArgument when something it needs is missing.
+func NewTransformExecutor(cfg TransformExecutorConfig) (*TransformExecutor, error) {
+	if cfg.Objects == nil || cfg.SubBuckets == nil || cfg.Lookup == nil || cfg.IAM == nil || cfg.Sessions == nil ||
+		cfg.RootKey == nil || cfg.Clock == nil || cfg.Digest == nil {
+		return nil, fmt.Errorf("app.NewTransformExecutor: %w: a dependency is missing", domain.ErrInvalidArgument)
+	}
+	return &TransformExecutor{cfg: cfg}, nil
+}
+
+// errSuperseded is a source that was replaced between its look-up and its
+// read: the newer version is transformed of its own.
+var errSuperseded = errors.New("the source was replaced while it was read")
+
+// Apply applies a rule to an object. A copy made, or found made, is the
+// result; one that is not made for a reason that will not heal by itself is
+// TransformSkipped with its reason. An error is one that may: the store is
+// unavailable, the outcome of a commit is not known, the node is stopping -
+// the caller tries again, and the copy's key, being the write's, holds what
+// a first attempt made. Errors that serverSide calls transient - an
+// integrity failure of the source, a KMS key that cannot be had - are among
+// them: healing or the KMS may mend them, and the outbox's consumer bounds
+// how often it tries.
+func (e *TransformExecutor) Apply(ctx context.Context, in TransformApply) (TransformResult, error) {
+	result, err := e.apply(ctx, in)
+	if e.cfg.OnOutcome != nil {
+		if err != nil {
+			e.cfg.OnOutcome(TransformFailed, "")
+		} else {
+			e.cfg.OnOutcome(result.Outcome, result.Reason)
+		}
+	}
+	if err != nil {
+		return TransformResult{}, fmt.Errorf("transform.Apply: %w", err)
+	}
+	return result, nil
+}
+
+// apply is Apply, before what it came to is told.
+func (e *TransformExecutor) apply(ctx context.Context, in TransformApply) (TransformResult, error) {
+	skipped := func(reason TransformReason) (TransformResult, error) {
+		return TransformResult{Outcome: TransformSkipped, Reason: reason}, nil
+	}
+	rule := in.Rule
+	item, seq, ext, ok := rule.MatchKey(in.Key)
+	if !ok || !rule.Enabled {
+		return skipped(ReasonNoMatch)
+	}
+	principal, err := e.owner(ctx, in.Rules)
+	switch {
+	case errors.Is(err, domain.ErrUnavailable):
+		return TransformResult{}, err
+	case err != nil:
+		return skipped(ReasonOwnerGone)
+	}
+	current, err := e.cfg.Objects.Head(ctx, principal, in.Bucket, in.Key)
+	if err != nil {
+		return e.refused(err, ReasonSourceGone)
+	}
+	switch {
+	case in.Version != nil && !current.Is(*in.Version), current.DeleteMarker:
+		return skipped(ReasonSourceGone)
+	case current.Encryption.Mode == object.SSEC:
+		return skipped(ReasonSSEC)
+	case bucket.IsTransformOutput(current.UserMetadata):
+		return skipped(ReasonTransformOutput)
+	case current.Replication == object.ReplicationReplica:
+		return skipped(ReasonReplica)
+	}
+	if reason, err := e.subBucket(ctx, principal, rule.TargetBucket, item); err != nil || reason != "" {
+		if err != nil {
+			return TransformResult{}, err
+		}
+		return skipped(reason)
+	}
+	release, err := e.cfg.Governor.Background(ctx)
+	if err != nil {
+		return TransformResult{}, err
+	}
+	defer release()
+	targetKey, read := "", false
+	out, err := e.cfg.Objects.copyIfAbsent(ctx, principal, GetInput{Bucket: in.Bucket, Key: in.Key}, e.cfg.Digest,
+		func(source object.Version) (PutInput, error) {
+			read = true
+			if source.DataID != current.DataID {
+				return PutInput{}, errSuperseded
+			}
+			targetKey = rule.TargetKey(item, ext, in.Bucket, in.Key, source.DataID.String())
+			metadata := lineageFree(source.UserMetadata)
+			metadata[bucket.MetaTransformRule] = rule.ID
+			metadata[bucket.MetaSourceVersion] = source.Ref().String()
+			metadata[bucket.MetaSourceName] = bucket.FileName(in.Key)
+			metadata[bucket.MetaSequence] = seq
+			return PutInput{
+				Bucket: rule.TargetBucket, Key: targetKey,
+				ContentType: source.ContentType, ContentEncoding: source.ContentEncoding, ContentDisposition: source.ContentDisposition,
+				ContentLanguage: source.ContentLanguage, CacheControl: source.CacheControl, UserMetadata: metadata,
+			}, nil
+		})
+	switch {
+	case err == nil:
+		return TransformResult{Outcome: TransformCopied, TargetBucket: rule.TargetBucket, TargetKey: targetKey, Copy: out.Version}, nil
+	case errors.Is(err, errSuperseded):
+		return skipped(ReasonSourceGone)
+	case !read:
+		return e.refused(err, ReasonSourceGone)
+	case errors.Is(err, domain.ErrPreconditionFailed):
+		return TransformResult{Outcome: TransformAlready, TargetBucket: rule.TargetBucket, TargetKey: targetKey}, nil
+	}
+	return e.refused(err, ReasonNoTargetBucket)
+}
+
+// lineageFree returns a copy of a source's user metadata without any key
+// of a copy's lineage, whatever its case, for the copy's own to be set: a
+// client's "Cactusfs-Sequence" is not kept beside the copy's.
+func lineageFree(source map[string]string) map[string]string {
+	metadata := make(map[string]string, len(source)+4)
+	for key, value := range source {
+		lineage := false
+		for _, own := range []string{bucket.MetaTransformRule, bucket.MetaSourceVersion, bucket.MetaSourceName, bucket.MetaSequence} {
+			lineage = lineage || strings.EqualFold(key, own)
+		}
+		if !lineage {
+			metadata[key] = value
+		}
+	}
+	return metadata
+}
+
+// subBucket makes sure the target has the sub-bucket of an item: it asks
+// first whether it is there - Albie's "check if the sub bucket exists before
+// you create it" - and creates it as the owner when it is not; one made in
+// between is there all the same. The reason is why it cannot be.
+func (e *TransformExecutor) subBucket(ctx context.Context, principal iam.Principal, target, item string) (TransformReason, error) {
+	_, err := e.cfg.Lookup.GetSubBucket(ctx, target, item)
+	switch {
+	case err == nil:
+		return "", nil
+	case errors.Is(err, domain.ErrBucketNotFound):
+		return ReasonNoTargetBucket, nil
+	case !errors.Is(err, domain.ErrSubBucketNotFound):
+		return "", err
+	}
+	_, err = e.cfg.SubBuckets.Create(ctx, principal, target, item, nil)
+	if err == nil || errors.Is(err, domain.ErrSubBucketExists) {
+		return "", nil
+	}
+	result, err := e.refused(err, ReasonNoTargetBucket)
+	return result.Reason, err
+}
+
+// refused tells a refusal that will not heal by itself - skipped, with its
+// reason - from an error that may, which is returned. A bucket or an object
+// not found is gone: the bucket named by where it happened.
+func (e *TransformExecutor) refused(err error, notFound TransformReason) (TransformResult, error) {
+	reason := ReasonRejected
+	switch {
+	case serverSide(err), errors.Is(err, context.Canceled):
+		return TransformResult{}, err
+	case errors.Is(err, domain.ErrAccessDenied), errors.Is(err, domain.ErrSessionLocked):
+		reason = ReasonAccessDenied
+	case errors.Is(err, domain.ErrQuotaExceeded):
+		reason = ReasonQuota
+	case errors.Is(err, domain.ErrBucketNotFound):
+		reason = notFound
+	case notFound == ReasonSourceGone && (errors.Is(err, domain.ErrObjectNotFound) || errors.Is(err, domain.ErrVersionNotFound) ||
+		errors.Is(err, domain.ErrMethodNotAllowed) || errors.Is(err, domain.ErrCustomerKeyRequired)):
+		// A source replaced, after its look-up, by one under a customer's
+		// key is gone as well: the newer version has a row of its own.
+		reason = ReasonSourceGone
+	}
+	return TransformResult{Outcome: TransformSkipped, Reason: reason}, nil
+}
+
+// owner rebuilds the owner of rules as they are now (ADR-0041 item 5): a
+// user and their policies, an API key within its bound, or the root key
+// while it is the same. An error that wraps domain.ErrUnavailable says it
+// cannot be told now; any other that the owner is gone.
+func (e *TransformExecutor) owner(ctx context.Context, rules bucket.Transformations) (iam.Principal, error) {
+	ctx, cancel := context.WithTimeout(ctx, activityNodeTimeout)
+	defer cancel()
+	owner := rules.Owner
+	switch owner.Via {
+	case activity.ViaRoot:
+		id, err := e.cfg.RootKey(ctx)
+		if err != nil {
+			return iam.Principal{}, fmt.Errorf("%w: the root key cannot be read", domain.ErrUnavailable)
+		}
+		if id != owner.AccessKeyID {
+			return iam.Principal{}, errors.New("the root key that set the rules was replaced")
+		}
+		return iam.Principal{AccessKeyID: id, Root: true}, nil
+	case activity.ViaAPIKey, activity.ViaConsole:
+		return initiatorNow(ctx, e.cfg.IAM, e.cfg.Sessions, e.cfg.Clock.Now(), owner, rules.SetAt, iam.Session{})
+	}
+	return iam.Principal{}, errors.New("the rules have no owner who can make copies")
+}

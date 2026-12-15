@@ -330,6 +330,45 @@ func (e MailTLS) Valid() bool {
 	}
 }
 
+// Defines values for NamePatternExtension.
+const (
+	NamePatternExtensionNone     NamePatternExtension = "none"
+	NamePatternExtensionOptional NamePatternExtension = "optional"
+	NamePatternExtensionRequired NamePatternExtension = "required"
+)
+
+// Valid indicates whether the value is a known member of the NamePatternExtension enum.
+func (e NamePatternExtension) Valid() bool {
+	switch e {
+	case NamePatternExtensionNone:
+		return true
+	case NamePatternExtensionOptional:
+		return true
+	case NamePatternExtensionRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NamePatternItemClass.
+const (
+	Alnum  NamePatternItemClass = "alnum"
+	Digits NamePatternItemClass = "digits"
+)
+
+// Valid indicates whether the value is a known member of the NamePatternItemClass enum.
+func (e NamePatternItemClass) Valid() bool {
+	switch e {
+	case Alnum:
+		return true
+	case Digits:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeSettingsReason.
 const (
 	NodeSettingsReasonFailed      NodeSettingsReason = "failed"
@@ -952,6 +991,11 @@ type AccessExplanationRule string
 
 // Activity defines model for Activity.
 type Activity struct {
+	// Already Of a `transform-run`, the objects whose copy was there already - made before by the leader, or by
+	// an earlier run - and so were not copied again. Absent, or 0, for other kinds and from a node of an
+	// older release.
+	Already *int64 `json:"already,omitempty"`
+
 	// Bucket The bucket it works in; empty for a pass over every bucket.
 	Bucket string `json:"bucket"`
 
@@ -963,9 +1007,13 @@ type Activity struct {
 	CancelledBy *string `json:"cancelled_by,omitempty"`
 
 	// Connections The operations it has in flight now - deletes, an upload's request, an object a service deals with.
-	Connections int       `json:"connections"`
-	CreatedAt   time.Time `json:"created_at"`
-	Deleted     int64     `json:"deleted"`
+	Connections int `json:"connections"`
+
+	// Copied Of a `transform-run`, the copies it made. Absent, or 0, for other kinds and from a node of an older
+	// release.
+	Copied    *int64    `json:"copied,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	Deleted   int64     `json:"deleted"`
 
 	// Durable Kept in the replicated state (a bulk deletion at metadata level 10): it resumes from where it had come when
 	// its node stops - on that node when it starts again, or on another a minute after its last checkpoint.
@@ -977,8 +1025,11 @@ type Activity struct {
 
 	// Kind A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own
 	// work (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads
-	// before each object. Of the last, `deleted` counts the objects dealt with. More kinds may be added; a client
-	// shows one it does not know as it is.
+	// before each object. Of the last, `deleted` counts the objects dealt with. `transform` is the leader's
+	// copying of a bucket's new objects by its name transformations, and `transform-run` a run of them over
+	// the objects there are (`startBucketTransformationRun`); of these, `deleted` counts the objects dealt
+	// with and `refusals` those not copied, by the reasons of `TransformSkip`. More kinds may be added; a
+	// client shows one it does not know as it is.
 	Kind   string `json:"kind"`
 	Listed int64  `json:"listed"`
 
@@ -1363,6 +1414,23 @@ type BucketTags struct {
 // BucketTagsPut What the tags of a bucket are to be. A list, not a map, so that a key given twice is seen and refused.
 type BucketTagsPut struct {
 	Tags []Tag `json:"tags"`
+}
+
+// BucketTransformations The name transformations of a bucket, in the order they were given; none is an empty list, without
+// `owner` and `set_at`.
+type BucketTransformations struct {
+	// Owner Who set the rules, as they authenticated; the copies are made as them. Nothing secret: an API key is
+	// named by its public ID.
+	Owner *TransformOwner `json:"owner,omitempty"`
+	Rules []TransformRule `json:"rules"`
+
+	// SetAt When the rules were set.
+	SetAt *time.Time `json:"set_at,omitempty"`
+}
+
+// BucketTransformationsPut What the name transformations of a bucket are to be. To have none, remove them.
+type BucketTransformationsPut struct {
+	Rules []TransformRule `json:"rules"`
 }
 
 // BucketUsage defines model for BucketUsage.
@@ -1843,6 +1911,34 @@ type MaintenanceStatus struct {
 
 // Name The name of a user, group, role or policy.
 type Name = string
+
+// NamePattern What a file name must be for a rule to copy it (ADR-0044): exactly an item of `item_length` characters
+// of `item_class`, then `sequence_length` digits, then - as `extension` says - a dot and an extension of
+// 1 to 16 letters and digits. Not a regular expression: it is read in one pass. An item of letters is
+// lower-cased; an item that cannot name a sub-bucket is not matched. The file name `0231231.jpg` fits
+// item 6 digits, sequence 1, extension required, and gives the item `023123`, the sequence `1` and the
+// extension `jpg`.
+type NamePattern struct {
+	// Extension `required`: only a name with an extension; `optional`: with one or without; `none`: only a name
+	// without a dot.
+	Extension NamePatternExtension `json:"extension"`
+
+	// ItemClass `digits`: digits only; `alnum`: letters and digits, the letters lower-cased.
+	ItemClass NamePatternItemClass `json:"item_class"`
+
+	// ItemLength How many characters the item has; it names the sub-bucket.
+	ItemLength int `json:"item_length"`
+
+	// SequenceLength How many digits follow the item; 0 for none. They are kept in the copy's metadata.
+	SequenceLength int `json:"sequence_length"`
+}
+
+// NamePatternExtension `required`: only a name with an extension; `optional`: with one or without; `none`: only a name
+// without a dot.
+type NamePatternExtension string
+
+// NamePatternItemClass `digits`: digits only; `alnum`: letters and digits, the letters lower-cased.
+type NamePatternItemClass string
 
 // Node defines model for Node.
 type Node struct {
@@ -2683,6 +2779,16 @@ type SubBucket struct {
 // letter or digit. The first segment of the keys that belong to it.
 type SubBucketNameValue = string
 
+// SubBucketPage One page of the sub-buckets of a bucket, in name order, without their policies.
+// `next_start_after` is absent on the last page.
+type SubBucketPage struct {
+	Items []SubBucketSummary `json:"items"`
+
+	// NextStartAfter What to give `start_after` for the page that follows: the name of the last sub-bucket of this
+	// page. Absent when no page follows.
+	NextStartAfter *string `json:"next_start_after,omitempty"`
+}
+
 // SubBucketPolicyValidationRequest The policy of a sub-bucket to validate: the body of `putSubBucket`, with `policy` required.
 type SubBucketPolicyValidationRequest struct {
 	// Policy A policy in the IAM policy language (Version, Statement with Effect, Action, Resource, Condition). The
@@ -2959,6 +3065,173 @@ type TestMail struct {
 	To string `json:"to"`
 }
 
+// TransformOwner Who set the rules, as they authenticated; the copies are made as them. Nothing secret: an API key is
+// named by its public ID.
+type TransformOwner struct {
+	// AccessKeyId The public ID of the API key, or the root key, the rules were set with.
+	AccessKeyId *string `json:"access_key_id,omitempty"`
+
+	// User The user; absent for the root key.
+	User *string `json:"user,omitempty"`
+
+	// Via How they were signed in. More ways may be added; a client shows one it does not know as it is.
+	Via string `json:"via"`
+}
+
+// TransformRule One name transformation (ADR-0044): each object whose key begins with `prefix` and whose file name fits
+// `pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an
+// extension), into the sub-bucket of the item, created when it is missing.
+type TransformRule struct {
+	// Enabled Whether the rule is carried out. A rule that is not copies nothing.
+	Enabled bool `json:"enabled"`
+
+	// Id The ID of a name transformation's rule: 32 lower-case hex characters, given by the server when the rule
+	// is made and kept while it is edited. It is part of what the names of the copies are made from. Left
+	// out of a new rule; given, with the rule's own ID, to keep an existing rule when the rules are set
+	// again. Always present in an answer. In a run, only that rule is applied; left out, every enabled rule.
+	Id *TransformRuleID `json:"id,omitempty"`
+
+	// Label What the rule is called, for people - at most 128 bytes of text.
+	Label *string `json:"label,omitempty"`
+
+	// Pattern What a file name must be for a rule to copy it (ADR-0044): exactly an item of `item_length` characters
+	// of `item_class`, then `sequence_length` digits, then - as `extension` says - a dot and an extension of
+	// 1 to 16 letters and digits. Not a regular expression: it is read in one pass. An item of letters is
+	// lower-cased; an item that cannot name a sub-bucket is not matched. The file name `0231231.jpg` fits
+	// item 6 digits, sequence 1, extension required, and gives the item `023123`, the sequence `1` and the
+	// extension `jpg`.
+	Pattern NamePattern `json:"pattern"`
+
+	// Prefix The keys the rule is about. Left out, or empty, it is every key of the bucket.
+	Prefix *string `json:"prefix,omitempty"`
+
+	// TargetBucket The bucket the copies go to; it may be the bucket itself.
+	TargetBucket string `json:"target_bucket"`
+}
+
+// TransformRuleID The ID of a name transformation's rule: 32 lower-case hex characters, given by the server when the rule
+// is made and kept while it is edited. It is part of what the names of the copies are made from. Left
+// out of a new rule; given, with the rule's own ID, to keep an existing rule when the rules are set
+// again. Always present in an answer. In a run, only that rule is applied; left out, every enabled rule.
+type TransformRuleID = string
+
+// TransformRunRequest What a run over the objects of a bucket applies; both may be left out.
+type TransformRunRequest struct {
+	// Prefix Only the objects whose keys begin with this; left out, every object of the bucket.
+	Prefix *string `json:"prefix,omitempty"`
+
+	// RuleId The ID of a name transformation's rule: 32 lower-case hex characters, given by the server when the rule
+	// is made and kept while it is edited. It is part of what the names of the copies are made from. Left
+	// out of a new rule; given, with the rule's own ID, to keep an existing rule when the rules are set
+	// again. Always present in an answer. In a run, only that rule is applied; left out, every enabled rule.
+	RuleId *TransformRuleID `json:"rule_id,omitempty"`
+}
+
+// TransformSkip defines model for TransformSkip.
+type TransformSkip struct {
+	Count int64 `json:"count"`
+
+	// Reason Why objects were not copied, a reason that does not heal by itself, so the object is not tried
+	// again: `no_match` - no enabled rule is about it; `owner_gone` - the owner of the rules is no longer
+	// who set them (removed, disabled, a key revoked or expired, a password changed); `access_denied` -
+	// the owner may not read the object, create the sub-bucket or write the copy; `no_target_bucket`;
+	// `quota` - the target has no room; `sse_c` - an object under a customer's key, which is never read;
+	// `transform_output` - a copy a transformation made; `source_gone` - the version is no longer the
+	// object's (a newer write is copied by its own row); `replica` - a version that arrived by
+	// replication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -
+	// a new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,
+	// and is not tried again (a run over the bucket may copy it). More reasons may be added; a client
+	// shows one it does not know as it is.
+	Reason string `json:"reason"`
+}
+
+// TransformStatus The name transformations of one bucket, as the node that leads the metadata group has them. A node of
+// an older release that leads cannot be asked: `state` is then `unsupported` and the figures are 0.
+type TransformStatus struct {
+	// Already Objects whose copy was there already - made before by another delivery, a leader before, or a run -
+	// since the leader came to lead.
+	Already int64 `json:"already"`
+
+	// Copied Copies made since the leader came to lead.
+	Copied int64 `json:"copied"`
+
+	// Failed Attempts that failed for a reason that may heal - the metadata or the drives unavailable - and are
+	// tried again, since the leader came to lead.
+	Failed int64 `json:"failed"`
+
+	// LastErrorClass The class of the last failure that is tried again - never its words, a key or a name. Among them
+	// `unavailable` (the metadata, the drives or the node that leads could not be reached), `timeout`,
+	// `integrity` (the source failed its checksums and waits to be healed), `key_unavailable` (the KMS
+	// key of the object could not be had), `unsupported_format` and `internal`. Absent when the last
+	// attempt succeeded. The list is not closed.
+	LastErrorClass *string `json:"last_error_class,omitempty"`
+
+	// LastSuccessAt When the leader last dealt with an object. Absent when it has not since it came to lead.
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+
+	// Lost New objects that were never dealt with, because more waited than the deployment keeps. Kept in the
+	// metadata; it does not begin again. A run over the bucket copies them.
+	Lost int64 `json:"lost"`
+
+	// OldestPendingAt When the oldest of them was written. Absent when nothing waits.
+	OldestPendingAt *time.Time `json:"oldest_pending_at,omitempty"`
+
+	// Pending New objects waiting to be dealt with, as the metadata counts them.
+	Pending int64 `json:"pending"`
+
+	// Skipped Objects not copied, by fixed reasons - never with their keys - since the leader came to lead.
+	Skipped []TransformSkip `json:"skipped"`
+
+	// State `ok` when the last attempt succeeded or nothing waits; `retrying` after a failure that is tried
+	// again, with a growing pause; `stalled` when copies fail on every attempt and somebody has to act;
+	// `unsupported` when the leader is of a release that cannot say. A newer release may add to the
+	// list.
+	State string `json:"state"`
+}
+
+// TransformTest What one enabled rule makes of the name tried.
+type TransformTest struct {
+	// Extension When it matched, the extension, without its dot; empty for a name without one.
+	Extension *string `json:"extension,omitempty"`
+
+	// Item When it matched, the item - the sub-bucket the copy goes to.
+	Item  *string `json:"item,omitempty"`
+	Label *string `json:"label,omitempty"`
+
+	// Matched Whether the rule would copy an object of this name.
+	Matched bool `json:"matched"`
+
+	// Reason When it did not match, why: `prefix` - the key does not begin with the rule's prefix; `pattern` -
+	// the file name does not fit the pattern. More reasons may be added; a client shows one it does not
+	// know as it is.
+	Reason *string `json:"reason,omitempty"`
+
+	// RuleId The ID of a name transformation's rule: 32 lower-case hex characters, given by the server when the rule
+	// is made and kept while it is edited. It is part of what the names of the copies are made from. Left
+	// out of a new rule; given, with the rule's own ID, to keep an existing rule when the rules are set
+	// again. Always present in an answer. In a run, only that rule is applied; left out, every enabled rule.
+	RuleId TransformRuleID `json:"rule_id"`
+
+	// Sequence When it matched, the digits after the item; empty for a pattern without them.
+	Sequence     *string `json:"sequence,omitempty"`
+	TargetBucket string  `json:"target_bucket"`
+
+	// TargetKey When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the
+	// UUID a write is given.
+	TargetKey *string `json:"target_key,omitempty"`
+}
+
+// TransformTestRequest defines model for TransformTestRequest.
+type TransformTestRequest struct {
+	// Name A key, or a bare file name, to try.
+	Name string `json:"name"`
+}
+
+// TransformTestResults defines model for TransformTestResults.
+type TransformTestResults struct {
+	Results []TransformTest `json:"results"`
+}
+
 // UnlockRequest defines model for UnlockRequest.
 type UnlockRequest struct {
 	// Password The password of the user the session belongs to.
@@ -3148,6 +3421,11 @@ type UserRevocation struct {
 
 	// SessionsEnded Every console session of the user is ended.
 	SessionsEnded bool `json:"sessions_ended"`
+
+	// TransformationsNotStopped The name transformations the user set through the console could not be turned off now (ADR-0044);
+	// it is tried again in the background, and asking again tries at once. Absent when they were, or
+	// there were none.
+	TransformationsNotStopped *bool `json:"transformations_not_stopped,omitempty"`
 }
 
 // UserUpdate defines model for UserUpdate.
@@ -3554,6 +3832,18 @@ type ResyncBucketReplicationParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// ListSubBucketPagesParams defines parameters for ListSubBucketPages.
+type ListSubBucketPagesParams struct {
+	// StartAfter The `next_start_after` of the previous page; left out, the list begins at the first name.
+	StartAfter *string `form:"start_after,omitempty" json:"start_after,omitempty"`
+
+	// Prefix Only sub-buckets whose names begin with this.
+	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
+
+	// Limit The most sub-buckets to return.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // DeleteSubBucketParams defines parameters for DeleteSubBucket.
 type DeleteSubBucketParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -3616,6 +3906,42 @@ type DeleteBucketTagsParams struct {
 
 // PutBucketTagsParams defines parameters for PutBucketTags.
 type PutBucketTagsParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// DeleteBucketTransformationsParams defines parameters for DeleteBucketTransformations.
+type DeleteBucketTransformationsParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// PutBucketTransformationsParams defines parameters for PutBucketTransformations.
+type PutBucketTransformationsParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// StartBucketTransformationRunParams defines parameters for StartBucketTransformationRun.
+type StartBucketTransformationRunParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// TestBucketTransformationsParams defines parameters for TestBucketTransformations.
+type TestBucketTransformationsParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 
@@ -3975,6 +4301,15 @@ type PutBucketTagRulesJSONRequestBody = TagRulesPut
 // PutBucketTagsJSONRequestBody defines body for PutBucketTags for application/json ContentType.
 type PutBucketTagsJSONRequestBody = BucketTagsPut
 
+// PutBucketTransformationsJSONRequestBody defines body for PutBucketTransformations for application/json ContentType.
+type PutBucketTransformationsJSONRequestBody = BucketTransformationsPut
+
+// StartBucketTransformationRunJSONRequestBody defines body for StartBucketTransformationRun for application/json ContentType.
+type StartBucketTransformationRunJSONRequestBody = TransformRunRequest
+
+// TestBucketTransformationsJSONRequestBody defines body for TestBucketTransformations for application/json ContentType.
+type TestBucketTransformationsJSONRequestBody = TransformTestRequest
+
 // CreateGroupJSONRequestBody defines body for CreateGroup for application/json ContentType.
 type CreateGroupJSONRequestBody = GroupCreate
 
@@ -4160,8 +4495,13 @@ type ServerInterface interface {
 	// GetBucketReplicationStatus How far the replication of a bucket has come
 	// (GET /buckets/{bucket}/replication/status)
 	GetBucketReplicationStatus(w http.ResponseWriter, r *http.Request, bucket BucketName)
-	// ListSubBuckets List the sub-buckets of a bucket
+	// ListSubBucketPages List the sub-buckets of a bucket, a page at a time
+	// (GET /buckets/{bucket}/subbucket-pages)
+	ListSubBucketPages(w http.ResponseWriter, r *http.Request, bucket BucketName, params ListSubBucketPagesParams)
+	// ListSubBuckets List the first sub-buckets of a bucket
 	// (GET /buckets/{bucket}/subbuckets)
+	//
+	// Deprecated: this operation has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	ListSubBuckets(w http.ResponseWriter, r *http.Request, bucket BucketName)
 	// DeleteSubBucket Delete an empty sub-bucket
 	// (DELETE /buckets/{bucket}/subbuckets/{name})
@@ -4193,6 +4533,24 @@ type ServerInterface interface {
 	// PutBucketTags Set the tags of a bucket
 	// (PUT /buckets/{bucket}/tags)
 	PutBucketTags(w http.ResponseWriter, r *http.Request, bucket BucketName, params PutBucketTagsParams)
+	// DeleteBucketTransformations Remove the name transformations of a bucket
+	// (DELETE /buckets/{bucket}/transformations)
+	DeleteBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName, params DeleteBucketTransformationsParams)
+	// GetBucketTransformations Get the name transformations of a bucket
+	// (GET /buckets/{bucket}/transformations)
+	GetBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName)
+	// PutBucketTransformations Set the name transformations of a bucket
+	// (PUT /buckets/{bucket}/transformations)
+	PutBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName, params PutBucketTransformationsParams)
+	// StartBucketTransformationRun Run the name transformations of a bucket over its objects now
+	// (POST /buckets/{bucket}/transformations/runs)
+	StartBucketTransformationRun(w http.ResponseWriter, r *http.Request, bucket BucketName, params StartBucketTransformationRunParams)
+	// GetBucketTransformationStatus How the name transformations of a bucket are getting on
+	// (GET /buckets/{bucket}/transformations/status)
+	GetBucketTransformationStatus(w http.ResponseWriter, r *http.Request, bucket BucketName)
+	// TestBucketTransformations Try a name against the name transformations of a bucket
+	// (POST /buckets/{bucket}/transformations/test)
+	TestBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName, params TestBucketTransformationsParams)
 	// GetBucketUsage How many objects a bucket holds, and their size together
 	// (GET /buckets/{bucket}/usage)
 	GetBucketUsage(w http.ResponseWriter, r *http.Request, bucket BucketName)
@@ -7109,6 +7467,81 @@ func (siw *ServerInterfaceWrapper) GetBucketReplicationStatus(w http.ResponseWri
 	handler.ServeHTTP(w, r)
 }
 
+// ListSubBucketPages operation middleware
+func (siw *ServerInterfaceWrapper) ListSubBucketPages(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListSubBucketPagesParams
+
+	// ------------- Optional query parameter "start_after" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "start_after", r.URL.Query(), &params.StartAfter, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "start_after"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "start_after", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "prefix" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "prefix", r.URL.Query(), &params.Prefix, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "prefix"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "prefix", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListSubBucketPages(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListSubBuckets operation middleware
 func (siw *ServerInterfaceWrapper) ListSubBuckets(w http.ResponseWriter, r *http.Request) {
 	var err error
@@ -7819,6 +8252,376 @@ func (siw *ServerInterfaceWrapper) PutBucketTags(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutBucketTags(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteBucketTransformations operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBucketTransformations(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteBucketTransformationsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBucketTransformations(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBucketTransformations operation middleware
+func (siw *ServerInterfaceWrapper) GetBucketTransformations(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBucketTransformations(w, r, bucket)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutBucketTransformations operation middleware
+func (siw *ServerInterfaceWrapper) PutBucketTransformations(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutBucketTransformationsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutBucketTransformations(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartBucketTransformationRun operation middleware
+func (siw *ServerInterfaceWrapper) StartBucketTransformationRun(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartBucketTransformationRunParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartBucketTransformationRun(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBucketTransformationStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetBucketTransformationStatus(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBucketTransformationStatus(w, r, bucket)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestBucketTransformations operation middleware
+func (siw *ServerInterfaceWrapper) TestBucketTransformations(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params TestBucketTransformationsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestBucketTransformations(w, r, bucket, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -10906,6 +11709,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/policy", wrapper.PutBucketPolicy)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/policy/validation", wrapper.ValidateBucketPolicy)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/subbuckets", wrapper.ListSubBuckets)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/subbucket-pages", wrapper.ListSubBucketPages)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/subbuckets/{name}", wrapper.DeleteSubBucket)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/subbuckets/{name}", wrapper.GetSubBucket)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/subbuckets/{name}", wrapper.PutSubBucket)
@@ -10919,6 +11723,12 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/lifecycle", wrapper.DeleteBucketLifecycle)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/lifecycle", wrapper.GetBucketLifecycle)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/lifecycle", wrapper.PutBucketLifecycle)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/transformations", wrapper.DeleteBucketTransformations)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/transformations", wrapper.GetBucketTransformations)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/transformations", wrapper.PutBucketTransformations)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/transformations/test", wrapper.TestBucketTransformations)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/transformations/status", wrapper.GetBucketTransformationStatus)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/transformations/runs", wrapper.StartBucketTransformationRun)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/notifications", wrapper.DeleteBucketNotifications)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/notifications", wrapper.GetBucketNotifications)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/notifications", wrapper.PutBucketNotifications)
@@ -12926,6 +13736,57 @@ func (response GetBucketReplicationStatusdefaultApplicationProblemPlusJSONRespon
 	return err
 }
 
+type ListSubBucketPagesRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params ListSubBucketPagesParams
+}
+
+type ListSubBucketPagesResponseObject interface {
+	VisitListSubBucketPagesResponse(w http.ResponseWriter) error
+}
+
+type ListSubBucketPages200JSONResponse SubBucketPage
+
+func (response ListSubBucketPages200JSONResponse) VisitListSubBucketPagesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSubBucketPages400ApplicationProblemPlusJSONResponse Problem
+
+func (response ListSubBucketPages400ApplicationProblemPlusJSONResponse) VisitListSubBucketPagesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSubBucketPagesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListSubBucketPagesdefaultApplicationProblemPlusJSONResponse) VisitListSubBucketPagesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListSubBucketsRequestObject struct {
 	Bucket BucketName `json:"bucket"`
 }
@@ -13437,6 +14298,291 @@ type PutBucketTagsdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response PutBucketTagsdefaultApplicationProblemPlusJSONResponse) VisitPutBucketTagsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBucketTransformationsRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params DeleteBucketTransformationsParams
+}
+
+type DeleteBucketTransformationsResponseObject interface {
+	VisitDeleteBucketTransformationsResponse(w http.ResponseWriter) error
+}
+
+type DeleteBucketTransformations204Response struct{}
+
+func (response DeleteBucketTransformations204Response) VisitDeleteBucketTransformationsResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBucketTransformationsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteBucketTransformationsdefaultApplicationProblemPlusJSONResponse) VisitDeleteBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketTransformationsRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+}
+
+type GetBucketTransformationsResponseObject interface {
+	VisitGetBucketTransformationsResponse(w http.ResponseWriter) error
+}
+
+type GetBucketTransformations200JSONResponse BucketTransformations
+
+func (response GetBucketTransformations200JSONResponse) VisitGetBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketTransformationsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetBucketTransformationsdefaultApplicationProblemPlusJSONResponse) VisitGetBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBucketTransformationsRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params PutBucketTransformationsParams
+	Body   *PutBucketTransformationsJSONRequestBody
+}
+
+type PutBucketTransformationsResponseObject interface {
+	VisitPutBucketTransformationsResponse(w http.ResponseWriter) error
+}
+
+type PutBucketTransformations200JSONResponse BucketTransformations
+
+func (response PutBucketTransformations200JSONResponse) VisitPutBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBucketTransformations400ApplicationProblemPlusJSONResponse Problem
+
+func (response PutBucketTransformations400ApplicationProblemPlusJSONResponse) VisitPutBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBucketTransformations503ApplicationProblemPlusJSONResponse Problem
+
+func (response PutBucketTransformations503ApplicationProblemPlusJSONResponse) VisitPutBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBucketTransformationsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutBucketTransformationsdefaultApplicationProblemPlusJSONResponse) VisitPutBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartBucketTransformationRunRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params StartBucketTransformationRunParams
+	Body   *StartBucketTransformationRunJSONRequestBody
+}
+
+type StartBucketTransformationRunResponseObject interface {
+	VisitStartBucketTransformationRunResponse(w http.ResponseWriter) error
+}
+
+type StartBucketTransformationRun202ResponseHeaders struct {
+	Location *string
+}
+
+type StartBucketTransformationRun202JSONResponse struct {
+	Body    Activity
+	Headers StartBucketTransformationRun202ResponseHeaders
+}
+
+func (response StartBucketTransformationRun202JSONResponse) VisitStartBucketTransformationRunResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Location != nil {
+		w.Header().Set("Location", fmt.Sprint(*response.Headers.Location))
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartBucketTransformationRun400ApplicationProblemPlusJSONResponse Problem
+
+func (response StartBucketTransformationRun400ApplicationProblemPlusJSONResponse) VisitStartBucketTransformationRunResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartBucketTransformationRundefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response StartBucketTransformationRundefaultApplicationProblemPlusJSONResponse) VisitStartBucketTransformationRunResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketTransformationStatusRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+}
+
+type GetBucketTransformationStatusResponseObject interface {
+	VisitGetBucketTransformationStatusResponse(w http.ResponseWriter) error
+}
+
+type GetBucketTransformationStatus200JSONResponse TransformStatus
+
+func (response GetBucketTransformationStatus200JSONResponse) VisitGetBucketTransformationStatusResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBucketTransformationStatusdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetBucketTransformationStatusdefaultApplicationProblemPlusJSONResponse) VisitGetBucketTransformationStatusResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBucketTransformationsRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params TestBucketTransformationsParams
+	Body   *TestBucketTransformationsJSONRequestBody
+}
+
+type TestBucketTransformationsResponseObject interface {
+	VisitTestBucketTransformationsResponse(w http.ResponseWriter) error
+}
+
+type TestBucketTransformations200JSONResponse TransformTestResults
+
+func (response TestBucketTransformations200JSONResponse) VisitTestBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBucketTransformations400ApplicationProblemPlusJSONResponse Problem
+
+func (response TestBucketTransformations400ApplicationProblemPlusJSONResponse) VisitTestBucketTransformationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBucketTransformationsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response TestBucketTransformationsdefaultApplicationProblemPlusJSONResponse) VisitTestBucketTransformationsResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -16007,8 +17153,13 @@ type StrictServerInterface interface {
 	// GetBucketReplicationStatus How far the replication of a bucket has come
 	// (GET /buckets/{bucket}/replication/status)
 	GetBucketReplicationStatus(ctx context.Context, request GetBucketReplicationStatusRequestObject) (GetBucketReplicationStatusResponseObject, error)
-	// ListSubBuckets List the sub-buckets of a bucket
+	// ListSubBucketPages List the sub-buckets of a bucket, a page at a time
+	// (GET /buckets/{bucket}/subbucket-pages)
+	ListSubBucketPages(ctx context.Context, request ListSubBucketPagesRequestObject) (ListSubBucketPagesResponseObject, error)
+	// ListSubBuckets List the first sub-buckets of a bucket
 	// (GET /buckets/{bucket}/subbuckets)
+	//
+	// Deprecated: this operation has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	ListSubBuckets(ctx context.Context, request ListSubBucketsRequestObject) (ListSubBucketsResponseObject, error)
 	// DeleteSubBucket Delete an empty sub-bucket
 	// (DELETE /buckets/{bucket}/subbuckets/{name})
@@ -16040,6 +17191,24 @@ type StrictServerInterface interface {
 	// PutBucketTags Set the tags of a bucket
 	// (PUT /buckets/{bucket}/tags)
 	PutBucketTags(ctx context.Context, request PutBucketTagsRequestObject) (PutBucketTagsResponseObject, error)
+	// DeleteBucketTransformations Remove the name transformations of a bucket
+	// (DELETE /buckets/{bucket}/transformations)
+	DeleteBucketTransformations(ctx context.Context, request DeleteBucketTransformationsRequestObject) (DeleteBucketTransformationsResponseObject, error)
+	// GetBucketTransformations Get the name transformations of a bucket
+	// (GET /buckets/{bucket}/transformations)
+	GetBucketTransformations(ctx context.Context, request GetBucketTransformationsRequestObject) (GetBucketTransformationsResponseObject, error)
+	// PutBucketTransformations Set the name transformations of a bucket
+	// (PUT /buckets/{bucket}/transformations)
+	PutBucketTransformations(ctx context.Context, request PutBucketTransformationsRequestObject) (PutBucketTransformationsResponseObject, error)
+	// StartBucketTransformationRun Run the name transformations of a bucket over its objects now
+	// (POST /buckets/{bucket}/transformations/runs)
+	StartBucketTransformationRun(ctx context.Context, request StartBucketTransformationRunRequestObject) (StartBucketTransformationRunResponseObject, error)
+	// GetBucketTransformationStatus How the name transformations of a bucket are getting on
+	// (GET /buckets/{bucket}/transformations/status)
+	GetBucketTransformationStatus(ctx context.Context, request GetBucketTransformationStatusRequestObject) (GetBucketTransformationStatusResponseObject, error)
+	// TestBucketTransformations Try a name against the name transformations of a bucket
+	// (POST /buckets/{bucket}/transformations/test)
+	TestBucketTransformations(ctx context.Context, request TestBucketTransformationsRequestObject) (TestBucketTransformationsResponseObject, error)
 	// GetBucketUsage How many objects a bucket holds, and their size together
 	// (GET /buckets/{bucket}/usage)
 	GetBucketUsage(ctx context.Context, request GetBucketUsageRequestObject) (GetBucketUsageResponseObject, error)
@@ -17418,6 +18587,33 @@ func (sh *strictHandler) GetBucketReplicationStatus(w http.ResponseWriter, r *ht
 	}
 }
 
+// ListSubBucketPages operation middleware
+func (sh *strictHandler) ListSubBucketPages(w http.ResponseWriter, r *http.Request, bucket BucketName, params ListSubBucketPagesParams) {
+	var request ListSubBucketPagesRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListSubBucketPages(ctx, request.(ListSubBucketPagesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListSubBucketPages")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListSubBucketPagesResponseObject); ok {
+		if err := validResponse.VisitListSubBucketPagesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListSubBuckets operation middleware
 func (sh *strictHandler) ListSubBuckets(w http.ResponseWriter, r *http.Request, bucket BucketName) {
 	var request ListSubBucketsRequestObject
@@ -17736,6 +18932,187 @@ func (sh *strictHandler) PutBucketTags(w http.ResponseWriter, r *http.Request, b
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutBucketTagsResponseObject); ok {
 		if err := validResponse.VisitPutBucketTagsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteBucketTransformations operation middleware
+func (sh *strictHandler) DeleteBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName, params DeleteBucketTransformationsParams) {
+	var request DeleteBucketTransformationsRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteBucketTransformations(ctx, request.(DeleteBucketTransformationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBucketTransformations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBucketTransformationsResponseObject); ok {
+		if err := validResponse.VisitDeleteBucketTransformationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBucketTransformations operation middleware
+func (sh *strictHandler) GetBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName) {
+	var request GetBucketTransformationsRequestObject
+
+	request.Bucket = bucket
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetBucketTransformations(ctx, request.(GetBucketTransformationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBucketTransformations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBucketTransformationsResponseObject); ok {
+		if err := validResponse.VisitGetBucketTransformationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutBucketTransformations operation middleware
+func (sh *strictHandler) PutBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName, params PutBucketTransformationsParams) {
+	var request PutBucketTransformationsRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	var body PutBucketTransformationsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutBucketTransformations(ctx, request.(PutBucketTransformationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutBucketTransformations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutBucketTransformationsResponseObject); ok {
+		if err := validResponse.VisitPutBucketTransformationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartBucketTransformationRun operation middleware
+func (sh *strictHandler) StartBucketTransformationRun(w http.ResponseWriter, r *http.Request, bucket BucketName, params StartBucketTransformationRunParams) {
+	var request StartBucketTransformationRunRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	var body StartBucketTransformationRunJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.StartBucketTransformationRun(ctx, request.(StartBucketTransformationRunRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartBucketTransformationRun")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartBucketTransformationRunResponseObject); ok {
+		if err := validResponse.VisitStartBucketTransformationRunResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBucketTransformationStatus operation middleware
+func (sh *strictHandler) GetBucketTransformationStatus(w http.ResponseWriter, r *http.Request, bucket BucketName) {
+	var request GetBucketTransformationStatusRequestObject
+
+	request.Bucket = bucket
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetBucketTransformationStatus(ctx, request.(GetBucketTransformationStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBucketTransformationStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBucketTransformationStatusResponseObject); ok {
+		if err := validResponse.VisitGetBucketTransformationStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestBucketTransformations operation middleware
+func (sh *strictHandler) TestBucketTransformations(w http.ResponseWriter, r *http.Request, bucket BucketName, params TestBucketTransformationsParams) {
+	var request TestBucketTransformationsRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	var body TestBucketTransformationsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.TestBucketTransformations(ctx, request.(TestBucketTransformationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestBucketTransformations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestBucketTransformationsResponseObject); ok {
+		if err := validResponse.VisitTestBucketTransformationsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -303,4 +304,134 @@ func TestASubBucketMadeByWhoMayOnlyMakeOne(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Errorf("the sub-bucket made = %d %s (%v)", status, body, err)
 	}
+}
+
+// TestManySubBucketsAcrossTheCluster (PLAN AJ.12, ADR-0043): a bucket of
+// 5 000 sub-buckets, made through the management API of every node at once.
+// The paged listing reaches them all, in name order, through any node and
+// whatever the size of its pages. A Deny on one of them refuses an S3 PUT
+// under it through every node while a neighbour takes one, and making a
+// sub-bucket that is there again changes nothing.
+func TestManySubBucketsAcrossTheCluster(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+	defer cancel()
+	c := clustertest.Start(t, clustertest.Options{})
+	root := gridBearer(c.AccessKey, c.SecretKey)
+	status, _, body, err := gridCall(ctx, c, "node1", root, http.MethodPost, "/buckets", map[string]any{"name": "many"})
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("create many = %d %s (%v)", status, body, err)
+	}
+
+	const count = 5000
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("s%05d", i)
+	}
+	var made atomic.Int64
+	begun := time.Now()
+	err = clustertest.Each(names, 32, func(name string) error {
+		id := clustertest.Nodes[int(made.Add(1))%len(clustertest.Nodes)]
+		for attempt := 0; ; attempt++ {
+			status, _, body, err := gridCall(ctx, c, id, root, http.MethodPut, "/buckets/many/subbuckets/"+name, map[string]any{})
+			switch {
+			case err == nil && status == http.StatusOK:
+				return nil
+			case attempt < 5 && (err != nil || status >= http.StatusInternalServerError):
+				time.Sleep(time.Second)
+			case err != nil:
+				return fmt.Errorf("PUT many/%s through %s: %w", name, id, err)
+			default:
+				return fmt.Errorf("PUT many/%s through %s = %d %s", name, id, status, body)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d sub-buckets made in %s", count, time.Since(begun).Round(time.Second))
+
+	for _, through := range []struct {
+		id    string
+		limit int
+	}{{"node1", 1000}, {"node2", 777}, {"node4", 1}} {
+		if through.limit == 1 {
+			// A page of one is 5 000 pages: the last hundred are asked.
+			got, pages, err := subBucketNames(ctx, c, through.id, root, "many", "s049", through.limit)
+			if err != nil || !slices.Equal(got, names[4900:]) || pages != 100 {
+				t.Errorf("the sub-buckets of many beginning s049, a page of one, through %s: %d in %d pages (%v), want 100", through.id, len(got), pages, err)
+			}
+			continue
+		}
+		got, pages, err := subBucketNames(ctx, c, through.id, root, "many", "", through.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, names) {
+			t.Errorf("the sub-buckets of many through %s, %d a page: %d in %d pages, want all %d in name order", through.id, through.limit, len(got), pages, count)
+		}
+		if want := (count + through.limit - 1) / through.limit; pages != want {
+			t.Errorf("the sub-buckets of many through %s, %d a page, came in %d pages, want %d", through.id, through.limit, pages, want)
+		}
+	}
+
+	// A Deny on one sub-bucket of 5 000 binds a user whose role lets them
+	// write the bucket.
+	denied := map[string]any{"policy": map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::many/s02500/*",
+		}},
+	}}
+	status, _, body, err = gridCall(ctx, c, "node3", root, http.MethodPut, "/buckets/many/subbuckets/s02500", denied)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("the Deny on many/s02500 = %d %s (%v)", status, body, err)
+	}
+	keyID, secret, err := gridUser(ctx, c, "node1", root, "writer", map[string]any{"roles": []string{"read-write"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := func(when string) {
+		t.Helper()
+		for _, id := range clustertest.Nodes {
+			writer := gridS3(c, id, keyID, secret)
+			_, err := writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("many"), Key: aws.String("s02500/k"), Body: bytes.NewReader([]byte("x"))})
+			if err := mustRefuse(when+": PUT many/s02500/k as writer through "+id, sdkStatus(err), apiCode(err), err); err != nil {
+				t.Error(err)
+			}
+			if _, err := writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("many"), Key: aws.String("s02501/k"), Body: bytes.NewReader([]byte("x"))}); err != nil {
+				t.Errorf("%s: PUT many/s02501/k as writer through %s: %v", when, id, err)
+			}
+		}
+	}
+	writes("with the Deny")
+
+	// Making again what is there: the same answer, the same sub-bucket, and
+	// no other.
+	read := func(name string) []byte {
+		t.Helper()
+		status, _, body, err := gridCall(ctx, c, "node2", root, http.MethodGet, "/buckets/many/subbuckets/"+name, nil)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("GET many/%s = %d %s (%v)", name, status, body, err)
+		}
+		return body
+	}
+	first, policed := read("s00001"), read("s02500")
+	for _, id := range clustertest.Nodes {
+		for name, body := range map[string]any{"s00001": map[string]any{}, "s02500": denied} {
+			status, _, answer, err := gridCall(ctx, c, id, root, http.MethodPut, "/buckets/many/subbuckets/"+name, body)
+			if err != nil || status != http.StatusOK {
+				t.Errorf("PUT many/%s again through %s = %d %s (%v)", name, id, status, answer, err)
+			}
+		}
+	}
+	if again := read("s00001"); !bytes.Equal(again, first) {
+		t.Errorf("many/s00001 made again = %s, was %s", again, first)
+	}
+	if again := read("s02500"); !bytes.Equal(again, policed) {
+		t.Errorf("many/s02500 made again with its policy = %s, was %s", again, policed)
+	}
+	if got, _, err := subBucketNames(ctx, c, "node3", root, "many", "", 1000); err != nil || !slices.Equal(got, names) {
+		t.Errorf("the sub-buckets of many after they were made again: %d (%v), want the %d", len(got), err, count)
+	}
+	writes("after the sub-buckets were made again")
 }

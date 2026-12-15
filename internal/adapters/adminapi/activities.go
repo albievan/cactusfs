@@ -8,6 +8,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/adminapi/api"
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/activity"
 )
 
 // StartDeletion implements api.StrictServerInterface.
@@ -99,6 +100,12 @@ func activityOf(v app.ActivityView) api.Activity {
 	if a.Durable {
 		durable := true
 		out.Durable = &durable
+	}
+	if a.Kind == activity.KindTransformRun || a.Copied != 0 || a.Already != 0 {
+		// What a run of name transformations copied, and found copied
+		// (ADR-0044); other kinds copy nothing.
+		copied, already := max(a.Copied, 0), max(a.Already, 0)
+		out.Copied, out.Already = &copied, &already
 	}
 	for _, r := range a.Refusals {
 		out.Refusals = append(out.Refusals, api.ActivityRefusal{Reason: r.Reason, Count: r.Count})

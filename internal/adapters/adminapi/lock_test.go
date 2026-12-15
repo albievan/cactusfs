@@ -409,6 +409,17 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"checkForUpdates":      {path: "/updates/check", headers: media},
 		"getUpgrade":           {path: "/upgrade"},
 		"startUpgrade":         {path: "/upgrade", body: map[string]any{"version": "0.7.1", "password": "not-a-password-that-is-kept"}},
+		// Name transformations and pages of sub-buckets (PLAN AJ.9).
+		"putBucketTransformations": {path: "/buckets/some-bucket/transformations", body: map[string]any{"rules": []any{map[string]any{
+			"enabled": true, "target_bucket": "some-bucket",
+			"pattern": map[string]any{"item_length": 6, "item_class": "digits", "sequence_length": 1, "extension": "required"},
+		}}}},
+		"getBucketTransformations":      {path: "/buckets/some-bucket/transformations"},
+		"deleteBucketTransformations":   {path: "/buckets/some-bucket/transformations"},
+		"testBucketTransformations":     {path: "/buckets/some-bucket/transformations/test", body: map[string]any{"name": "0231231.jpg"}},
+		"getBucketTransformationStatus": {path: "/buckets/some-bucket/transformations/status"},
+		"startBucketTransformationRun":  {path: "/buckets/some-bucket/transformations/runs", body: map[string]any{}},
+		"listSubBucketPages":            {path: "/buckets/some-bucket/subbucket-pages"},
 	}
 }
 
@@ -501,8 +512,9 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 	}
 	// The operations that take Idempotency-Key and do nothing with it, as
 	// unlocking does: with a key they are asked as without one. The
-	// validations of a policy change nothing (ADR-0032).
-	keyIgnored := []string{"startUpgrade", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy"}
+	// validations of a policy change nothing (ADR-0032), nor does the test
+	// of a name against the name transformations of a bucket (ADR-0044).
+	keyIgnored := []string{"startUpgrade", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations"}
 	// The calls that are refused for another action than the contract
 	// names for their operation: the first question the use case asks. A
 	// search of all buckets asks first whether the caller may list them.

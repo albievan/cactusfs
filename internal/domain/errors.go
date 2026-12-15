@@ -261,6 +261,13 @@ var (
 	// session - which is there, and may be another than the browser tab
 	// thinks - but on the token the tab holds, which it can ask for anew.
 	ErrCSRFTokenRefused = fmt.Errorf("%w: the CSRF token is missing or wrong", ErrAccessDenied)
+	// ErrOwnedNotStopped means that a change of a user was made - their
+	// sessions ended by a new password, a user disabled, a revocation - but
+	// what the user owns that outlives their sessions, the name
+	// transformations they set (ADR-0044), could not be stopped. It wraps
+	// the cause beside it. The change is not to be taken for failed: asking
+	// again stops what is left.
+	ErrOwnedNotStopped = errors.New("the change is made, but what the user owns is not stopped")
 	// ErrTooManyRequests means that the node is already doing as much of
 	// this kind of work as it does at one time - for this caller, or for
 	// everybody. Nothing is wrong with the request; it can be repeated in
@@ -398,6 +405,7 @@ func LocalSentinels() []error {
 		ErrNotSupported,
 		ErrSessionLocked,
 		ErrCSRFTokenRefused,
+		ErrOwnedNotStopped,
 	}
 }
 

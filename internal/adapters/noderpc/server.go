@@ -70,6 +70,11 @@ type ServerConfig struct {
 	// A nil one is a node that cannot be asked, and answers as a release
 	// without the call.
 	Delivery ports.DeliveryStatusReader
+	// Transforms says how the name transformations of a bucket stand, on
+	// the node that leads the metadata group; on any other it fails with
+	// domain.ErrNotLeader (ADR-0044). A nil one is a node that cannot be
+	// asked, and answers as a release without the call.
+	Transforms ports.TransformStatusReader
 	// Activities says what this node runs in the background and stops it
 	// (PLAN Goal AG). A nil one is a node that cannot be asked, and answers
 	// as a release without the calls.

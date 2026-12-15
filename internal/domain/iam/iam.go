@@ -82,6 +82,14 @@ const (
 	// Lifecycle rules.
 	ActionGetLifecycle Action = "s3:GetLifecycleConfiguration"
 	ActionPutLifecycle Action = "s3:PutLifecycleConfiguration"
+	// ActionGetBucketTransformation reads the name transformations of a
+	// bucket (ADR-0044).
+	ActionGetBucketTransformation Action = "s3:GetBucketTransformation"
+	// ActionPutBucketTransformation sets or removes the name
+	// transformations of a bucket; whoever sets them also needs
+	// s3:PutObject on each target bucket, and the copies are made as them
+	// (ADR-0044).
+	ActionPutBucketTransformation Action = "s3:PutBucketTransformation"
 	// Multipart uploads. Beginning one, uploading its parts and completing
 	// it are s3:PutObject.
 	ActionAbortMultipartUpload       Action = "s3:AbortMultipartUpload"

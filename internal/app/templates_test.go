@@ -51,6 +51,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		counter       *app.UsageCounter
 		search        *app.SearchService
 		idempotency   *app.IdempotencyService
+		transforms    *app.TransformService
 	}{
 		iam: app.NewIAMService(app.IAMServiceConfig{
 			Store: identities, Trail: identities, Authz: f.authz, Auditor: auditor, KMS: f.kms, Hasher: &porttest.Hasher{},
@@ -83,6 +84,9 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 			Buckets: f.meta, Usage: f.meta, Authz: f.authz, Auditor: auditor, Logger: logger, Active: func() bool { return true },
 		}),
 		idempotency: app.NewIdempotencyService(identities, f.kms, f.clock, rand.Reader).WithAuthorizer(f.authz),
+		transforms: app.NewTransformService(app.TransformServiceConfig{
+			Buckets: f.meta, Authz: f.authz, Auditor: auditor, IAM: identities, Clock: f.clock, Entropy: rand.Reader,
+		}),
 	}
 	var err error
 	if services.search, err = app.NewSearchService(app.SearchServiceConfig{
@@ -200,6 +204,15 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		ignore(f.buckets.DeleteTagRules(ctx, p, "photos"))
 		ignore(f.buckets.Lifecycle(ctx, p, "photos"))
 		ignore(f.buckets.SetLifecycle(ctx, p, "photos", nil))
+		// Name transformations (ADR-0044): setting them asks s3:PutObject
+		// on the target as well.
+		transformRule := bucket.TransformRule{Enabled: true, TargetBucket: "photos", Pattern: bucket.NamePattern{
+			ItemLength: 6, ItemClass: bucket.ItemDigits, SequenceLength: 1, Extension: bucket.ExtensionRequired,
+		}}
+		ignore(services.transforms.Put(ctx, p, "photos", []bucket.TransformRule{transformRule}))
+		ignore(services.transforms.Get(ctx, p, "photos"))
+		ignore(services.transforms.Test(ctx, p, "photos", "0231231.jpg"))
+		ignore(nil, services.transforms.Delete(ctx, p, "photos"))
 		ignore(f.buckets.ObjectLock(ctx, p, "photos"))
 		ignore(f.buckets.Create(ctx, p, "spare"))
 		ignore(f.buckets.Delete(ctx, p, "spare"))

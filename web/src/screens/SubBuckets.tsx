@@ -26,6 +26,7 @@ import {
 } from '../ui/policyHooks';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused } from '../ui/sections';
+import { useDebounced, useSubBucketPages, type SubBucketPages } from '../ui/subBucketPages';
 import { bucketArn, CopyableName } from './BucketLinks';
 import { BucketPolicyEditor } from './BucketPolicyEditor';
 
@@ -33,8 +34,11 @@ import { BucketPolicyEditor } from './BucketPolicyEditor';
 export const SUB_BUCKET_NAME_RULE =
   '1 to 63 lower-case letters, digits and hyphens, beginning and ending with a letter or digit. Sub-buckets do not nest: a name has no slash.';
 
-/** How many sub-buckets a bucket may have, as the contract says (ADR-0017). It is only said: the API counts. */
-const MOST_SUB_BUCKETS = 10;
+/**
+ * How many sub-buckets a bucket could have before metadata level 11 lifted
+ * the limit (ADR-0017, ADR-0043). It is only said, of a refusal: the API counts.
+ */
+const MOST_SUB_BUCKETS_BEFORE_LEVEL_11 = 10;
 
 const SUB_BUCKETS_ON_AN_OLDER_NODE = olderNode('Sub-buckets are');
 const POLICIES_ON_AN_OLDER_NODE = olderNode('Bucket policies are');
@@ -156,12 +160,11 @@ export function SubBucketsSection({ bucket }: { bucket: string }) {
 }
 
 function SubBucketsBody({ bucket }: { bucket: string }) {
-  const load = useCallback(
-    (signal: AbortSignal) =>
-      unwrap(api.GET('/buckets/{bucket}/subbuckets', { params: { path: { bucket } }, signal })),
-    [bucket],
-  );
-  const list = useLoad(load);
+  // The beginning of the names shown: a bucket may have thousands of sub-buckets.
+  const [filter, setFilter] = useState('');
+  // Asked for once the typing stops, not at every key.
+  const asked = useDebounced(filter);
+  const list = useSubBucketPages(bucket, asked);
   const removal = useAction();
   // The catalogue, read once for the page when a policy is first touched, never as it is shown.
   const tools = useSharedPolicyTools();
@@ -170,7 +173,7 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
   const listRef = useRef<HTMLDivElement>(null);
   // The sub-bucket the last deletion was of: what its error is said of.
   const [deleting, setDeleting] = useState('');
-  const shown = list.data;
+  const shown = list.items;
 
   const remove = (name: string) => {
     setDeleting(name);
@@ -210,9 +213,25 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
     <>
       <p className="form-hint">
         A sub-bucket is a named first-level prefix of the bucket: its objects are the keys that begin with its name and
-        a slash, and S3 clients address them as keys of the bucket. A bucket has at most {MOST_SUB_BUCKETS}; each may
-        have a policy of its own.
+        a slash, and S3 clients address them as keys of the bucket. A bucket may have any number of them, each with a
+        policy of its own; they are listed a page at a time.
       </p>
+      <label className="field sub-bucket-filter">
+        <span>Names beginning with</span>
+        <input
+          className="form-control"
+          type="search"
+          name="sub_bucket_filter"
+          maxLength={63}
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+          value={filter}
+          onChange={(event) => {
+            setFilter(event.target.value);
+          }}
+        />
+      </label>
       <div
         ref={listRef}
         className="sub-bucket-list"
@@ -222,6 +241,7 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
       >
         <SubBucketList
           list={shown}
+          filter={asked}
           loading={list.loading}
           error={list.error}
           onRetry={list.reload}
@@ -229,6 +249,7 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
           onOpen={setOpen}
           onDelete={remove}
         />
+        <LoadMoreSubBuckets pages={list} />
       </div>
       <ProblemNotice error={removal.error} explain={explainDeletion} />
       {open === null ? null : (
@@ -248,8 +269,44 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
   );
 }
 
+/**
+ * The button that asks for the next page of sub-buckets, where one follows,
+ * and why the last ask failed.
+ */
+export function LoadMoreSubBuckets({ pages }: { pages: SubBucketPages }) {
+  if (pages.items === undefined) {
+    return null;
+  }
+  return (
+    <>
+      {pages.moreError === null ? null : (
+        <LoadFailure
+          error={pages.moreError}
+          explain={SUB_BUCKETS_ON_AN_OLDER_NODE}
+          onRetry={pages.loadMore}
+          what="the next sub-buckets of this bucket"
+        />
+      )}
+      {pages.more && pages.moreError === null ? (
+        <button
+          type="button"
+          className="btn btn-outline-secondary btn-sm"
+          title="Show the sub-buckets that follow those shown"
+          disabled={pages.loadingMore}
+          onClick={pages.loadMore}
+        >
+          <i className="bi bi-chevron-double-down" aria-hidden="true" />{' '}
+          <span className="btn-text">{pages.loadingMore ? 'Loading…' : 'Load more'}</span>
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 interface SubBucketListProps {
   list: SubBucketSummary[] | undefined;
+  /** The beginning of the names asked for; empty for every name. */
+  filter: string;
   loading: boolean;
   error: unknown;
   onRetry: () => void;
@@ -259,7 +316,7 @@ interface SubBucketListProps {
 }
 
 /** The list of sub-buckets, or what is said in its place. */
-function SubBucketList({ list, loading, error, onRetry, busy, onOpen, onDelete }: SubBucketListProps) {
+function SubBucketList({ list, filter, loading, error, onRetry, busy, onOpen, onDelete }: SubBucketListProps) {
   if (list === undefined) {
     if (loading) {
       return <Loading />;
@@ -291,7 +348,11 @@ function SubBucketList({ list, loading, error, onRetry, busy, onOpen, onDelete }
     return (
       <>
         {failed}
-        <p>There are no sub-buckets you may see.</p>
+        <p>
+          {filter === ''
+            ? 'There are no sub-buckets you may see.'
+            : `There are no sub-buckets you may see whose names begin with ${filter}.`}
+        </p>
       </>
     );
   }
@@ -624,7 +685,7 @@ export function CreateSubBucket({ bucket, shown, tools, onCreated, initialName =
     onCode('SubBucketExists', `Sub-bucket ${creating} is there already: it was left as it is. Open it to change its policy.`),
     onCode(
       'TooManySubBuckets',
-      `A bucket has at most ${String(MOST_SUB_BUCKETS)} sub-buckets, and ${bucket} has as many already: delete one before creating ${creating}.`,
+      `Bucket ${bucket} has ${String(MOST_SUB_BUCKETS_BEFORE_LEVEL_11)} sub-buckets already, the most a bucket may have while a node of an older release remains: finish the upgrade, or delete one, before creating ${creating}.`,
     ),
     onCode('InvalidArgument', `${creating} is not a name a sub-bucket can have: ${SUB_BUCKET_NAME_RULE}`),
     onCode('InvalidPolicy', `The policy of ${creating} was refused, and nothing was created.`),

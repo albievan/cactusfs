@@ -8,6 +8,7 @@ import { formatBytes, formatTime } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { skipReasonOf } from '../ui/transforms';
 
 /** How often the page asks how the activities stand, while it is shown. */
 export const ACTIVITIES_REFRESH_MS = 2000;
@@ -22,6 +23,8 @@ const KINDS: Record<string, string> = {
   lifecycle: 'Lifecycle rules',
   gc: 'Garbage collection',
   'replication-resync': 'Replication resync',
+  transform: 'Transformation',
+  'transform-run': 'Transformation run',
 };
 
 /** What an activity does, in words: its kind as it is, for one this console does not know. */
@@ -32,6 +35,23 @@ function kindOf(a: Activity): string {
 /** Whether an activity is a deletion: its progress is of objects deleted. */
 function isDeletion(a: Activity): boolean {
   return a.kind === 'delete-keys' || a.kind === 'delete-all';
+}
+
+/**
+ * Whether an activity is a name transformation's (ADR-0044): the leader's
+ * copying of new objects, or a run over those there are. Its progress is of
+ * objects dealt with, and its refusals are objects skipped, by reason.
+ */
+function isTransform(a: Activity): boolean {
+  return a.kind === 'transform' || a.kind === 'transform-run';
+}
+
+/** Why objects were not done, in words: a transformation's skips by their reasons, any other's as given. */
+function refusalsOf(a: Activity): string {
+  if (isTransform(a)) {
+    return `Skipped: ${a.refusals.map((r) => `${skipReasonOf(r.reason)} (${countOf(r.count)})`).join('; ')}`;
+  }
+  return a.refusals.map((r) => `${r.reason} (${countOf(r.count)})`).join('; ');
 }
 
 /** A size in bytes, in the units of the console. */
@@ -97,6 +117,22 @@ function whatOf(a: Activity): string {
 function progressTextOf(a: Activity, total: number | null): string {
   if (a.kind === 'upload') {
     return `${bytesOf(a.bytes)} of ${a.bytes_total >= 0 ? bytesOf(a.bytes_total) : 'a size not given'}`;
+  }
+  if (isTransform(a)) {
+    // A run counts its copies and those made before (a node of an older
+    // release leaves them out); the leader's copying counts what it dealt with.
+    const parts =
+      a.kind === 'transform-run'
+        ? [
+            `Copied: ${countOf(a.copied ?? 0)}`,
+            `copied before: ${countOf(a.already ?? 0)}`,
+            `dealt with: ${countOf(a.deleted)}`,
+          ]
+        : [`Dealt with: ${countOf(a.deleted)}`];
+    if (a.failed > 0) {
+      parts.push(`${countOf(a.failed)} failed`);
+    }
+    return parts.join(' · ');
   }
   if (!isDeletion(a)) {
     const parts = [`${countOf(a.deleted)} objects dealt with`];
@@ -167,7 +203,7 @@ export function ActivitiesScreen() {
       <p className="text-body-secondary activities-intro">
         What the nodes are doing: bulk deletions, which go on when the browser is closed; uploads, which the server commits
         once all their bytes have arrived; and the nodes' own work - scrub, heal, lifecycle rules, garbage collection,
-        replication resync. Uploads come first, then downloads: the background is given fewer workers, and the nodes' own
+        replication resync, name transformations. Uploads come first, then downloads: the background is given fewer workers, and the nodes' own
         work waits before each object, while they are served.
       </p>
       {carriesUploads() ? null : (
@@ -358,7 +394,7 @@ function ActivityTable({ activities, onKill, busy, silent }: ActivityTableProps)
                   <small>{progressTextOf(a, progress.total)}</small>
                   {a.refusals.length === 0 ? null : (
                     <small className="d-block text-body-secondary">
-                      {a.refusals.map((r) => `${r.reason} (${countOf(r.count)})`).join('; ')}
+                      {refusalsOf(a)}
                     </small>
                   )}
                 </td>
@@ -375,7 +411,7 @@ function ActivityTable({ activities, onKill, busy, silent }: ActivityTableProps)
                   {a.may_cancel ? (
                     <ConfirmButton
                       label="Kill"
-                      question={`Stop ${whatOf(a)}? What is not deleted yet stays.`}
+                      question={`Stop ${whatOf(a)}? ${isTransform(a) ? 'What is not copied yet is not copied.' : 'What is not deleted yet stays.'}`}
                       disabled={busy}
                       onConfirm={() => {
                         onKill(a);

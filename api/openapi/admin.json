@@ -771,8 +771,9 @@
         "tags": [
           "buckets"
         ],
-        "summary": "List the sub-buckets of a bucket",
-        "description": "The sub-buckets of the bucket (ADR-0017), in name order, at most 10. A sub-bucket is a named\nfirst-level prefix of its bucket: its objects are the keys that begin with its name and a slash, and\nS3 clients address them as keys of the bucket. A caller who holds `s3:ListSubBuckets` on the bucket\nis given every one. Any other caller is given those whose keys they may list; one they may not is\nleft out, and nothing says it is there. A list is never given a policy: `getSubBucket` reads one.\n\nA caller who may list the bucket's keys and is shown none is given an empty list. A caller to whom\nnothing of the bucket is visible - who may neither list its sub-buckets, nor its keys, nor the keys\nof any of its sub-buckets - is refused with 403 (`code` is `AccessDenied`), and is not told whether\nthe bucket is there: they are refused so for a bucket that is not there too. A caller who may list\nthe bucket or its sub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there.\n",
+        "summary": "List the first sub-buckets of a bucket",
+        "deprecated": true,
+        "description": "Deprecated: a bucket may have any number of sub-buckets from metadata level 11 (ADR-0043), and this\nanswers only the first 10 the caller is shown - the first page of `listSubBucketPages` with a limit\nof 10, and nothing says that more follow. Use `GET /buckets/{bucket}/subbucket-pages`, which reaches\nthem all.\n\nThe sub-buckets of the bucket (ADR-0017), in name order, at most 10. A sub-bucket is a named\nfirst-level prefix of its bucket: its objects are the keys that begin with its name and a slash, and\nS3 clients address them as keys of the bucket. A caller who holds `s3:ListSubBuckets` on the bucket\nis given every one. Any other caller is given those whose keys they may list; one they may not is\nleft out, and nothing says it is there. A list is never given a policy: `getSubBucket` reads one.\n\nA caller who may list the bucket's keys and is shown none is given an empty list. A caller to whom\nnothing of the bucket is visible - who may neither list its sub-buckets, nor its keys, nor the keys\nof any of its sub-buckets - is refused with 403 (`code` is `AccessDenied`), and is not told whether\nthe bucket is there: they are refused so for a bucket that is not there too. A caller who may list\nthe bucket or its sub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there.\n",
         "x-cactusfs-action": "s3:ListSubBuckets",
         "parameters": [
           {
@@ -790,6 +791,76 @@
                   "items": {
                     "$ref": "#/components/schemas/SubBucketSummary"
                   }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/buckets/{bucket}/subbucket-pages": {
+      "get": {
+        "operationId": "listSubBucketPages",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "List the sub-buckets of a bucket, a page at a time",
+        "description": "One page of the sub-buckets of the bucket (ADR-0017, ADR-0043), in name order, without their policies:\nat most `limit`, after `start_after`, of names that begin with `prefix`. A bucket may have any number\nof sub-buckets; the pages reach them all. The next page is asked with `start_after` set to the\n`next_start_after` of this one; a page without `next_start_after` is the last.\n\nWho is shown what is decided as for `listSubBuckets`: a caller who holds `s3:ListSubBuckets` on the\nbucket, or may list the bucket, is given every one. Any other caller is given those whose keys they\nmay list; one they may not is left out, nothing says it is there, and `next_start_after` is always\nthe name of a sub-bucket of the page, never of one the caller was not shown. A page may therefore\nhold fewer than `limit` and still be followed by another.\n\nA caller to whom nothing of the bucket is visible is refused with 403 (`code` is `AccessDenied`),\naudited, and is not told whether the bucket is there. A caller who may list the bucket or its\nsub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there. 400 (`code` is\n`InvalidArgument`) for a limit out of its range; 503 when the metadata cannot be read now.\n",
+        "x-cactusfs-action": "s3:ListSubBuckets",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "name": "start_after",
+            "in": "query",
+            "description": "The `next_start_after` of the previous page; left out, the list begins at the first name.",
+            "schema": {
+              "type": "string",
+              "maxLength": 63
+            }
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "description": "Only sub-buckets whose names begin with this.",
+            "schema": {
+              "type": "string",
+              "maxLength": 63
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most sub-buckets to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the sub-buckets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubBucketPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A limit out of its range, or a name no bucket can have (`code` is `InvalidArgument`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -848,7 +919,7 @@
           "buckets"
         ],
         "summary": "Create a sub-bucket, or set its policy",
-        "description": "Registers a sub-bucket of the bucket with the policy in the body, or - when the bucket has one of\nthis name - sets its policy in place of the one it had; it keeps the time it was created. Without\n`policy` the sub-bucket has no policy of its own, and one it had is removed. Registering a sub-bucket\nover keys that exist adopts them: nothing is moved, copied or renamed.\n\nA bucket has at most 10 sub-buckets: an 11th is refused with 409 and the problem code\n`TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit; sub-buckets do not nest.\n\nThe policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:\nevery resource is its keys (`arn:aws:s3:::<bucket>/<name>/*`), or the bucket for listing; its actions\nare those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow\nanything to a caller who has not authenticated, and cannot deny listing. A document that does not\nkeep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code\n`InvalidPolicy`, and nothing is changed. The problem then carries `faults`: every fault of the\ndocument, located, as `validateSubBucketPolicy` gives them.\n\nThe authorizer judges a request on a key of the sub-bucket by the caller's own policies, the\nbucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this\naction is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.\n\nWith `If-None-Match: *` the request only creates (PLAN Goal U): when the bucket has a sub-bucket of\nthis name already it is refused with 412 and the problem code `SubBucketExists`, the refusal is\naudited, and the sub-bucket is left as it was. It is decided after the authorization, so who may\nnot create one learns nothing of whether it is there. The check is made before the change and is\nnot part of it: two requests that create the same sub-bucket at the same moment can both pass it,\nand the later one's policy is the one kept. A conditional change in the metadata is not yet made\n(open in PLAN.md).\n",
+        "description": "Registers a sub-bucket of the bucket with the policy in the body, or - when the bucket has one of\nthis name - sets its policy in place of the one it had; it keeps the time it was created. Without\n`policy` the sub-bucket has no policy of its own, and one it had is removed. Registering a sub-bucket\nover keys that exist adopts them: nothing is moved, copied or renamed.\n\nA bucket may have any number of sub-buckets from metadata level 11 (ADR-0043). Below it - while a\nmember of an older release remains - a bucket has at most 10: an 11th is refused with 409 and the\nproblem code `TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit; sub-buckets do not nest.\n\nThe policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:\nevery resource is its keys (`arn:aws:s3:::<bucket>/<name>/*`), or the bucket for listing; its actions\nare those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow\nanything to a caller who has not authenticated, and cannot deny listing. A document that does not\nkeep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code\n`InvalidPolicy`, and nothing is changed. The problem then carries `faults`: every fault of the\ndocument, located, as `validateSubBucketPolicy` gives them.\n\nThe authorizer judges a request on a key of the sub-bucket by the caller's own policies, the\nbucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this\naction is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.\n\nWith `If-None-Match: *` the request only creates (PLAN Goal U): when the bucket has a sub-bucket of\nthis name already it is refused with 412 and the problem code `SubBucketExists`, the refusal is\naudited, and the sub-bucket is left as it was. It is decided after the authorization, so who may\nnot create one learns nothing of whether it is there. The check is made before the change and is\nnot part of it: two requests that create the same sub-bucket at the same moment can both pass it,\nand the later one's policy is the one kept. A conditional change in the metadata is not yet made\n(open in PLAN.md).\n",
         "x-cactusfs-action": "s3:PutSubBucket",
         "parameters": [
           {
@@ -907,7 +978,7 @@
             }
           },
           "409": {
-            "description": "The bucket has 10 sub-buckets already (`code` is `TooManySubBuckets`).",
+            "description": "Only below metadata level 11 (ADR-0043): the bucket has 10 sub-buckets already (`code` is\n`TooManySubBuckets`). From level 11 on a bucket has no limit of sub-buckets and this is not\nanswered.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -990,7 +1061,7 @@
           "buckets"
         ],
         "summary": "Check a policy for a sub-bucket without setting it",
-        "description": "Says whether `putSubBucket` would take the policy, as a document, every fault of it, located, and\nwhat each of its statements does (ADR-0032). Nothing is stored, and nothing is changed. A policy\nthat is refused is answered 200 with `valid: false` and its faults - never 400; the faults are those\na `putSubBucket` with the same policy is refused with. A put of a valid policy can still be refused\nfor what is not in it: a bucket that is not there, or an 11th sub-bucket, say.\n\nThe body is the put's own, with `policy` required: a sub-bucket without a policy has nothing to\nvalidate. It is authorized as the put is, `s3:PutSubBucket` on the bucket, and neither the bucket\nnor the sub-bucket is looked up: their names only confine the document.\n\n`Idempotency-Key` is accepted and has no effect, since nothing is changed, as for `signIn` and\n`unlockSession`. With a session the CSRF token is required, as for every POST. A body that gives\n`policy` twice, in any case, is refused with 400.\n",
+        "description": "Says whether `putSubBucket` would take the policy, as a document, every fault of it, located, and\nwhat each of its statements does (ADR-0032). Nothing is stored, and nothing is changed. A policy\nthat is refused is answered 200 with `valid: false` and its faults - never 400; the faults are those\na `putSubBucket` with the same policy is refused with. A put of a valid policy can still be refused\nfor what is not in it: a bucket that is not there, or an 11th sub-bucket below metadata level 11, say.\n\nThe body is the put's own, with `policy` required: a sub-bucket without a policy has nothing to\nvalidate. It is authorized as the put is, `s3:PutSubBucket` on the bucket, and neither the bucket\nnor the sub-bucket is looked up: their names only confine the document.\n\n`Idempotency-Key` is accepted and has no effect, since nothing is changed, as for `signIn` and\n`unlockSession`. With a session the CSRF token is required, as for every POST. A body that gives\n`policy` twice, in any case, is refused with 400.\n",
         "x-cactusfs-action": "s3:PutSubBucket",
         "parameters": [
           {
@@ -1378,6 +1449,282 @@
         "responses": {
           "204": {
             "description": "Removed, or there were none."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/buckets/{bucket}/transformations": {
+      "get": {
+        "operationId": "getBucketTransformations",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "Get the name transformations of a bucket",
+        "description": "The rules by which objects of the bucket whose file names fit a pattern are copied into a sub-bucket of\na target bucket (ADR-0044), in the order they were given, with who set them and when. The copies are\nmade as `owner`. A bucket without rules is answered too, with none and no `owner`, as for lifecycle\nrules.\n",
+        "x-cactusfs-action": "s3:GetBucketTransformation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The rules, in the order they were given, or that there are none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketTransformations"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putBucketTransformations",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "Set the name transformations of a bucket",
+        "description": "Replaces the bucket's name transformations (ADR-0044) with 1 to 100 rules. A rule copies each new object\nwhose key begins with `prefix` and whose file name - the part of the key after its last slash - fits\n`pattern` into `target_bucket`, as `<item>/<uuid>.<extension>`: into the sub-bucket named by the item,\nwhich is created when it is missing and reused when it is there. The UUID is made by the server from\nthe rule and the write, so that the same write is never copied twice; the source is never changed.\n\nA rule without `id` is new, and the server gives it one. A rule with `id` keeps it, and must be one\nof the bucket's rules already (otherwise 400): keep the IDs of the rules that are edited, so that the\ncopies they make keep their names. A label is at most 128 bytes of text, a prefix at most 1024 bytes.\n\nThe caller becomes the owner of every rule, as they authenticated - a user of the console, an API\nkey, or the root key - and every copy is made as them, rebuilt at each copy: what they may not do the\nrules do not do, and they stop when the key is revoked or the user removed. The caller must hold\n`s3:PutBucketTransformation` on the bucket and `s3:PutObject` on every target bucket (403 otherwise,\naudited); a target that is not there is refused with 400. Rules that do not keep to these rules are\nrefused with 400 and the problem code `InvalidArgument`, and the rules the bucket had are kept. Needs\nmetadata level 11: while a member of an older release remains, it is refused with 503. The change is\naudited.\n",
+        "x-cactusfs-action": "s3:PutBucketTransformation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BucketTransformationsPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Set. The rules as they are kept, each with its ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketTransformations"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The rules cannot be kept, a rule's `id` is not one of the bucket's, or a target bucket is not there\n(`code` is `InvalidArgument`); `detail` says why.\n",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A member of the cluster is of a release below metadata level 11 and could not apply the rules, or\nthe metadata cannot be changed now (`code` is `ServiceUnavailable`). Nothing was changed.\n",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteBucketTransformations",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "Remove the name transformations of a bucket",
+        "description": "Removes every name transformation of the bucket: nothing is copied by a rule from then on, and what was\nwaiting to be copied is not. Copies already made stay. It is asked as setting them is. The change is\naudited.\n",
+        "x-cactusfs-action": "s3:PutBucketTransformation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed, or there were none."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/buckets/{bucket}/transformations/test": {
+      "post": {
+        "operationId": "testBucketTransformations",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "Try a name against the name transformations of a bucket",
+        "description": "Says what each enabled rule of the bucket makes of `name` - a key, or a bare file name, which is a key\nwithout a slash: whether it matches, the parts it reads, and the shape of the copy's key, with\n`00000000-0000-8000-8000-000000000000` in place of the UUID a write would be given. It reads the rules\nonly: no object is read, and nothing is written. A bucket without enabled rules is answered with no\nresults. It is authorized as reading the rules is, `s3:GetBucketTransformation` on the bucket.\n\n`Idempotency-Key` is accepted and has no effect, since nothing is changed, as for the validations of\npolicies. With a session the CSRF token is required, as for every POST.\n",
+        "x-cactusfs-action": "s3:GetBucketTransformation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransformTestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What each enabled rule makes of the name, in the order of the rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransformTestResults"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name cannot be a key (`code` is `InvalidArgument`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/buckets/{bucket}/transformations/status": {
+      "get": {
+        "operationId": "getBucketTransformationStatus",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "How the name transformations of a bucket are getting on",
+        "description": "What the node that leads the metadata group, which makes the copies of new objects, says of the\nbucket's transformations: what waits, what was copied, and what was not and why - by fixed reasons,\nnever with keys. Any node answers; it asks the leader. The counts are the leader's own and begin\nagain when another node comes to lead, but for `pending` and `lost`, which the metadata keeps. A\ncopy made by `startBucketTransformationRun` is counted in its activity, not here. 503 when there is\nno leader to ask.\n",
+        "x-cactusfs-action": "s3:GetBucketTransformation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state of the transformations as the leader has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransformStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/buckets/{bucket}/transformations/runs": {
+      "post": {
+        "operationId": "startBucketTransformationRun",
+        "tags": [
+          "activities"
+        ],
+        "summary": "Run the name transformations of a bucket over its objects now",
+        "description": "Starts an activity (`transform-run`, ADR-0040) that walks the current objects of the bucket - or those\nunder `prefix` - and applies the enabled rules to them, or only the rule `rule_id`. It is how objects\nthat were there before the rules are copied; one copied already is found and counted, never copied\ntwice. It is answered at once with 202 and goes on in the node that took it, under the node's\ngovernor, after the caller has gone. Follow it in `GET /activities/{id}` and stop it with\n`POST /activities/{id}/cancel`.\n\nStarting it needs `s3:PutBucketTransformation` on the bucket and listing it (403 otherwise,\naudited); the copies are still made as the rules' owner, each asked of the authorizer as a copy of a\nnew object is. 400 when `rule_id` is not an enabled rule of the bucket, or the bucket has no rules.\n429 when the caller has 8 activities under way on the node, or the node 256.\n",
+        "x-cactusfs-action": "s3:PutBucketTransformation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransformRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The run was started; `Location` is where it is followed.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activity"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`rule_id` is not an enabled rule of the bucket, or the bucket has no rules (`code` is\n`InvalidArgument`).\n",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Problem"
@@ -2950,7 +3297,7 @@
           "users"
         ],
         "summary": "Change a user",
-        "description": "Replaces the groups, the roles and the state of a user, and the password when one is given. A new\npassword ends every console session of the user at once - locked ones too, and that of the caller\nwhen the caller changes their own: the next request of such a session answers 401. With `If-Match`\nthe change is made only while the user is of that `version` (412 `PreconditionFailed` otherwise).\n",
+        "description": "Replaces the groups, the roles and the state of a user, and the password when one is given. A new\npassword ends every console session of the user at once - locked ones too, and that of the caller\nwhen the caller changes their own: the next request of such a session answers 401. With `If-Match`\nthe change is made only while the user is of that `version` (412 `PreconditionFailed` otherwise).\nWhen the sessions are ended - a new password, the user disabled - the name transformations the user\nset through the console are turned off (ADR-0044); when that cannot be done now the answer is 503\nwith the problem code `OwnedNotStopped`: the change itself was made, and turning them off is tried\nagain in the background; if that keeps failing, an administrator should disable the user or remove\nthe rules.\n",
         "x-cactusfs-action": "admin:PutUser",
         "parameters": [
           {
@@ -3046,7 +3393,7 @@
           "users"
         ],
         "summary": "End every session of a user and revoke every API key of theirs",
-        "description": "Ends every console session of the user, on every node, and deletes every API key of theirs\n(PLAN Goal Y). The user is not changed: they can sign in again with their password, and an\nadministrator can make them new keys; to stop a user at once and for good, disable them. Needs\n`admin:PutUser` and `admin:DeleteAPIKey` on the user, both asked before anything is done - a refusal\nof either is audited and nothing is changed. The sessions are ended in one change, recorded in the\naudit trail; each key is deleted with a record of its own. It is not one change: a key that could\nnot be deleted, or was made meanwhile, is listed in `keys_left`, and asking again revokes it.\n",
+        "description": "Ends every console session of the user, on every node, and deletes every API key of theirs\n(PLAN Goal Y). The user is not changed: they can sign in again with their password, and an\nadministrator can make them new keys; to stop a user at once and for good, disable them. Needs\n`admin:PutUser` and `admin:DeleteAPIKey` on the user, both asked before anything is done - a refusal\nof either is audited and nothing is changed. The sessions are ended in one change, recorded in the\naudit trail; each key is deleted with a record of its own. It is not one change: a key that could\nnot be deleted, or was made meanwhile, is listed in `keys_left`, and asking again revokes it. The\nname transformations the user set through the console are turned off (ADR-0044); when that cannot\nbe done now, `transformations_not_stopped` is true, turning them off is tried again in the background,\nand asking again tries at once.\nIf it keeps failing, an administrator should disable the user or remove the rules.\n",
         "x-cactusfs-action": "admin:PutUser",
         "parameters": [
           {
@@ -4204,7 +4551,7 @@
           "session"
         ],
         "summary": "Set a new password with a link",
-        "description": "Sets a new password with the token of a link. A token that is unknown, used, expired, or of a user who\ncan no longer have it is refused the same way, `InvalidResetToken`. On success every session of the\nuser ends and every other link of theirs stops working. Too many attempts from one address are a 429.\n`Idempotency-Key` is accepted and has no effect.\n",
+        "description": "Sets a new password with the token of a link. A token that is unknown, used, expired, or of a user who\ncan no longer have it is refused the same way, `InvalidResetToken`. On success every session of the\nuser ends and every other link of theirs stops working. Too many attempts from one address are a 429.\n`Idempotency-Key` is accepted and has no effect. The name transformations the user set through the\nconsole are turned off (ADR-0044); when that cannot be done now the answer is 503 with the problem\ncode `OwnedNotStopped`: the password was set and the link is used; turning the rules off is tried\nagain in the background, and if that keeps failing an administrator should disable the user or\nremove the rules.\n",
         "security": [],
         "parameters": [
           {
@@ -5625,6 +5972,26 @@
           }
         }
       },
+      "SubBucketPage": {
+        "type": "object",
+        "description": "One page of the sub-buckets of a bucket, in name order, without their policies.\n`next_start_after` is absent on the last page.\n",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/SubBucketSummary"
+            }
+          },
+          "next_start_after": {
+            "type": "string",
+            "description": "What to give `start_after` for the page that follows: the name of the last sub-bucket of this\npage. Absent when no page follows.\n"
+          }
+        }
+      },
       "TagKey": {
         "type": "string",
         "description": "The key of a tag: 1 to 128 characters - letters, digits, spaces and `+ - = . _ : / @`.\n",
@@ -5732,6 +6099,356 @@
             "items": {
               "$ref": "#/components/schemas/LifecycleRule"
             }
+          }
+        }
+      },
+      "TransformRuleID": {
+        "type": "string",
+        "description": "The ID of a name transformation's rule: 32 lower-case hex characters, given by the server when the rule\nis made and kept while it is edited. It is part of what the names of the copies are made from. Left\nout of a new rule; given, with the rule's own ID, to keep an existing rule when the rules are set\nagain. Always present in an answer. In a run, only that rule is applied; left out, every enabled rule.\n",
+        "pattern": "^[0-9a-f]{32}$"
+      },
+      "NamePattern": {
+        "type": "object",
+        "description": "What a file name must be for a rule to copy it (ADR-0044): exactly an item of `item_length` characters\nof `item_class`, then `sequence_length` digits, then - as `extension` says - a dot and an extension of\n1 to 16 letters and digits. Not a regular expression: it is read in one pass. An item of letters is\nlower-cased; an item that cannot name a sub-bucket is not matched. The file name `0231231.jpg` fits\nitem 6 digits, sequence 1, extension required, and gives the item `023123`, the sequence `1` and the\nextension `jpg`.\n",
+        "required": [
+          "item_length",
+          "item_class",
+          "sequence_length",
+          "extension"
+        ],
+        "properties": {
+          "item_length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 63,
+            "description": "How many characters the item has; it names the sub-bucket."
+          },
+          "item_class": {
+            "type": "string",
+            "enum": [
+              "digits",
+              "alnum"
+            ],
+            "description": "`digits`: digits only; `alnum`: letters and digits, the letters lower-cased."
+          },
+          "sequence_length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9,
+            "description": "How many digits follow the item; 0 for none. They are kept in the copy's metadata."
+          },
+          "extension": {
+            "type": "string",
+            "enum": [
+              "required",
+              "optional",
+              "none"
+            ],
+            "description": "`required`: only a name with an extension; `optional`: with one or without; `none`: only a name\nwithout a dot.\n"
+          }
+        }
+      },
+      "TransformRule": {
+        "type": "object",
+        "description": "One name transformation (ADR-0044): each object whose key begins with `prefix` and whose file name fits\n`pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an\nextension), into the sub-bucket of the item, created when it is missing.\n",
+        "required": [
+          "enabled",
+          "pattern",
+          "target_bucket"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/TransformRuleID"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "What the rule is called, for people - at most 128 bytes of text."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the rule is carried out. A rule that is not copies nothing."
+          },
+          "prefix": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "The keys the rule is about. Left out, or empty, it is every key of the bucket."
+          },
+          "pattern": {
+            "$ref": "#/components/schemas/NamePattern"
+          },
+          "target_bucket": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63,
+            "description": "The bucket the copies go to; it may be the bucket itself."
+          }
+        }
+      },
+      "TransformOwner": {
+        "type": "object",
+        "readOnly": true,
+        "description": "Who set the rules, as they authenticated; the copies are made as them. Nothing secret: an API key is\nnamed by its public ID.\n",
+        "required": [
+          "via"
+        ],
+        "properties": {
+          "user": {
+            "type": "string",
+            "description": "The user; absent for the root key."
+          },
+          "access_key_id": {
+            "type": "string",
+            "description": "The public ID of the API key, or the root key, the rules were set with."
+          },
+          "via": {
+            "type": "string",
+            "description": "How they were signed in. More ways may be added; a client shows one it does not know as it is.",
+            "x-extensible-enum": [
+              "console",
+              "api-key",
+              "root"
+            ]
+          }
+        }
+      },
+      "BucketTransformations": {
+        "type": "object",
+        "description": "The name transformations of a bucket, in the order they were given; none is an empty list, without\n`owner` and `set_at`.\n",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/TransformRule"
+            }
+          },
+          "owner": {
+            "$ref": "#/components/schemas/TransformOwner"
+          },
+          "set_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "description": "When the rules were set."
+          }
+        }
+      },
+      "BucketTransformationsPut": {
+        "type": "object",
+        "description": "What the name transformations of a bucket are to be. To have none, remove them.",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/TransformRule"
+            }
+          }
+        }
+      },
+      "TransformTestRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "A key, or a bare file name, to try."
+          }
+        }
+      },
+      "TransformTest": {
+        "type": "object",
+        "description": "What one enabled rule makes of the name tried.",
+        "required": [
+          "rule_id",
+          "target_bucket",
+          "matched"
+        ],
+        "properties": {
+          "rule_id": {
+            "$ref": "#/components/schemas/TransformRuleID"
+          },
+          "label": {
+            "type": "string"
+          },
+          "target_bucket": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "boolean",
+            "description": "Whether the rule would copy an object of this name."
+          },
+          "item": {
+            "type": "string",
+            "description": "When it matched, the item - the sub-bucket the copy goes to."
+          },
+          "sequence": {
+            "type": "string",
+            "description": "When it matched, the digits after the item; empty for a pattern without them."
+          },
+          "extension": {
+            "type": "string",
+            "description": "When it matched, the extension, without its dot; empty for a name without one."
+          },
+          "target_key": {
+            "type": "string",
+            "description": "When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the\nUUID a write is given.\n"
+          },
+          "reason": {
+            "type": "string",
+            "description": "When it did not match, why: `prefix` - the key does not begin with the rule's prefix; `pattern` -\nthe file name does not fit the pattern. More reasons may be added; a client shows one it does not\nknow as it is.\n",
+            "x-extensible-enum": [
+              "prefix",
+              "pattern"
+            ]
+          }
+        }
+      },
+      "TransformTestResults": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/TransformTest"
+            }
+          }
+        }
+      },
+      "TransformSkip": {
+        "type": "object",
+        "required": [
+          "reason",
+          "count"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Why objects were not copied, a reason that does not heal by itself, so the object is not tried\nagain: `no_match` - no enabled rule is about it; `owner_gone` - the owner of the rules is no longer\nwho set them (removed, disabled, a key revoked or expired, a password changed); `access_denied` -\nthe owner may not read the object, create the sub-bucket or write the copy; `no_target_bucket`;\n`quota` - the target has no room; `sse_c` - an object under a customer's key, which is never read;\n`transform_output` - a copy a transformation made; `source_gone` - the version is no longer the\nobject's (a newer write is copied by its own row); `replica` - a version that arrived by\nreplication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -\na new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,\nand is not tried again (a run over the bucket may copy it). More reasons may be added; a client\nshows one it does not know as it is.\n",
+            "x-extensible-enum": [
+              "no_match",
+              "owner_gone",
+              "access_denied",
+              "no_target_bucket",
+              "quota",
+              "sse_c",
+              "transform_output",
+              "source_gone",
+              "replica",
+              "rejected",
+              "gave_up"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "TransformStatus": {
+        "type": "object",
+        "description": "The name transformations of one bucket, as the node that leads the metadata group has them. A node of\nan older release that leads cannot be asked: `state` is then `unsupported` and the figures are 0.\n",
+        "required": [
+          "state",
+          "pending",
+          "copied",
+          "already",
+          "failed",
+          "lost",
+          "skipped"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "`ok` when the last attempt succeeded or nothing waits; `retrying` after a failure that is tried\nagain, with a growing pause; `stalled` when copies fail on every attempt and somebody has to act;\n`unsupported` when the leader is of a release that cannot say. A newer release may add to the\nlist.\n",
+            "x-extensible-enum": [
+              "ok",
+              "retrying",
+              "stalled",
+              "unsupported"
+            ]
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "New objects waiting to be dealt with, as the metadata counts them."
+          },
+          "oldest_pending_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the oldest of them was written. Absent when nothing waits."
+          },
+          "copied": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Copies made since the leader came to lead."
+          },
+          "already": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Objects whose copy was there already - made before by another delivery, a leader before, or a run -\nsince the leader came to lead.\n"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Attempts that failed for a reason that may heal - the metadata or the drives unavailable - and are\ntried again, since the leader came to lead.\n"
+          },
+          "lost": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "New objects that were never dealt with, because more waited than the deployment keeps. Kept in the\nmetadata; it does not begin again. A run over the bucket copies them.\n"
+          },
+          "skipped": {
+            "type": "array",
+            "description": "Objects not copied, by fixed reasons - never with their keys - since the leader came to lead.",
+            "items": {
+              "$ref": "#/components/schemas/TransformSkip"
+            }
+          },
+          "last_success_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the leader last dealt with an object. Absent when it has not since it came to lead."
+          },
+          "last_error_class": {
+            "type": "string",
+            "description": "The class of the last failure that is tried again - never its words, a key or a name. Among them\n`unavailable` (the metadata, the drives or the node that leads could not be reached), `timeout`,\n`integrity` (the source failed its checksums and waits to be healed), `key_unavailable` (the KMS\nkey of the object could not be had), `unsupported_format` and `internal`. Absent when the last\nattempt succeeded. The list is not closed.\n"
+          }
+        }
+      },
+      "TransformRunRequest": {
+        "type": "object",
+        "description": "What a run over the objects of a bucket applies; both may be left out.",
+        "properties": {
+          "rule_id": {
+            "$ref": "#/components/schemas/TransformRuleID"
+          },
+          "prefix": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Only the objects whose keys begin with this; left out, every object of the bucket."
           }
         }
       },
@@ -7357,6 +8074,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "transformations_not_stopped": {
+            "type": "boolean",
+            "description": "The name transformations the user set through the console could not be turned off now (ADR-0044);\nit is tried again in the background, and asking again tries at once. Absent when they were, or\nthere were none.\n"
           }
         }
       },
@@ -9375,7 +10096,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own\nwork (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads\nbefore each object. Of the last, `deleted` counts the objects dealt with. More kinds may be added; a client\nshows one it does not know as it is.\n",
+            "description": "A bulk deletion (`delete-keys`, `delete-all`); an upload in flight (`upload`); or a pass of the node's own\nwork (`scrub`, `heal`, `lifecycle`, `gc`, `replication-resync`), which gives way to uploads and downloads\nbefore each object. Of the last, `deleted` counts the objects dealt with. `transform` is the leader's\ncopying of a bucket's new objects by its name transformations, and `transform-run` a run of them over\nthe objects there are (`startBucketTransformationRun`); of these, `deleted` counts the objects dealt\nwith and `refusals` those not copied, by the reasons of `TransformSkip`. More kinds may be added; a\nclient shows one it does not know as it is.\n",
             "x-extensible-enum": [
               "delete-keys",
               "delete-all",
@@ -9384,7 +10105,9 @@
               "heal",
               "lifecycle",
               "gc",
-              "replication-resync"
+              "replication-resync",
+              "transform",
+              "transform-run"
             ]
           },
           "bucket": {
@@ -9473,6 +10196,18 @@
             "type": "integer",
             "format": "int64",
             "description": "The bytes it has to move; -1 when it is not known."
+          },
+          "copied": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Of a `transform-run`, the copies it made. Absent, or 0, for other kinds and from a node of an older\nrelease.\n"
+          },
+          "already": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Of a `transform-run`, the objects whose copy was there already - made before by the leader, or by\nan earlier run - and so were not copied again. Absent, or 0, for other kinds and from a node of an\nolder release.\n"
           },
           "may_cancel": {
             "type": "boolean",

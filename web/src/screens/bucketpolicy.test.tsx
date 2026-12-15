@@ -27,6 +27,11 @@ import {
 import { BucketDetails, type BucketFacts } from './BucketDetails';
 import { BucketPolicySection, SubBucketsSection } from './SubBuckets';
 
+/** One page of sub-buckets, the last: what `GET /buckets/{bucket}/subbucket-pages` answers. */
+function subBucketPage(items: unknown[]): Response {
+  return json(200, { items });
+}
+
 // A bucket's and a sub-bucket's policy with the policy builder (PLAN 9.9,
 // ADR-0032): every criterion of the row - the builder for a bucket's
 // policy, principals kept as written, the warning before a policy open to
@@ -840,7 +845,7 @@ function subNode(validate: Handler = () => json(200, verdict()), more: Record<st
   let policy: unknown = SUB_POLICY;
   return signedIn({
     'GET /policy-catalogue': () => json(200, CATALOGUE),
-    'GET /buckets/photos/subbuckets': () => json(200, [{ name: 'reports', created_at: CREATED }]),
+    'GET /buckets/photos/subbucket-pages': () => subBucketPage([{ name: 'reports', created_at: CREATED }]),
     'GET /buckets/photos/subbuckets/reports': () =>
       json(200, policy === undefined ? { name: 'reports', created_at: CREATED } : { name: 'reports', created_at: CREATED, policy }),
     'PUT /buckets/photos/subbuckets/reports': (call) => {
@@ -1025,7 +1030,7 @@ describe("a sub-bucket's policy with the builder", () => {
 
   it('is made with the builder when a sub-bucket is created, and checked for the name given', async () => {
     const api = subNode(() => json(200, verdict()), {
-      'GET /buckets/photos/subbuckets': () => json(200, []),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([]),
       'POST /buckets/photos/subbuckets/scans/policy/validation': () => json(200, verdict()),
       'PUT /buckets/photos/subbuckets/scans': () => json(200, { name: 'scans', created_at: CREATED }),
     });
@@ -1071,7 +1076,7 @@ describe("a sub-bucket's policy with the builder", () => {
   it('creates nothing whose policy the node finds a fault in', async () => {
     const faults: PolicyFault[] = [{ pointer: '/Statement/0/Action', statement: 0, reason: 'sub-bucket policy: statement 0: no' }];
     const api = subNode(() => json(200, verdict()), {
-      'GET /buckets/photos/subbuckets': () => json(200, []),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([]),
       'POST /buckets/photos/subbuckets/scans/policy/validation': () => json(200, verdict(faults)),
       'PUT /buckets/photos/subbuckets/scans': () => json(200, { name: 'scans', created_at: CREATED }),
     });
@@ -1108,7 +1113,7 @@ describe("a sub-bucket's policy with the builder", () => {
     let faulty = true;
     const api = subNode(() => json(200, verdict()), {
       'GET /policy-catalogue': catalogue,
-      'GET /buckets/photos/subbuckets': () => json(200, []),
+      'GET /buckets/photos/subbucket-pages': () => subBucketPage([]),
       'POST /buckets/photos/subbuckets/scans/policy/validation': () =>
         json(200, faulty ? verdict([{ pointer: '/Statement/0/Action', statement: 0, reason: 'sub-bucket policy: statement 0: no' }]) : verdict()),
       'PUT /buckets/photos/subbuckets/scans': () => json(200, { name: 'scans', created_at: CREATED }),

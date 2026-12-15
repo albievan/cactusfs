@@ -28,6 +28,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/adminapi"
 	"github.com/albievan/cactusfs/internal/adapters/httpsession"
 	"github.com/albievan/cactusfs/internal/adapters/passwords"
+	"github.com/albievan/cactusfs/internal/adapters/s3api"
 	"github.com/albievan/cactusfs/internal/adapters/upgrade/off"
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
@@ -131,6 +132,71 @@ type fixture struct {
 	// explainTrail is where the explanation of access appends its
 	// records; a test can make it fail.
 	explainTrail *switchedTrail
+	// transformLeader is the node that leads, as the use case of name
+	// transformations asks it how they stand; a test says what it answers.
+	transformLeader *scriptedTransforms
+	// transforms is the use case of name transformations (ADR-0044).
+	transforms *app.TransformService
+	// stopFails, when set, is what stopping the transformations of a user
+	// whose sessions are ended fails with, instead of stopping them.
+	stopFails atomic.Pointer[error]
+	// keyListing is the store of the IAM use cases; a test can make its
+	// listing of a user's keys fail.
+	keyListing *failingKeyListing
+}
+
+// failingKeyListing is the IAM store whose listing of a user's API keys a
+// test can make fail.
+type failingKeyListing struct {
+	*porttest.MemIAM
+	fail atomic.Pointer[error]
+}
+
+// ListAPIKeys implements ports.IAMStore.
+func (s *failingKeyListing) ListAPIKeys(ctx context.Context, owner string) ([]iam.APIKey, error) {
+	if err := s.fail.Load(); err != nil {
+		return nil, *err
+	}
+	return s.MemIAM.ListAPIKeys(ctx, owner)
+}
+
+// sessionsEnded is what the IAM use cases and password resets are told
+// when the sessions of a user are ended, as a node tells them: the
+// transformations the user set are stopped - unless a test made it fail.
+func (f *fixture) sessionsEnded(ctx context.Context, user string, at time.Time) error {
+	if err := f.stopFails.Load(); err != nil {
+		return *err
+	}
+	return f.transforms.StopOwner(ctx, user, at)
+}
+
+// scriptedTransforms is the node that leads as one that asks it how the
+// name transformations of a bucket stand meets it: it answers with the
+// status or the error a test set.
+type scriptedTransforms struct {
+	mu     sync.Mutex
+	status ports.TransformStatus
+	err    error
+	asked  []string
+}
+
+func (s *scriptedTransforms) set(status ports.TransformStatus, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status, s.err = status, err
+}
+
+// TransformStatus implements ports.TransformStatusReader.
+func (s *scriptedTransforms) TransformStatus(_ context.Context, bucketName string) (ports.TransformStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, bucketName)
+	if s.err != nil {
+		return ports.TransformStatus{}, s.err
+	}
+	status := s.status
+	status.Bucket = bucketName
+	return status, nil
 }
 
 // switchedTrail is an audit trail whose appends a test can make fail, with
@@ -198,10 +264,11 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	// As a node's: the policy of a bucket is read with its sub-buckets.
 	authz := app.NewAuthorizer(logger, f.clock, f.auditor).WithSubBuckets(meta)
 	f.authz = authz
+	f.keyListing = &failingKeyListing{MemIAM: f.store}
 	f.iam = app.NewIAMService(app.IAMServiceConfig{
-		Store: f.store, Trail: f.store, Authz: authz, Auditor: f.auditor, KMS: kms, Hasher: &porttest.Hasher{},
+		Store: f.keyListing, Trail: f.store, Authz: authz, Auditor: f.auditor, KMS: kms, Hasher: &porttest.Hasher{},
 		Clock: f.clock, Entropy: rand.Reader, Sessions: f.store,
-	})
+	}).WithSessionsEnded(f.sessionsEnded)
 	f.identities = app.NewIdentityService(meta, kms, f.clock, rand.Reader).WithIAM(f.store, f.auditor)
 	generated, err := f.identities.EnsureRoot(ctx, nil)
 	if err != nil {
@@ -293,6 +360,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		updates = func(f *fixture) *app.UpdateService { return f.newUpdates(nil, off.New([]string{"helm upgrade ..."})) }
 	}
 	f.updates = updates(f)
+	subBuckets := app.NewSubBucketService(meta, authz, f.auditor, f.clock, logger)
 	config := adminapi.Config{
 		Updates: f.updates,
 		Quotas:  f.quotas,
@@ -305,7 +373,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		Replication: app.NewReplicationService(app.ReplicationServiceConfig{
 			Buckets: meta, Store: meta, Targets: meta, Authz: authz, Auditor: f.auditor, Usage: meta, Delivery: f.leader, Outbox: meta,
 		}),
-		SubBuckets: app.NewSubBucketService(meta, authz, f.auditor, f.clock, logger),
+		SubBuckets: subBuckets,
 		// The catalogue of tags carries its audit record to the trail, as
 		// targets do.
 		TagDefinitions: app.NewTagDefinitionService(app.TagDefinitionServiceConfig{Store: meta, Authz: authz, Auditor: f.auditor, Clock: f.clock}),
@@ -324,10 +392,30 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	f.explainTrail = &switchedTrail{AuditLog: f.store}
 	config.PolicyTools = app.NewPolicyToolsService(authz, f.auditor)
 	config.BucketLinks = app.NewBucketLinksService(f.store, meta, authz)
+	// Name transformations (ADR-0044): the copies are made through the
+	// same objects and sub-buckets, as the owner of the rules, and Run now
+	// is an activity; their status is asked of a leader a test scripts.
+	rootKey := func(ctx context.Context) (string, error) {
+		root, err := meta.GetRootCredential(ctx)
+		return root.AccessKeyID, err
+	}
+	executor, err := app.NewTransformExecutor(app.TransformExecutorConfig{
+		Objects: objects, SubBuckets: subBuckets, Lookup: meta, IAM: f.store, Sessions: f.watched, RootKey: rootKey,
+		Governor: app.NewGovernor(0), Clock: f.clock, Digest: s3api.ETagDigest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.transformLeader = &scriptedTransforms{status: ports.TransformStatus{State: ports.DeliveryOK, Skipped: map[string]uint64{}}}
+	f.transforms = app.NewTransformService(app.TransformServiceConfig{
+		Buckets: meta, Authz: authz, Auditor: f.auditor, IAM: f.store, Clock: f.clock, Entropy: rand.Reader, Status: f.transformLeader,
+	})
+	config.Transforms = f.transforms
 	// Background work (PLAN Goal AG) deletes through the same objects.
 	f.activities = app.NewActivityService(app.ActivityServiceConfig{
 		NodeID: "node-a", Objects: objects, Authz: authz, IAM: f.store, Sessions: f.watched, Governor: app.NewGovernor(0),
 		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
+		Transforms: executor, TransformRules: meta,
 	})
 	t.Cleanup(func() {
 		if err := f.activities.Close(10 * time.Second); err != nil {
@@ -343,7 +431,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	})
 	f.resets = app.NewPasswordResetService(app.PasswordResetServiceConfig{
 		Users: f.store, Authz: authz, Resets: f.store, Settings: config.MailSettings, Mailer: f.mailer, Hasher: &porttest.Hasher{},
-		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
+		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger, SessionsEnded: f.sessionsEnded,
 	})
 	config.PasswordResets = f.resets
 	config.Explain = app.NewExplainService(app.ExplainServiceConfig{

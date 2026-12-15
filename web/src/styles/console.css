@@ -4536,3 +4536,30 @@ details[open] > summary .node-card-mark {
   width: 100%;
   margin-bottom: 0.2rem;
 }
+
+/* The name transformations of a bucket (PLAN AJ.11): the pattern's parts side
+   by side where there is room, the results of a name tried a line each. */
+.transform-pattern {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.5rem 1rem;
+}
+
+.transform-results {
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.transform-miss {
+  color: var(--muted);
+}
+
+.transform-status {
+  overflow-wrap: anywhere;
+}
+
+.sub-bucket-filter {
+  max-width: 24rem;
+  margin-bottom: 0.5rem;
+}
