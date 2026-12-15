@@ -233,7 +233,9 @@ func TestTheChainIsDecidedAsOneState(t *testing.T) {
 
 // TestAPageOfChildrenKeepsTheirParents: a scope told of a page of the
 // sub-buckets inside a parent keeps what it read of that parent and its
-// own parents, and still reads a child the page did not hold.
+// own parents, decides a listing of a child the page held without reading
+// it, and still reads a child the page did not hold - and any child at all
+// for a request that is not a listing (review of 488b2c0).
 func TestAPageOfChildrenKeepsTheirParents(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -251,14 +253,104 @@ func TestAPageOfChildrenKeepsTheirParents(t *testing.T) {
 	}
 	app.PrimeSubBucketsIn(scope, "site", "a", []bucket.SubBucket{{Name: "a/b"}})
 	before := reads.one.Load()
-	if err := authz.Authorize(scope, get("a/b/k")); err != nil {
+	listing := iam.Request{Principal: bobMayAll, Action: iam.ActionListBucket, Resource: iam.Resource{Bucket: "site"}, ListPrefix: "a/b/"}
+	if err := authz.Authorize(scope, listing); err != nil {
 		t.Fatal(err)
 	}
 	if got := reads.one.Load() - before; got != 0 {
-		t.Errorf("a key of a primed child read the store %d times", got)
+		t.Errorf("a listing of a primed child read the store %d times", got)
+	}
+	if err := authz.Authorize(scope, get("a/b/k")); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads.one.Load() - before; got == 0 {
+		t.Error("a read of a key of a primed child was decided from the page")
 	}
 	if err := authz.Authorize(scope, get("a/c/k")); !errors.Is(err, domain.ErrAccessDenied) {
 		t.Errorf("a child the page did not hold = %v, want its Deny", err)
+	}
+}
+
+// TestAPageNeverHidesADenyThatMoved (review of 488b2c0, finding 1a): a
+// scope told of a first-level page while the Deny was in a/b decides a read
+// of a/b/k after the Deny moved into a from what it reads itself, never
+// from the page's stale a: the Deny holds.
+func TestAPageNeverHidesADenyThatMoved(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSubBucketFixture(t)
+	f.register(t, "site", map[string]string{"a": ""})
+	f.register(t, "site", map[string]string{"a/b": subPolicy("a/b", "Deny", "bob", "s3:GetObject")})
+	authz := app.NewAuthorizer(slog.New(slog.DiscardHandler), f.clock, nil).WithSubBuckets(newAccessReads(f.meta))
+	scope := app.WithRequestScope(ctx)
+	if err := authz.Authorize(scope, iam.Request{Principal: bobMayAll, Action: iam.ActionGetObject, Resource: iam.Resource{Bucket: "site", Key: "top.txt"}}); err != nil {
+		t.Fatal(err)
+	}
+	page, _, err := f.meta.ListSubBucketsPage(ctx, "site", "", "", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.PrimeSubBuckets(scope, "site", page, false)
+	// The Deny moves from a/b into a.
+	f.register(t, "site", map[string]string{"a": subPolicy("a", "Deny", "bob", "s3:GetObject"), "a/b": ""})
+	err = authz.Authorize(scope, iam.Request{Principal: bobMayAll, Action: iam.ActionGetObject, Resource: iam.Resource{Bucket: "site", Key: "a/b/k"}})
+	if !errors.Is(err, domain.ErrAccessDenied) && !errors.Is(err, domain.ErrUnavailable) {
+		t.Errorf("a read of a/b/k after the Deny moved = %v, want refused", err)
+	}
+}
+
+// TestAStaleAbsenceNeverStopsTheChain (review of 488b2c0, finding 1b): a
+// scope that read a as absent, then is told of a page inside a made since -
+// a and a/b with a Deny - never stops the chain at its stale a: the Deny of
+// a/b holds. (A sub-bucket's policy cannot deny a listing, so a read is the
+// request a stale absence could let through.) The page keeps no absence of
+// its parent, and a walk that finds a level absent below which a path is
+// known reads that level again.
+func TestAStaleAbsenceNeverStopsTheChain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSubBucketFixture(t)
+	f.register(t, "site", map[string]string{"z": ""})
+	reads := newAccessReads(f.meta)
+	authz := app.NewAuthorizer(slog.New(slog.DiscardHandler), f.clock, nil).WithSubBuckets(reads)
+	scope := app.WithRequestScope(ctx)
+	get := func(key string) iam.Request {
+		return iam.Request{Principal: bobMayAll, Action: iam.ActionGetObject, Resource: iam.Resource{Bucket: "site", Key: key}}
+	}
+	if err := authz.Authorize(scope, get("a/k")); err != nil {
+		t.Fatal(err)
+	}
+	f.register(t, "site", map[string]string{"a": ""})
+	f.register(t, "site", map[string]string{"a/b": subPolicy("a/b", "Deny", "bob", "s3:GetObject")})
+	page, _, err := f.meta.ListSubBucketsPage(ctx, "site", "a", "", "", 10)
+	if err != nil || len(page) != 1 {
+		t.Fatalf("the page inside a = %+v, %v", page, err)
+	}
+	app.PrimeSubBucketsIn(scope, "site", "a", page)
+	if err := authz.Authorize(scope, get("a/b/k")); !errors.Is(err, domain.ErrAccessDenied) {
+		t.Errorf("a read in a/b after a stale absence of a = %v, want its Deny", err)
+	}
+
+	// A page told of a/b, and the scope then read a as absent: the two
+	// disagree. The level is read again; gone for good, the request is not
+	// decided.
+	if err := f.meta.DeleteSubBucket(ctx, "site", "a/b", audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.meta.DeleteSubBucket(ctx, "site", "a", audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	scope = app.WithRequestScope(ctx)
+	app.PrimeSubBucketsIn(scope, "site", "a", page)
+	if err := authz.Authorize(scope, get("a/k")); err != nil {
+		t.Fatalf("a read in a, gone = %v", err)
+	}
+	before := reads.one.Load()
+	if err := authz.Authorize(scope, get("a/b/y")); !errors.Is(err, domain.ErrUnavailable) {
+		t.Errorf("a read in a/b known from a page while a is read absent = %v, want unavailable", err)
+	}
+	if got := reads.one.Load() - before; got == 0 {
+		t.Error("a was not read again")
 	}
 }
 
@@ -312,8 +404,10 @@ func TestSubBucketServiceNested(t *testing.T) {
 					t.Fatalf("ListPage = %+v, %v, want %v", page, err, tt.wantErr)
 				}
 				if errors.Is(tt.wantErr, domain.ErrAccessDenied) {
-					if records := f.records(t); records[len(records)-1].Outcome != audit.Denied {
-						t.Errorf("the refusal was not audited: %+v", records[len(records)-1])
+					// The record names the parent asked about (review of
+					// 488b2c0), and none for the first level.
+					if records := f.records(t); records[len(records)-1].Outcome != audit.Denied || records[len(records)-1].Details["parent"] != tt.parent {
+						t.Errorf("the refusal was not audited with its parent %q: %+v", tt.parent, records[len(records)-1])
 					}
 				}
 				return

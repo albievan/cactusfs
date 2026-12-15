@@ -49,7 +49,11 @@ only ADR-0039 allows.
    (400 `InvalidArgument` "there is no target sub-bucket" - Put never creates it); then
    `Depth(p) + 1 <= MaxDepth` of the setting (400 `SubBucketTooDeep`). Authorization
    comes before existence, so who may not write learns nothing of what is there. Audit
-   targets name `<bucket>/<p>`.
+   targets name `<bucket>/<p>`. The deployment's settings are read after the bucket and
+   before the sub-bucket, so below level 12 such a rule is 503 whatever the path; the
+   order of what the caller is told is unchanged. When the executor finds an item's
+   sub-bucket missing it looks up `p` first, and a `p` that is gone is the skip
+   `no_target_sub_bucket` without a creation asked at every write.
 6. **Later changes.** A target sub-bucket removed after the rule was saved is a skip
    `no_target_sub_bucket`, and is never made again: re-creating it would undo whoever
    removed it, and its policy. A depth lowered later is a skip `sub_bucket_too_deep` for

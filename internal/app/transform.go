@@ -750,6 +750,21 @@ func (e *TransformExecutor) subBucket(ctx context.Context, principal iam.Princip
 	case !errors.Is(err, domain.ErrSubBucketNotFound):
 		return "", err
 	}
+	if parent := bucket.Parent(path); parent != "" {
+		// The rule's target sub-bucket is looked up before the item's is
+		// made: one that is gone is told without a creation that would be
+		// refused - and audited, when the owner's right was in its own
+		// policy - at every write.
+		_, err := e.cfg.Lookup.GetSubBucket(ctx, target, parent)
+		switch {
+		case errors.Is(err, domain.ErrSubBucketNotFound):
+			return ReasonNoTargetSubBucket, nil
+		case errors.Is(err, domain.ErrBucketNotFound):
+			return ReasonNoTargetBucket, nil
+		case err != nil:
+			return "", err
+		}
+	}
 	_, err = e.cfg.SubBuckets.Create(ctx, principal, target, path, nil)
 	switch {
 	case err == nil, errors.Is(err, domain.ErrSubBucketExists):

@@ -189,6 +189,34 @@ func (k *subBucketsOf) lookup(path string) (document []byte, registered, known b
 	return nil, false, k.complete && strings.IndexByte(path, '/') < 0
 }
 
+// lookupFor is lookup as a request of action may rely on it: what a list
+// told of a path (a page, or the completeness of the first level) answers
+// only a listing - the decisions those lists are read for. Any other action
+// is decided only from what the scope read itself, so a stale page cannot
+// allow a read or a write: a path the scope did not read is unknown to it.
+func (k *subBucketsOf) lookupFor(path string, action iam.Action) (document []byte, registered, known bool) {
+	document, registered, known = k.lookup(path)
+	if !known || listingAction(action) {
+		return document, registered, known
+	}
+	if _, read := k.readAt[path]; !read {
+		return nil, false, false
+	}
+	return document, registered, true
+}
+
+// registeredBelow reports whether the scope knows a path of chain deeper
+// than chain[i] to be registered: chain[i] is then registered too, since a
+// sub-bucket is made only inside one that is (ADR-0039).
+func (k *subBucketsOf) registeredBelow(chain []string, i int) bool {
+	for _, deeper := range chain[i+1:] {
+		if _, ok := k.documents[deeper]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // learn keeps what the read numbered at of the one sub-bucket path found:
 // subs holds it, or it is not registered. What it was parsed to before is
 // forgotten.
@@ -297,19 +325,41 @@ func (a *Authorizer) subBucketPolicies(ctx context.Context, scope *requestScope,
 	defer scope.mu.Unlock()
 	known := scope.subBuckets[bucketName]
 	consulted := 0
-	for _, path := range chain {
-		document, registered, ok := known.lookup(path)
+	readNow := func(path string) error {
+		access, err := a.readAccess(ctx, *source, bucketName, path)
+		if err != nil {
+			return err
+		}
+		if err := scope.samePolicy(bucketName, access.Policy); err != nil {
+			return err
+		}
+		scope.reads++
+		known = scope.learnSubBucket(bucketName, path, access.SubBuckets, scope.reads)
+		return nil
+	}
+	for i, path := range chain {
+		document, registered, ok := known.lookupFor(path, req.Action)
+		fresh := false
 		if !ok {
-			access, err := a.readAccess(ctx, *source, bucketName, path)
-			if err != nil {
+			if err := readNow(path); err != nil {
 				return nil, nil, err
 			}
-			if err := scope.samePolicy(bucketName, access.Policy); err != nil {
-				return nil, nil, err
-			}
-			scope.reads++
-			known = scope.learnSubBucket(bucketName, path, access.SubBuckets, scope.reads)
 			document, registered, _ = known.lookup(path)
+			fresh = true
+		}
+		if !registered && known.registeredBelow(chain, i) {
+			// Absent, yet something inside it is known registered: one of
+			// the two is stale. The level is read again; still absent, the
+			// two are no one state, and the request is not decided.
+			if !fresh {
+				if err := readNow(path); err != nil {
+					return nil, nil, err
+				}
+				document, registered, _ = known.lookup(path)
+			}
+			if !registered {
+				return nil, nil, fmt.Errorf("%w: sub-bucket %s/%s is gone while one inside it is known", domain.ErrUnavailable, bucketName, path)
+			}
 		}
 		consulted++
 		if !registered {
@@ -789,7 +839,14 @@ func primeSubBuckets(ctx context.Context, bucketName, parent string, subs []buck
 	}
 	known := newSubBucketsOf(subs, complete && parent == "")
 	if parent != "" {
+		// The page was read inside parent, so parent and every sub-bucket
+		// it is in were registered then: what the scope read of them is
+		// kept, but never that one is absent - that would stop the walk
+		// above the children's policies. Such a level is read again.
 		for _, path := range bucket.SubBucketChain(parent + "/") {
+			if _, registered, ok := before.lookup(path); ok && !registered {
+				continue
+			}
 			known.keep(before, path)
 		}
 	}
@@ -851,7 +908,7 @@ func (a *Authorizer) scopedPolicy(ctx context.Context, scope *requestScope, req 
 		// the scope knows it; none for a request in none.
 		asked := ""
 		if name, in := subBucketOf(req); in {
-			if _, _, known := scope.subBuckets[bucketName].lookup(name); !known {
+			if _, _, known := scope.subBuckets[bucketName].lookupFor(name, req.Action); !known {
 				asked = name
 			}
 		}
@@ -1123,7 +1180,13 @@ func (a *Authorizer) refused(ctx context.Context, req iam.Request, source iam.So
 		slog.String("source", string(source)),
 	)
 	if a.auditor != nil {
-		a.auditor.denied(ctx, req, map[string]string{"reason": reason, "source": string(source)})
+		details := map[string]string{"reason": reason, "source": string(source)}
+		if req.Action == iam.ActionListSubBuckets && req.Follows != nil && req.Follows.ListPrefix != "" {
+			// A level of nested sub-buckets (ADR-0039): the record names
+			// the parent asked about, a path the use case validated.
+			details["parent"] = strings.TrimSuffix(req.Follows.ListPrefix, "/")
+		}
+		a.auditor.denied(ctx, req, details)
 	}
 }
 

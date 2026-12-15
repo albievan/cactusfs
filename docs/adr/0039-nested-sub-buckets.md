@@ -64,9 +64,16 @@ number 0039 for this change, now at schema 12.
    after (`iam.Request.SubBucketPolicies`). A Deny in `a` holds for every key of `a/b`; an
    Allow in `a/b` grants what `a` and the bucket are silent about. An anonymous caller is
    let in by none and refused by any Deny. A child follows its parent as a first-level
-   sub-bucket follows its bucket (ADR-0038). Each sub-bucket on the chain is one read,
-   as ADR-0043 reads one (`GetSubBucketAccess`); the explanation of a decision cites the
-   sub-bucket of each statement it names.
+   sub-bucket follows its bucket (ADR-0038). Each sub-bucket on the chain is read as
+   ADR-0043 reads one (`GetSubBucketAccess`), outermost first, stopping at the first that
+   is not registered. Levels one request read at different moments are decided together
+   only once each older read has been read again and found the same, the bucket's policy
+   included (else 503): a chain of n levels new to a request costs at most 2n-1 reads, and
+   nothing for further keys of the same chain. What a page of sub-buckets told a request
+   decides only its listings; a read, a write or any other action is decided from the
+   sub-buckets the request read itself. A level found absent beneath which a path is known
+   registered is read again, and refused with 503 if it is still absent. The explanation
+   of a decision cites the sub-bucket of each statement it names.
 7. **Lists by parent.** `listSubBucketPages` gains an optional `parent` (a path, at most
    895 bytes): without it the first level, as today; with it the children of that
    sub-bucket. Summaries gain `path` and keep `name` as the last segment, because `name`
@@ -88,8 +95,11 @@ number 0039 for this change, now at schema 12.
 ## Consequences
 
 - A key may be in up to 15 registered sub-buckets; authorizing it reads each on its
-  chain, so the cost of a decision grows with the depth (at most 15 reads), never with the
-  number of sub-buckets.
+  chain, so the cost of a decision grows with the depth (at most 2n-1 reads for n levels,
+  29 at the deepest), never with the number of sub-buckets.
+- Residual: a policy changed and changed back between two reads of one request (ABA) is
+  not seen, as it was not before nesting; each decision is still of a state that was
+  committed.
 - A deep sub-bucket leaves little of a key's 1024 bytes for the object's own name.
 - Nothing bounds the number of sub-buckets (ADR-0043); depth adds no new bound on it.
 - A depth lowered later leaves deeper sub-buckets that cannot be made again once removed.

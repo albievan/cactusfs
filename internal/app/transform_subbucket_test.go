@@ -53,6 +53,13 @@ func catalogueDeny(path string) string {
 		`"Action":"s3:PutObject","Resource":"arn:aws:s3:::catalogue/` + path + `/*"}]}`
 }
 
+// catalogueAllow is a policy of the catalogue's sub-bucket path that lets
+// alice write its keys.
+func catalogueAllow(path string) string {
+	return `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/alice"},` +
+		`"Action":"s3:PutObject","Resource":"arn:aws:s3:::catalogue/` + path + `/*"}]}`
+}
+
 // TestPutTransformationsIntoASubBucket (PLAN AK.4, ADR-0045 item 5): saving
 // a rule into a sub-bucket asks s3:PutObject on its keys with the chain
 // judged, then the bucket, then the sub-bucket - never made - then the
@@ -211,6 +218,29 @@ func TestApplyIntoANestedSubBucket(t *testing.T) {
 			want: app.TransformSkipped, reason: app.ReasonNoTargetSubBucket,
 		},
 		{
+			// Review of 488b2c0: the owner's right to write there was in the
+			// removed sub-bucket's own policy. The item's sub-bucket is not
+			// asked for - no refusal audited, no proposal refused - at every
+			// write.
+			name: "the target sub-bucket was removed, the owner's right was in it",
+			subs: [][2]string{{"shelf", catalogueAllow("shelf")}},
+			change: func(t *testing.T, f *transformFixture) {
+				t.Helper()
+				if err := f.subs.Delete(t.Context(), porttest.Root(), "catalogue", "shelf"); err != nil {
+					t.Fatal(err)
+				}
+				// alice now reads the source and nothing else of her own:
+				// her right to write under shelf was its policy's.
+				readsUploads := iam.Document{Version: iam.PolicyVersion, Statements: []iam.Statement{{
+					Effect: iam.Allow, Actions: []string{"s3:GetObject", "s3:GetObjectTagging"}, Resources: []string{"arn:aws:s3:::uploads/*"},
+				}}}
+				identity := f.users.users["alice"]
+				identity.Policies = []iam.Document{readsUploads}
+				f.users.users["alice"] = identity
+			},
+			want: app.TransformSkipped, reason: app.ReasonNoTargetSubBucket,
+		},
+		{
 			name: "the depth lowered under a new item", subs: [][2]string{{"shelf", ""}},
 			change: func(t *testing.T, f *transformFixture) { f.setDepth(t, 1) }, want: app.TransformSkipped, reason: app.ReasonSubBucketTooDeep,
 		},
@@ -236,8 +266,16 @@ func TestApplyIntoANestedSubBucket(t *testing.T) {
 			if tt.change != nil {
 				tt.change(t, f)
 			}
+			from := len(f.trail(t))
 			ref := v.Ref()
 			result := f.apply(t, rules, "0231231.jpg", &ref)
+			if tt.reason == app.ReasonNoTargetSubBucket {
+				for _, r := range f.trail(t)[from:] {
+					if r.Action == string(iam.ActionPutSubBucket) {
+						t.Errorf("the item's sub-bucket was asked for under a removed target: %+v", r)
+					}
+				}
+			}
 			if result.Outcome != tt.want || result.Reason != tt.reason {
 				t.Fatalf("Apply = %+v, want %s %s", result, tt.want, tt.reason)
 			}

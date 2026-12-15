@@ -201,12 +201,12 @@ func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal
 	visible, ended, err := s.visibleSubBuckets(ctx, principal, bucketName, parent, startAfter, namePrefix, limit+1)
 	switch {
 	case (errors.Is(err, domain.ErrBucketNotFound) || errors.Is(err, domain.ErrSubBucketNotFound)) && !listsLevel:
-		return SubBucketPage{}, s.refuse(ctx, asked, err)
+		return SubBucketPage{}, s.refuse(ctx, followed, err)
 	case errors.Is(err, errSubBucketsOutOfTime) && !listsLevel:
 		// Nothing shown in the time of a call: whoever may not list the
 		// level is refused, as whoever sees nothing of it is, and the
 		// refusal is audited - the failure would say that it is there.
-		if refused := s.refuse(ctx, asked, nil); refused != nil {
+		if refused := s.refuse(ctx, followed, nil); refused != nil {
 			return SubBucketPage{}, refused
 		}
 		return SubBucketPage{}, err
@@ -231,7 +231,7 @@ func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal
 			some, _, err := s.visibleSubBuckets(ctx, principal, bucketName, parent, "", "", 1)
 			switch {
 			case errors.Is(err, domain.ErrBucketNotFound), errors.Is(err, domain.ErrSubBucketNotFound):
-				return SubBucketPage{}, s.refuse(ctx, asked, err)
+				return SubBucketPage{}, s.refuse(ctx, followed, err)
 			case errors.Is(err, errSubBucketsOutOfTime):
 				// Not found in time is not seen: refused, fail-closed.
 			case err != nil:
@@ -240,7 +240,7 @@ func (s *SubBucketService) listPage(ctx context.Context, principal iam.Principal
 			seesSome = len(some) > 0
 		}
 		if !seesSome {
-			if err := s.refuse(ctx, asked, nil); err != nil {
+			if err := s.refuse(ctx, followed, nil); err != nil {
 				return SubBucketPage{}, err
 			}
 		}

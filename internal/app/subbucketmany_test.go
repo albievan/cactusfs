@@ -190,10 +190,13 @@ func getAll(ctx context.Context, objects *app.ObjectService, principal iam.Princ
 }
 
 // TestAPartialListNeverSkipsASubBucketPolicy: a request scope that was told
-// a page of the sub-buckets of a bucket - not all of them - decides a key
-// in a sub-bucket the page does not hold by reading that sub-bucket, and
-// never as a key in no sub-bucket: its Deny holds. Only a list that is all
-// the bucket has lets a key outside it go unread.
+// a page of the sub-buckets of a bucket - not all of them - decides a
+// listing in a sub-bucket the page does not hold by reading that
+// sub-bucket, and never as a listing in no sub-bucket; only a list that is
+// all the bucket has lets one outside it go unread. A read or a write is
+// never decided from a page at all (review of 488b2c0): the sub-bucket is
+// read, once a scope, and its Deny holds - even after a page that claimed to
+// be all there is.
 func TestAPartialListNeverSkipsASubBucketPolicy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -217,44 +220,65 @@ func TestAPartialListNeverSkipsASubBucketPolicy(t *testing.T) {
 		subs     []bucket.SubBucket
 		complete bool
 		key      string
-		denied   bool
-		reads    int64
+		// denied is what the store's policies say of a get and a put;
+		// listReads the reads a listing of the key's sub-bucket costs
+		// after the page.
+		denied    bool
+		listReads int64
 	}{
-		"the first page, a key after it":                  {subs: first, key: "s01400/a", denied: true, reads: 1},
-		"the second page, a key before it":                {subs: second, key: "s00002/a", denied: true, reads: 1},
-		"a page of a prefix, a key outside it":            {subs: filtered, key: "s01400/a", denied: true, reads: 1},
-		"a page of ten, a key after it":                   {subs: small, key: "s01400/a", denied: true, reads: 1},
+		"the first page, a key after it":                  {subs: first, key: "s01400/a", denied: true, listReads: 1},
+		"the second page, a key before it":                {subs: second, key: "s00002/a", denied: true, listReads: 1},
+		"a page of a prefix, a key outside it":            {subs: filtered, key: "s01400/a", denied: true, listReads: 1},
+		"a page of ten, a key after it":                   {subs: small, key: "s01400/a", denied: true, listReads: 1},
 		"the first page, a key on it":                     {subs: first, key: "s00002/a", denied: true},
 		"the first page, an allowed key on it":            {subs: first, key: "s00003/a"},
 		"the second page, the key on it":                  {subs: second, key: "s01400/a", denied: true},
-		"the first page, an allowed key after it":         {subs: first, key: "s01401/a", reads: 1},
-		"the first page, a sub-bucket nobody registered":  {subs: first, key: "s99999/a", reads: 1},
-		"nothing told, a key in a sub-bucket":             {key: "s01400/a", denied: true, reads: 1},
-		"all there is of a bucket with none, a key of it": {complete: true, key: "s01400/a"},
+		"the first page, an allowed key after it":         {subs: first, key: "s01401/a", listReads: 1},
+		"the first page, a sub-bucket nobody registered":  {subs: first, key: "s99999/a", listReads: 1},
+		"nothing told, a key in a sub-bucket":             {key: "s01400/a", denied: true, listReads: 1},
+		"all there is of a bucket with none, a key of it": {complete: true, key: "s01400/a", denied: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			reads := newAccessReads(meta)
 			authz := app.NewAuthorizer(slog.New(slog.DiscardHandler), porttest.NewClock(testNow), nil).WithSubBuckets(reads)
+			prime := func(scope context.Context) {
+				// The policy of the bucket is read first, at the top: no
+				// sub-bucket is read with it.
+				if err := authz.Authorize(scope, iam.Request{Principal: bobMayAll, Action: iam.ActionGetObject, Resource: iam.Resource{Bucket: "site", Key: "top.txt"}}); err != nil {
+					t.Fatal(err)
+				}
+				if tt.subs != nil || tt.complete {
+					app.PrimeSubBuckets(scope, "site", tt.subs, tt.complete)
+				}
+			}
+
+			// A listing is decided from the page where the page knows.
 			scope := app.WithRequestScope(ctx)
-			// The policy of the bucket is read first, at the top: no
-			// sub-bucket is read with it.
-			if err := authz.Authorize(scope, iam.Request{Principal: bobMayAll, Action: iam.ActionGetObject, Resource: iam.Resource{Bucket: "site", Key: "top.txt"}}); err != nil {
-				t.Fatal(err)
-			}
-			if tt.subs != nil || tt.complete {
-				app.PrimeSubBuckets(scope, "site", tt.subs, tt.complete)
-			}
+			prime(scope)
 			before := reads.one.Load()
+			sub, _, _ := strings.Cut(tt.key, "/")
+			listing := iam.Request{Principal: bobMayAll, Action: iam.ActionListBucket, Resource: iam.Resource{Bucket: "site"}, ListPrefix: sub + "/"}
+			if err := authz.Authorize(scope, listing); err != nil {
+				t.Errorf("a listing of %s/ = %v", sub, err)
+			}
+			if got := reads.one.Load() - before; got != tt.listReads {
+				t.Errorf("a listing read %d sub-buckets, want %d", got, tt.listReads)
+			}
+
+			// A get and a put read the sub-bucket themselves, once.
+			scope = app.WithRequestScope(ctx)
+			prime(scope)
+			before = reads.one.Load()
 			for _, action := range []iam.Action{iam.ActionGetObject, iam.ActionPutObject} {
 				err := authz.Authorize(scope, iam.Request{Principal: bobMayAll, Action: action, Resource: iam.Resource{Bucket: "site", Key: tt.key}})
 				if tt.denied != errors.Is(err, domain.ErrAccessDenied) || (!tt.denied && err != nil) {
 					t.Errorf("%s %s = %v, want denied %v", action, tt.key, err, tt.denied)
 				}
 			}
-			if got := reads.one.Load() - before; got != tt.reads {
-				t.Errorf("the scope read %d sub-buckets, want %d", got, tt.reads)
+			if got := reads.one.Load() - before; got != 1 {
+				t.Errorf("a get and a put read %d sub-buckets, want 1", got)
 			}
 			if reads.whole.Load() != 0 {
 				t.Error("the authorizer read every sub-bucket of the bucket")
