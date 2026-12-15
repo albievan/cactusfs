@@ -1215,6 +1215,7 @@ func citationsOf(citations []app.Citation) []api.CitedStatement {
 		if c.Readable {
 			document, statement := c.Document, c.Statement
 			out[i].Policy, out[i].DocumentIndex, out[i].StatementIndex, out[i].Sid = stringOrNil(c.Policy), &document, &statement, stringOrNil(c.Sid)
+			out[i].SubBucket = stringOrNil(c.SubBucket)
 		}
 	}
 	return out

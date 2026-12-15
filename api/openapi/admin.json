@@ -808,7 +808,7 @@
           "buckets"
         ],
         "summary": "List the sub-buckets of a bucket, a page at a time",
-        "description": "One page of the sub-buckets of the bucket (ADR-0017, ADR-0043), in name order, without their policies:\nat most `limit`, after `start_after`, of names that begin with `prefix`. A bucket may have any number\nof sub-buckets; the pages reach them all. The next page is asked with `start_after` set to the\n`next_start_after` of this one; a page without `next_start_after` is the last.\n\nSub-buckets nest from metadata level 12 (ADR-0039). Without `parent` the page holds those of the first\nlevel; with it, the sub-buckets directly inside that one. `name`, `start_after`, `next_start_after`\nand `prefix` are about the last segment of a path, under the parent; `path` is the whole. A `parent`\nthe bucket has no sub-bucket of is answered 404 (`code` is `NoSuchSubBucket`) to a caller who may\nlist the bucket or its sub-buckets, and as a bucket with nothing visible to anyone else.\n\nWho is shown what is decided as for `listSubBuckets`: a caller who holds `s3:ListSubBuckets` on the\nbucket, or may list the bucket, is given every one. Any other caller is given those whose keys they\nmay list; one they may not is left out, nothing says it is there, and `next_start_after` is always\nthe name of a sub-bucket of the page, never of one the caller was not shown. A page may therefore\nhold fewer than `limit` and still be followed by another.\n\nA caller to whom nothing of the bucket is visible is refused with 403 (`code` is `AccessDenied`),\naudited, and is not told whether the bucket is there. A caller who may list the bucket or its\nsub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there. 400 (`code` is\n`InvalidArgument`) for a limit out of its range; 503 when the metadata cannot be read now.\n",
+        "description": "One page of the sub-buckets of the bucket (ADR-0017, ADR-0043), in name order, without their policies:\nat most `limit`, after `start_after`, of names that begin with `prefix`. A bucket may have any number\nof sub-buckets; the pages reach them all. The next page is asked with `start_after` set to the\n`next_start_after` of this one; a page without `next_start_after` is the last.\n\nSub-buckets nest from metadata level 12 (ADR-0039). Without `parent` the page holds those of the first\nlevel; with it, the sub-buckets directly inside that one. `name`, `start_after`, `next_start_after`\nand `prefix` are about the last segment of a path, under the parent; `path` is the whole. A `parent`\nthe bucket has no sub-bucket of is answered 404 (`code` is `NoSuchSubBucket`) to a caller who may\nlist the bucket or its sub-buckets, and as a bucket with nothing visible to anyone else.\n\nWho is shown what is decided as for `listSubBuckets`: a caller who holds `s3:ListSubBuckets` on the\nbucket, or may list the bucket, is given every one. Any other caller is given those whose keys they\nmay list; one they may not is left out, nothing says it is there, and `next_start_after` is always\nthe name of a sub-bucket of the page, never of one the caller was not shown. A page may therefore\nhold fewer than `limit` and still be followed by another.\n\nA caller to whom nothing of the bucket is visible is refused with 403 (`code` is `AccessDenied`),\naudited, and is not told whether the bucket is there. A caller who may list the bucket or its\nsub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there. 400 (`code` is\n`InvalidArgument`) for a limit out of its range, and for a `start_after` or a `prefix` that holds a `/`\n(each is about one segment); 503 when the metadata cannot be read now.\n",
         "x-cactusfs-action": "s3:ListSubBuckets",
         "parameters": [
           {
@@ -9041,6 +9041,12 @@
           },
           "sid": {
             "type": "string"
+          },
+          "sub_bucket": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 959,
+            "description": "The path of the sub-bucket whose policy the statement is in, for the source `sub-bucket-policy` (ADR-0039):\na request may be inside several sub-buckets, one inside the other, and each has its say. Absent for\nany other source, and where `readable` is false.\n"
           }
         }
       },

@@ -374,6 +374,9 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 			Buckets: meta, Store: meta, Targets: meta, Authz: authz, Auditor: f.auditor, Usage: meta, Delivery: f.leader, Outbox: meta,
 		}),
 		SubBuckets: subBuckets,
+		// How deep sub-buckets nest (ADR-0039) carries its audit record to
+		// the trail, as targets do.
+		SubBucketSettings: app.NewSubBucketSettingsService(meta, authz, f.auditor),
 		// The catalogue of tags carries its audit record to the trail, as
 		// targets do.
 		TagDefinitions: app.NewTagDefinitionService(app.TagDefinitionServiceConfig{Store: meta, Authz: authz, Auditor: f.auditor, Clock: f.clock}),
@@ -409,6 +412,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	f.transformLeader = &scriptedTransforms{status: ports.TransformStatus{State: ports.DeliveryOK, Skipped: map[string]uint64{}}}
 	f.transforms = app.NewTransformService(app.TransformServiceConfig{
 		Buckets: meta, Authz: authz, Auditor: f.auditor, IAM: f.store, Clock: f.clock, Entropy: rand.Reader, Status: f.transformLeader,
+		SubBuckets: meta, SubBucketSettings: meta,
 	})
 	config.Transforms = f.transforms
 	// Background work (PLAN Goal AG) deletes through the same objects.

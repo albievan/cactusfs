@@ -174,6 +174,45 @@ func TestTheServedAdminAPICreatesSubBuckets(t *testing.T) {
 	}
 }
 
+// TestTheServedAdminAPINestsSubBuckets holds server.go and node.go to the
+// wiring of PLAN AC.6: the served management API, behind its telemetry, is
+// given the settings of sub-buckets, and carries a path percent-encoded in
+// {name} to the sub-bucket it names and a parent to its page.
+func TestTheServedAdminAPINestsSubBuckets(t *testing.T) {
+	t.Parallel()
+	call, root, stop := servedAdmin(t)
+	defer stop()
+
+	if status, body := call(http.MethodGet, "/api/v1/settings/sub-buckets", root, ""); status != http.StatusOK || body != `{"max_depth":15}`+"\n" {
+		t.Fatalf("GET the settings of sub-buckets on the served node = %d %q", status, body)
+	}
+	if status, body := call(http.MethodPost, "/api/v1/buckets", root, `{"name":"parent"}`); status != http.StatusCreated {
+		t.Fatalf("POST /buckets = %d %s", status, body)
+	}
+	for _, path := range []string{"a", "a%2Fb", "a%2Fb%2Fc"} {
+		if status, body := call(http.MethodPut, "/api/v1/buckets/parent/subbuckets/"+path, root, `{}`); status != http.StatusOK {
+			t.Fatalf("PUT the sub-bucket %s = %d %s", path, status, body)
+		}
+	}
+	if status, body := call(http.MethodGet, "/api/v1/buckets/parent/subbuckets/a%2Fb%2Fc", root, ""); status != http.StatusOK ||
+		!strings.Contains(body, `"name":"c"`) || !strings.Contains(body, `"path":"a/b/c"`) {
+		t.Errorf("GET a/b/c = %d %s", status, body)
+	}
+	if status, body := call(http.MethodGet, "/api/v1/buckets/parent/subbucket-pages?parent=a%2Fb", root, ""); status != http.StatusOK ||
+		!strings.Contains(body, `"path":"a/b/c"`) || strings.Contains(body, `"path":"a/b"`) {
+		t.Errorf("the page of a/b = %d %s", status, body)
+	}
+	if status, body := call(http.MethodPut, "/api/v1/settings/sub-buckets", root, `{"max_depth":2}`); status != http.StatusOK || !strings.Contains(body, `"max_depth":2`) {
+		t.Fatalf("PUT the settings = %d %s", status, body)
+	}
+	if status, body := call(http.MethodPut, "/api/v1/buckets/parent/subbuckets/a%2Fb%2Fd", root, `{}`); status != http.StatusBadRequest || !strings.Contains(body, "SubBucketTooDeep") {
+		t.Errorf("a create deeper than the setting = %d %s", status, body)
+	}
+	if status, body := call(http.MethodDelete, "/api/v1/buckets/parent/subbuckets/a%2Fb%2Fc", root, ""); status != http.StatusNoContent {
+		t.Errorf("DELETE a/b/c = %d %s", status, body)
+	}
+}
+
 // TestTheServedAdminAPIKeepsTheCatalogue holds server.go and node.go to the
 // wiring of PLAN D.4: the management API of a node started as the binary
 // starts it is given the use case of the catalogue of tags - a definition

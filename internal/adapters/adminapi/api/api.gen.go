@@ -1547,6 +1547,11 @@ type CitedStatement struct {
 
 	// StatementIndex The index of the statement in its document, from 0.
 	StatementIndex *int `json:"statement_index,omitempty"`
+
+	// SubBucket The path of the sub-bucket whose policy the statement is in, for the source `sub-bucket-policy` (ADR-0039):
+	// a request may be inside several sub-buckets, one inside the other, and each has its say. Absent for
+	// any other source, and where `readable` is false.
+	SubBucket *string `json:"sub_bucket,omitempty"`
 }
 
 // CitedStatementEffect Values are only ever added to.

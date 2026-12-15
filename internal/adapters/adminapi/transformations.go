@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/albievan/cactusfs/internal/adapters/adminapi/api"
 	"github.com/albievan/cactusfs/internal/app"
@@ -41,6 +42,7 @@ func bucketTransformationsOf(t bucket.Transformations) api.BucketTransformations
 		id := r.ID
 		out.Rules = append(out.Rules, api.TransformRule{
 			Id: &id, Label: stringOrNil(r.Label), Enabled: r.Enabled, Prefix: stringOrNil(r.Prefix), TargetBucket: r.TargetBucket,
+			TargetSubBucket: stringOrNil(r.TargetSubBucket),
 			Pattern: api.NamePattern{
 				ItemLength: r.Pattern.ItemLength, ItemClass: api.NamePatternItemClass(r.Pattern.ItemClass),
 				SequenceLength: r.Pattern.SequenceLength, Extension: api.NamePatternExtension(r.Pattern.Extension),
@@ -67,6 +69,7 @@ func transformRulesOf(body api.BucketTransformationsPut) []bucket.TransformRule 
 	for _, r := range body.Rules {
 		rules = append(rules, bucket.TransformRule{
 			ID: optional(r.Id), Label: optional(r.Label), Enabled: r.Enabled, Prefix: optional(r.Prefix), TargetBucket: r.TargetBucket,
+			TargetSubBucket: optional(r.TargetSubBucket),
 			Pattern: bucket.NamePattern{
 				ItemLength: r.Pattern.ItemLength, ItemClass: bucket.ItemClass(r.Pattern.ItemClass),
 				SequenceLength: r.Pattern.SequenceLength, Extension: bucket.ExtensionRule(r.Pattern.Extension),
@@ -101,11 +104,10 @@ func (o *operations) PutBucketTransformations(ctx context.Context, request api.P
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
 	for _, r := range request.Body.Rules {
-		if r.TargetSubBucket != nil {
-			// A rule into a sub-bucket (ADR-0045) is in the contract
-			// (PLAN AK.2); its use case and mapping are AK.4 and AK.5.
-			// Until then it is refused, never saved without its target.
-			return nil, notYet("transformations into a sub-bucket")
+		if r.TargetSubBucket != nil && *r.TargetSubBucket == "" {
+			// Absent is the bucket itself; given, it names a sub-bucket
+			// (ADR-0045), and "" names none.
+			return nil, fmt.Errorf("%w: target_sub_bucket is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
 		}
 	}
 	kept, err := transforms.Put(ctx, who(ctx), request.Bucket, transformRulesOf(*request.Body))
@@ -146,7 +148,7 @@ func (o *operations) TestBucketTransformations(ctx context.Context, request api.
 	for _, test := range tests {
 		result := api.TransformTest{
 			RuleId: test.RuleID, Label: stringOrNil(test.Label), TargetBucket: test.TargetBucket, Matched: test.Matched,
-			Reason: stringOrNil(test.Reason),
+			Reason: stringOrNil(test.Reason), TargetSubBucket: stringOrNil(test.TargetSubBucket),
 		}
 		if test.Matched {
 			// Present when it matched, empty or not: an empty sequence or
@@ -236,7 +238,7 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 	if err != nil {
 		return nil, err
 	}
-	var startAfter, prefix string
+	var startAfter, prefix, parent string
 	limit := 0
 	if request.Params.StartAfter != nil {
 		startAfter = *request.Params.StartAfter
@@ -245,9 +247,17 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 		prefix = *request.Params.Prefix
 	}
 	if request.Params.Parent != nil {
-		// Nested sub-buckets (ADR-0039) are listed by the use case of PLAN
-		// AC.5, wired in AC.6; until then a parent is not answered.
-		return nil, notYet("sub-buckets by parent")
+		// Whether the path can hold sub-buckets is the use case's to judge:
+		// "" is not one, and is not taken for the first level.
+		parent = *request.Params.Parent
+		if parent == "" {
+			return nil, fmt.Errorf("%w: a parent of sub-buckets is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
+		}
+	}
+	// start_after and prefix are about the last segment under the parent
+	// (ADR-0039); the use case continues after a whole path.
+	if strings.Contains(startAfter, "/") || strings.Contains(prefix, "/") {
+		return nil, fmt.Errorf("%w: start_after and prefix are about one segment and hold no /", domain.ErrInvalidArgument)
 	}
 	if l := request.Params.Limit; l != nil {
 		// Zero is the use case's word for "not said"; here it was said.
@@ -256,7 +266,7 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 		}
 		limit = *l
 	}
-	page, err := subBuckets.ListPage(ctx, who(ctx), request.Bucket, "", startAfter, prefix, limit)
+	page, err := subBuckets.ListPage(ctx, who(ctx), request.Bucket, parent, underParent(parent, startAfter), prefix, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +275,8 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 		out.Items[i] = api.SubBucketSummary{Name: lastSegment(sub.Name), Path: sub.Name, CreatedAt: sub.CreatedAt}
 	}
 	if page.Next != "" {
-		out.NextStartAfter = &page.Next
+		next := lastSegment(page.Next)
+		out.NextStartAfter = &next
 	}
 	return out, nil
 }

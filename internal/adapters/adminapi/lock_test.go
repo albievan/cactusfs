@@ -298,12 +298,9 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 // included, and TestEveryOperationIsWritten and TestALockedSessionOnlyUploads
 // hold them to it, so that the list does not outlive its reason.
 func notYetWritten() map[string]string {
-	return map[string]string{
-		// The settings of sub-buckets (ADR-0039): the contract is PLAN
-		// AC.2, the use case AC.5 and the handlers AC.6.
-		"getSubBucketSettings": "PLAN AC.5 and AC.6",
-		"putSubBucketSettings": "PLAN AC.5 and AC.6",
-	}
+	// None today: the settings of sub-buckets (ADR-0039) were the last,
+	// written with PLAN AC.6.
+	return map[string]string{}
 }
 
 func wellFormedCalls(keyID string, document map[string]any) map[string]call {

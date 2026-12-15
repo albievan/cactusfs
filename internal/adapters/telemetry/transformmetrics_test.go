@@ -66,6 +66,37 @@ func TestTransformsAreCounted(t *testing.T) {
 	}
 }
 
+// TestTheReasonsOfSubBucketsAreCounted (PLAN AK.5, ADR-0045): a target
+// sub-bucket that is gone and an item's sub-bucket that would be too deep
+// are series of their own from the start, and are counted as themselves,
+// never as "other".
+func TestTheReasonsOfSubBucketsAreCounted(t *testing.T) {
+	t.Parallel()
+	tel := newTelemetry(t, nil)
+	reasons := []app.TransformReason{app.ReasonNoTargetSubBucket, app.ReasonSubBucketTooDeep}
+	before := gauges(t, tel)
+	for _, reason := range reasons {
+		series := "cactusfs_transform_copies_total{outcome=skipped,reason=" + string(reason) + "}"
+		if value, ok := before[series]; !ok || value != 0 {
+			t.Errorf("before anything happened %s = %v (exposed %v), want 0", series, value, ok)
+		}
+	}
+	for i, reason := range reasons {
+		for range i + 1 {
+			tel.ObserveTransform(app.TransformSkipped, reason)
+		}
+	}
+	got := gauges(t, tel)
+	for i, reason := range reasons {
+		if series := "cactusfs_transform_copies_total{outcome=skipped,reason=" + string(reason) + "}"; got[series] != float64(i+1) {
+			t.Errorf("%s = %v, want %d", series, got[series], i+1)
+		}
+	}
+	if other := got["cactusfs_transform_copies_total{outcome=skipped,reason=other}"]; other != 0 {
+		t.Errorf("a reason of sub-buckets was counted as other %v times", other)
+	}
+}
+
 // TestTransformGauge: the leader's rows waiting for transformations are a
 // series, every bucket together; on every other node, and with no source,
 // the series is absent.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/albievan/cactusfs/internal/adapters/noderpc"
 	nodev1 "github.com/albievan/cactusfs/internal/adapters/noderpc/nodev1/cactusfs/node/v1"
+	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -45,7 +46,7 @@ func (l transformLeader) TransformStatus(_ context.Context, bucketName string) (
 
 // TestTransformStatusOverMutualTLS (PLAN AJ.10): the status of a bucket's
 // transformations asked of the node that leads comes across whole, with
-// its reasons; a bucket without rules is "not found"; a node that does not
+// its reasons, those of sub-buckets included; a bucket without rules is "not found"; a node that does not
 // lead is unavailable and not leader, without the words of its error; a
 // node without a source and one of a release before the call cannot be
 // asked.
@@ -59,7 +60,12 @@ func TestTransformStatusOverMutualTLS(t *testing.T) {
 	want := ports.TransformStatus{
 		Bucket: "photos", State: ports.DeliveryRetrying, Pending: 7, OldestPendingAt: at, LastSuccessAt: at.Add(time.Minute),
 		Copied: 3, Already: 3, Failed: 2, Lost: 1, LastErrorClass: "unavailable",
-		Skipped: map[string]uint64{"no_match": 4, "gave_up": 1, "sse_c": 2},
+		Skipped: map[string]uint64{
+			"no_match": 4, "gave_up": 1, "sse_c": 2,
+			// The reasons of a target sub-bucket (PLAN AK.5, ADR-0045)
+			// are words, and cross the wire as themselves.
+			string(app.ReasonNoTargetSubBucket): 5, string(app.ReasonSubBucketTooDeep): 6,
+		},
 	}
 	p := newPKI(t)
 	leader := serveWith(t, p, "meta-1", func(cfg *noderpc.ServerConfig) { cfg.Transforms = transformLeader{status: want} })

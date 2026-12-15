@@ -89,6 +89,9 @@ type node struct {
 	auditor    *app.Auditor
 	iam        *app.IAMService
 	sessions   *app.SessionService
+
+	// subBucketSettings is how deep sub-buckets nest (ADR-0039).
+	subBucketSettings *app.SubBucketSettingsService
 	// policyTools answers the catalogue of the policy language and
 	// validates a policy before it is put; explain answers "Who may do
 	// this?" through the one explainer of the node (ADR-0032).
@@ -305,6 +308,10 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		WithDetails(bucketPolicies, n.telemetry.InstrumentBucketActivity(n.meta)).WithUndo(meta, subBucketStore, logger).
 		WithLocalSubBuckets(n.telemetry.InstrumentLocalSubBuckets(n.meta.LocalConfig()))
 	n.subBuckets = app.NewSubBucketService(subBucketStore, n.authorizer, n.auditor, n.clock, logger)
+	// How deep sub-buckets nest (ADR-0039): replicated, read where a
+	// creation is applied, changed through Raft with its audit record.
+	subBucketSettingsStore := n.telemetry.InstrumentSubBucketSettings(n.meta)
+	n.subBucketSettings = app.NewSubBucketSettingsService(subBucketSettingsStore, n.authorizer, n.auditor)
 	// Who read what: counted in memory and handed to the metadata store in
 	// the background, by this node under its own name (ADR-0016).
 	accessStore := n.telemetry.InstrumentObjectAccess(n.meta)
@@ -405,6 +412,9 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	n.transforms = app.NewTransformService(app.TransformServiceConfig{
 		Buckets: meta, Authz: n.authorizer, Auditor: n.auditor, IAM: identities, Clock: n.clock, Entropy: rand.Reader,
 		Status: n.telemetry.InstrumentTransformStatus(leaderTransforms{node: n}),
+		// A rule into a sub-bucket (ADR-0045) is saved only into one that
+		// is there, and whose items are no deeper than the setting.
+		SubBuckets: subBucketStore, SubBucketSettings: subBucketSettingsStore,
 	})
 	n.transformer, err = app.NewTransformExecutor(app.TransformExecutorConfig{
 		Objects: n.objects, SubBuckets: n.subBuckets, Lookup: subBucketStore, IAM: identities, Sessions: sessionStore,

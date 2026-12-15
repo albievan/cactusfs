@@ -107,6 +107,73 @@ func TestSubBucketPolicyOverHTTP(t *testing.T) {
 	s.expectError(analyst("/site?list-type=2&prefix=reports-x%2F"), http.StatusForbidden, "AccessDenied")
 }
 
+// TestAChainDenyRefusesANestedKeyOverHTTP (ADR-0039, PLAN AC.6): over the
+// S3 API every registered sub-bucket on a key's chain has its say. A user
+// whom the policy of a/b allows to read and write its keys does, until the
+// policy of a - higher up the chain - denies them its keys: then a read, a
+// write and a head of a/b/c's keys are refused, as an anonymous read is,
+// while a key beside the chain is still read.
+func TestAChainDenyRefusesANestedKeyOverHTTP(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestServer(t, "")
+	s.createBucket("site")
+	for _, key := range []string{"a/b/c/report.csv", "a-other/x.csv"} {
+		s.putObject("/site/"+key, []byte(key))
+	}
+	public := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::site/*"}]}`
+	s.mustStatus(s.do(call{method: http.MethodPut, path: "/site?policy", body: []byte(public)}), http.StatusNoContent)
+	nested := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/analyst"},` +
+		`"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::site/a/b/*"},` +
+		`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/analyst"},"Action":"s3:ListBucket","Resource":"arn:aws:s3:::site"}]}`
+	for _, sub := range []bucket.SubBucket{{Name: "a"}, {Name: "a/b", Policy: []byte(nested)}, {Name: "a/b/c"}} {
+		if err := s.meta.PutSubBucket(ctx, "site", sub, audit.Record{}); err != nil {
+			t.Fatalf("PutSubBucket %s: %v", sub.Name, err)
+		}
+	}
+	root := s.principal()
+	if _, err := s.iam.CreateUser(ctx, root, app.UserInput{Name: "analyst"}); err != nil {
+		t.Fatal(err)
+	}
+	creds, _, err := s.iam.CreateAPIKey(ctx, root, app.APIKeyInput{Owner: "analyst"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyst := func(method, path string, body []byte) reply {
+		return s.do(call{method: method, path: path, body: body, keyID: creds.AccessKeyID, key: []byte(creds.SecretKey)})
+	}
+	anon := func(path string) reply { return s.do(call{method: http.MethodGet, path: path, unsigned: true}) }
+
+	// Before the Deny: the nested key is read and written.
+	if r := s.mustStatus(analyst(http.MethodGet, "/site/a/b/c/report.csv", nil), http.StatusOK); string(r.body) != "a/b/c/report.csv" {
+		t.Errorf("the analyst read %q", r.body)
+	}
+	s.mustStatus(analyst(http.MethodPut, "/site/a/b/c/new.csv", []byte("new")), http.StatusOK)
+	s.mustStatus(analyst(http.MethodGet, "/site?list-type=2&prefix=a%2Fb%2F", nil), http.StatusOK)
+	s.mustStatus(anon("/site/a/b/c/report.csv"), http.StatusOK)
+
+	// The Deny of a, two levels up, wins over the Allow of a/b.
+	deny := `{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*",` +
+		`"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::site/a/*"}]}`
+	if err := s.meta.PutSubBucket(ctx, "site", bucket.SubBucket{Name: "a", Policy: []byte(deny)}, audit.Record{}); err != nil {
+		t.Fatalf("PutSubBucket a with a Deny: %v", err)
+	}
+	s.expectError(analyst(http.MethodGet, "/site/a/b/c/report.csv", nil), http.StatusForbidden, "AccessDenied")
+	s.expectError(analyst(http.MethodPut, "/site/a/b/c/later.csv", []byte("later")), http.StatusForbidden, "AccessDenied")
+	if r := analyst(http.MethodHead, "/site/a/b/c/report.csv", nil); r.status != http.StatusForbidden {
+		t.Errorf("a HEAD of the nested key after the Deny = %d", r.status)
+	}
+	s.expectError(anon("/site/a/b/c/report.csv"), http.StatusForbidden, "AccessDenied")
+	// Beside the chain, nothing changed.
+	s.mustStatus(anon("/site/a-other/x.csv"), http.StatusOK)
+	if _, err := s.meta.GetSubBucket(ctx, "site", "a/b/c"); err != nil {
+		t.Errorf("the nested sub-bucket: %v", err)
+	}
+	if _, err := s.objects.Head(ctx, root, "site", "a/b/c/later.csv"); !errors.Is(err, domain.ErrObjectNotFound) {
+		t.Errorf("the refused write = %v, want not found", err)
+	}
+}
+
 // TestBucketPolicyOverHTTP: a bucket policy opens a bucket to readers who
 // have not authenticated, and to nothing more, whatever it says.
 func TestBucketPolicyOverHTTP(t *testing.T) {

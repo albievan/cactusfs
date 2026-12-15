@@ -622,20 +622,116 @@ func TestAResetStopsTheRulesOfItsUser(t *testing.T) {
 	}
 }
 
-// TestARuleIntoASubBucketIsNotSavedYet: a rule with target_sub_bucket is in
-// the contract (PLAN AK.2, ADR-0045) before its use case (AK.4, AK.5): it
-// answers 501 and nothing is saved - never a rule that copies into the
-// bucket in place of the sub-bucket it names.
-func TestARuleIntoASubBucketIsNotSavedYet(t *testing.T) {
+// TestARuleIntoASubBucket (PLAN AK.5, ADR-0045): a rule's target_sub_bucket
+// is a path that round-trips through PUT and GET, and the test of a name
+// shows it and a target key under it. A target sub-bucket the target bucket
+// does not have is 400 InvalidArgument, one whose items would be deeper
+// than the setting is 400 SubBucketTooDeep, a target_sub_bucket of "" is
+// 400, and below metadata level 12 a rule into a sub-bucket is 503; none of
+// them saves anything, and a rule without one is still saved as version 1.
+func TestARuleIntoASubBucket(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	for _, name := range []string{"photos", "items"} {
 		f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": name}})
 	}
-	into := albiesRule("items")
-	into["target_sub_bucket"] = "catalogue/2026"
-	f.must(http.StatusNotImplemented, call{method: "PUT", path: "/buckets/photos/transformations", body: map[string]any{"rules": []any{albiesRule("items"), into}}})
-	if got := strings.TrimSpace(string(f.must(http.StatusOK, call{method: "GET", path: "/buckets/photos/transformations"}).body)); got != `{"rules":[]}` {
-		t.Errorf("after the refusal the bucket has %s", got)
+	for _, path := range []string{"catalogue", "catalogue%2F2026"} {
+		f.must(http.StatusOK, call{method: "PUT", path: "/buckets/items/subbuckets/" + path, body: map[string]any{}})
 	}
+	path := "/buckets/photos/transformations"
+	into := func(target string) map[string]any {
+		rule := albiesRule("items")
+		rule["target_sub_bucket"] = target
+		return rule
+	}
+	none := func(what string) {
+		t.Helper()
+		if got := strings.TrimSpace(string(f.must(http.StatusOK, call{method: "GET", path: path}).body)); got != `{"rules":[]}` {
+			t.Errorf("after %s the bucket has %s", what, got)
+		}
+	}
+
+	// Refused, and nothing saved.
+	for name, tt := range map[string]struct {
+		target, code string
+		depth        int
+	}{
+		"no such target sub-bucket": {target: "catalogue/2027", code: "InvalidArgument"},
+		"an empty path":             {target: "", code: "InvalidArgument"},
+		"not a path":                {target: "Catalogue", code: "InvalidArgument"},
+		"its items too deep":        {target: "catalogue/2026", code: "SubBucketTooDeep", depth: 2},
+	} {
+		depth := 15
+		if tt.depth != 0 {
+			depth = tt.depth
+		}
+		f.must(http.StatusOK, call{method: "PUT", path: "/settings/sub-buckets", body: map[string]any{"max_depth": depth}})
+		r := f.must(http.StatusBadRequest, call{method: "PUT", path: path, body: map[string]any{"rules": []any{albiesRule("items"), into(tt.target)}}})
+		if p := r.problem(t); p["code"] != tt.code {
+			t.Errorf("%s: problem = %s, want %s", name, r.body, tt.code)
+		}
+		none(name)
+	}
+	f.must(http.StatusOK, call{method: "PUT", path: "/settings/sub-buckets", body: map[string]any{"max_depth": 15}})
+
+	// Saved and read back with its path.
+	set := f.must(http.StatusOK, call{method: "PUT", path: path, body: map[string]any{"rules": []any{albiesRule("items"), into("catalogue/2026")}}})
+	type targets struct {
+		Rules []struct {
+			TargetBucket    string  `json:"target_bucket"`
+			TargetSubBucket *string `json:"target_sub_bucket"`
+		} `json:"rules"`
+	}
+	for _, r := range []reply{set, f.must(http.StatusOK, call{method: "GET", path: path})} {
+		var got targets
+		r.decode(t, &got)
+		if len(got.Rules) != 2 || got.Rules[0].TargetSubBucket != nil || got.Rules[1].TargetSubBucket == nil ||
+			*got.Rules[1].TargetSubBucket != "catalogue/2026" || got.Rules[1].TargetBucket != "items" {
+			t.Errorf("the rules = %s", r.body)
+		}
+	}
+	document, err := f.meta.GetBucketConfig(t.Context(), "photos", bucket.ConfigTransformations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := bucket.TransformationsDocumentVersion(document); err != nil || v != bucket.TransformationsVersion2 {
+		t.Errorf("the stored document is of version %d, %v; want %d", v, err, bucket.TransformationsVersion2)
+	}
+
+	// The test of a name shows the path and a key under it.
+	var tried struct {
+		Results []struct {
+			TargetSubBucket *string `json:"target_sub_bucket"`
+			TargetKey       *string `json:"target_key"`
+		} `json:"results"`
+	}
+	r := f.must(http.StatusOK, call{method: "POST", path: path + "/test", body: map[string]any{"name": "0231231.jpg"}})
+	r.decode(t, &tried)
+	if len(tried.Results) != 2 || tried.Results[0].TargetSubBucket != nil || tried.Results[1].TargetSubBucket == nil ||
+		*tried.Results[1].TargetSubBucket != "catalogue/2026" || tried.Results[1].TargetKey == nil ||
+		!strings.HasPrefix(*tried.Results[1].TargetKey, "catalogue/2026/023123/") {
+		t.Errorf("the test of a name = %s", r.body)
+	}
+
+	// Without one, the rules go back to version 1.
+	f.must(http.StatusOK, call{method: "PUT", path: path, body: map[string]any{"rules": []any{albiesRule("items")}}})
+	if document, err = f.meta.GetBucketConfig(t.Context(), "photos", bucket.ConfigTransformations); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := bucket.TransformationsDocumentVersion(document); err != nil || v != bucket.TransformationsVersion {
+		t.Errorf("the stored document is of version %d, %v; want %d", v, err, bucket.TransformationsVersion)
+	}
+	if bytes.Contains(document, []byte("target_sub_bucket")) {
+		t.Errorf("a document of version 1 = %s", document)
+	}
+
+	// Below metadata level 12, 503 and nothing changed.
+	f.must(http.StatusNoContent, call{method: "DELETE", path: path})
+	f.meta.Level = ports.Level12 - 1
+	r = f.must(http.StatusServiceUnavailable, call{method: "PUT", path: path, body: map[string]any{"rules": []any{into("catalogue/2026")}}})
+	if p := r.problem(t); p["code"] != "ServiceUnavailable" {
+		t.Errorf("below level 12: problem = %s", r.body)
+	}
+	none("a rule into a sub-bucket below level 12")
+	f.must(http.StatusOK, call{method: "PUT", path: path, body: map[string]any{"rules": []any{albiesRule("items")}}})
 }

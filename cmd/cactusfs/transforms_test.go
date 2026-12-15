@@ -138,6 +138,62 @@ func TestANodeWiresTransformations(t *testing.T) {
 	}
 }
 
+// TestANodeWiresTransformationsIntoASubBucket (PLAN AK.5, ADR-0045): the
+// transformations of a node are given its sub-buckets and their settings,
+// so a rule into a sub-bucket is saved only into one that is there and
+// whose items are no deeper than the setting, and the worker copies under
+// it, the item made as a nested sub-bucket.
+func TestANodeWiresTransformationsIntoASubBucket(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := nodeConfig(t.TempDir())
+	n := mustStart(t, cfg).node
+	root := rootOf(t, n)
+	for _, name := range []string{"photos", "items"} {
+		if err := n.buckets.Create(ctx, root, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"catalogue", "catalogue/2026"} {
+		if _, err := n.subBuckets.Put(ctx, root, "items", path, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	into := func(path string) []bucket.TransformRule {
+		rule := albiesRule("items")
+		rule.TargetSubBucket = path
+		return []bucket.TransformRule{rule}
+	}
+	if _, err := n.transforms.Put(ctx, root, "photos", into("catalogue/2027")); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Errorf("a rule into no such sub-bucket = %v, want invalid", err)
+	}
+	if _, err := n.subBucketSettings.Put(ctx, root, bucket.SubBucketSettings{MaxDepth: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.transforms.Put(ctx, root, "photos", into("catalogue/2026")); !errors.Is(err, domain.ErrSubBucketTooDeep) {
+		t.Errorf("a rule whose items would be too deep = %v, want too deep", err)
+	}
+	if _, err := n.subBucketSettings.Put(ctx, root, bucket.DefaultSubBucketSettings()); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := n.transforms.Put(ctx, root, "photos", into("catalogue/2026"))
+	if err != nil || len(kept.Rules) != 1 || kept.Rules[0].TargetSubBucket != "catalogue/2026" {
+		t.Fatalf("Put = %+v, %v", kept, err)
+	}
+
+	n.startBackground(ctx, cfg)
+	if _, err := n.objects.Put(ctx, root, app.PutInput{Bucket: "photos", Key: "0231231.jpg", Body: strings.NewReader("a picture"), Size: 9}); err != nil {
+		t.Fatal(err)
+	}
+	keys := copiesIn(ctx, t, n, root, "items", 1)
+	if len(keys) != 1 || !strings.HasPrefix(keys[0], "catalogue/2026/023123/") || !strings.HasSuffix(keys[0], ".jpg") {
+		t.Fatalf("the target holds %v", keys)
+	}
+	if _, err := n.subBuckets.Get(ctx, root, "items", "catalogue/2026/023123"); err != nil {
+		t.Errorf("the sub-bucket of the item: %v", err)
+	}
+}
+
 // TestEndingTheSessionsOfAUserStopsTheirRules (PLAN AJ.10): the IAM use
 // cases and the resets of passwords of a node are told when the sessions of
 // a user are ended, and turn off the rules the user set through the

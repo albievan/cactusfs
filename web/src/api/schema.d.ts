@@ -398,7 +398,8 @@ export interface paths {
          *     A caller to whom nothing of the bucket is visible is refused with 403 (`code` is `AccessDenied`),
          *     audited, and is not told whether the bucket is there. A caller who may list the bucket or its
          *     sub-buckets is told 404 (`code` is `NoSuchBucket`) for one that is not there. 400 (`code` is
-         *     `InvalidArgument`) for a limit out of its range; 503 when the metadata cannot be read now.
+         *     `InvalidArgument`) for a limit out of its range, and for a `start_after` or a `prefix` that holds a `/`
+         *     (each is about one segment); 503 when the metadata cannot be read now.
          */
         get: operations["listSubBucketPages"];
         put?: never;
@@ -3876,6 +3877,12 @@ export interface components {
             /** @description The index of the statement in its document, from 0. */
             statement_index?: number;
             sid?: string;
+            /**
+             * @description The path of the sub-bucket whose policy the statement is in, for the source `sub-bucket-policy` (ADR-0039):
+             *     a request may be inside several sub-buckets, one inside the other, and each has its say. Absent for
+             *     any other source, and where `readable` is false.
+             */
+            sub_bucket?: string;
         };
         /** @description What the inline policy of an API key said, for a key that has one. */
         KeyPolicyVerdict: {

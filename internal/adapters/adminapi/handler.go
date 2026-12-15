@@ -198,6 +198,10 @@ type Config struct {
 	// nil on a node that was not given the use case: its operations then
 	// answer 501. The policies of buckets are Buckets'.
 	SubBuckets *app.SubBucketService
+	// SubBucketSettings reads and changes how deep sub-buckets may nest
+	// (ADR-0039). It may be nil on a node that was not given the use case:
+	// its operations then answer 501.
+	SubBucketSettings *app.SubBucketSettingsService
 	// Targets defines the places outside the deployment that it sends
 	// to. It may be nil on a node that was not given the use case: its
 	// operations then answer 501.
