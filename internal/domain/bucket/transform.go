@@ -24,8 +24,19 @@ import (
 // cluster knows it.
 const ConfigTransformations = "transformations"
 
-// TransformationsVersion is the version of the stored document.
-const TransformationsVersion = 1
+// The versions of the stored document. A document is of version 1 while no
+// rule has a target sub-bucket - byte for byte what entry schema 11 stores -
+// and of version 2 when one has (ADR-0045): the state machine of a member of
+// schema 11 refuses a field it does not know, so a document of version 2 is
+// set only where every member applies entry schema 12.
+const (
+	// TransformationsVersion is the version of a document whose rules all
+	// copy into their target bucket itself.
+	TransformationsVersion = 1
+	// TransformationsVersion2 is the version of a document with a rule that
+	// copies into a sub-bucket of its target bucket.
+	TransformationsVersion2 = 2
+)
 
 // Bounds of the transformations of a bucket.
 const (
@@ -211,7 +222,9 @@ func FileName(key string) string {
 // TransformRule copies each object of the bucket whose key begins with
 // Prefix and whose file name fits Pattern into TargetBucket, as
 // "<item>/<uuid>[.<ext>]" (TargetKey): into the sub-bucket named by the
-// item, which is made when it is missing and reused when it is there.
+// item, which is made when it is missing and reused when it is there. With
+// a TargetSubBucket p the copy goes to "p/<item>/<uuid>[.<ext>]", and the
+// item is the nested sub-bucket "p/<item>" (ADR-0045).
 type TransformRule struct {
 	// ID names the rule: 32 lower-case hex characters, given by the server
 	// (NewTransformRuleID). It is part of what the name of a copy is made
@@ -228,6 +241,11 @@ type TransformRule struct {
 	Pattern NamePattern `json:"pattern"`
 	// TargetBucket is the bucket the copies go to.
 	TargetBucket string `json:"target_bucket"`
+	// TargetSubBucket is the path of the sub-bucket of TargetBucket the
+	// copies go into (ADR-0045): 1 to MaxSubBucketDepth-1 segments, so that
+	// the item's sub-bucket below it can be made; empty for the bucket
+	// itself. A rule with one makes its document version 2.
+	TargetSubBucket string `json:"target_sub_bucket,omitempty"`
 }
 
 // NewTransformRuleID returns a new ID of a rule: 16 random bytes, in hex.
@@ -270,6 +288,10 @@ func (r TransformRule) Validate() error {
 		return invalidTransformations("a prefix is at most %d bytes of UTF-8", MaxTransformPrefix)
 	case ValidateName(r.TargetBucket) != nil:
 		return invalidTransformations("the target is not a bucket name")
+	case r.TargetSubBucket != "" && ValidateSubBucketPath(r.TargetSubBucket, MaxSubBucketDepth-1) != nil:
+		// A path too deep can never be a target, whatever the setting: it is
+		// refused as one that cannot be.
+		return invalidTransformations("the target sub-bucket is a path of 1 to %d segments, each a name a sub-bucket can have", MaxSubBucketDepth-1)
 	}
 	return r.Pattern.Validate()
 }
@@ -285,8 +307,19 @@ func (r TransformRule) MatchKey(key string) (item, seq, ext string, ok bool) {
 	return r.Pattern.Match(FileName(key))
 }
 
+// TargetSubBucketPath returns the path of the sub-bucket the copies of an
+// item go into: the item, or "<TargetSubBucket>/<item>".
+func (r TransformRule) TargetSubBucketPath(item string) string {
+	if r.TargetSubBucket == "" {
+		return item
+	}
+	return r.TargetSubBucket + "/" + item
+}
+
 // TargetKey returns the key of the copy of a write under the rule:
-// "<item>/<uuid>", with "."+ext when ext is not empty. The UUID is one of
+// "<item>/<uuid>", with "."+ext when ext is not empty, under
+// "<TargetSubBucket>/" when the rule has one. The target sub-bucket is a
+// prefix only: the UUID is the same with it or without it. The UUID is one of
 // RFC 9562 version 8, made from the SHA-256 of the rule's ID, the source
 // bucket, key and dataID - the object.Version's DataID, which is generated
 // for every write. The same write under the same rule always has the same
@@ -294,7 +327,7 @@ func (r TransformRule) MatchKey(key string) (item, seq, ext string, ok bool) {
 // another, also in a bucket that keeps no versions, where every write has
 // the version ID "null" (ADR-0044).
 func (r TransformRule) TargetKey(item, ext, sourceBucket, key, dataID string) string {
-	name := item + "/" + transformUUID(r.ID, sourceBucket, key, dataID)
+	name := r.TargetSubBucketPath(item) + "/" + transformUUID(r.ID, sourceBucket, key, dataID)
 	if ext != "" {
 		name += "." + ext
 	}
@@ -333,7 +366,8 @@ func transformUUID(fields ...string) string {
 
 // Transformations are the name transformations of a bucket.
 type Transformations struct {
-	// Version is the version of the document: TransformationsVersion.
+	// Version is the version of the document: DocumentVersion, which the
+	// rules decide.
 	Version int
 	// Owner is who set the rules, as they authenticated: the copies are
 	// made as them, an API key within its bound and stopped when it is
@@ -362,12 +396,24 @@ func validOwner(who activity.Initiator) bool {
 	return false
 }
 
-// Validate reports whether the transformations can be kept. The error wraps
-// domain.ErrInvalidArgument.
+// DocumentVersion returns the version of the document the rules make:
+// TransformationsVersion2 when a rule has a target sub-bucket, and
+// TransformationsVersion when none has.
+func (t Transformations) DocumentVersion() int {
+	for _, rule := range t.Rules {
+		if rule.TargetSubBucket != "" {
+			return TransformationsVersion2
+		}
+	}
+	return TransformationsVersion
+}
+
+// Validate reports whether the transformations can be kept: among the rest,
+// Version is DocumentVersion. The error wraps domain.ErrInvalidArgument.
 func (t Transformations) Validate() error {
 	switch {
-	case t.Version != TransformationsVersion:
-		return invalidTransformations("version %d", t.Version)
+	case t.Version != t.DocumentVersion():
+		return invalidTransformations("version %d, and the rules are of version %d", t.Version, t.DocumentVersion())
 	case !validOwner(t.Owner):
 		return invalidTransformations("the owner is a user or the root key")
 	case t.SetAt.IsZero():
@@ -413,7 +459,8 @@ type transformationsDocument struct {
 }
 
 // Document returns the transformations as the document that is stored: at
-// most MaxConfigBytes.
+// most MaxConfigBytes, of version 1 when no rule has a target sub-bucket -
+// the bytes entry schema 11 stores - and of version 2 when one has.
 func (t Transformations) Document() ([]byte, error) {
 	if err := t.Validate(); err != nil {
 		return nil, err
@@ -436,10 +483,11 @@ func (t Transformations) Document() ([]byte, error) {
 	return document, nil
 }
 
-// ParseTransformations reads a stored document. An empty document is no
-// transformations. The error wraps domain.ErrInvalidArgument, or
-// domain.ErrUnsupportedFormat for a document of a version this code does not
-// know.
+// ParseTransformations reads a stored document of version 1 or 2. An empty
+// document is no transformations. A document whose version is not the one
+// Document writes for its rules is refused. The error wraps
+// domain.ErrInvalidArgument, or domain.ErrUnsupportedFormat for a document of
+// a version this code does not know.
 func ParseTransformations(document []byte) (Transformations, error) {
 	if len(document) == 0 {
 		return Transformations{}, nil
@@ -456,7 +504,7 @@ func ParseTransformations(document []byte) (Transformations, error) {
 	if decoder.More() {
 		return Transformations{}, invalidTransformations("something follows the document")
 	}
-	if doc.Version != TransformationsVersion {
+	if doc.Version != TransformationsVersion && doc.Version != TransformationsVersion2 {
 		return Transformations{}, fmt.Errorf("%w: transformations of version %d", domain.ErrUnsupportedFormat, doc.Version)
 	}
 	t := Transformations{
@@ -472,4 +520,17 @@ func ParseTransformations(document []byte) (Transformations, error) {
 		return Transformations{}, err
 	}
 	return t, nil
+}
+
+// TransformationsDocumentVersion returns the version of a stored document of
+// transformations, after reading it whole as ParseTransformations does: 1 or
+// 2, and 0 for an empty document, which is none. The state machine asks it
+// to refuse a document of version 2 where entry schema 12 is not applied
+// (ADR-0045). The error is ParseTransformations'.
+func TransformationsDocumentVersion(document []byte) (int, error) {
+	t, err := ParseTransformations(document)
+	if err != nil {
+		return 0, err
+	}
+	return t.Version, nil
 }

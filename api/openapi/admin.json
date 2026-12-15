@@ -1520,7 +1520,7 @@
           "buckets"
         ],
         "summary": "Set the name transformations of a bucket",
-        "description": "Replaces the bucket's name transformations (ADR-0044) with 1 to 100 rules. A rule copies each new object\nwhose key begins with `prefix` and whose file name - the part of the key after its last slash - fits\n`pattern` into `target_bucket`, as `<item>/<uuid>.<extension>`: into the sub-bucket named by the item,\nwhich is created when it is missing and reused when it is there. The UUID is made by the server from\nthe rule and the write, so that the same write is never copied twice; the source is never changed.\n\nA rule without `id` is new, and the server gives it one. A rule with `id` keeps it, and must be one\nof the bucket's rules already (otherwise 400): keep the IDs of the rules that are edited, so that the\ncopies they make keep their names. A label is at most 128 bytes of text, a prefix at most 1024 bytes.\n\nThe caller becomes the owner of every rule, as they authenticated - a user of the console, an API\nkey, or the root key - and every copy is made as them, rebuilt at each copy: what they may not do the\nrules do not do, and they stop when the key is revoked or the user removed. The caller must hold\n`s3:PutBucketTransformation` on the bucket and `s3:PutObject` on every target bucket (403 otherwise,\naudited); a target that is not there is refused with 400. Rules that do not keep to these rules are\nrefused with 400 and the problem code `InvalidArgument`, and the rules the bucket had are kept. Needs\nmetadata level 11: while a member of an older release remains, it is refused with 503. The change is\naudited.\n",
+        "description": "Replaces the bucket's name transformations (ADR-0044) with 1 to 100 rules. A rule copies each new object\nwhose key begins with `prefix` and whose file name - the part of the key after its last slash - fits\n`pattern` into `target_bucket`, as `<item>/<uuid>.<extension>`: into the sub-bucket named by the item,\nwhich is created when it is missing and reused when it is there. The UUID is made by the server from\nthe rule and the write, so that the same write is never copied twice; the source is never changed.\n\nA rule without `id` is new, and the server gives it one. A rule with `id` keeps it, and must be one\nof the bucket's rules already (otherwise 400): keep the IDs of the rules that are edited, so that the\ncopies they make keep their names. A label is at most 128 bytes of text, a prefix at most 1024 bytes.\n\nThe caller becomes the owner of every rule, as they authenticated - a user of the console, an API\nkey, or the root key - and every copy is made as them, rebuilt at each copy: what they may not do the\nrules do not do, and they stop when the key is revoked or the user removed. The caller must hold\n`s3:PutBucketTransformation` on the bucket and `s3:PutObject` on every target bucket (403 otherwise,\naudited); a target that is not there is refused with 400. Rules that do not keep to these rules are\nrefused with 400 and the problem code `InvalidArgument`, and the rules the bucket had are kept. Needs\nmetadata level 11: while a member of an older release remains, it is refused with 503. The change is\naudited.\n\n**Into a sub-bucket** (ADR-0045). A rule with `target_sub_bucket` - the path `p` of a sub-bucket of the\ntarget, 1 to 14 segments - copies as `<p>/<item>/<uuid>.<extension>`, and the item is the nested\nsub-bucket `<p>/<item>`, created when it is missing. Saving it asks, in this order: `s3:PutObject` on\n`<target>/<p>/*`, judged with the policies of every sub-bucket on the way (403 otherwise, audited);\nthe target bucket; the sub-bucket `p`, which must be there - it is never created by this request (400,\n`code` `InvalidArgument`, \"there is no target sub-bucket\"); and that its items would be no deeper than\nthe deployment allows (400, `code` `SubBucketTooDeep`). Such a rule needs metadata level 12: while a\nmember of an older release remains, it is refused with 503. A sub-bucket removed later is skipped\nwith `no_target_sub_bucket` and never created again; items deeper than a depth lowered later are\nskipped with `sub_bucket_too_deep`.\n",
         "x-cactusfs-action": "s3:PutBucketTransformation",
         "parameters": [
           {
@@ -1555,7 +1555,7 @@
             }
           },
           "400": {
-            "description": "The rules cannot be kept, a rule's `id` is not one of the bucket's, or a target bucket is not there\n(`code` is `InvalidArgument`); `detail` says why.\n",
+            "description": "The rules cannot be kept, a rule's `id` is not one of the bucket's, a target bucket is not there, or a\ntarget sub-bucket is not there (`code` is `InvalidArgument`); `detail` says why. The items of a target\nsub-bucket would be deeper than the deployment allows (`code` is `SubBucketTooDeep`).\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1565,7 +1565,7 @@
             }
           },
           "503": {
-            "description": "A member of the cluster is of a release below metadata level 11 and could not apply the rules, or\nthe metadata cannot be changed now (`code` is `ServiceUnavailable`). Nothing was changed.\n",
+            "description": "A member of the cluster is of a release below metadata level 11 and could not apply the rules, or\nbelow metadata level 12 and a rule has a target sub-bucket, or the metadata cannot be changed now\n(`code` is `ServiceUnavailable`). Nothing was changed.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6332,7 +6332,7 @@
       },
       "TransformRule": {
         "type": "object",
-        "description": "One name transformation (ADR-0044): each object whose key begins with `prefix` and whose file name fits\n`pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an\nextension), into the sub-bucket of the item, created when it is missing.\n",
+        "description": "One name transformation (ADR-0044): each object whose key begins with `prefix` and whose file name fits\n`pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an\nextension), into the sub-bucket of the item, created when it is missing. With `target_sub_bucket` the\ncopy goes under it, `<target_sub_bucket>/<item>/<uuid>.<extension>`, and the item's sub-bucket is\nnested in it (ADR-0045).\n",
         "required": [
           "enabled",
           "pattern",
@@ -6364,6 +6364,13 @@
             "minLength": 3,
             "maxLength": 63,
             "description": "The bucket the copies go to; it may be the bucket itself."
+          },
+          "target_sub_bucket": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 895,
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,13}$",
+            "description": "The path of the sub-bucket of `target_bucket` the copies go into (ADR-0045): 1 to 14 segments joined by\n`/`, each a name a sub-bucket can have. Left out, the bucket itself. It must be there when the rule\nis saved. Needs metadata level 12.\n"
           }
         }
       },
@@ -6468,6 +6475,10 @@
           "target_bucket": {
             "type": "string"
           },
+          "target_sub_bucket": {
+            "type": "string",
+            "description": "The rule's target sub-bucket (ADR-0045); absent when the copies go into the bucket itself."
+          },
           "matched": {
             "type": "boolean",
             "description": "Whether the rule would copy an object of this name."
@@ -6486,7 +6497,7 @@
           },
           "target_key": {
             "type": "string",
-            "description": "When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the\nUUID a write is given.\n"
+            "description": "When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the\nUUID a write is given. It begins with `target_sub_bucket` and a slash when the rule has one.\n"
           },
           "reason": {
             "type": "string",
@@ -6522,7 +6533,7 @@
         "properties": {
           "reason": {
             "type": "string",
-            "description": "Why objects were not copied, a reason that does not heal by itself, so the object is not tried\nagain: `no_match` - no enabled rule is about it; `owner_gone` - the owner of the rules is no longer\nwho set them (removed, disabled, a key revoked or expired, a password changed); `access_denied` -\nthe owner may not read the object, create the sub-bucket or write the copy; `no_target_bucket`;\n`quota` - the target has no room; `sse_c` - an object under a customer's key, which is never read;\n`transform_output` - a copy a transformation made; `source_gone` - the version is no longer the\nobject's (a newer write is copied by its own row); `replica` - a version that arrived by\nreplication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -\na new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,\nand is not tried again (a run over the bucket may copy it). More reasons may be added; a client\nshows one it does not know as it is.\n",
+            "description": "Why objects were not copied, a reason that does not heal by itself, so the object is not tried\nagain: `no_match` - no enabled rule is about it; `owner_gone` - the owner of the rules is no longer\nwho set them (removed, disabled, a key revoked or expired, a password changed); `access_denied` -\nthe owner may not read the object, create the sub-bucket or write the copy; `no_target_bucket`;\n`quota` - the target has no room; `sse_c` - an object under a customer's key, which is never read;\n`transform_output` - a copy a transformation made; `source_gone` - the version is no longer the\nobject's (a newer write is copied by its own row); `replica` - a version that arrived by\nreplication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -\na new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,\nand is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target\nsub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's\nsub-bucket would be deeper than the deployment allows now. More reasons may be added; a client shows\none it does not know as it is.\n",
             "x-extensible-enum": [
               "no_match",
               "owner_gone",
@@ -6534,7 +6545,9 @@
               "source_gone",
               "replica",
               "rejected",
-              "gave_up"
+              "gave_up",
+              "no_target_sub_bucket",
+              "sub_bucket_too_deep"
             ]
           },
           "count": {

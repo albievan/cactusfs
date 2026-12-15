@@ -621,3 +621,21 @@ func TestAResetStopsTheRulesOfItsUser(t *testing.T) {
 		t.Errorf("the rules of carol after a reset = %+v", after.Rules)
 	}
 }
+
+// TestARuleIntoASubBucketIsNotSavedYet: a rule with target_sub_bucket is in
+// the contract (PLAN AK.2, ADR-0045) before its use case (AK.4, AK.5): it
+// answers 501 and nothing is saved - never a rule that copies into the
+// bucket in place of the sub-bucket it names.
+func TestARuleIntoASubBucketIsNotSavedYet(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, name := range []string{"photos", "items"} {
+		f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": name}})
+	}
+	into := albiesRule("items")
+	into["target_sub_bucket"] = "catalogue/2026"
+	f.must(http.StatusNotImplemented, call{method: "PUT", path: "/buckets/photos/transformations", body: map[string]any{"rules": []any{albiesRule("items"), into}}})
+	if got := strings.TrimSpace(string(f.must(http.StatusOK, call{method: "GET", path: "/buckets/photos/transformations"}).body)); got != `{"rules":[]}` {
+		t.Errorf("after the refusal the bucket has %s", got)
+	}
+}

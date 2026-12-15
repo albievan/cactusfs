@@ -100,6 +100,14 @@ func (o *operations) PutBucketTransformations(ctx context.Context, request api.P
 	if request.Body == nil {
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
+	for _, r := range request.Body.Rules {
+		if r.TargetSubBucket != nil {
+			// A rule into a sub-bucket (ADR-0045) is in the contract
+			// (PLAN AK.2); its use case and mapping are AK.4 and AK.5.
+			// Until then it is refused, never saved without its target.
+			return nil, notYet("transformations into a sub-bucket")
+		}
+	}
 	kept, err := transforms.Put(ctx, who(ctx), request.Bucket, transformRulesOf(*request.Body))
 	if err != nil {
 		return nil, err

@@ -3,6 +3,7 @@ package bucket_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -13,6 +14,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/activity"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
+	"github.com/albievan/cactusfs/internal/domain/object"
 )
 
 // albie is the pattern of Albie's example: an item of six digits, a
@@ -215,6 +217,54 @@ func TestTargetKeyProperties(t *testing.T) {
 	}
 }
 
+// TestTargetKeyFitsAKey: any valid rule's key, under the deepest target
+// sub-bucket with the longest item and extension, is a valid object key of
+// at most 1024 bytes, whose chain of sub-buckets ends at the item's
+// (ADR-0045): no check is needed when a copy is made.
+func TestTargetKeyFitsAKey(t *testing.T) {
+	t.Parallel()
+	const chars = "abcdefghijklmnopqrstuvwxyz0123456789-"
+	property := func(shape [3]uint8, segments [bucket.MaxSubBucketDepth - 1][bucket.MaxItemLength]byte, item [bucket.MaxItemLength]byte, extBytes [bucket.MaxExtensionLength]byte, key, dataID string) bool {
+		segment := func(from []byte) string {
+			b := make([]byte, len(from))
+			for i, c := range from {
+				b[i] = chars[int(c)%(len(chars)-1)] // never a hyphen
+			}
+			return string(b)
+		}
+		depth := 1 + int(shape[0])%(bucket.MaxSubBucketDepth-1)
+		var parts []string
+		for i, from := range segments[:depth] {
+			parts = append(parts, segment(from[:1+(int(shape[1])+i)%bucket.MaxItemLength]))
+		}
+		rule := bucket.TransformRule{ID: ruleID, Pattern: albie, TargetBucket: "items", TargetSubBucket: strings.Join(parts, "/")}
+		if rule.Validate() != nil {
+			return false
+		}
+		ext := segment(extBytes[:1+int(shape[2])%bucket.MaxExtensionLength])
+		name := segment(item[:])
+		got := rule.TargetKey(name, ext, "uploads", key, dataID)
+		chain := bucket.SubBucketChain(got)
+		return len(got) <= 1024 && object.ValidateKey(got) == nil &&
+			len(chain) == depth+1 && chain[depth] == rule.TargetSubBucketPath(name)
+	}
+	if err := quick.Check(property, &quick.Config{MaxCount: 500}); err != nil {
+		t.Error(err)
+	}
+	// The longest there can be: 14 segments of 63, an item of 63, an
+	// extension of 16.
+	longest := bucket.TransformRule{
+		ID: ruleID, Pattern: albie, TargetBucket: "items",
+		TargetSubBucket: strings.TrimSuffix(strings.Repeat(strings.Repeat("s", 63)+"/", bucket.MaxSubBucketDepth-1), "/"),
+	}
+	if err := longest.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := longest.TargetKey(strings.Repeat("i", 63), strings.Repeat("e", 16), "uploads", "k", "d"); len(got) != 1013 {
+		t.Errorf("the longest key is %d bytes, want 1013", len(got))
+	}
+}
+
 func hexOf(b []byte) string {
 	const digits = "0123456789abcdef"
 	out := make([]byte, 0, 2*len(b))
@@ -351,6 +401,32 @@ func TestTransformationsValidate(t *testing.T) {
 			tr.Rules[0].Label, tr.Rules[0].Prefix = strings.Repeat("l", 128), strings.Repeat("p", 1024)
 		}), true},
 		{"another version", change(func(tr *bucket.Transformations) { tr.Version = 2 }), false},
+		// A target sub-bucket (ADR-0045): version 2, and only then.
+		{"into a sub-bucket, version 2", change(func(tr *bucket.Transformations) {
+			tr.Version, tr.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, "catalogue/2026"
+		}), true},
+		{"into the deepest a target can be", change(func(tr *bucket.Transformations) {
+			tr.Version, tr.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, strings.TrimSuffix(strings.Repeat("a/", bucket.MaxSubBucketDepth-1), "/")
+		}), true},
+		{"one rule of two into a sub-bucket", change(func(tr *bucket.Transformations) {
+			other := tr.Rules[0]
+			other.ID, other.TargetSubBucket = strings.Repeat("e", 32), "c"
+			tr.Version, tr.Rules = bucket.TransformationsVersion2, append(tr.Rules, other)
+		}), true},
+		{"into a sub-bucket, version 1", change(func(tr *bucket.Transformations) { tr.Rules[0].TargetSubBucket = "catalogue" }), false},
+		{"version 2 without a sub-bucket", change(func(tr *bucket.Transformations) { tr.Version = bucket.TransformationsVersion2 }), false},
+		{"a target as deep as a sub-bucket can be", change(func(tr *bucket.Transformations) {
+			tr.Version, tr.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, strings.TrimSuffix(strings.Repeat("a/", bucket.MaxSubBucketDepth), "/")
+		}), false},
+		{"a target sub-bucket with an empty segment", change(func(tr *bucket.Transformations) {
+			tr.Version, tr.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, "a//b"
+		}), false},
+		{"a target sub-bucket ending in a slash", change(func(tr *bucket.Transformations) {
+			tr.Version, tr.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, "a/"
+		}), false},
+		{"a target sub-bucket in capitals", change(func(tr *bucket.Transformations) {
+			tr.Version, tr.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, "Catalogue"
+		}), false},
 		{"no owner", change(func(tr *bucket.Transformations) { tr.Owner = activity.Initiator{} }), false},
 		{"the node itself", change(func(tr *bucket.Transformations) {
 			tr.Owner = activity.Initiator{Via: activity.ViaService, Service: "transform"}
@@ -436,16 +512,104 @@ func TestTransformationsDocument(t *testing.T) {
 		text string
 		want error
 	}{
-		"too long":          {strings.Repeat(" ", bucket.MaxConfigBytes+1), domain.ErrInvalidArgument},
-		"not JSON":          {"{", domain.ErrInvalidArgument},
-		"an unknown field":  {strings.Replace(string(doc), `"version":1`, `"version":1,"x":1`, 1), domain.ErrInvalidArgument},
-		"something follows": {string(doc) + "{}", domain.ErrInvalidArgument},
-		"another version":   {strings.Replace(string(doc), `"version":1`, `"version":2`, 1), domain.ErrUnsupportedFormat},
-		"no rules":          {`{"version":1,"owner":{"user":"a","via":"console"},"set_at":"2026-12-14T00:00:00Z","rules":[]}`, domain.ErrInvalidArgument},
+		"too long":                          {strings.Repeat(" ", bucket.MaxConfigBytes+1), domain.ErrInvalidArgument},
+		"not JSON":                          {"{", domain.ErrInvalidArgument},
+		"an unknown field":                  {strings.Replace(string(doc), `"version":1`, `"version":1,"x":1`, 1), domain.ErrInvalidArgument},
+		"something follows":                 {string(doc) + "{}", domain.ErrInvalidArgument},
+		"version 2 of rules of version 1":   {strings.Replace(string(doc), `"version":1`, `"version":2`, 1), domain.ErrInvalidArgument},
+		"version 1 of a target sub-bucket":  {strings.Replace(string(doc), `"target_bucket":"items"`, `"target_bucket":"items","target_sub_bucket":"a"`, 1), domain.ErrInvalidArgument},
+		"a version this code does not know": {strings.Replace(string(doc), `"version":1`, `"version":3`, 1), domain.ErrUnsupportedFormat},
+		"no rules":                          {`{"version":1,"owner":{"user":"a","via":"console"},"set_at":"2026-12-14T00:00:00Z","rules":[]}`, domain.ErrInvalidArgument},
 	} {
 		if _, err := bucket.ParseTransformations([]byte(tt.text)); !errors.Is(err, tt.want) {
 			t.Errorf("%s: ParseTransformations = %v, want %v", name, err, tt.want)
 		}
+	}
+}
+
+// sampleInto returns transformations whose rule copies into the sub-bucket
+// path of its target: a document of version 2 (ADR-0045).
+func sampleInto(path string) bucket.Transformations {
+	out := sample()
+	out.Version = bucket.TransformationsVersion2
+	out.Rules = []bucket.TransformRule{out.Rules[0]}
+	out.Rules[0].TargetSubBucket = path
+	return out
+}
+
+// TestTransformationsDocumentVersions: a document is of version 1 while no
+// rule has a target sub-bucket - the bytes entry schema 11 stores, without
+// the field - and of version 2 when one has; each reads back as it was, and
+// its version is told without a caller parsing it.
+func TestTransformationsDocumentVersions(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		doc     bucket.Transformations
+		version int
+	}{
+		{"into the bucket", sample(), bucket.TransformationsVersion},
+		{"into a sub-bucket", sampleInto("catalogue"), bucket.TransformationsVersion2},
+		{"into a nested sub-bucket", sampleInto("catalogue/2026/q4"), bucket.TransformationsVersion2},
+	}
+	for _, tt := range tests {
+		if got := tt.doc.DocumentVersion(); got != tt.version {
+			t.Errorf("%s: DocumentVersion = %d, want %d", tt.name, got, tt.version)
+		}
+		document, err := tt.doc.Document()
+		if err != nil {
+			t.Fatalf("%s: Document: %v", tt.name, err)
+		}
+		if strings.Contains(string(document), "target_sub_bucket") != (tt.version == bucket.TransformationsVersion2) {
+			t.Errorf("%s: the document is %s", tt.name, document)
+		}
+		if !strings.HasPrefix(string(document), fmt.Sprintf(`{"version":%d,`, tt.version)) {
+			t.Errorf("%s: the document does not begin with its version: %s", tt.name, document)
+		}
+		got, err := bucket.ParseTransformations(document)
+		if err != nil || got.Version != tt.version || got.Rules[0] != tt.doc.Rules[0] {
+			t.Errorf("%s: read back as %+v, %v", tt.name, got, err)
+		}
+		if version, err := bucket.TransformationsDocumentVersion(document); err != nil || version != tt.version {
+			t.Errorf("%s: TransformationsDocumentVersion = %d, %v; want %d", tt.name, version, err, tt.version)
+		}
+	}
+	// Version 1 is what it was: the document of sample() before ADR-0045.
+	const before = `{"version":1,"owner":{"user":"alice","user_created_at":"2026-12-01T09:00:00Z","access_key_id":"AKIAALICE","via":"api-key"},` +
+		`"set_at":"2026-12-14T10:30:00Z","rules":[{"id":"` + ruleID + `","label":"Items by number","enabled":true,"prefix":"incoming/",` +
+		`"pattern":{"item_length":6,"item_class":"digits","sequence_length":1,"extension":"required"},"target_bucket":"items"}]}`
+	if document, err := sample().Document(); err != nil || string(document) != before {
+		t.Errorf("a document of version 1 changed:\n%s\nwant\n%s (%v)", document, before, err)
+	}
+	if version, err := bucket.TransformationsDocumentVersion(nil); err != nil || version != 0 {
+		t.Errorf("TransformationsDocumentVersion of none = %d, %v", version, err)
+	}
+	if _, err := bucket.TransformationsDocumentVersion([]byte(`{"version":3}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
+		t.Errorf("TransformationsDocumentVersion of version 3 = %v", err)
+	}
+}
+
+// TestTargetKeyUnderASubBucket: with a target sub-bucket the key is under
+// it, the item's sub-bucket is nested in it, and the UUID is the one the
+// rule makes without it (ADR-0045).
+func TestTargetKeyUnderASubBucket(t *testing.T) {
+	t.Parallel()
+	plain := bucket.TransformRule{ID: ruleID, Enabled: true, Pattern: albie, TargetBucket: "items"}
+	into := plain
+	into.TargetSubBucket = "catalogue/2026"
+	key := into.TargetKey("023123", "jpg", "uploads", "0231231.jpg", "v1")
+	rest, found := strings.CutPrefix(key, "catalogue/2026/")
+	if !found || rest != plain.TargetKey("023123", "jpg", "uploads", "0231231.jpg", "v1") {
+		t.Errorf("TargetKey = %q, want the plain key under catalogue/2026/", key)
+	}
+	if got := into.TargetSubBucketPath("023123"); got != "catalogue/2026/023123" {
+		t.Errorf("TargetSubBucketPath = %q", got)
+	}
+	if got := plain.TargetSubBucketPath("023123"); got != "023123" {
+		t.Errorf("TargetSubBucketPath without a target sub-bucket = %q", got)
+	}
+	if chain := bucket.SubBucketChain(key); len(chain) != 3 || chain[2] != into.TargetSubBucketPath("023123") {
+		t.Errorf("the chain of the copy is %q", chain)
 	}
 }
 
@@ -488,6 +652,14 @@ func FuzzTransformations(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(doc)
+	v2, err := sampleInto("catalogue/2026").Document()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(v2)
+	f.Add([]byte(strings.Replace(string(v2), `"version":2`, `"version":1`, 1)))
+	f.Add([]byte(strings.Replace(string(v2), `"catalogue/2026"`, `"catalogue//2026"`, 1)))
+	f.Add([]byte(`{"version":2}`))
 	f.Add([]byte(`{"version":1}`))
 	f.Add([]byte(""))
 	f.Fuzz(func(t *testing.T, document []byte) {
@@ -516,6 +688,10 @@ func FuzzTransformations(f *testing.F) {
 		rewritten, err := again.Document()
 		if err != nil || !bytes.Equal(written, rewritten) {
 			t.Fatalf("the document changes as it is read and written: %s, then %s (%v)", written, rewritten, err)
+		}
+		// Its version is the one its rules make (ADR-0045).
+		if version, err := bucket.TransformationsDocumentVersion(document); err != nil || version != parsed.DocumentVersion() {
+			t.Fatalf("TransformationsDocumentVersion = %d, %v; the rules make %d", version, err, parsed.DocumentVersion())
 		}
 	})
 }

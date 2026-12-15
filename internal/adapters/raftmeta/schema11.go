@@ -128,6 +128,13 @@ func checkTransformations(b *bucketRecord, document []byte) *applyResult {
 	if canonical, err := parsed.Document(); err != nil || !bytes.Equal(canonical, document) {
 		return refusal(domain.ErrInvalidArgument, "a %s document that is not in its canonical form", bucket.ConfigTransformations)
 	}
+	if parsed.Version != bucket.TransformationsVersion {
+		// A document of version 2 - a rule into a sub-bucket - is entry
+		// schema 12's (ADR-0045), which this store does not apply yet
+		// (PLAN AK.3): every member refuses it alike, as a member of
+		// schema 11 does.
+		return refusal(domain.ErrUnsupportedFormat, "a %s document of version %d", bucket.ConfigTransformations, parsed.Version)
+	}
 	return nil
 }
 

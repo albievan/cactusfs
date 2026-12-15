@@ -463,8 +463,23 @@ func Schema11Contract(t *testing.T, open func(t *testing.T) Schema11) {
 		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, spaced); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("a document not in its canonical form = %v, want %v", err, domain.ErrInvalidArgument)
 		}
-		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, []byte(`{"version":2}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
+		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, []byte(`{"version":3}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
 			t.Errorf("a document of a version not known = %v, want %v", err, domain.ErrUnsupportedFormat)
+		}
+		// A rule into a sub-bucket is a document of version 2 (ADR-0045),
+		// entry schema 12's: refused alike until the store applies it
+		// (PLAN AK.3), and the document there is kept.
+		into := SampleTransformations("items")
+		into.Version, into.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, "catalogue"
+		v2, err := into.Document()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, v2); !errors.Is(err, domain.ErrUnsupportedFormat) {
+			t.Errorf("a document of version 2 = %v, want %v", err, domain.ErrUnsupportedFormat)
+		}
+		if got, err := s.GetBucketConfig(ctx, "photos", bucket.ConfigTransformations); err != nil || !bytes.Equal(got, document) {
+			t.Errorf("after a document of version 2: %s, %v", got, err)
 		}
 		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, []byte(`{"version":1}`)); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("a document of no rules = %v, want %v", err, domain.ErrInvalidArgument)

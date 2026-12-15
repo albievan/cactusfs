@@ -684,6 +684,17 @@ export interface paths {
          *     refused with 400 and the problem code `InvalidArgument`, and the rules the bucket had are kept. Needs
          *     metadata level 11: while a member of an older release remains, it is refused with 503. The change is
          *     audited.
+         *
+         *     **Into a sub-bucket** (ADR-0045). A rule with `target_sub_bucket` - the path `p` of a sub-bucket of the
+         *     target, 1 to 14 segments - copies as `<p>/<item>/<uuid>.<extension>`, and the item is the nested
+         *     sub-bucket `<p>/<item>`, created when it is missing. Saving it asks, in this order: `s3:PutObject` on
+         *     `<target>/<p>/*`, judged with the policies of every sub-bucket on the way (403 otherwise, audited);
+         *     the target bucket; the sub-bucket `p`, which must be there - it is never created by this request (400,
+         *     `code` `InvalidArgument`, "there is no target sub-bucket"); and that its items would be no deeper than
+         *     the deployment allows (400, `code` `SubBucketTooDeep`). Such a rule needs metadata level 12: while a
+         *     member of an older release remains, it is refused with 503. A sub-bucket removed later is skipped
+         *     with `no_target_sub_bucket` and never created again; items deeper than a depth lowered later are
+         *     skipped with `sub_bucket_too_deep`.
          */
         put: operations["putBucketTransformations"];
         post?: never;
@@ -2620,7 +2631,9 @@ export interface components {
         /**
          * @description One name transformation (ADR-0044): each object whose key begins with `prefix` and whose file name fits
          *     `pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an
-         *     extension), into the sub-bucket of the item, created when it is missing.
+         *     extension), into the sub-bucket of the item, created when it is missing. With `target_sub_bucket` the
+         *     copy goes under it, `<target_sub_bucket>/<item>/<uuid>.<extension>`, and the item's sub-bucket is
+         *     nested in it (ADR-0045).
          */
         TransformRule: {
             id?: components["schemas"]["TransformRuleID"];
@@ -2633,6 +2646,12 @@ export interface components {
             pattern: components["schemas"]["NamePattern"];
             /** @description The bucket the copies go to; it may be the bucket itself. */
             target_bucket: string;
+            /**
+             * @description The path of the sub-bucket of `target_bucket` the copies go into (ADR-0045): 1 to 14 segments joined by
+             *     `/`, each a name a sub-bucket can have. Left out, the bucket itself. It must be there when the rule
+             *     is saved. Needs metadata level 12.
+             */
+            target_sub_bucket?: string;
         };
         /**
          * @description Who set the rules, as they authenticated; the copies are made as them. Nothing secret: an API key is
@@ -2672,6 +2691,8 @@ export interface components {
             rule_id: components["schemas"]["TransformRuleID"];
             label?: string;
             target_bucket: string;
+            /** @description The rule's target sub-bucket (ADR-0045); absent when the copies go into the bucket itself. */
+            target_sub_bucket?: string;
             /** @description Whether the rule would copy an object of this name. */
             matched: boolean;
             /** @description When it matched, the item - the sub-bucket the copy goes to. */
@@ -2682,7 +2703,7 @@ export interface components {
             extension?: string;
             /**
              * @description When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the
-             *     UUID a write is given.
+             *     UUID a write is given. It begins with `target_sub_bucket` and a slash when the rule has one.
              */
             target_key?: string;
             /**
@@ -2706,8 +2727,10 @@ export interface components {
              *     object's (a newer write is copied by its own row); `replica` - a version that arrived by
              *     replication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -
              *     a new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,
-             *     and is not tried again (a run over the bucket may copy it). More reasons may be added; a client
-             *     shows one it does not know as it is.
+             *     and is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target
+             *     sub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's
+             *     sub-bucket would be deeper than the deployment allows now. More reasons may be added; a client shows
+             *     one it does not know as it is.
              */
             reason: string;
             /** Format: int64 */
@@ -5717,8 +5740,9 @@ export interface operations {
                 };
             };
             /**
-             * @description The rules cannot be kept, a rule's `id` is not one of the bucket's, or a target bucket is not there
-             *     (`code` is `InvalidArgument`); `detail` says why.
+             * @description The rules cannot be kept, a rule's `id` is not one of the bucket's, a target bucket is not there, or a
+             *     target sub-bucket is not there (`code` is `InvalidArgument`); `detail` says why. The items of a target
+             *     sub-bucket would be deeper than the deployment allows (`code` is `SubBucketTooDeep`).
              */
             400: {
                 headers: {
@@ -5730,7 +5754,8 @@ export interface operations {
             };
             /**
              * @description A member of the cluster is of a release below metadata level 11 and could not apply the rules, or
-             *     the metadata cannot be changed now (`code` is `ServiceUnavailable`). Nothing was changed.
+             *     below metadata level 12 and a rule has a target sub-bucket, or the metadata cannot be changed now
+             *     (`code` is `ServiceUnavailable`). Nothing was changed.
              */
             503: {
                 headers: {

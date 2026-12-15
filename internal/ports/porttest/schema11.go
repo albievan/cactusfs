@@ -35,6 +35,11 @@ func canonicalTransformations(bucketName string, document []byte) error {
 	if !bytes.Equal(canonical, document) {
 		return fmt.Errorf("%w: a transformations document that is not in its canonical form", domain.ErrInvalidArgument)
 	}
+	if parsed.Version != bucket.TransformationsVersion {
+		// A rule into a sub-bucket is entry schema 12's (ADR-0045); the
+		// state machine applies it from PLAN AK.3, and so does the fake.
+		return fmt.Errorf("%w: a transformations document of version %d", domain.ErrUnsupportedFormat, parsed.Version)
+	}
 	return nil
 }
 
