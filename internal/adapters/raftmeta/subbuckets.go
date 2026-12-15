@@ -97,10 +97,16 @@ func audited(tx *bbolt.Tx, record *auditRecord) func(applyResult, error) (applyR
 // member that applies the entry decides alike. What the policy means is the business of whoever
 // reads it; the state machine checks that it is of a size it keeps.
 //
-// What it refuses by - bucket.ValidateSubBucketName, iam.MaxPolicyBytes,
-// bucket.MaxSubBuckets below state schema 11 - is part of the replicated format:
-// changing any of it needs a rise of the entry schema.
-func applyPutSubBucket(tx *bbolt.Tx, cmd subBucketCmd) (applyResult, error) {
+// From entry schema 12 a name may be a path (ADR-0039; schema12.go): a
+// creation is judged against the settings of sub-buckets in the state and
+// needs its parent; below it a name is one segment.
+//
+// What it refuses by - bucket.ValidateSubBucketName below entry schema 12
+// and bucket.ValidateSubBucketPath from it, iam.MaxPolicyBytes,
+// bucket.MaxSubBuckets below state schema 11, the depth of the settings and
+// the parent - is part of the replicated format: changing any of it needs a
+// rise of the entry schema.
+func applyPutSubBucket(tx *bbolt.Tx, cmd subBucketCmd, now applied) (applyResult, error) {
 	b, err := readBucket(tx, cmd.Bucket)
 	if err != nil {
 		return applyResult{}, err
@@ -109,7 +115,7 @@ func applyPutSubBucket(tx *bbolt.Tx, cmd subBucketCmd) (applyResult, error) {
 		return refuse(domain.ErrBucketNotFound, "%s", cmd.Bucket)
 	}
 	sub := cmd.SubBucket
-	if err := bucket.ValidateSubBucketName(sub.Name); err != nil {
+	if err := checkSubBucketName(sub.Name, now.schema); err != nil {
 		return applyResult{err: err}, nil
 	}
 	if len(sub.Policy) > iam.MaxPolicyBytes {
@@ -139,6 +145,11 @@ func applyPutSubBucket(tx *bbolt.Tx, cmd subBucketCmd) (applyResult, error) {
 		if count >= bucket.MaxSubBuckets {
 			return refuse(domain.ErrTooManySubBuckets, "bucket %s has %d", cmd.Bucket, bucket.MaxSubBuckets)
 		}
+	} else if refused, err := nestable(tx, subs, cmd.Bucket, sub.Name); err != nil || refused != nil {
+		if refused != nil {
+			return *refused, nil
+		}
+		return applyResult{}, err
 	}
 	if len(sub.Policy) == 0 {
 		sub.Policy = nil
@@ -202,6 +213,11 @@ func applyDeleteSubBucket(tx *bbolt.Tx, cmd subBucketRefCmd) (applyResult, error
 			return refuse(domain.ErrSubBucketNotEmpty, "%s/%s", cmd.Bucket, cmd.Name)
 		}
 	}
+	// Nor one with a sub-bucket inside it (ADR-0039). A state below schema
+	// 12 holds no path, so this finds none there.
+	if holdsSubBuckets(subs, cmd.Name) {
+		return refuse(domain.ErrSubBucketNotEmpty, "%s/%s has sub-buckets", cmd.Bucket, cmd.Name)
+	}
 	return applyResult{}, subs.Delete([]byte(cmd.Name))
 }
 
@@ -233,8 +249,9 @@ func (s *Store) putSubBucket(ctx context.Context, op, bucketName string, sub buc
 	// What can be refused without looking at the state is refused before
 	// anything is proposed: the first entry of schema 3 a state applies is
 	// where going back to the release before ends, whether the entry took
-	// effect or not.
-	if err := bucket.ValidateSubBucketName(sub.Name); err != nil {
+	// effect or not. A path is a name of schema 12 (ADR-0039), and below
+	// level 12 it is refused as unavailable when it is proposed.
+	if err := proposableSubBucketName(sub.Name); err != nil {
 		return fmt.Errorf("raftmeta.%s: %w", op, err)
 	}
 	if len(sub.Policy) > iam.MaxPolicyBytes {
@@ -326,28 +343,54 @@ func readSubBucket(tx *bbolt.Tx, bucketName, name string) (*bucket.SubBucket, er
 	return &sub, nil
 }
 
-// readSubBucketPage returns at most limit sub-buckets of a bucket in name
-// order, after a name and beginning with a prefix, and the name to go on
-// after when more follow: a seek and at most limit + 1 records read. The
-// error wraps domain.ErrBucketNotFound.
-func readSubBucketPage(tx *bbolt.Tx, bucketName, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
+// readSubBucketPage returns at most limit sub-buckets of one level of a
+// bucket in path order - those of the first level when parent is "", and
+// otherwise those directly inside parent - after a path and whose last
+// segment begins with a prefix, and the path to go on after when more
+// follow. The sub-buckets of a bucket are kept by their whole path, so the
+// ones inside a child sort among its siblings: each such subtree is passed
+// over with one seek. A page is a seek, at most limit + 1 records read and
+// a seek past each of their subtrees. The error wraps
+// domain.ErrBucketNotFound, or domain.ErrSubBucketNotFound for a parent the
+// bucket does not have.
+func readSubBucketPage(tx *bbolt.Tx, bucketName, parent, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
 	if b, err := readBucket(tx, bucketName); err != nil {
 		return nil, "", err
 	} else if b == nil {
 		return nil, "", fmt.Errorf("%w: %s", domain.ErrBucketNotFound, bucketName)
 	}
 	subs, err := lazyNested(tx, subBucketsBucket(), bucketName, false)
-	if err != nil || subs == nil {
+	if err != nil {
 		return nil, "", err
 	}
-	from := []byte(namePrefix)
-	if startAfter > namePrefix {
+	if parent != "" && (subs == nil || subs.Get([]byte(parent)) == nil) {
+		return nil, "", fmt.Errorf("%w: %s/%s", domain.ErrSubBucketNotFound, bucketName, parent)
+	}
+	if subs == nil {
+		return nil, "", nil
+	}
+	base := ""
+	if parent != "" {
+		base = parent + "/"
+	}
+	within := []byte(base + namePrefix)
+	from := within
+	if startAfter > string(within) {
 		from = []byte(startAfter)
 	}
 	var page []bucket.SubBucket
 	c := subs.Cursor()
-	for k, raw := c.Seek(from); k != nil && bytes.HasPrefix(k, []byte(namePrefix)); k, raw = c.Next() {
+	for k, raw := c.Seek(from); k != nil && bytes.HasPrefix(k, within); {
+		if slash := bytes.IndexByte(k[len(base):], '/'); slash >= 0 {
+			// A sub-bucket inside a child: past the child's subtree,
+			// whose paths all begin with the child's and a slash ('/' + 1
+			// is '0').
+			past := append(bytes.Clone(k[:len(base)+slash]), '0')
+			k, raw = c.Seek(past)
+			continue
+		}
 		if string(k) <= startAfter {
+			k, raw = c.Next()
 			continue
 		}
 		if len(page) == limit {
@@ -358,19 +401,9 @@ func readSubBucketPage(tx *bbolt.Tx, bucketName, startAfter, namePrefix string, 
 			return nil, "", fmt.Errorf("%w: stored sub-bucket: %w", domain.ErrIntegrity, err)
 		}
 		page = append(page, record.toDomain())
+		k, raw = c.Next()
 	}
 	return page, "", nil
-}
-
-// nestedNotYet refuses a page of the sub-buckets inside a sub-bucket: they
-// nest from entry schema 12 (ADR-0039), which this store applies from PLAN
-// AC.4 on. Until then a parent is answered domain.ErrUnavailable, and the
-// first level ("") as it always was.
-func nestedNotYet(parent string) error {
-	if parent != "" {
-		return fmt.Errorf("%w: sub-buckets nest from metadata level %d", domain.ErrUnavailable, ports.Level12)
-	}
-	return nil
 }
 
 // pageLimit refuses a limit of a page that cannot be.
@@ -383,10 +416,10 @@ func pageLimit(limit int) error {
 
 // ListSubBucketsPage implements ports.SubBucketStore.
 func (s *Store) ListSubBucketsPage(ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
-	if err := nestedNotYet(parent); err != nil {
+	if err := pageLimit(limit); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.ListSubBucketsPage: %w", err)
 	}
-	if err := pageLimit(limit); err != nil {
+	if err := checkParent(parent, s.belowLevel12); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.ListSubBucketsPage: %w", err)
 	}
 	var (
@@ -394,7 +427,7 @@ func (s *Store) ListSubBucketsPage(ctx context.Context, bucketName, parent, star
 		next string
 	)
 	err := s.view(ctx, func(tx *bbolt.Tx) (err error) {
-		page, next, err = readSubBucketPage(tx, bucketName, startAfter, namePrefix, limit)
+		page, next, err = readSubBucketPage(tx, bucketName, parent, startAfter, namePrefix, limit)
 		return err
 	})
 	if err != nil {
@@ -514,10 +547,10 @@ func (l LocalConfig) ListSubBuckets(_ context.Context, bucketName string) ([]buc
 // ListSubBucketsPage implements ports.SubBucketLister from this node's own
 // copy of the state, as ListSubBuckets does.
 func (l LocalConfig) ListSubBucketsPage(_ context.Context, bucketName, parent, startAfter, namePrefix string, limit int) ([]bucket.SubBucket, string, error) {
-	if err := nestedNotYet(parent); err != nil {
+	if err := pageLimit(limit); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.LocalConfig.ListSubBucketsPage: %w", err)
 	}
-	if err := pageLimit(limit); err != nil {
+	if err := checkParent(parent, l.store.belowLevel12); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.LocalConfig.ListSubBucketsPage: %w", err)
 	}
 	var (
@@ -525,7 +558,7 @@ func (l LocalConfig) ListSubBucketsPage(_ context.Context, bucketName, parent, s
 		next string
 	)
 	err := l.store.peek(func(tx *bbolt.Tx) (err error) {
-		page, next, err = readSubBucketPage(tx, bucketName, startAfter, namePrefix, limit)
+		page, next, err = readSubBucketPage(tx, bucketName, parent, startAfter, namePrefix, limit)
 		return err
 	})
 	if err != nil {

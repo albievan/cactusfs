@@ -66,3 +66,15 @@ they are stored - the outbox row a put of schema 11 appends for a bucket's trans
 and the cursor they are read by. `TestTheEntriesOfSchema11ArePinned` holds the code to it;
 the writer `TestWriteSchema11Golden` (`schema11_golden_gen_test.go`) is kept to show how it
 came to be. The files of schemas 8 and 10 are unchanged (`TestTheGoldenFilesOfSchema8And10AreUnchanged`).
+
+## Frozen: the bytes of entry schema 12
+
+`schema12.golden.txt` is **frozen from PLAN AC.4 and AK.3 on**, the steps in which this
+release announced entry schema 12 (`MetadataVersion = 12`, ADR-0039, ADR-0045): a
+`subbucket.put` whose name is a path, the command `subbucket.settings.put`, a
+`bucket.config.put` of the kind `transformations` whose document is of version 2 (a rule
+into a sub-bucket), and - as it is stored - the record of the settings of sub-buckets.
+`TestTheEntriesOfSchema12ArePinned` holds the code to it and `TestTheGoldenFileOfSchema12IsFrozen`
+holds it to its SHA-256; the writer `TestWriteSchema12Golden` (`schema12_golden_gen_test.go`)
+is kept to show how it came to be. The files of schemas 8, 10 and 11 are unchanged
+(`TestTheGoldenFilesOfSchema8To11AreUnchanged`).

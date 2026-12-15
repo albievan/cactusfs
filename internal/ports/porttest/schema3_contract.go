@@ -30,6 +30,7 @@ type Schema3 interface {
 	ports.BucketAccessReader
 	ports.TagDefinitionStore
 	ports.AuditLog
+	Leveled
 }
 
 // readOf is one item of a batch of reads.
@@ -692,15 +693,21 @@ func Schema3Contract(t *testing.T, open func(t *testing.T) Schema3) {
 		t.Parallel()
 		s := withBucket(t, "b")
 		incomplete := audit.Record{Actor: "root", Outcome: audit.Succeeded}
+		// A path is a name from metadata level 12 (ADR-0039), made only
+		// inside its parent; below 12 it is unavailable.
+		nested := domain.ErrUnavailable
+		if levelOf(t, s) >= ports.Level12 {
+			nested = domain.ErrNoSuchParentSubBucket
+		}
 		tests := map[string]struct {
 			bucket string
 			sub    bucket.SubBucket
 			record audit.Record
 			want   error
 		}{
-			"no name": {"b", bucket.SubBucket{}, noAudit, domain.ErrInvalidArgument},
-			// A path is a name from entry schema 12 (ADR-0039): what no
-			// schema takes is a path with an empty segment.
+			"no name":             {"b", bucket.SubBucket{}, noAudit, domain.ErrInvalidArgument},
+			"a name with a slash": {"b", bucket.SubBucket{Name: "a/b"}, noAudit, nested},
+			// What no schema takes is a path with an empty segment.
 			"a name with an empty segment":      {"b", bucket.SubBucket{Name: "a//b"}, noAudit, domain.ErrInvalidArgument},
 			"a name ending in a slash":          {"b", bucket.SubBucket{Name: "a/"}, noAudit, domain.ErrInvalidArgument},
 			"a name in upper case":              {"b", bucket.SubBucket{Name: "Reports"}, noAudit, domain.ErrInvalidArgument},

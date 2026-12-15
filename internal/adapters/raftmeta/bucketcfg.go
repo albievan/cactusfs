@@ -70,9 +70,9 @@ func applySetBucketConfig(tx *bbolt.Tx, cmd bucketConfigCmd, now applied) (apply
 	if cmd.Kind == bucket.ConfigTransformations {
 		// The document the state machine appends the rows of the
 		// transformations by (schema 11, ADR-0044): taken in its canonical
-		// form only; its cursor is made with the first and goes with the
-		// last.
-		if refused := checkTransformations(b, cmd.Document); refused != nil {
+		// form only, and of version 2 only from schema 12 (ADR-0045); its
+		// cursor is made with the first and goes with the last.
+		if refused := checkTransformations(tx, b, cmd.Document, now); refused != nil {
 			return *refused, nil
 		}
 		if err := keepTransformCursor(tx, cmd.Bucket, cmd.Document, now); err != nil {

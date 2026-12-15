@@ -897,6 +897,10 @@ func (m *MemMetadata) SetBucketConfig(_ context.Context, name, kind string, docu
 	switch {
 	case transformations && m.level() < ports.Level11:
 		return fmt.Errorf("%w: the cluster is at metadata level %d, transformations need %d", domain.ErrUnavailable, m.level(), ports.Level11)
+	case transformations && m.level() < ports.Level12 && transformationsOfVersion2(document):
+		// A rule into a sub-bucket (ADR-0045), as the real store refuses
+		// an entry of schema 12 below its level.
+		return fmt.Errorf("%w: the cluster is at metadata level %d, a rule into a sub-bucket needs %d", domain.ErrUnavailable, m.level(), ports.Level12)
 	case !ok:
 		return fmt.Errorf("%w: %s", domain.ErrBucketNotFound, name)
 	case !bucket.ValidConfigKind(kind) && kind != bucket.ConfigTagRules && !delivered && !transformations:

@@ -298,7 +298,7 @@ func TestThousandsOfSubBuckets(t *testing.T) {
 		}
 		after, pages, seen := "", 0, 0
 		for {
-			page, next, err := readSubBucketPage(tx, "catalogue", after, "", ports.MaxSubBucketPage)
+			page, next, err := readSubBucketPage(tx, "catalogue", "", after, "", ports.MaxSubBucketPage)
 			if err != nil {
 				return err
 			}
@@ -317,7 +317,7 @@ func TestThousandsOfSubBuckets(t *testing.T) {
 		if seen != many || pages != many/ports.MaxSubBucketPage {
 			t.Errorf("the pages hold %d sub-buckets in %d pages", seen, pages)
 		}
-		page, next, err := readSubBucketPage(tx, "catalogue", "", "0150", ports.MaxSubBucketPage)
+		page, next, err := readSubBucketPage(tx, "catalogue", "", "", "0150", ports.MaxSubBucketPage)
 		if err != nil || len(page) != 100 || next != "" || page[0].Name != "015000" {
 			t.Errorf("the page of the prefix 0150 holds %d from %v, next %q, %v", len(page), names(page), next, err)
 		}
@@ -332,7 +332,7 @@ func TestThousandsOfSubBuckets(t *testing.T) {
 		m.ok11(entry{Type: cmdDeleteSubBucket, DeleteSubBucket: &subBucketRefCmd{Bucket: "catalogue", Name: name(i), NoPolicy: true}})
 	}
 	read(func(tx *bbolt.Tx) error {
-		page, next, err := readSubBucketPage(tx, "catalogue", "", "", ports.MaxSubBucketPage)
+		page, next, err := readSubBucketPage(tx, "catalogue", "", "", "", ports.MaxSubBucketPage)
 		if err != nil || len(page) != 1 || page[0].Name != name(15000) || next != "" {
 			t.Errorf("after the deletions = %v, %q, %v", names(page), next, err)
 		}
@@ -653,7 +653,8 @@ func TestStoreSchema11Contract(t *testing.T) {
 // 10, the eleventh sub-bucket is refused, and transformations and a put if
 // absent are unavailable - definitely, nothing logged; once every member has
 // registered schema 11 all three are made, through a node that does not
-// lead.
+// lead. Each member is upgraded to the release of schema 11
+// (asSchema11Release); the upgrade to 12 is TestRollingUpgradeToSchema12.
 func TestRollingUpgradeToSchema11(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -700,7 +701,7 @@ func TestRollingUpgradeToSchema11(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema10[id] = false
+		c.schema10[id], c.schema11[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -758,12 +759,16 @@ func TestEveryNodeBelowLevel11KeepsTheLimitOfTen(t *testing.T) {
 // its record is set - runs this release or a newer one (the release of
 // schema 10 cannot open the state), and the cluster goes on writing schema
 // 11: the eleventh sub-bucket is made, and a put into a bucket with
-// transformations appends their row.
+// transformations appends their row. Every member runs the release of
+// schema 11; for schema 12 see TestAMemberThatHasNotRegisteredDoesNotTakeSchema12Back.
 func TestAMemberThatHasNotRegisteredDoesNotTakeSchema11Back(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema11[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")

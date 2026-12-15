@@ -640,6 +640,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema12 {
+			// And for the release of schema 11 (ADR-0039, ADR-0045): no
+			// record of an older schema holds what 12 means, so nothing
+			// goes first (schema12.go).
+			if err := raiseStateSchema(tx, stateSchema12); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -724,9 +732,11 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 	case cmdAddReads:
 		return applyAddReads(tx, *e.AddReads, now)
 	case cmdPutSubBucket:
-		return audited(tx, e.PutSubBucket.Audit)(applyPutSubBucket(tx, *e.PutSubBucket))
+		return audited(tx, e.PutSubBucket.Audit)(applyPutSubBucket(tx, *e.PutSubBucket, now))
 	case cmdDeleteSubBucket:
 		return audited(tx, e.DeleteSubBucket.Audit)(applyDeleteSubBucket(tx, *e.DeleteSubBucket))
+	case cmdPutSubBucketSettings:
+		return audited(tx, e.PutSubBucketSettings.Audit)(applyPutSubBucketSettings(tx, *e.PutSubBucketSettings))
 	case cmdPutTagDefinition:
 		return audited(tx, e.PutTagDefinition.Audit)(applyPutTagDefinition(tx, *e.PutTagDefinition))
 	case cmdDeleteTagDefinition:

@@ -19,7 +19,8 @@ import (
 
 // canonicalTransformations reports whether a transformations document can
 // be a bucket's: one bucket.ParseTransformations reads and writes back byte
-// for byte, of a bucket whose name an outbox row can carry.
+// for byte, of a bucket whose name an outbox row can carry. That one of
+// version 2 needs level 12 is SetBucketConfig's to say.
 func canonicalTransformations(bucketName string, document []byte) error {
 	if _, err := delivery.ParseConsumer(string(delivery.ConsumerTransform) + ":" + bucketName); err != nil {
 		return fmt.Errorf("%w: bucket %s cannot have transformations", domain.ErrInvalidArgument, bucketName)
@@ -34,11 +35,6 @@ func canonicalTransformations(bucketName string, document []byte) error {
 	}
 	if !bytes.Equal(canonical, document) {
 		return fmt.Errorf("%w: a transformations document that is not in its canonical form", domain.ErrInvalidArgument)
-	}
-	if parsed.Version != bucket.TransformationsVersion {
-		// A rule into a sub-bucket is entry schema 12's (ADR-0045); the
-		// state machine applies it from PLAN AK.3, and so does the fake.
-		return fmt.Errorf("%w: a transformations document of version %d", domain.ErrUnsupportedFormat, parsed.Version)
 	}
 	return nil
 }

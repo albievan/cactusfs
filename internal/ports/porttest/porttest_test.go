@@ -311,6 +311,20 @@ func TestMemSchema11Contract(t *testing.T) {
 	porttest.Schema11Contract(t, func(*testing.T) porttest.Schema11 { return porttest.NewMemMetadata() })
 }
 
+func TestMemSchema12Contract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema12Contract(t, func(*testing.T) porttest.Schema12 { return porttest.NewMemMetadata() })
+}
+
+func TestMemSubBucketsBelowLevel12Contract(t *testing.T) {
+	t.Parallel()
+	porttest.SubBucketsBelowLevel12Contract(t, func(*testing.T) porttest.Schema12 {
+		m := porttest.NewMemMetadata()
+		m.Level = ports.Level11
+		return m
+	})
+}
+
 func TestMemSubBucketLimitContract(t *testing.T) {
 	t.Parallel()
 	porttest.SubBucketLimitContract(t, func(*testing.T) porttest.Schema3 {

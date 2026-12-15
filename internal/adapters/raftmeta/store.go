@@ -780,9 +780,10 @@ func (s *Store) stamp(data []byte) ([]byte, error) {
 		// changes nothing they do: it keeps the first entry of schema 11
 		// as early as it can be. Only schema 11 is raised so: what a
 		// proposer wrote below the schemas before it stays as it was
-		// written (ADR-0019, ADR-0023).
+		// written (ADR-0019, ADR-0023). And so for schema 12, once the
+		// cluster takes it (ADR-0039): nothing these do changes there.
 		if level >= entrySchema11 {
-			version = max(version, entrySchema11)
+			version = max(version, min(level, entrySchema12))
 		}
 	}
 	return encodeEntry(e, version)

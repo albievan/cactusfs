@@ -95,6 +95,11 @@ const (
 	// rows and cursors of the outbox they are applied from, and a put made
 	// only if its key holds no live object (schema11.go).
 	entrySchema11 = 11
+	// entrySchema12 is the schema of ADR-0039 and ADR-0045 together:
+	// sub-buckets that nest, the deployment's settings of sub-buckets, and
+	// transformations that copy into a sub-bucket of their target - a
+	// document of version 2 (schema12.go).
+	entrySchema12 = 12
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -108,8 +113,9 @@ const (
 // (testdata/schema7.golden.txt) and of schema 8 (testdata/schema8.golden.txt):
 // a change of any of them needs a new schema. It is 8 (ADR-0038), then 10
 // (ADR-0041; 9 is reserved, see entrySchema9), then 11 (ADR-0043; its entries
-// are pinned by testdata/schema11.golden.txt).
-const MetadataVersion = entrySchema11
+// are pinned by testdata/schema11.golden.txt), then 12 (ADR-0039, ADR-0045;
+// pinned by testdata/schema12.golden.txt).
+const MetadataVersion = entrySchema12
 
 // Command types.
 const (
@@ -180,6 +186,8 @@ type entry struct {
 	RevokeNode *revokeNodeCmd `json:"revoke_node,omitempty"`
 	// Schema 10 (ADR-0041): the commands of a stored deletion.
 	Activity *activityCmd `json:"activity,omitempty"`
+	// Schema 12 (ADR-0039): the deployment's settings of sub-buckets.
+	PutSubBucketSettings *subBucketSettingsCmd `json:"put_sub_bucket_settings,omitempty"`
 }
 
 // bucketConfigCmd replaces one configuration document of a bucket; without
@@ -523,6 +531,11 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the twelfth schema says (ADR-0039, ADR-0045): a binary of
+	// the eleventh would refuse the path, the command and the document.
+	if ofSchema12(e) {
+		return entrySchema12
+	}
 	// What only the eleventh schema says (ADR-0043): a binary of the tenth
 	// would refuse the kind and the consumer, and put without the
 	// condition.
@@ -629,6 +642,13 @@ func versionOf(e entry) byte {
 // schema, not their own byte (schema11.go). Below level 11 they are written
 // as before, the state stays below 11, no row of the transformations is
 // appended, and an eleventh sub-bucket is refused.
+//
+// And so for the same three and schema 12 (ADR-0039): once every member
+// knows schema 12 they are written as 12, and the first of them makes the
+// state schema 12, which the release of schema 11 does not open. Nothing
+// they do changes with it - a first-level sub-bucket is decided as in
+// schema 11 - but the state says this release's schema from the first
+// ordinary write on, as it did at 11.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -636,7 +656,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, entrySchema11)
+			return max(needs, min(level, entrySchema12))
 		}
 	}
 	switch e.Type {
@@ -685,6 +705,11 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// Nor does a binary of the eighth see the commands of activities.
 		e.Activity = nil
 	}
+	if data[0] < entrySchema12 {
+		// Nor does a binary of the eleventh see the settings of
+		// sub-buckets.
+		e.PutSubBucketSettings = nil
+	}
 	set := 0
 	for _, present := range []bool{
 		e.CreateBucket != nil, e.DeleteBucket != nil, e.PutObject != nil, e.DeleteObject != nil, e.SetRoot != nil, e.SetTopology != nil,
@@ -695,7 +720,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		e.AddReads != nil, e.PutSubBucket != nil, e.DeleteSubBucket != nil, e.PutTagDefinition != nil, e.DeleteTagDefinition != nil,
 		e.SetBucketQuota != nil, e.WalkBucketUsage != nil, e.PutTarget != nil, e.DeleteTarget != nil,
 		e.AckOutbox != nil, e.SetBucketReplica != nil, e.PutResync != nil,
-		e.RevokeNode != nil, e.Activity != nil,
+		e.RevokeNode != nil, e.Activity != nil, e.PutSubBucketSettings != nil,
 	} {
 		if present {
 			set++
@@ -774,6 +799,8 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		ok = ok && e.RevokeNode != nil && data[0] >= entrySchema6
 	case cmdCreateActivity, cmdClaimActivity, cmdProgressActivity, cmdCancelActivity, cmdEndActivity:
 		ok = ok && e.Activity != nil && data[0] >= entrySchema10
+	case cmdPutSubBucketSettings:
+		ok = ok && e.PutSubBucketSettings != nil && data[0] >= entrySchema12
 	default:
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)

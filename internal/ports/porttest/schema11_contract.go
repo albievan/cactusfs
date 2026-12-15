@@ -25,6 +25,7 @@ type Schema11 interface {
 	ports.SubBucketStore
 	ports.BucketAccessReader
 	ports.Outbox
+	Leveled
 }
 
 // SampleTransformations returns transformations of a bucket that can be
@@ -467,16 +468,19 @@ func Schema11Contract(t *testing.T, open func(t *testing.T) Schema11) {
 			t.Errorf("a document of a version not known = %v, want %v", err, domain.ErrUnsupportedFormat)
 		}
 		// A rule into a sub-bucket is a document of version 2 (ADR-0045),
-		// entry schema 12's: refused alike until the store applies it
-		// (PLAN AK.3), and the document there is kept.
-		into := SampleTransformations("items")
-		into.Version, into.Rules[0].TargetSubBucket = bucket.TransformationsVersion2, "catalogue"
-		v2, err := into.Document()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, v2); !errors.Is(err, domain.ErrUnsupportedFormat) {
-			t.Errorf("a document of version 2 = %v, want %v", err, domain.ErrUnsupportedFormat)
+		// entry schema 12's: kept from level 12, and below it refused as
+		// unavailable, the document there kept (Schema12Contract,
+		// SubBucketsBelowLevel12Contract).
+		v2 := sampleTransformationsInto(t, "items", "catalogue")
+		if levelOf(t, s) >= ports.Level12 {
+			if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, v2); err != nil {
+				t.Errorf("a document of version 2 at level 12 = %v", err)
+			}
+			if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, document); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, v2); !definitelyUnavailable(err) {
+			t.Errorf("a document of version 2 below level 12 = %v, want a definite %v", err, domain.ErrUnavailable)
 		}
 		if got, err := s.GetBucketConfig(ctx, "photos", bucket.ConfigTransformations); err != nil || !bytes.Equal(got, document) {
 			t.Errorf("after a document of version 2: %s, %v", got, err)

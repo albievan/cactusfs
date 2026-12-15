@@ -13,29 +13,39 @@ import (
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
-// What entry schema 12 adds to the metadata ports (ADR-0039), in memory and
-// with the rules the real store applies from PLAN AC.4: a sub-bucket is a
-// path, made only inside one that is there and no deeper than the
-// deployment's settings allow; a sub-bucket with one inside it is not
-// deleted; pages are read a level at a time; and there is no count at any
-// depth (ADR-0043).
+// What entry schema 12 adds to the metadata ports (ADR-0039, ADR-0045), in
+// memory and with the rules of the real store: a sub-bucket is a path, made
+// only inside one that is there and no deeper than the deployment's
+// settings allow; a sub-bucket with one inside it is not deleted; pages are
+// read a level at a time; there is no count at any depth (ADR-0043); and a
+// transformations document of version 2 is kept. Below ports.Level12 each
+// of these is domain.ErrUnavailable.
 
 var _ ports.SubBucketSettingsStore = (*MemMetadata)(nil)
 
-// subBucketName refuses a name no sub-bucket can have at the fake's level:
-// a path from level 12, a name of one segment below it - where a path that
-// would be one from 12 is domain.ErrUnavailable. The caller holds mu.
+// subBucketName refuses a name no sub-bucket can have at the fake's level,
+// as the real store refuses it before anything is proposed: a name of one
+// segment is one at every level; a path that no sub-bucket can have is
+// refused as bucket.ValidateSubBucketPath refuses it; and one that can is a
+// path of level 12, domain.ErrUnavailable below it. The depth of the
+// settings is the creation's to judge (nestable): a replaced sub-bucket
+// keeps its place. The caller holds mu.
 func (m *MemMetadata) subBucketName(name string) error {
-	if m.level() >= ports.Level12 {
-		// The depth of the settings is the creation's to judge
-		// (nestable): a replaced sub-bucket keeps its place.
-		return bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth)
+	if bucket.ValidateSubBucketName(name) == nil {
+		return nil
 	}
-	err := bucket.ValidateSubBucketName(name)
-	if err != nil && bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth) == nil {
-		return fmt.Errorf("%w: sub-buckets nest from metadata level %d", domain.ErrUnavailable, ports.Level12)
+	if err := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth); err != nil {
+		return err
 	}
-	return err
+	return m.belowLevel12()
+}
+
+// transformationsOfVersion2 reports whether a transformations document is
+// one of version 2 (ADR-0045): one with a rule into a sub-bucket, which is
+// entry schema 12's.
+func transformationsOfVersion2(document []byte) bool {
+	version, err := bucket.TransformationsDocumentVersion(document)
+	return err == nil && version == bucket.TransformationsVersion2
 }
 
 // nestable refuses the creation of a sub-bucket whose path is deeper than

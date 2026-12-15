@@ -112,9 +112,11 @@ func transformationsOf(tx *bbolt.Tx, b *bucketRecord) []byte {
 // checkTransformations reports, as a refusal, whether a transformations
 // document cannot become the bucket's: one that bucket.ParseTransformations
 // does not read, or does not write back byte for byte, or of a bucket whose
-// name a row of the outbox cannot carry. No document removes them and is
-// always allowed. All of it is part of the replicated format.
-func checkTransformations(b *bucketRecord, document []byte) *applyResult {
+// name a row of the outbox cannot carry, or of version 2 (a rule into a
+// sub-bucket, ADR-0045) in an entry or a state below schema 12. No document
+// removes them and is always allowed. All of it is part of the replicated
+// format.
+func checkTransformations(tx *bbolt.Tx, b *bucketRecord, document []byte, now applied) *applyResult {
 	if len(document) == 0 {
 		return nil
 	}
@@ -128,12 +130,13 @@ func checkTransformations(b *bucketRecord, document []byte) *applyResult {
 	if canonical, err := parsed.Document(); err != nil || !bytes.Equal(canonical, document) {
 		return refusal(domain.ErrInvalidArgument, "a %s document that is not in its canonical form", bucket.ConfigTransformations)
 	}
-	if parsed.Version != bucket.TransformationsVersion {
+	if parsed.Version == bucket.TransformationsVersion2 && (now.schema < entrySchema12 || readStateSchema(tx) < stateSchema12) {
 		// A document of version 2 - a rule into a sub-bucket - is entry
-		// schema 12's (ADR-0045), which this store does not apply yet
-		// (PLAN AK.3): every member refuses it alike, as a member of
-		// schema 11 does.
-		return refusal(domain.ErrUnsupportedFormat, "a %s document of version %d", bucket.ConfigTransformations, parsed.Version)
+		// schema 12's (ADR-0045): below it every member refuses it alike,
+		// as a member of schema 11 does. (An entry of schema 12 raised the
+		// state before it is applied; the state is asked as well, so that
+		// the rule reads as it is said.)
+		return refusal(domain.ErrInvalidArgument, "a %s document of version %d needs metadata entry schema %d", bucket.ConfigTransformations, parsed.Version, entrySchema12)
 	}
 	return nil
 }

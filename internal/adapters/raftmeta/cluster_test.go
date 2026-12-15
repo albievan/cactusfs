@@ -70,6 +70,8 @@ type testCluster struct {
 	schema8 map[string]bool
 	// schema10 those that run the binary of the release of entry schema 10.
 	schema10 map[string]bool
+	// schema11 those that run the binary of the release of entry schema 11.
+	schema11 map[string]bool
 }
 
 type recorder struct {
@@ -96,7 +98,7 @@ func newTestCluster(t *testing.T) *testCluster {
 		t: t, base: t.TempDir(), stores: map[string]*Store{}, members: map[string]Member{}, sockets: map[string]*heldSocket{},
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
 		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, schema10: map[string]bool{},
-		deaf: map[string]bool{},
+		schema11: map[string]bool{}, deaf: map[string]bool{},
 	}
 }
 
@@ -200,8 +202,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The release of schema 10 first, then 8, 7, 6, 5: a node of one that
-	// is taken back further runs the older one.
+	// The release of schema 11 first, then 10, 8, 7, 6, 5: a node of one
+	// that is taken back further runs the older one.
+	if c.schema11[id] {
+		asSchema11Release(store)
+	}
 	if c.schema10[id] {
 		asSchema10Release(store)
 	}
@@ -380,6 +385,18 @@ func asSchema3Release(s *Store) {
 	s.supported = entrySchema3
 	s.fsm.supported = entrySchema3
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
+}
+
+// asSchema11Release makes a store behave like the binary of the release of
+// schema 11 (0.9.0, build 414), which applies entry schema 11 and nothing
+// newer: it announces 11, writes nothing above it - a path, the settings of
+// sub-buckets and a document of version 2 are refused as unavailable when
+// they are proposed - stops at an entry of schema 12 and does not open a
+// state of schema 12. In an entry of schema 11 it refuses a path and a
+// document of version 2 where they are applied, as this binary does.
+func asSchema11Release(s *Store) {
+	s.supported = entrySchema11
+	s.fsm.supported = entrySchema11
 }
 
 // asSchema10Release makes a store behave like the binary of the release of

@@ -445,10 +445,13 @@ func (s *Store) entryVersion() (byte, error) {
 	// member that joins a state of schema 11 runs this release or a newer
 	// one, and while it has not registered, puts are still written as
 	// schema 11 - with the rows of the transformations - and sub-buckets
-	// are still not counted.
+	// are still not counted. And for a state of schema 12 and the release
+	// of schema 11 (ADR-0039), which refuses to open it as well.
 	floor := byte(entrySchemaVersion)
 	if err := s.fsm.view(func(tx *bbolt.Tx) error {
 		switch schema := readStateSchema(tx); {
+		case schema >= stateSchema12:
+			floor = entrySchema12
 		case schema >= stateSchema11:
 			floor = entrySchema11
 		case schema >= stateSchema6:
