@@ -249,8 +249,8 @@ Said plainly, so that nobody finds out by trying:
   the metadata store in the clear
   ([threat model](docs/threat-model.md)).
 - **No rotation of the local KMS key**, and no revocation list for node certificates.
-- **A rolling upgrade is tested with the binaries themselves for four steps only**: from
-  entry schema 3 to 4, from 4 to 5, from 8 to 10 and from 10 to 11 (`make test-rolling`). Older states are tested by
+- **A rolling upgrade is tested with the binaries themselves for five steps only**: from
+  entry schema 3 to 4, from 4 to 5, from 8 to 10, from 10 to 11 and from 11 to 12 (`make test-rolling`). Older states are tested by
   opening fixtures that the older binaries wrote.
 - **What `deploy/deploy.sh` does not do**
   ([Deploying with deploy/deploy.sh](#deploying-with-deploydeploysh)):

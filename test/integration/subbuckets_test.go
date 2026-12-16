@@ -5,12 +5,14 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -434,4 +436,259 @@ func TestManySubBucketsAcrossTheCluster(t *testing.T) {
 		t.Errorf("the sub-buckets of many after they were made again: %d (%v), want the %d", len(got), err, count)
 	}
 	writes("after the sub-buckets were made again")
+}
+
+// nestedPath is the management API's path of a sub-bucket: a nested one's
+// segments joined by an encoded slash, as `{name}` takes them (ADR-0039).
+func nestedPath(bucketName, path string) string {
+	return "/buckets/" + bucketName + "/subbuckets/" + strings.ReplaceAll(path, "/", "%2F")
+}
+
+// subBucketDepth asks a node how deep the deployment lets sub-buckets nest.
+func subBucketDepth(ctx context.Context, c *clustertest.Cluster, id string, headers map[string]string) (int, error) {
+	status, _, body, err := gridCall(ctx, c, id, headers, http.MethodGet, "/settings/sub-buckets", nil)
+	if err != nil {
+		return 0, err
+	}
+	if status != http.StatusOK {
+		return 0, fmt.Errorf("the settings of sub-buckets through %s = %d %s", id, status, body)
+	}
+	var settings struct {
+		MaxDepth int `json:"max_depth"`
+	}
+	if err := json.Unmarshal(body, &settings); err != nil {
+		return 0, fmt.Errorf("the settings of sub-buckets through %s: %w: %s", id, err, body)
+	}
+	return settings.MaxDepth, nil
+}
+
+// adminAnswer judges an answer of the management API: nil when it is the
+// status and problem code wanted (code "" for any); a plain error for no
+// answer or one of 5xx, which an election may cause; errWrongAnswer for
+// anything else.
+func adminAnswer(what string, status int, body []byte, err error, want int, code string) error {
+	switch {
+	case err == nil && status == want && (code == "" || problemCode(body) == code):
+		return nil
+	case err != nil || status == 0 || status >= http.StatusInternalServerError:
+		return errors.Join(fmt.Errorf("%s: not answered yet (status %d)", what, status), err)
+	default:
+		return fmt.Errorf("%w: %s = %d %s, want %d %s", errWrongAnswer, what, status, body, want, code)
+	}
+}
+
+// nestedTree is what every node is to say of the sub-buckets of the bucket
+// tree in TestNestedSubBucketsAcrossTheCluster: the deployment's depth and
+// the children of each sub-bucket that has any.
+type nestedTree struct {
+	depth    int
+	children map[string][]string
+}
+
+// nestedAnswers asks one node what the sub-buckets of tree are and what it
+// refuses; nil when every answer is the one expected. Every request is
+// made, so that a wrong answer is seen even in a round where another was not
+// answered; the error wraps errWrongAnswer when any answer was wrong.
+func nestedAnswers(ctx context.Context, c *clustertest.Cluster, id string, root map[string]string, want nestedTree) error {
+	var errs []error
+	switch depth, err := subBucketDepth(ctx, c, id, root); {
+	case err != nil:
+		errs = append(errs, err)
+	case depth != want.depth:
+		errs = append(errs, fmt.Errorf("%w: the depth through %s = %d, want %d", errWrongAnswer, id, depth, want.depth))
+	}
+	for parent, children := range want.children {
+		switch got, _, err := subBucketChildren(ctx, c, id, root, "tree", parent, "", 1000); {
+		case err != nil:
+			errs = append(errs, err)
+		case !slices.Equal(got, children):
+			errs = append(errs, fmt.Errorf("%w: the sub-buckets inside tree/%s through %s = %q, want %q", errWrongAnswer, parent, id, got, children))
+		}
+	}
+	// The deepest that is there is read whole, with its path.
+	status, _, body, err := gridCall(ctx, c, id, root, http.MethodGet, nestedPath("tree", "a/b/c"), nil)
+	if err = adminAnswer("GET tree/a/b/c through "+id, status, body, err, http.StatusOK, ""); err != nil {
+		errs = append(errs, err)
+	} else {
+		var made struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(body, &made); err != nil || made.Name != "c" || made.Path != "a/b/c" {
+			errs = append(errs, fmt.Errorf("%w: GET tree/a/b/c through %s = %s", errWrongAnswer, id, body))
+		}
+	}
+	// One level more than the deployment allows is refused by every node
+	// alike (the test's depths are 2 and 3); and nothing is made inside a
+	// sub-bucket that is not there.
+	deeper := strings.Join([]string{"a", "b", "c"}[:want.depth], "/") + "/x"
+	status, _, body, err = gridCall(ctx, c, id, root, http.MethodPut, nestedPath("tree", deeper), map[string]any{})
+	errs = append(errs, adminAnswer("PUT tree/"+deeper+" through "+id, status, body, err, http.StatusBadRequest, "SubBucketTooDeep"))
+	status, _, body, err = gridCall(ctx, c, id, root, http.MethodPut, nestedPath("tree", "nowhere/x"), map[string]any{})
+	errs = append(errs, adminAnswer("PUT tree/nowhere/x through "+id, status, body, err, http.StatusNotFound, "NoSuchParentSubBucket"))
+	// A sub-bucket with a sub-bucket inside it is not deleted.
+	for _, path := range []string{"a", "a/b"} {
+		status, _, body, err := gridCall(ctx, c, id, root, http.MethodDelete, nestedPath("tree", path), nil)
+		errs = append(errs, adminAnswer("DELETE tree/"+path+" through "+id, status, body, err, http.StatusConflict, "SubBucketNotEmpty"))
+	}
+	return errors.Join(errs...)
+}
+
+// chainAnswers asks one node, as the writer, to write under the chain of
+// tree/a: refused under a/b/c - a's Deny wins over a/b's Allow - and allowed
+// beside it, under side/.
+func chainAnswers(ctx context.Context, writer *s3.Client, id string) error {
+	_, denied := writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("tree"), Key: aws.String("a/b/c/k"), Body: bytes.NewReader([]byte("x"))})
+	_, allowed := writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("tree"), Key: aws.String("side/k"), Body: bytes.NewReader([]byte("x"))})
+	if status := sdkStatus(allowed); status != http.StatusOK && status != 0 && status < http.StatusInternalServerError {
+		allowed = fmt.Errorf("%w: PUT tree/side/k as writer through %s = %d: %w", errWrongAnswer, id, status, allowed)
+	}
+	return errors.Join(mustRefuse("PUT tree/a/b/c/k as writer through "+id, sdkStatus(denied), apiCode(denied), denied), allowed)
+}
+
+// TestNestedSubBucketsAcrossTheCluster (PLAN AC.8, ADR-0039): nested
+// sub-buckets in the product as it is deployed, 4 nodes. The depth set
+// through one node is read back by every node; a nested sub-bucket made
+// through one is listed by its parent through every other; every node
+// refuses the same create that is too deep, one inside a sub-bucket that is
+// not there, and the deletion of a sub-bucket with one inside it. A Deny on
+// a binds a user under a/b/c however a/b's own policy allows them. The
+// leader is stopped; through the nodes left a sub-bucket is made, the depth
+// lowered - those deeper stay, none deeper is made - and an empty one
+// deleted, and every node, the old leader back among them, agrees.
+func TestNestedSubBucketsAcrossTheCluster(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+	defer cancel()
+	c := clustertest.Start(t, clustertest.Options{})
+	root := gridBearer(c.AccessKey, c.SecretKey)
+	// must sends a change through a node and waits out an answer that does
+	// not come or is of 5xx; any other answer than the one wanted fails the
+	// test at once. A change answered 5xx may have been made: a change made
+	// again is answered as the first was, and a deletion found done is done.
+	must := func(id string, want int, method, path string, body any) {
+		t.Helper()
+		tried := false
+		c.Eventually(fmt.Sprintf("%s %s through %s to be answered %d", method, path, id, want), 2*time.Minute, func() bool {
+			status, _, answer, err := gridCall(ctx, c, id, root, method, path, body)
+			if tried && method == http.MethodDelete && status == http.StatusNotFound {
+				return true
+			}
+			err = adminAnswer(method+" "+path+" through "+id, status, answer, err, want, "")
+			if errors.Is(err, errWrongAnswer) {
+				t.Fatal(err)
+			}
+			tried = true
+			return err == nil
+		})
+	}
+	// agree waits until every node of ids gives the answers of want, and
+	// fails at once on a wrong one.
+	agree := func(when string, ids []string, want nestedTree) {
+		t.Helper()
+		for _, id := range ids {
+			told := ""
+			c.Eventually(when+": the sub-buckets of tree through "+id, 2*time.Minute, func() bool {
+				err := nestedAnswers(ctx, c, id, root, want)
+				if errors.Is(err, errWrongAnswer) {
+					t.Fatalf("%s: %v", when, err)
+				}
+				if err != nil && err.Error() != told {
+					told = err.Error()
+					t.Logf("%s, not yet: %v", when, err)
+				}
+				return err == nil
+			})
+		}
+	}
+	chain := func(when string, ids []string, writer func(id string) *s3.Client) {
+		t.Helper()
+		for _, id := range ids {
+			c.Eventually(when+": the chain of tree/a through "+id, 2*time.Minute, func() bool {
+				err := chainAnswers(ctx, writer(id), id)
+				if errors.Is(err, errWrongAnswer) {
+					t.Fatalf("%s: %v", when, err)
+				}
+				return err == nil
+			})
+		}
+	}
+
+	must("node1", http.StatusCreated, http.MethodPost, "/buckets", map[string]any{"name": "tree"})
+	if depth, err := subBucketDepth(ctx, c, "node2", root); err != nil || depth != 15 {
+		t.Fatalf("the depth before it is set = %d (%v), want 15", depth, err)
+	}
+	must("node1", http.StatusOK, http.MethodPut, "/settings/sub-buckets", map[string]any{"max_depth": 3})
+	// Each level made through another node: the parent it is made in is the
+	// one the node before made.
+	for i, path := range []string{"a", "a/b", "a/b/c"} {
+		must(clustertest.Nodes[i], http.StatusOK, http.MethodPut, nestedPath("tree", path), map[string]any{})
+	}
+	want := nestedTree{depth: 3, children: map[string][]string{"": {"a"}, "a": {"b"}, "a/b": {"c"}, "a/b/c": nil}}
+	agree("at depth 3", clustertest.Nodes, want)
+
+	// The chain: a denies writing under it to anyone; a/b allows the writer.
+	must("node2", http.StatusOK, http.MethodPut, nestedPath("tree", "a"), map[string]any{"policy": map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::tree/a/*",
+		}},
+	}})
+	must("node3", http.StatusOK, http.MethodPut, nestedPath("tree", "a/b"), map[string]any{"policy": map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect": "Allow", "Principal": map[string]any{"AWS": "arn:aws:iam:::user/writer"},
+			"Action": "s3:PutObject", "Resource": "arn:aws:s3:::tree/a/b/*",
+		}},
+	}})
+	keyID, secret, err := gridUser(ctx, c, "node1", root, "writer", map[string]any{"roles": []string{"read-write"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := func(id string) *s3.Client { return gridS3(c, id, keyID, secret) }
+	chain("with the Deny on a", clustertest.Nodes, writer)
+	// The policies set kept the sub-buckets inside them.
+	agree("with the policies", clustertest.Nodes, want)
+
+	// The leader is stopped, as an orchestrator stops it, and another elected.
+	leader, err := askLeader(ctx, c, "node2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var others []string
+	for _, id := range clustertest.Nodes {
+		if id != leader {
+			others = append(others, id)
+		}
+	}
+	c.Stop(leader)
+	c.Eventually("a leader other than "+leader, 2*time.Minute, func() bool {
+		now, err := askLeader(ctx, c, others[0])
+		return err == nil && now != leader
+	})
+	t.Logf("%s stopped; through %q", leader, others)
+	must(others[0], http.StatusOK, http.MethodPut, nestedPath("tree", "a/e"), map[string]any{})
+	want.children["a"] = []string{"b", "e"}
+	agree("a sub-bucket made without "+leader, others, want)
+	chain("without "+leader, others, writer)
+
+	// Lowered to 2: a/b/c stays and is read; nothing of 3 levels is made.
+	must(others[1], http.StatusOK, http.MethodPut, "/settings/sub-buckets", map[string]any{"max_depth": 2})
+	want.depth = 2
+	agree("at depth 2", others, want)
+	for _, id := range others {
+		status, _, body, err := gridCall(ctx, c, id, root, http.MethodPut, nestedPath("tree", "a/e/f"), map[string]any{})
+		if err := adminAnswer("PUT tree/a/e/f at depth 2 through "+id, status, body, err, http.StatusBadRequest, "SubBucketTooDeep"); err != nil {
+			t.Error(err)
+		}
+	}
+	// An empty one is deleted; one with a sub-bucket inside is not (above).
+	must(others[2], http.StatusNoContent, http.MethodDelete, nestedPath("tree", "a/e"), nil)
+	want.children["a"] = []string{"b"}
+	agree("a/e deleted", others, want)
+
+	// The old leader back: it agrees with the others in everything.
+	c.Restart(leader)
+	c.WaitReady(leader)
+	agree(leader+" back", clustertest.Nodes, want)
+	chain(leader+" back", clustertest.Nodes, writer)
 }
