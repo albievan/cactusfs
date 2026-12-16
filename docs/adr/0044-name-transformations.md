@@ -6,8 +6,9 @@
   Run now), the contract and the handlers, the metrics, the status over node RPC, the
   console's builder, and four nodes across a change of leader. Proposed 2026-12-14
   (PLAN AJ.0); what was decided while it was built is written in below. Amended by
-  ADR-0045 (proposed 2026-12-15, PLAN Goal AK): a rule may copy into a sub-bucket of its
-  target, the item one level down, as a document of version 2 at entry schema 12.
+  ADR-0045 (accepted 2026-12-15, PLAN Goal AK): a rule may copy into a sub-bucket of its
+  target, the item one level down, as a document of version 2 at entry schema 12 (see the
+  end of this record).
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0011 (bucket configuration),
   ADR-0017 and ADR-0043 (sub-buckets, without a limit), ADR-0023 (the delivery outbox),
@@ -200,3 +201,17 @@ do through a rule what they could not do themselves.
   way to spend the leader's time; the fixed parts cover the example and are linear.
 - **A durable stop of a console owner's rules** (a field on the user record): a change of
   a replicated format for one retry; left open (item 7).
+
+## Amended by ADR-0045 (2026-12-15)
+
+The decision above is kept as it was made; this says what changed. A rule may name a
+target sub-bucket `p`, a path of 1 to 14 segments (`target_sub_bucket`): its copies go to
+`<target>/<p>/<item>/<uuid>.<ext>` and the item is made as the nested sub-bucket
+`p/<item>` (ADR-0039), looked up first and reused when it is there, as item 8 has it one
+level up. `p` must exist when the rules are saved - after `s3:PutObject` on
+`<target>/<p>/*` is allowed and the target bucket is found - and is never made by a
+transformation; one removed later is the skip `no_target_sub_bucket`, and an item that
+would be deeper than the deployment's setting the skip `sub_bucket_too_deep`. A rule set
+with a target sub-bucket is a document of version 2, accepted only at metadata level 12
+(503 below it); a rule set without one is version 1, byte for byte as before. The
+console chooses `p` from a tree of the target's sub-buckets.

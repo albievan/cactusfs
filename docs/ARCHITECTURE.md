@@ -27,7 +27,11 @@ of tags (ADR-0018) are implemented end to end - domain, store, use cases, manage
 API and console. Lifecycle rules in the management API and the console's builder
 (ADR-0013), name transformations (ADR-0044) and sub-buckets without a limit, at entry
 schema 11 (ADR-0043), are implemented end to end (PLAN Goal AJ; "Name transformations",
-section 5); no published release has them yet. This tree is 0.9.0
+section 5); no published release has them yet. Nested sub-buckets with their depth a
+setting (ADR-0039) and transformations into a sub-bucket of their target, chosen in the
+console from a tree (ADR-0045), at entry schema 12, are implemented (PLAN Goals AC and
+AK; "Sub-buckets and tag rules", section 6, and "Name transformations", section 5); no
+published release has them yet. This tree is 0.9.0
 (`internal/buildinfo/VERSION`, from 2026-12-15; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
@@ -623,7 +627,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 11 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 12 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -638,6 +642,7 @@ The entry schema is at 11 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 9 | reserved for PLAN Goal AC, never written: every binary refuses an entry of it (Goal AC moves to 12) | - |
 | 10 | bulk deletions that survive their node: `activity.create/claim/progress/cancel/end`, the buckets `activities` and `activitykeys`; a deletion of level 10 resumes from its cursor after its node stops | 0041 |
 | 11 | sub-buckets without a limit (`subbucket.put` uncounted in a state of 11); the bucket configuration `transformations`; outbox rows and the replicated cursor of the internal consumer `t:<bucket>`, and its `outbox.ack`; `put_object.if_absent`, a put that commits only when its key holds no live object | 0043 (with 0044) |
+| 12 | nested sub-buckets: a `subbucket.put` whose name is a path, judged by depth and parent where it is applied; `subbucket.settings.put` and the bucket `subbucketsettings` (the deployment's depth, 1 to 15, 15 while unset); a `transformations` document of version 2 (a rule into a target sub-bucket) | 0039 (with 0045) |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -654,6 +659,30 @@ an eleventh sub-bucket is refused, transformations cannot be set and `if_absent`
 `ErrUnavailable`. The entries are pinned (`testdata/schema11.golden.txt`; the goldens of
 8 and 10 unchanged), and the rise is tested with the binaries of `bd199f4`
 (`TestRollingUpgradeFromSchema10ToSchema11`, `make test-rolling`).
+
+Schema 12 (ADR-0039, ADR-0045, `internal/adapters/raftmeta/schema12.go`) has one command
+of its own, `subbucket.settings.put`, kept with its audit record at
+`subbucketsettings/settings`. `versionOf` is 12 for that command, for a `subbucket.put`
+whose name has a `/`, and for a `bucket.config.put` of `transformations` whose document
+is of version 2 (`ofSchema12`); below level 12 none of them is proposed and the caller is
+told `ErrUnavailable` (503) with nothing logged, and so are a read of the settings and a
+page of sub-buckets with a `parent`. Where it is applied, a `subbucket.put` of schema 12
+takes a path (`bucket.ValidateSubBucketPath`) and a creation is refused deeper than the
+settings in the state allow (`ErrSubBucketTooDeep`, judged first) or inside a parent that
+is not registered (`ErrNoSuchParentSubBucket`); there is no count at any depth. In an
+entry below 12 a name is one segment, and a version-2 document is refused in an entry or
+a state below 12 (`checkTransformations`), on every member alike, as the release of 11
+refuses them. A `subbucket.delete` of any schema is refused while a sub-bucket is inside
+it. As at 11, from level 12 every put, completion and `subbucket.put` is written as 12,
+so the first ordinary write after the last member has registered makes the state 12
+(`stateSchema12`), which the release of schema 11 refuses to open: one-way - take a
+snapshot of the metadata before upgrading the last member if one may be needed. A state
+of 12 keeps the level floor at 12 while a new member has not registered. A page of one
+level of a nested tree seeks past each child's subtree (`TestAPageIsOneLevelOfAnyTree`).
+The entries are pinned (`testdata/schema12.golden.txt`, `TestTheGoldenFileOfSchema12IsFrozen`;
+the goldens of 8, 10 and 11 unchanged); the rise is tested in process
+(`TestRollingUpgradeToSchema12`, `TestADocumentOfVersion2NeedsSchema12`), and with the
+binaries of `9db867e` by PLAN AK.8.
 
 Upgrades from schema 2, 3 and 4 are tested against fixtures written by the binaries of
 those schemas (`test/integration/testdata`), and rolling upgrades from 3 to 4 and from
@@ -1106,7 +1135,7 @@ four at a time.
 
 - **Rules.** A bucket's transformations are a configuration of kind `transformations`
   (`bucket.Transformations`, set only by an entry of schema 11): 1 to 100 rules, each
-  `{ID, Label, Enabled, Prefix, Pattern, TargetBucket}`, and the owner who set them - a
+  `{ID, Label, Enabled, Prefix, Pattern, TargetBucket, TargetSubBucket}`, and the owner who set them - a
   console user, an API key or the root key, never the node's service. A pattern is of
   fixed parts, matched in one linear pass over the file name (the key after its last
   slash, under the prefix): an item of 1 to 63 digits, or letters and digits
@@ -1119,6 +1148,16 @@ four at a time.
   cannot be guessed from the source's. `app.TransformService` gets, puts (the owner
   recorded; `s3:PutBucketTransformation` on the source and `s3:PutObject` on each
   target), deletes and tries a name ("Try a name"), audited.
+- **Into a sub-bucket (ADR-0045).** A rule's `TargetSubBucket` `p`, a path of 1 to 14
+  segments, puts the copy at `<target>/<p>/<item>/<uuid>.<ext>` (at most 1013 bytes,
+  held by a property test) and the item's sub-bucket at `p/<item>`. A document with such
+  a rule is of version 2, set only by an entry of schema 12; one without is version 1,
+  byte for byte. `TransformService.Put` asks `s3:PutObject` on `<target>/<p>/*` with the
+  chain judged, then the target bucket, the deployment's settings (503 below level 12),
+  `p` (400 when missing; never made) and the depth (400 `SubBucketTooDeep`), in that
+  order. The executor looks `p/<item>` up, then `p` before it creates anything: `p` gone
+  is the skip `no_target_sub_bucket`, an item too deep for the setting
+  `sub_bucket_too_deep`.
 - **Executor.** `app.TransformExecutor.Apply` applies one rule to one object as the
   rules' owner, rebuilt as they are now with no request conditions, through the single
   authorizer: it reads the current object (`s3:GetObject`, and its tags with
@@ -1128,7 +1167,8 @@ four at a time.
   `cactusfs-source-name`, `cactusfs-sequence` in its user metadata - as an ordinary
   write with `IfAbsent`, under a fresh data ID each attempt. The outcome is `copied`,
   `already` (the key holds an object) or `skipped` with a fixed reason (`no_match`,
-  `owner_gone`, `access_denied`, `no_target_bucket`, `quota`, `sse_c`,
+  `owner_gone`, `access_denied`, `no_target_bucket`, `no_target_sub_bucket`,
+  `sub_bucket_too_deep`, `quota`, `sse_c`,
   `transform_output`, `replica`, `source_gone`, `rejected`); anything else is an error,
   tried again. A transformation's output and a replica are never an input. Copies go
   through the governor as background work.
@@ -1319,7 +1359,10 @@ four at a time.
   `app.SubBucketService`; 404 `NoSuchSubBucket`, 409 `SubBucketNotEmpty`, and 409
   `TooManySubBuckets` only below metadata level 11; since PLAN AJ.9 listed in pages of
   at most 1000 by `/buckets/{bucket}/subbucket-pages`, with `start_after` and `prefix`,
-  while the deprecated list answers the first 10) are served (PLAN C.6): the use cases authorize and audit, the
+  while the deprecated list answers the first 10; since PLAN AC.6 also with `parent`,
+  `{name}` a percent-encoded path such as `a%2Fb`, 400 `SubBucketTooDeep` and 404
+  `NoSuchParentSubBucket`, and the depth at `/settings/sub-buckets`, 503 below metadata
+  level 12) are served (PLAN C.6): the use cases authorize and audit, the
   handlers translate. A node without the use case of sub-buckets answers their paths
   `501`. The paths of tags (ADR-0018) are served (PLAN D.4): a bucket's tags
   (`/buckets/{bucket}/tags`), an object's (`/buckets/{bucket}/object/tags`, `key` and
@@ -1788,6 +1831,19 @@ four at a time.
   with what it holds, and says a key is in none only when it is the whole, consistent
   list. From entry schema 11 there is no limit of number (ADR-0043), and lists are
   paged.
+  From entry schema 12 sub-buckets nest (ADR-0039): a sub-bucket is a path of up to 15
+  segments, made only inside a registered parent and no deeper than the deployment's
+  setting (`app.SubBucketSettingsService`, `GET`/`PUT /settings/sub-buckets`,
+  `admin:GetSubBucketSettings`, `admin:PutSubBucketSettings`). The authorizer judges
+  every registered sub-bucket on the key's chain (`bucket.SubBucketChain`), outermost
+  first, each read as above and the walk stopping at the first not registered; a Deny
+  in any refuses. Levels read at different moments are decided together only once each
+  older read is read again and found the same (`sameChain`, else 503); what a page told
+  the scope decides only listing actions (`lookupFor`); a level known absent beneath a
+  path known registered is read again, and still absent is 503. `listSubBucketPages`
+  takes a `parent`, and the console shows nested sub-buckets in a sub-bucket's details
+  and a tree of them where a transformation's target is chosen
+  (`web/src/ui/SubBucketTree.tsx`).
   A sub-bucket policy is confined (`iam.ParseSubBucketPolicy`: its own keys and the
   bucket's listings, named actions only, no governance bypass, no Allow to `*`); a
   Deny in any of the three sources refuses - an anonymous caller too - and an Allow in

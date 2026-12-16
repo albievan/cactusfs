@@ -1,11 +1,17 @@
 # ADR-0039: Nested sub-buckets, their depth a setting (entry schema 12)
 
-- **Status:** proposed (2026-12-15, PLAN AK.0), before any code of entry schema 12. The
-  goal is Albie's (PLAN Goal AC, 2026-12-12), which was his approval of the schema change
-  (then numbered 9; renumbered 11 on 2026-12-14 and 12 the same day by ADR-0043 item 7).
-  Folded with Goal AK into one release at entry schema 12 (ADR-0045). Amends ADR-0017
-  ("sub-buckets do not nest"), ADR-0038 (a sub-bucket follows its bucket, now down a
-  chain) and ADR-0043 (no count at any depth; `listSubBucketPages` gains `parent`).
+- **Status:** accepted (2026-12-15, PLAN AK.9); proposed the same day (PLAN AK.0), before
+  any code of entry schema 12. The goal is Albie's (PLAN Goal AC, 2026-12-12), which was
+  his approval of the schema change (then numbered 9; renumbered 11 on 2026-12-14 and 12
+  the same day by ADR-0043 item 7). Folded with Goal AK into one release at entry schema
+  12 (ADR-0045). Implemented by PLAN AC.1 to AC.7 (with AK.3 for the schema): the domain
+  (`bucket.ValidateSubBucketPath`, `SubBucketSettings`, the two actions), the contract,
+  the ports, entry schema 12 (`internal/adapters/raftmeta/schema12.go`), the authorizer's
+  chain and `app.SubBucketSettingsService`, the handlers and the console (Settings >
+  Sub-buckets, nested sub-buckets in a sub-bucket's details). What was decided while it
+  was built is written in below. Amends ADR-0017 ("sub-buckets do not nest"), ADR-0038
+  (a sub-bucket follows its bucket, now down a chain) and ADR-0043 (no count at any
+  depth; `listSubBucketPages` gains `parent`).
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0005 (rolling upgrades of the entry schema), ADR-0006 (the single
   authorizer), ADR-0017, ADR-0038, ADR-0043.
@@ -40,7 +46,10 @@ number 0039 for this change, now at schema 12.
    when `a` is not registered is `ErrNoSuchParentSubBucket` (404 `NoSuchParentSubBucket`);
    deleting `a` while `a/b` exists is `ErrSubBucketNotEmpty` (409 `SubBucketNotEmpty`,
    which also covers children). Both are decided where the entry is applied, as the
-   emptiness of a sub-bucket is (ADR-0017), so every replica decides alike.
+   emptiness of a sub-bucket is (ADR-0017), so every replica decides alike: a creation
+   is judged by the depth of the settings first and by its parent after (`nestable`),
+   and a delete is refused while a child exists whatever the schema of its entry (a
+   state below 12 holds no path, so the release of schema 11 decides alike).
 4. **The depth is a deployment setting**, replicated: `SubBucketSettings{MaxDepth}`, 1 to
    15, default 15 while none is set (`bucket.DefaultSubBucketDepth`). It is set by the
    command `subbucket.settings.put` and read through `ports.SubBucketSettingsStore`; it
@@ -49,7 +58,10 @@ number 0039 for this change, now at schema 12.
    A create deeper than the setting is `ErrSubBucketTooDeep` (400 `SubBucketTooDeep`),
    decided where the entry is applied against the setting in the replicated state at
    that point of the log - never a node's own copy. Lowering it refuses only new
-   creates: what is there stays, because removing data is irreversible. No event is
+   creates: what is there stays, because removing data is irreversible, and a
+   sub-bucket put again keeps its place whatever the setting says. Below level 12 the
+   setting is neither read nor changed (503): the store answers `ErrUnavailable` before
+   it reads the state. The change is audited in the entry that makes it. No event is
    published for the setting (as mail settings).
 5. **Policy.** "Add this to the policy" is read both ways (the stricter reading):
    - the actions `admin:GetSubBucketSettings` and `admin:PutSubBucketSettings` on
@@ -61,19 +73,33 @@ number 0039 for this change, now at schema 12.
 6. **The chain decides.** A key is judged by the identity policies, the bucket's policy
    and the policy of **every registered sub-bucket on its chain**, outermost first, as one
    source: a Deny in any refuses, an Allow in any allows, the bound of an API key applies
-   after (`iam.Request.SubBucketPolicies`). A Deny in `a` holds for every key of `a/b`; an
-   Allow in `a/b` grants what `a` and the bucket are silent about. An anonymous caller is
-   let in by none and refused by any Deny. A child follows its parent as a first-level
-   sub-bucket follows its bucket (ADR-0038). Each sub-bucket on the chain is read as
-   ADR-0043 reads one (`GetSubBucketAccess`), outermost first, stopping at the first that
-   is not registered. Levels one request read at different moments are decided together
-   only once each older read has been read again and found the same, the bucket's policy
-   included (else 503): a chain of n levels new to a request costs at most 2n-1 reads, and
-   nothing for further keys of the same chain. What a page of sub-buckets told a request
-   decides only its listings; a read, a write or any other action is decided from the
-   sub-buckets the request read itself. A level found absent beneath which a path is known
-   registered is read again, and refused with 503 if it is still absent. The explanation
-   of a decision cites the sub-bucket of each statement it names.
+   after (`iam.Request.SubBucketPolicy` and `SubBucketPolicies`). A Deny in `a` holds for
+   every key of `a/b`; an Allow in `a/b` grants what `a` and the bucket are silent about.
+   An anonymous caller is let in by none and refused by any Deny. A child follows its
+   parent as a first-level sub-bucket follows its bucket (ADR-0038): who may list the keys
+   of `a` sees the sub-buckets inside it. As built (`app.Authorizer.subBucketPolicies`):
+   - **One level a read.** Each sub-bucket on the chain is read as ADR-0043 reads one
+     (`GetSubBucketAccess`, with the bucket's policy in one consistent read), outermost
+     first, stopping at the first that is not registered - a sub-bucket is made only
+     inside one that is. Each read must find the bucket's policy the request scope
+     decided by (SHA-256), else 503.
+   - **One state (`sameChain`).** Levels one request scope read at different moments are
+     decided together only once each read older than the newest has been read again and
+     found the same - registered or not, and the same policy document - else 503
+     (`ErrUnavailable`). They are then numbered as of the newest read, so the next request
+     of the scope on the same chain reads nothing. A chain of n levels new to a request
+     costs at most 2n-1 reads in the common case.
+   - **A page decides only listings (`lookupFor`).** What a page of sub-buckets told the
+     scope - that a path is registered, with its policy, or that a first-level name is in
+     none when the page was the whole first level - answers only a listing
+     (`s3:ListBucket`, `s3:ListBucketVersions`, `s3:ListBucketMultipartUploads`), the
+     decisions those pages are read for. A read, a write or any other action is decided
+     from the sub-buckets the scope read itself, so a stale page cannot allow it.
+   - **A stale absence.** A level the scope knows to be absent while a path inside it is
+     known registered is read again (one read more), and the request is refused with 503
+     if it is still absent: the two are no one state.
+   - The explanation of a decision cites the sub-bucket of each statement it names
+     (`Citation.SubBucket`, `sub_bucket` in the API).
 7. **Lists by parent.** `listSubBucketPages` gains an optional `parent` (a path, at most
    895 bytes): without it the first level, as today; with it the children of that
    sub-bucket. Summaries gain `path` and keep `name` as the last segment, because `name`
@@ -83,11 +109,17 @@ number 0039 for this change, now at schema 12.
 8. **Entry schema 12.** `entrySchema12`, `MetadataVersion = 12`. `versionOf` is 12 for a
    `subbucket.put` whose name has a `/` and for `subbucket.settings.put`; below level 12
    (a member of an older release remains) neither is proposed and the caller is told
-   `ErrUnavailable` (503). The first entry of schema 12 makes the state schema 12, which
-   the release of schema 11 refuses to open: the change is one-way. First-level creation
-   is decided as in schema 11. Tag rules (ADR-0018) stay on first-level sub-buckets. The
-   entries are pinned (`testdata/schema12.golden.txt`); the goldens of 8, 10 and 11 do
-   not change. The upgrade is tested from the binaries of `9db867e` (0.9.0, build 414).
+   `ErrUnavailable` (503), with nothing logged; a page with a `parent` is 503 too. In an
+   entry below 12 a name is one segment, as the release of 11 has it. As at 11, once
+   every member knows schema 12 a put, a completion and a `subbucket.put` are written
+   as 12 (`writtenAt`), so the first ordinary write after the last member has registered
+   makes the state schema 12, which the release of schema 11 refuses to open: the change
+   is one-way. A state of 12 keeps the level floor at 12 while a new member has not
+   registered. First-level creation is decided as in schema 11. Tag rules (ADR-0018)
+   stay on first-level sub-buckets. The entries are pinned
+   (`testdata/schema12.golden.txt`); the goldens of 8, 10 and 11 do not change. The rise
+   is tested in process (`TestRollingUpgradeToSchema12`: no entry or state of 12 until
+   the last member) and, with the binaries of `9db867e` (0.9.0, build 414), by PLAN AK.8.
 
    **Operator note.** As for schema 11: take a copy of the metadata before upgrading the
    last member if a way back may be needed.
@@ -96,10 +128,16 @@ number 0039 for this change, now at schema 12.
 
 - A key may be in up to 15 registered sub-buckets; authorizing it reads each on its
   chain, so the cost of a decision grows with the depth (at most 2n-1 reads for n levels,
-  29 at the deepest), never with the number of sub-buckets.
-- Residual: a policy changed and changed back between two reads of one request (ABA) is
-  not seen, as it was not before nesting; each decision is still of a state that was
-  committed.
+  29 at the deepest, and one more for a stale absence), never with the number of
+  sub-buckets. `MaxSubBucketDepth` bounds that cost whatever the setting; the domain
+  judges a chain without allocating (`TestDecideAllocations`).
+- Residual (ABA): a sub-bucket's or the bucket's policy changed and changed back between
+  two reads of one request scope is not seen - `sameChain` compares documents, not
+  versions - as it was not before nesting with the bucket's policy. Each level decided
+  is a document that was committed and found the same at the newest read; what is missed
+  is a state that held only between the two.
+- A chain read may answer 503 under a burst of changes to the policies on it; the
+  client retries.
 - A deep sub-bucket leaves little of a key's 1024 bytes for the object's own name.
 - Nothing bounds the number of sub-buckets (ADR-0043); depth adds no new bound on it.
 - A depth lowered later leaves deeper sub-buckets that cannot be made again once removed.

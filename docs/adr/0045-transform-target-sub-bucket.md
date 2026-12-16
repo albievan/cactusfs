@@ -1,7 +1,13 @@
 # ADR-0045: A transformation into a sub-bucket of its target
 
-- **Status:** proposed (2026-12-15, PLAN AK.0), before any code of entry schema 12.
-  Amends ADR-0044. Released with ADR-0039 at entry schema 12 (PLAN Goals AC and AK).
+- **Status:** accepted (2026-12-15, PLAN AK.9); proposed the same day (PLAN AK.0), before
+  any code of entry schema 12. Amends ADR-0044. Released with ADR-0039 at entry schema 12
+  (PLAN Goals AC and AK). Implemented by PLAN AK.1 to AK.6: the domain
+  (`TransformRule.TargetSubBucket`, `TransformationsVersion2`), the contract, the state
+  machine's check of version 2 (`checkTransformations`), `app.TransformService` and
+  `app.TransformExecutor`, the handlers and the wiring, and the console's tree
+  (`web/src/ui/SubBucketTree.tsx`). What was decided while it was built is written in
+  below.
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0039 (nested sub-buckets, entry
   schema 12), ADR-0043 (sub-buckets without a limit, paged lists), ADR-0044 (name
@@ -33,7 +39,18 @@ only ADR-0039 allows.
    14 × 63 + 14 + 63 + 1 + 36 + 1 + 16 = 1013 bytes; a property test holds every valid
    rule's key under S3's 1024, instead of a check at run time.
 3. **The item is made as the nested sub-bucket `p/<item>`** when missing, as the rules'
-   owner, and reused when it is there (ADR-0044 item 8, one level down).
+   owner, and reused when it is there (ADR-0044 item 8, one level down). As built
+   (`TransformExecutor.subBucket`), after the checks of the source (its version, SSE-C,
+   a copy's or a replica's lineage): `p/<item>` is looked up; when it is missing, `p` is
+   looked up before anything is created - `p` gone is the skip `no_target_sub_bucket`
+   (the target bucket gone, `no_target_bucket`) without a creation that would be refused,
+   and audited, at every write; then `p/<item>` is created through
+   `app.SubBucketService.Create` as the owner, without a policy, so it is authorized as
+   any creation is (`s3:PutSubBucket`, or following `s3:PutObject` on `<p>/<item>/` with
+   the chain judged, ADR-0038). One made meanwhile (`ErrSubBucketExists`) is used;
+   `ErrNoSuchParentSubBucket` (`p` removed between the two reads) is
+   `no_target_sub_bucket`, and `ErrSubBucketTooDeep` is `sub_bucket_too_deep`. The copy
+   is written after, and is authorized on its own.
 4. **Document version 2.** A transformations document with a rule that has a target
    sub-bucket is of version 2; one with none stays version 1, byte for byte, so the rules
    already stored and the schema-11 golden do not change. `ParseTransformations` reads 1
@@ -51,15 +68,20 @@ only ADR-0039 allows.
    comes before existence, so who may not write learns nothing of what is there. Audit
    targets name `<bucket>/<p>`. The deployment's settings are read after the bucket and
    before the sub-bucket, so below level 12 such a rule is 503 whatever the path; the
-   order of what the caller is told is unchanged. When the executor finds an item's
-   sub-bucket missing it looks up `p` first, and a `p` that is gone is the skip
-   `no_target_sub_bucket` without a creation asked at every write.
+   order of what the caller is told is unchanged. As built (`TransformService.Put`):
+   `s3:PutBucketTransformation` on the source bucket first; then the owner and the rules
+   in place; then, for each distinct target in order of bucket and path
+   (`admitTarget`), `s3:PutObject` on `<target>/*` or `<target>/<p>/*`, the target
+   bucket (400 `InvalidArgument` "there is no target bucket"), the deployment's settings
+   (503 below level 12, or on a node not given them), the sub-bucket `p`, and the depth;
+   the first refusal ends the Put and nothing is saved.
 6. **Later changes.** A target sub-bucket removed after the rule was saved is a skip
    `no_target_sub_bucket`, and is never made again: re-creating it would undo whoever
    removed it, and its policy. A depth lowered later is a skip `sub_bucket_too_deep` for
    new items; item sub-buckets already there are reused. Open for Albie: whether a
    missing target should be made again.
-7. **Try a name** reports the target sub-bucket and a `target_key` that begins with it.
+7. **Try a name** reports the target sub-bucket and a `target_key` that begins with it
+   (`<p>/<item>/` and a UUID of zeros); it checks neither `p` nor the depth.
 8. **The tree.** The console shows the target bucket as the root of a tree of its
    sub-buckets - folders, never objects - all collapsed at first; opening or choosing a
    node reads its children by `listSubBucketPages` with `parent` (100 a page, Load more,
@@ -69,7 +91,14 @@ only ADR-0039 allows.
    be too deep). It is our own React component in the look of Albie's screenshot, with
    the Bootstrap 5 classes and bootstrap-icons already bundled - not the jQuery
    "bootstrap-treeview" plugin, which needs jQuery and Bootstrap 3, is unmaintained, and
-   would be a new dependency; nothing comes from a CDN. A WAI-ARIA tree.
+   would be a new dependency; nothing comes from a CDN. A WAI-ARIA tree with one tab stop
+   (the arrows, Home, End, Enter, Space, type-ahead and `*`). As built: a rule saved with
+   a path opens the tree along it, finding each level by name (`prefix`) where it is
+   beyond the first page; a newer read of a level gives up the older and a late answer
+   is dropped; a level that cannot be read says so (403, or 503 below level 12) and can
+   be read again; a breadcrumb under the tree shows `bucket › a › b ›
+   <item>/<GUID>.<ext>`. Choosing the root means the bucket itself
+   (`target_sub_bucket` left out).
 9. **No new** flag, port, chart value or event type; the reasons are added to
    `TransformSkip.reason` and the metric's `reason` label.
 
@@ -79,6 +108,13 @@ only ADR-0039 allows.
 - A rule into a sub-bucket cannot be saved on a cluster below level 12, and a cluster
   with such a rule cannot go back to schema 11.
 - A sub-bucket removed under a rule stops its copies until the rule is changed.
+- Residual: an item's sub-bucket can be made and the copy then refused - by a Deny on the
+  copy's key that the creation, asked on `<p>/<item>/`, does not meet, by a policy changed
+  between the two, or by the target's quota. The sub-bucket stays, empty and without a
+  policy; the next object of that item reuses it.
+- Residual: a target sub-bucket removed under a rule is never made again (item 6), so
+  the rule's copies stop, counted as `no_target_sub_bucket`, until its owner changes the
+  rule or someone makes `p` again. Open for Albie.
 
 ## Alternatives considered
 

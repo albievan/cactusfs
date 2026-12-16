@@ -5,7 +5,10 @@
   entry schema 11 (AJ.4, AJ.5), the authorizer and the paged lists (AJ.6, with the rules
   of its review in items 2 and 4), the contract (AJ.9), the console's pages (AJ.11), and
   four nodes with a rolling upgrade from schema 10 (AJ.12). Amends ADR-0017 ("at most 10
-  a bucket") and ADR-0038 (item 5, the creation decided where it is applied).
+  a bucket") and ADR-0038 (item 5, the creation decided where it is applied). Amended by
+  ADR-0039 (2026-12-15, PLAN Goals AC and AK): nested sub-buckets at entry schema 12, a
+  chain read a level at a time, and `parent` on the paged list (see the end of this
+  record).
 - **Deciders:** Albie (the goal and the answer below, which is also his approval of the
   schema change), Claude (the design).
 
@@ -157,3 +160,16 @@ not.
 - **The count kept in one document of the bucket**: one record rewritten by every
   creation, a hot spot for a transformation that makes thousands, and a second truth
   beside the records it counts.
+
+## Amended by ADR-0039 (2026-12-15)
+
+The decision above is kept as it was made; this says what changed. The number 0039 kept
+by item 7 is used, at entry schema 12. There is still no count, at any depth. The
+authorizer reads, instead of the request's one sub-bucket, every registered sub-bucket on
+the request's chain - each with `GetSubBucketAccess` as item 2 reads one, outermost
+first, stopping at the first that is not registered - and decides levels read at
+different moments together only once each older read has been read again and found the
+same (`sameChain`), else 503. What a page of sub-buckets told a request (item 4) now
+decides only its listings; every other action is decided from what the request read
+itself. `listSubBucketPages` gains `parent` (the children of one sub-bucket), and its
+summaries gain `path`; the deprecated `listSubBuckets` still answers the first level.

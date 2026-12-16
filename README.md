@@ -29,6 +29,9 @@ control and a hash-chained audit trail.
 > Lifecycle rules built in the console, name transformations and sub-buckets without a
 > limit (PLAN Goal AJ, metadata level 11: [Lifecycle](#lifecycle),
 > [Transformations](#transformations)) are built and in no published release either.
+> Nested sub-buckets with their depth a setting, and transformations into a sub-bucket
+> chosen from a tree (PLAN Goals AC and AK, metadata level 12:
+> [Nested sub-buckets](#nested-sub-buckets)) are built and in no published release.
 > [What is not there yet](#what-is-not-there-yet) says the rest plainly.
 > CactusFS is not offered as ready for production, and no independent review of its
 > security is recorded here: do not keep data in it that you cannot lose.
@@ -102,11 +105,19 @@ control and a hash-chained audit trail.
   bucket. Listed, created, given a policy and deleted (when empty) through the management
   API (`/api/v1/buckets/{bucket}/subbuckets`, listed a page at a time by
   `/api/v1/buckets/{bucket}/subbucket-pages`) and in the console, in a bucket's details.
+  Once every node is at metadata level 12 they **nest** - `xyz/level1/level2` - down to a
+  depth set for the deployment under **Settings > Sub-buckets** (1 to 15, 15 unless set),
+  and a key is judged by the policy of every sub-bucket it is in
+  ([ADR-0039](docs/adr/0039-nested-sub-buckets.md);
+  [Nested sub-buckets](#nested-sub-buckets)).
 - **Name transformations** ([ADR-0044](docs/adr/0044-name-transformations.md)): rules of
   a bucket that read a file's name - `0231231.jpg` - and copy the object into a target
   bucket as `<item>/<GUID>.<extension>` - `catalogue/023123/<GUID>.jpg` - making the
   sub-bucket of the item when it is missing. New objects are copied as they are written,
   those already there with **Run now**; each copy is made once, as whoever set the rules.
+  From metadata level 12 a rule may copy into a sub-bucket of the target, chosen from a
+  tree - `catalogue/2026/023123/<GUID>.jpg`
+  ([ADR-0045](docs/adr/0045-transform-target-sub-bucket.md)).
   See [Transformations](#transformations).
 - **Tag rules and a catalogue of tags** ([ADR-0018](docs/adr/0018-tag-rules-and-catalogue.md)):
   a bucket's rules keep its tags in lower case, take only tags of the deployment's
@@ -138,7 +149,9 @@ control and a hash-chained audit trail.
   and its replication: where it is sent and how far that has come, a resync, and whether
   it is a replica, with a promotion that asks for its name to be typed (ADR-0026) - and
   its lifecycle rules, built from a form (ADR-0013), and its name transformations
-  (ADR-0044).
+  (ADR-0044), whose target sub-bucket is chosen from a tree of the target bucket's
+  sub-buckets (ADR-0045). A sub-bucket's details show the sub-buckets inside it, with a
+  breadcrumb, and make new ones there while the deployment's depth allows (ADR-0039).
   An object's tags are edited in its details, and the upload form takes tags, says which
   the bucket requires and begins with them. The **Tags** screen keeps the catalogue of
   tags users are offered; the **Targets** screen the places notifications and the audit
@@ -911,7 +924,8 @@ Which write that is depends on the release you come from:
 | From a release of | The way back ends with |
 |---|---|
 | entry schema 3 | the first upload, the first flushed count of downloads or the first bucket created |
-| entry schema 10 (this release raises it to 11) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
+| entry schema 11 (this tree raises it to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) |
+| entry schema 10 (a release of Goal AJ raises it to 11; this tree to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
 | entry schema 4 (a release of milestone 8 raises it to 5) | **within seconds of the last node's upgrade**: the node that leads begins by itself to count what each bucket you already have holds ([Quotas](#quotas)), and that count is a write of schema 5 - as is the first bucket created, a quota set and a target defined. A deployment without a bucket keeps its way back until its first bucket. A node that runs alone has no other node to wait for: it writes schema 5 from its first start on this release, and its first count of a bucket ends the way back |
 
 Two things about the machine, which are not the chart's to do:
@@ -1415,7 +1429,7 @@ What the API has, under `/api/v1` (the contract is
 | `/buckets/{bucket}/object/preview` | an object's bytes for the console to show it (ADR-0028): PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, text, CSV and JSON, decided by the stored type and the bytes together; for whoever may read the object and either uploaded the version shown or is allowed `admin:PreviewObject`; always an attachment, never served inline; up to `--preview-max-size`, text to its first MiB; counted as a download |
 | `/buckets/{bucket}/policy` | a bucket's policy: the document S3's `GetBucketPolicy` and `PutBucketPolicy` read and write; one that cannot be kept answers `400 InvalidPolicy` |
 | `/buckets/{bucket}/links` | what is linked to a bucket (ADR-0035): its full resource names, the policies whose statements name it or its keys - wildcards decided by the node - with each statement's effect, actions and reach, the roles holding them, and the groups and users holding those roles, each part as far as the caller may list it (`admin:ListPolicies`; roles, groups and users with their List actions). In the console: **Resource name** and **Linked to** in a bucket's details |
-| `/buckets/{bucket}/subbucket-pages`, `/buckets/{bucket}/subbuckets/{name}` | sub-buckets (ADR-0017): list a page at a time (names and ages, never a policy; at most 1000 a page, after `start_after`, of names beginning with `prefix`; the old `/buckets/{bucket}/subbuckets` is deprecated and answers the first 10), read with the policy, create or set the policy - with `If-None-Match: *` create only, refused 412 `SubBucketExists` when one is there - delete an empty one; no limit of number from metadata level 11 (ADR-0043), at most 10 a bucket before. In the console: a bucket's details, and the object browser - **New sub-bucket** at the top of a bucket, **Make *p* a sub-bucket** at a first-level prefix (its keys stay where they are). A user who holds only `s3:PutSubBucket` can make one: the console creates only, and says what it made even when it may not list them. **A sub-bucket follows its bucket** (ADR-0038): who may list the bucket sees every sub-bucket, who may write its keys may make one without a policy, who may delete its keys may remove an empty one, who may read the bucket's policy may read a sub-bucket's - unless a Deny says otherwise; giving one a policy still needs `s3:PutSubBucket` |
+| `/buckets/{bucket}/subbucket-pages`, `/buckets/{bucket}/subbuckets/{name}` | sub-buckets (ADR-0017): list a page at a time (names and ages, never a policy; at most 1000 a page, after `start_after`, of names beginning with `prefix`; the old `/buckets/{bucket}/subbuckets` is deprecated and answers the first 10), read with the policy, create or set the policy - with `If-None-Match: *` create only, refused 412 `SubBucketExists` when one is there - delete an empty one; no limit of number from metadata level 11 (ADR-0043), at most 10 a bucket before. In the console: a bucket's details, and the object browser - **New sub-bucket** at the top of a bucket, **Make *p* a sub-bucket** at a first-level prefix (its keys stay where they are). A user who holds only `s3:PutSubBucket` can make one: the console creates only, and says what it made even when it may not list them. **A sub-bucket follows its bucket** (ADR-0038): who may list the bucket sees every sub-bucket, who may write its keys may make one without a policy, who may delete its keys may remove an empty one, who may read the bucket's policy may read a sub-bucket's - unless a Deny says otherwise; giving one a policy still needs `s3:PutSubBucket`. From metadata level 12 they nest ([Nested sub-buckets](#nested-sub-buckets)): `{name}` is a path sent percent-encoded (`a%2Fb%2Fc`), `subbucket-pages?parent=a/b` lists the sub-buckets inside `a/b` (each with its `path`, and `name` its last segment), a create deeper than the deployment's depth is `400 SubBucketTooDeep` and one inside a parent that is not there `404 NoSuchParentSubBucket`, and a sub-bucket with one inside it is not deleted (`409 SubBucketNotEmpty`) |
 | `/buckets/{bucket}/lifecycle` | a bucket's lifecycle rules: read, set and remove - the document S3's `?lifecycle` reads and writes ([Lifecycle](#lifecycle)); a bucket without rules answers `{"rules":[]}` |
 | `/buckets/{bucket}/transformations`, `/transformations/test`, `/transformations/status`, `/transformations/runs` | a bucket's name transformations: read, set and remove; try a name; how copying stands, from the node that leads; Run now over the objects already there (`202`, an activity) ([Transformations](#transformations)) |
 | `/buckets/{bucket}/tags`, `/buckets/{bucket}/object/tags`, `/buckets/{bucket}/tag-rules`, `/tag-definitions`, `/tag-definitions/{key}`; `X-CactusFS-Tagging` on an upload | tags of buckets and objects, a bucket's tag rules and the catalogue of tags (ADR-0018); tags are sent and answered as lists of `{key, value}`, and an upload's tags as a query string in `X-CactusFS-Tagging`. A bucket made here keeps its tags in lower case from the start (its rule `lowercase`); one made with S3's `CreateBucket` has no rules |
@@ -1427,6 +1441,7 @@ What the API has, under `/api/v1` (the contract is
 | `/access/explain` | "Who may do this?": what the authorizer would decide for a user, an API key or anyone, an action and a resource, and by which statements (`admin:ExplainAccess`, which, of the built-in roles, only `cluster-admin` holds); every answer is in the audit trail |
 | `/cluster`, `/cluster/maintenance` | nodes, drives and erasure sets; healing, scrubbing and collection |
 | `/settings` | the settings of every node |
+| `/settings/sub-buckets` | how deep sub-buckets may be made in the whole deployment, 1 to 15 (15 unless set): read (`admin:GetSubBucketSettings`: `cluster-admin`, `auditor`) and set (`admin:PutSubBucketSettings`: `cluster-admin`); `503` until every node is at metadata level 12 ([Nested sub-buckets](#nested-sub-buckets)) |
 | `/audit` | the audit trail |
 | `/targets`, `/targets/{name}`, `/targets/{name}/status` | define, read, list and delete the targets things are sent to (webhooks and NATS servers; other deployments, of kind `s3`, for replication); a secret and the path of an endpoint are written and never read back, a webhook's signing key is shown once; how delivery to each stands, from the node that leads ([Notifications](#notifications), [Replication between sites](#replication-between-sites)) |
 | `/buckets/{bucket}/notifications` | a bucket's notification rules: read, set (in order) and remove - the configuration S3's `?notification` reads and writes |
@@ -1537,6 +1552,37 @@ shown with its reason. You need `s3:GetLifecycleConfiguration` to see the rules 
 the section stays as it is, read-only. Rules are not filtered by tags or size, and the
 last writer wins: a change from S3 or another console replaces the whole document.
 
+### Nested sub-buckets
+
+Once every node is at metadata level 12, a sub-bucket may hold sub-buckets of its own
+([ADR-0039](docs/adr/0039-nested-sub-buckets.md)): whoever may make `xyz/level1` may then
+make `xyz/level1/level2`, and so on. A sub-bucket is a path of names joined by `/`, each
+name as before (lower-case letters, digits and hyphens); there is no limit on how many
+there are at any depth. In the console, open a sub-bucket in a bucket's details: it shows
+the sub-buckets inside it with a breadcrumb, and **Create a sub-bucket inside
+*path*** while the depth allows; S3 clients still see keys - `xyz/level1/level2/photo.jpg`.
+
+- **The depth** is one setting for the whole deployment, under **Settings > Sub-buckets**
+  (`GET`/`PUT /api/v1/settings/sub-buckets`): 1 to 15 levels, 15 unless set. Every node
+  refuses a sub-bucket deeper than it (`400 SubBucketTooDeep`). Lowering it refuses only
+  new ones: those already deeper stay. Reading it needs `admin:GetSubBucketSettings`
+  (`cluster-admin`, `auditor`), changing it `admin:PutSubBucketSettings`
+  (`cluster-admin`).
+- **A child needs its parent, and a parent with children stays.** `a/b` is made only
+  inside an `a` that is there (`404 NoSuchParentSubBucket`); `a` is not deleted while
+  anything is inside it, a sub-bucket included (`409 SubBucketNotEmpty`).
+- **Every sub-bucket on the way decides.** A key is judged by the caller's policies, the
+  bucket's policy and the policy of every sub-bucket it is in, outermost first: a Deny in
+  any of them refuses - a Deny in `a` holds for every key of `a/b` - and an Allow in any
+  allows, within an API key's bound. A sub-bucket's policy can only name its own keys,
+  `arn:aws:s3:::<bucket>/<path>/*`. A nested sub-bucket follows its parent as a
+  first-level one follows its bucket: who may list the keys of `a` sees the sub-buckets
+  inside it, and who may write the keys of `a/b` may make `a/b` without a policy. The
+  node reads each level of the chain with the bucket's policy, and answers `503` (try
+  again) rather than decide from levels that changed while the request was judged.
+- **Before level 12** (a node of an older release in the cluster) a sub-bucket has one
+  level, and a nested one, the depth setting and a page with `parent` answer `503`.
+
 ### Transformations
 
 A **name transformation** copies each object whose file name fits a pattern into a
@@ -1545,7 +1591,10 @@ target bucket, under a sub-bucket named from the file name, with a GUID for a na
 `0231231.jpg`, whose first 6 digits are an item number (`023123`) and whose last digit
 is a sequence (`1`), is copied to `catalogue/023123/<GUID>.jpg`, the sub-bucket
 `023123` of bucket `catalogue` made when it is missing and reused when it is there.
-It needs every node at metadata level 11 (503 before).
+It needs every node at metadata level 11 (503 before). From metadata level 12 a rule may
+copy into a **sub-bucket of the target**: with target sub-bucket `2026`, the copy is
+`catalogue/2026/023123/<GUID>.jpg` and `023123` is made inside `2026`
+([ADR-0045](docs/adr/0045-transform-target-sub-bucket.md)).
 
 **The rule.** In the source bucket's details, under **Transformations**, **Add rule**
 (or the example button, "Example: 6-digit item, 1-digit sequence, keep extension"):
@@ -1558,6 +1607,18 @@ It needs every node at metadata level 11 (503 before).
   and `0231231.backup.jpg` do not;
 - **Target bucket:** `catalogue` - another bucket, or this one; you must be allowed to
   write there (`s3:PutObject`);
+- **Target sub-bucket**, if you like: chosen from a tree of the target bucket's
+  sub-buckets - the bucket at the root and its sub-buckets as folders, never an object,
+  all closed at first; opening or choosing one reads the sub-buckets inside it (100 at a
+  time, with **Load more** and a filter on a long level), and one with nothing inside
+  loses its arrow. It works from the keyboard (arrows, Home, End, Enter, Space, typing a
+  name). The root means the bucket itself. A sub-bucket at the deployment's depth is
+  shown and cannot be chosen, since the item's sub-bucket inside it would be too deep.
+  Under the tree, `catalogue › 2026 › 023123/<GUID>.jpg` shows where copies go. You must
+  be allowed to write there (`s3:PutObject` on `catalogue/2026/*`, the policies of the
+  sub-buckets on the way included); the sub-bucket must be there when you save (`400`
+  otherwise - a transformation never makes it); and its items must fit the depth
+  (`400 SubBucketTooDeep`);
 - a label, if you like.
 
 The rule is shown as a sentence: "Files like 0231231.jpg in this bucket are copied to
@@ -1588,7 +1649,8 @@ not copied.
 **Status.** The section shows how copying stands - Working, Retrying, Stalled, or Not
 known (a leader of an older release) - with how many wait, were copied, were copied
 before, failed and were tried again, and were not copied and why (the owner's access
-gone, access denied, no target bucket, the quota full, SSE-C, replaced before it was
+gone, access denied, no target bucket, no target sub-bucket, an item's sub-bucket too
+deep for the deployment's depth, the quota full, SSE-C, replaced before it was
 copied, refused by the target, or given up after a day of failures), counted since the
 node that leads came to lead. A refusal that will not heal by itself is counted and
 passed; anything else is tried again, and one object that keeps failing for 24 hours is
@@ -1621,7 +1683,15 @@ background for up to 48 hours (a restart of that node forgets it: check the rule
 The rules are also read, set and removed with `GET`/`PUT`/`DELETE
 /api/v1/buckets/{bucket}/transformations`, tried with `POST .../transformations/test`,
 watched with `GET .../transformations/status` and run with `POST
-.../transformations/runs`.
+.../transformations/runs`. A rule's target sub-bucket is `target_sub_bucket`.
+
+**When the target sub-bucket goes.** A target sub-bucket removed after the rules were
+saved is never made again - that would undo whoever removed it, and its policy: copies of
+that rule stop, counted as "no target sub-bucket", until the rule is changed or the
+sub-bucket is made again. A depth lowered later stops new items that would be too deep;
+item sub-buckets already there are used. An item's sub-bucket is made before its copy is
+written, so a copy refused after it (a Deny on the copy's key alone, the quota) leaves
+that sub-bucket empty; the next object of that item uses it.
 
 ### Activities: background work and its kill switch
 

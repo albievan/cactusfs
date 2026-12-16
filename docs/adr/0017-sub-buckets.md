@@ -13,7 +13,9 @@
   Amended by ADR-0043 (2026-12-14, PLAN Goal AJ): from entry schema 11 a bucket's
   sub-buckets are not counted - no limit; the authorizer reads only the request's
   sub-bucket; lists are paged (`GET /buckets/{bucket}/subbucket-pages`) and
-  `listSubBuckets` is deprecated, answering the first 10
+  `listSubBuckets` is deprecated, answering the first 10. Amended by ADR-0039
+  (2026-12-15, PLAN Goals AC and AK): from entry schema 12 sub-buckets nest, to a depth
+  set for the deployment (see the end of this record)
 - **Date:** 2026-10-12
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0011 (bucket policies), ADR-0016
   (entry schema 3)
@@ -83,3 +85,16 @@ policies." S3 has no such thing; a bucket has keys, and a key may contain slashe
   addressing, and makes eleven buckets of one.
 - **Nothing new: prefixes and policy conditions** - nothing to list, limit or manage,
   and the policy language has no condition on prefixes today.
+
+## Amended by ADR-0039 (2026-12-15)
+
+The decision above is kept as it was made; this says what changed. From metadata level 12
+a sub-bucket's name is a path of 1 to 15 segments, each following the rule above
+(`bucket.ValidateSubBucketPath`): "no slash, sub-buckets do not nest" no longer holds.
+`a/b` is made only inside a registered `a`, and `a` is not deleted while `a/b` exists,
+both decided where the entry is applied. How deep sub-buckets may be made is a
+deployment setting (1 to 15, default 15; `GET`/`PUT /api/v1/settings/sub-buckets`). A key
+is judged by the policy of every registered sub-bucket on its chain, outermost first,
+beside the bucket's and the caller's: a Deny in any refuses. A nested sub-bucket's policy
+is confined to its own keys, as a first-level one is. Below level 12 everything here is
+as before. Tag rules stay on first-level sub-buckets.

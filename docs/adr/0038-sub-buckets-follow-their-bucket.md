@@ -5,7 +5,9 @@
   applied, but in a state of schema 11 without a count; the authorizer reads only the
   request's sub-bucket; lists are paged (`GET /buckets/{bucket}/subbucket-pages`) and
   `listSubBuckets` is deprecated, answering the first 10. What follows the bucket is
-  unchanged.
+  unchanged. Amended by ADR-0039 (2026-12-15, PLAN Goals AC and AK): a nested sub-bucket
+  follows its parent as a first-level one follows its bucket (see the end of this
+  record).
 - **Deciders:** Albie (the goal), Claude (the design).
 
 ## Context
@@ -64,3 +66,15 @@ themselves (`s3:ListSubBuckets`, `s3:PutSubBucket`, `s3:DeleteSubBucket`,
   stored policy is damaged included: the listing of the bucket named its keys already.
 - `s3:PutSubBucket` is still worth what `s3:PutBucketPolicy` is, for its prefix; the
   sub-bucket actions granted by name keep their meaning.
+
+## Amended by ADR-0039 (2026-12-15)
+
+The decision above is kept as it was made; this says what changed. From metadata level 12
+sub-buckets nest (ADR-0039), and what follows the bucket follows down the chain: who may
+list the keys of `a` (`s3:ListBucket` with the prefix `a/`) sees the sub-buckets inside
+`a` (`listSubBucketPages` with `parent=a`); who may write the keys of `a/b` may make `a/b`
+without a policy, within the deployment's depth and only inside a registered `a`; who
+may delete them may remove an empty `a/b` without a policy, and "empty" includes having
+no sub-bucket inside it. Each of these is still decided by the single authorizer, now
+with the policy of every registered sub-bucket on the chain, so a Deny in `a` holds for
+`a/b`. Creations and removals are still decided where the entry is applied (item 5).
