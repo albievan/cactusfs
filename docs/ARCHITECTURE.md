@@ -31,8 +31,8 @@ section 5); no published release has them yet. Nested sub-buckets with their dep
 setting (ADR-0039) and transformations into a sub-bucket of their target, chosen in the
 console from a tree (ADR-0045), at entry schema 12, are implemented (PLAN Goals AC and
 AK; "Sub-buckets and tag rules", section 6, and "Name transformations", section 5); no
-published release has them yet. This tree is 0.9.0
-(`internal/buildinfo/VERSION`, from 2026-12-15; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+published release has them yet. This tree is 0.10.0
+(`internal/buildinfo/VERSION`, from 2026-12-16; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no

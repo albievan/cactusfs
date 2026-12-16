@@ -41,10 +41,10 @@ and search are built and in 0.7.0; sub-buckets (ADR-0017) and tag rules with a c
 of tags (ADR-0018) are built (2026-11-14) and in no published release yet. Lifecycle
 rules through the management API and the console, name transformations (ADR-0044) and
 sub-buckets without a limit at entry schema 11 (ADR-0043) are built (PLAN Goal AJ,
-2026-12-15; this tree is 0.9.0) and in no published release yet. Nested sub-buckets with
+2026-12-15; 0.9.0) and in no published release yet. Nested sub-buckets with
 their depth a setting (ADR-0039) and transformations into a sub-bucket of their target
-(ADR-0045), at entry schema 12, are built (PLAN Goals AC and AK, 2026-12-15) and in no
-published release yet.
+(ADR-0045), at entry schema 12, are built (PLAN Goals AC and AK, 2026-12-15; this tree is
+0.10.0) and in no published release yet.
 
 ## 1. Assets
 
