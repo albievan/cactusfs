@@ -618,6 +618,38 @@ describe('the tree of sub-buckets, when answers are slow, late or refused', () =
     expect(item('a').hasAttribute('aria-describedby')).toBe(false);
   });
 
+  it('says that a node of an older release answered a nested level, rather than show the first level inside it', async () => {
+    let older = true;
+    const answer = pages(TREE);
+    fakeApi({
+      'GET /buckets/catalogue/subbucket-pages': (call) => {
+        if (call.query.get('parent') === 'a' && older) {
+          // A release before nesting ignores `parent`, lists the first level and names no path.
+          older = false;
+          return json(200, { items: TREE['']?.map((name) => ({ name, created_at: CREATED })) });
+        }
+        return answer(call);
+      },
+    });
+    render(<Harness />);
+    toggle('catalogue');
+    await within(tree()).findByRole('treeitem', { name: 'a' });
+    choose('a');
+
+    expect(await within(item('a')).findByText('The sub-buckets of a could not be read.')).toBeDefined();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('older release');
+    expect(alert.textContent).toContain('metadata level 12');
+    // No phantom a/a, a/b or a/c: the first level is not shown inside a.
+    expect(within(item('a')).queryAllByRole('treeitem')).toHaveLength(0);
+    expect(within(tree()).getAllByRole('treeitem', { name: 'b' })).toHaveLength(1);
+    expect(crumbs()).toBe('catalogue › a › <item>/<GUID>.<ext>');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await within(item('a')).findByRole('treeitem', { name: 'x' })).toBeDefined();
+    expect(within(item('a')).queryByRole('treeitem', { name: 'b' })).toBeNull();
+  });
+
   it('goes on down a saved path once a level that failed is read again', async () => {
     let refuse = true;
     const answer = pages(TREE);

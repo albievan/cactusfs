@@ -107,6 +107,13 @@ only ADR-0039 allows.
 - One more read per copy: the item's sub-bucket is looked up under `p`.
 - A rule into a sub-bucket cannot be saved on a cluster below level 12, and a cluster
   with such a rule cannot go back to schema 11.
+- Until every node is at level 12, a node of the release before (0.9.0) that is sent a
+  rule with `target_sub_bucket` ignores the field, saves the rule into the target bucket
+  itself and answers 200: set such rules only once `GET /settings/sub-buckets` answers
+  200. The console offers the tree only then (a caller refused that read, 403, is offered
+  it with a note), and after each save compares the target sub-bucket of every rule
+  answered with what it sent, saying when an older node ignored it
+  (`TestRollingUpgradeFromSchema11ToSchema12` records the older node's answer).
 - A sub-bucket removed under a rule stops its copies until the rule is changed.
 - Residual: an item's sub-bucket can be made and the copy then refused - by a Deny on the
   copy's key that the creation, asked on `<p>/<item>/`, does not meet, by a policy changed

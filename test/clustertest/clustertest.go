@@ -502,6 +502,12 @@ func (c *Cluster) container(id string) *testcontainers.DockerContainer {
 func (c *Cluster) Logs(id string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return c.LogsContext(ctx, id)
+}
+
+// LogsContext is Logs, read within ctx: what the node has written to its
+// output so far, or "" when it cannot be read.
+func (c *Cluster) LogsContext(ctx context.Context, id string) string {
 	reader, err := c.container(id).Logs(ctx)
 	if err != nil {
 		return ""

@@ -4,7 +4,16 @@ import { describe, expect, it } from 'vitest';
 import type { TransformRule, TransformStatus } from '../api/client';
 import { CSRF_TOKEN, json, noContent, refusal, signedIn, type Call, type Handler } from '../test/fakeApi';
 import { exampleOf, ownerOf, skipReasonOf, transformSentenceOf } from '../ui/transforms';
-import { ALBIES_EXAMPLE, ITEM_LENGTH_RULE, SEQUENCE_LENGTH_RULE, TRANSFORMS_SAVED, TransformationsSection } from './Transformations';
+import {
+  ALBIES_EXAMPLE,
+  ignoredTargetWords,
+  ITEM_LENGTH_RULE,
+  SEQUENCE_LENGTH_RULE,
+  SUB_BUCKET_CHOICE_NEEDS_LEVEL_12,
+  SUB_BUCKET_LEVEL_NOT_KNOWN,
+  TRANSFORMS_SAVED,
+  TransformationsSection,
+} from './Transformations';
 
 /** What the API answers a caller it does not tell, or does not let change. */
 const DENIED = () => refusal(403, 'AccessDenied', 'Access denied');
@@ -669,6 +678,168 @@ describe('the name transformations of a bucket', () => {
     await screen.findByRole('alert');
     expect(screen.getByRole('button', { name: 'Add rule' })).toBeDefined();
     expect(screen.queryByText(/they are shown, not offered for change/)).toBeNull();
+  });
+});
+
+/**
+ * What a node of 0.9.0 (metadata level 11) answers a PUT: it does not know
+ * `target_sub_bucket`, keeps each rule without it - into the target bucket
+ * itself - and answers 200.
+ */
+function keptByAnOlderNode(call: Call): Response {
+  const sent = bodyOf(call) as { rules: TransformRule[] };
+  return json(200, {
+    rules: sent.rules.map((rule, index) => {
+      const { target_sub_bucket: ignored, ...rest } = rule;
+      void ignored;
+      return { ...rest, id: rule.id ?? String(index).padStart(32, 'c') };
+    }),
+    owner: { user: 'bob', via: 'console' },
+    set_at: SET_AT,
+  });
+}
+
+/** The answers of the tree of catalogue, with the deployment's depth answered as given. */
+function treeRoutesWithDepth(depth: Handler): Record<string, Handler> {
+  return { ...TREE_ROUTES, 'GET /settings/sub-buckets': depth };
+}
+
+describe('a target sub-bucket while a node below metadata level 12 remains', () => {
+  it.each([
+    ['503 below metadata level 12', () => refusal(503, 'Unavailable', 'Unavailable')],
+    ['404 NotFound from a node of an older release', () => refusal(404, 'NotFound', 'Not found')],
+  ])('offers no sub-bucket when the depth is answered %s, and saves into the bucket itself', async (_, depth) => {
+    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...treeRoutesWithDepth(depth) });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    fireEvent.change(await within(form()).findByRole('combobox', { name: 'Target bucket' }), {
+      target: { value: 'catalogue' },
+    });
+    expect(await within(form()).findByText(SUB_BUCKET_CHOICE_NEEDS_LEVEL_12)).toBeDefined();
+    expect(within(form()).queryByRole('tree')).toBeNull();
+    expect(within(form()).queryByRole('button', { name: 'Into the bucket itself' })).toBeNull();
+    expect(form().textContent).toContain('are copied to catalogue/023123/<GUID>.jpg');
+    expect(api.calls.filter((call) => call.path.endsWith('/subbucket-pages'))).toHaveLength(0);
+    expectEveryButtonHasATitle();
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    expect(sent?.target_bucket).toBe('catalogue');
+    expect(sent !== undefined && 'target_sub_bucket' in sent).toBe(false);
+  });
+
+  it('still shows the sub-bucket of a rule saved with one, keeps it, or moves it into the bucket itself', async () => {
+    const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
+    const api = node([saved], {
+      'PUT /buckets/photos/transformations': kept,
+      ...treeRoutesWithDepth(() => refusal(503, 'Unavailable', 'Unavailable')),
+    });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    await screen.findByRole('list', { name: 'Name transformations of bucket photos' });
+    expect(rowOf('items').textContent).toContain('catalogue/a/b/023123/<GUID>.jpg');
+    fireEvent.click(within(rowOf('items')).getByRole('button', { name: 'Edit items' }));
+    expect(await within(form()).findByText(SUB_BUCKET_CHOICE_NEEDS_LEVEL_12)).toBeDefined();
+    expect(within(form()).getByText(/copies into sub-bucket a\/b of catalogue/)).toBeDefined();
+    expect(form().textContent).toContain('are copied to catalogue/a/b/023123/<GUID>.jpg');
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Into the bucket itself' }));
+    expect(within(form()).queryByText(/copies into sub-bucket a\/b/)).toBeNull();
+    expect(form().textContent).toContain('are copied to catalogue/023123/<GUID>.jpg');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({ rules: [ALBIE] });
+  });
+
+  it('asks for the depth again with Try again, and offers the tree once it is answered', async () => {
+    let answered = false;
+    const api = node([], {
+      ...treeRoutesWithDepth(() => (answered ? json(200, { max_depth: 15 }) : refusal(503, 'Unavailable', 'Unavailable'))),
+    });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    fireEvent.change(await within(form()).findByRole('combobox', { name: 'Target bucket' }), {
+      target: { value: 'catalogue' },
+    });
+    await within(form()).findByText(SUB_BUCKET_CHOICE_NEEDS_LEVEL_12);
+    answered = true;
+    fireEvent.click(within(form()).getByRole('button', { name: 'Try again' }));
+    expect(await within(form()).findByRole('tree', { name: 'Target sub-bucket in bucket catalogue' })).toBeDefined();
+    expect(within(form()).queryByText(SUB_BUCKET_CHOICE_NEEDS_LEVEL_12)).toBeNull();
+    expect(api.callsTo('GET', '/settings/sub-buckets')).toHaveLength(2);
+  });
+
+  it('offers the tree to a caller who may not read the depth (403), saying the level cannot be told', async () => {
+    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...treeRoutesWithDepth(DENIED) });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    fireEvent.change(await within(form()).findByRole('combobox', { name: 'Target bucket' }), {
+      target: { value: 'catalogue' },
+    });
+    expect(await within(form()).findByText(SUB_BUCKET_LEVEL_NOT_KNOWN)).toBeDefined();
+    chooseInTree('catalogue', 'catalogue');
+    await within(targetTree('catalogue')).findByRole('treeitem', { name: 'a' });
+    chooseInTree('catalogue', 'a');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    expect(sent?.target_sub_bucket).toBe('a');
+  });
+
+  it('says so when an older node saved a new rule without its target sub-bucket, and shows what was kept', async () => {
+    const api = node([], { 'PUT /buckets/photos/transformations': keptByAnOlderNode, ...TREE_ROUTES });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    fireEvent.click(within(form()).getByRole('button', { name: ALBIES_EXAMPLE }));
+    fireEvent.change(await within(form()).findByRole('combobox', { name: 'Target bucket' }), {
+      target: { value: 'catalogue' },
+    });
+    chooseInTree('catalogue', 'catalogue');
+    await within(targetTree('catalogue')).findByRole('treeitem', { name: 'a' });
+    chooseInTree('catalogue', 'a');
+    await within(targetTree('catalogue')).findByRole('treeitem', { name: 'b' });
+    chooseInTree('catalogue', 'b');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(
+      ignoredTargetWords([{ name: 'Rule 1', bucket: 'catalogue', sent: 'a/b', kept: '' }]),
+    );
+    expect(alert.textContent).toContain('An older node ignored the target sub-bucket');
+    expect(alert.textContent).toContain('Rule 1 was saved into bucket catalogue itself, not into catalogue/a/b');
+    expect(screen.queryByText(TRANSFORMS_SAVED)).toBeNull();
+    // The form is closed and the list shows the rule as it was kept: into the bucket itself.
+    expect(screen.queryByRole('form', { name: /name transformation$/ })).toBeNull();
+    expect(rowOf('Rule 1').textContent).toContain('catalogue/023123/<GUID>.jpg');
+    expect(rowOf('Rule 1').textContent).not.toContain('catalogue/a/b');
+    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(1);
+  });
+
+  it('says so when an older node kept an edited rule, or a switched one, without its target sub-bucket', async () => {
+    const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
+    node([saved, SCANS], { 'PUT /buckets/photos/transformations': keptByAnOlderNode, ...TREE_ROUTES });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+
+    await screen.findByRole('list', { name: 'Name transformations of bucket photos' });
+    fireEvent.click(within(rowOf('Rule 2')).getByRole('switch', { name: 'Rule 2 is on' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('items was saved into bucket catalogue itself, not into catalogue/a/b');
+    expect(alert.textContent).not.toContain('Rule 2 was saved');
+    expect(screen.queryByText(/Turned Rule 2 on/)).toBeNull();
+    expect(rowOf('items').textContent).toContain(ALBIE_SENTENCE);
+    expect(screen.getByRole('button', { name: 'Add rule' })).toBeDefined();
   });
 });
 

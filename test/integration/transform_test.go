@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -532,11 +534,13 @@ var nestedCopyKey = regexp.MustCompile(`^a/b/([0-9]{6})/[0-9a-f]{8}-[0-9a-f]{4}-
 // deployed, 4 nodes. The leader is killed during a burst of 300 uploads:
 // once a leader is back every current version is copied exactly once, under
 // a/b/<item>/, and each item is made once, as the nested sub-bucket
-// a/b/<item>, and used again by the copies that follow. A Deny on a stops
-// new copies (access_denied); the depth lowered below an item's level skips
-// a new item (sub_bucket_too_deep) and uses an item that is there; a target
-// sub-bucket removed while empty skips (no_target_sub_bucket) and is never
-// made again. Every node answers the same status.
+// a/b/<item> - one record of its creation in the audit trail - and used
+// again by the copies that follow. A Deny on a/b, the second level of the
+// chain, stops new copies (access_denied); the depth lowered below an
+// item's level skips a new item (sub_bucket_too_deep) and uses an item that
+// is there; a target sub-bucket removed while empty skips
+// (no_target_sub_bucket) and is never made again. Every node answers the
+// same status, with the counts the test derives.
 func TestTransformationsIntoANestedSubBucket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
 	defer cancel()
@@ -757,6 +761,24 @@ func TestTransformationsIntoANestedSubBucket(t *testing.T) {
 	if len(items) != 30 {
 		t.Errorf("the copies are of %d items, want 30", len(items))
 	}
+	// What the status of the leader that answers is to count of the burst.
+	// The counts are those of the worker of the node that leads, since it
+	// came to lead (ADR-0044 item 12), and it took over every row of the
+	// burst: the killed leader is killed after 60 uploads, before it has
+	// passed one - its worker finds a new cursor at its next look (5 s) and
+	// passes a row only once it is acknowledged (1 s). Every version with a
+	// copy is counted copied, or already when the killed leader had made
+	// its copy; every superseded version without one - an upload made again
+	// after the kill - source_gone.
+	withCopy, withoutCopy := 0, 0
+	for _, v := range versions {
+		switch {
+		case len(ofVersion[v.VersionID]) == 1:
+			withCopy++
+		case !v.Latest:
+			withoutCopy++
+		}
+	}
 	for _, level := range []struct {
 		parent string
 		want   []string
@@ -766,12 +788,21 @@ func TestTransformationsIntoANestedSubBucket(t *testing.T) {
 		}
 	}
 
-	// A Deny on a stops new copies: of an item made and of one to be made.
+	// The status of the burst, as derived above: nothing skipped for any
+	// other reason, nothing failed for good, nothing lost.
 	before := settled("node1", "the status after the burst", func(transformStatus) bool { return true })
-	mustAdmin("node3", root, http.StatusOK, http.MethodPut, nestedPath("catalogue", "a"), map[string]any{"policy": map[string]any{
+	if before.Copied+before.Already != int64(withCopy) || before.skipped("source_gone") != int64(withoutCopy) ||
+		len(before.Skipped) > 1 || (len(before.Skipped) == 1 && before.Skipped[0].Reason != "source_gone") || before.Lost != 0 {
+		t.Errorf("after the burst the status = %+v; want copied and already %d together (%d versions with a copy), source_gone %d (superseded without one), no other skip, none lost",
+			before, withCopy, withCopy, withoutCopy)
+	}
+	// A Deny on a/b - the second level of the chain - stops new copies: of
+	// an item made and of one to be made, though the curator's role allows
+	// them and a has no policy.
+	mustAdmin("node3", root, http.StatusOK, http.MethodPut, nestedPath("catalogue", "a/b"), map[string]any{"policy": map[string]any{
 		"Version": "2012-10-17",
 		"Statement": []any{map[string]any{
-			"Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::catalogue/a/*",
+			"Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::catalogue/a/b/*",
 		}},
 	}})
 	upload("node2", "4000001.jpg", randomBytes(t, 512))
@@ -780,7 +811,7 @@ func TestTransformationsIntoANestedSubBucket(t *testing.T) {
 		return s.skipped("access_denied") >= before.skipped("access_denied")+2
 	})
 	if denied.Copied != before.Copied {
-		t.Errorf("under the Deny on a the status says %d copied, %d before", denied.Copied, before.Copied)
+		t.Errorf("under the Deny on a/b the status says %d copied, %d before", denied.Copied, before.Copied)
 	}
 	if got := under("a/b/400000/"); len(got) != 10 {
 		t.Errorf("catalogue/a/b/400000/ under the Deny holds %d copies, want the 10 of the burst", len(got))
@@ -788,8 +819,8 @@ func TestTransformationsIntoANestedSubBucket(t *testing.T) {
 	if got := under("a/b/450000/"); len(got) != 0 {
 		t.Errorf("catalogue/a/b/450000/ under the Deny holds %q, want nothing", got)
 	}
-	// Without a policy, a writes as before.
-	mustAdmin("node3", root, http.StatusOK, http.MethodPut, nestedPath("catalogue", "a"), map[string]any{})
+	// Without a policy, a/b is written as before.
+	mustAdmin("node3", root, http.StatusOK, http.MethodPut, nestedPath("catalogue", "a/b"), map[string]any{})
 
 	// The depth lowered to 2: a/b/<item> is of 3 levels. An item that is
 	// there is used; a new one is not made.
@@ -838,8 +869,14 @@ func TestTransformationsIntoANestedSubBucket(t *testing.T) {
 		t.Errorf("catalogue/a/e/ after it was removed holds %q", got)
 	}
 
-	// Every node answers the same status.
-	var said []string
+	// Every node answers the same status, and it is the one derived: the
+	// burst's, one more copied (4000002.jpg), access_denied 2 (4000001.jpg
+	// and 4500001.jpg), sub_bucket_too_deep 1 (4600001.jpg) and
+	// no_target_sub_bucket 1 (4700001.jpg).
+	var (
+		said []string
+		last transformStatus
+	)
 	c.Eventually("every node to answer the same status", 2*time.Minute, func() bool {
 		said = said[:0]
 		for _, id := range clustertest.Nodes {
@@ -848,8 +885,92 @@ func TestTransformationsIntoANestedSubBucket(t *testing.T) {
 				return false
 			}
 			said = append(said, fmt.Sprintf("%+v", status))
+			last = status
 		}
 		return slices.Equal(said, []string{said[0], said[0], said[0], said[0]})
 	})
 	t.Logf("the status through every node: %s", said[0])
+	want := map[string]int64{"access_denied": 2, "sub_bucket_too_deep": 1, "no_target_sub_bucket": 1, "source_gone": int64(withoutCopy)}
+	got := map[string]int64{}
+	for _, skip := range last.Skipped {
+		if skip.Count != 0 {
+			got[skip.Reason] = skip.Count
+		}
+	}
+	if want["source_gone"] == 0 {
+		delete(want, "source_gone")
+	}
+	if last.Copied != before.Copied+1 || last.Already != before.Already || last.Lost != 0 || !maps.Equal(got, want) {
+		t.Errorf("the final status = %+v; want copied %d and already %d (%d versions of the burst with a copy, and 4000002.jpg), skipped %v, none lost",
+			last, before.Copied+1, before.Already, withCopy, want)
+	}
+	if total := last.Copied + last.Already; total != int64(withCopy)+1 {
+		t.Errorf("the final status counts %d copied or already; want %d: the %d versions of the burst with a copy and 4000002.jpg", total, withCopy+1, withCopy)
+	}
+
+	// Each item's sub-bucket was created once, by the curator, as the audit
+	// trail says: one successful s3:PutSubBucket of catalogue/a/b/<item> for
+	// each of the 30 items of the burst, and of 450000 - made under the Deny
+	// on a/b, which refuses the copy (s3:PutObject on its key) and not the
+	// creation, which the curator's role allows as s3:PutSubBucket on the
+	// bucket (ADR-0045, Consequences: the residual of an item's sub-bucket
+	// made and its copy refused). None of 460000 (too deep), nor of anything
+	// under a/e, which was gone.
+	created := map[string]int{}
+	for _, record := range transformAudit(ctx, t, c, "node2", root) {
+		if record.Action != "s3:PutSubBucket" || record.Resource != "arn:aws:s3:::catalogue" || record.Outcome != "success" {
+			continue
+		}
+		sub := record.Details["sub_bucket"]
+		if strings.HasPrefix(sub, "a/e/") {
+			t.Errorf("the audit trail records the creation of catalogue/%s, inside the removed target", sub)
+		}
+		if !strings.HasPrefix(sub, "a/b/") {
+			continue
+		}
+		created[strings.TrimPrefix(sub, "a/b/")]++
+		if record.Actor != "user/curator" {
+			t.Errorf("the sub-bucket catalogue/%s was created by %q, want the curator, the owner of the rules", sub, record.Actor)
+		}
+	}
+	wantCreated := map[string]int{"450000": 1}
+	for _, item := range items {
+		wantCreated[item] = 1
+	}
+	if !maps.Equal(created, wantCreated) {
+		t.Errorf("the audit trail records these creations inside catalogue/a/b: %v; want each of the %d items of the burst and 450000 once", created, len(items))
+	}
+}
+
+// transformAuditRecord is a record of the audit trail, as GET /audit gives
+// it, with the details a sub-bucket's creation names it by.
+type transformAuditRecord struct {
+	Sequence int64             `json:"sequence"`
+	Actor    string            `json:"actor"`
+	Action   string            `json:"action"`
+	Resource string            `json:"resource"`
+	Outcome  string            `json:"outcome"`
+	Details  map[string]string `json:"details"`
+}
+
+// transformAudit reads the whole audit trail through a node, a page after
+// another.
+func transformAudit(ctx context.Context, t *testing.T, c *clustertest.Cluster, id string, root map[string]string) []transformAuditRecord {
+	t.Helper()
+	var all []transformAuditRecord
+	after := int64(0)
+	for {
+		status, _, body, err := gridCall(ctx, c, id, root, http.MethodGet, "/audit?limit=1000&after="+strconv.FormatInt(after, 10), nil)
+		var page struct {
+			Records []transformAuditRecord `json:"records"`
+		}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, &page) != nil {
+			t.Fatalf("GET /audit through %s = %d %s (%v)", id, status, body, err)
+		}
+		if len(page.Records) == 0 {
+			return all
+		}
+		all = append(all, page.Records...)
+		after = page.Records[len(page.Records)-1].Sequence
+	}
 }

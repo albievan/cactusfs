@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,49 @@ const schema11Commit = "9db867e"
 // schema12CopyKey is the shape of a copy's key under the target sub-bucket
 // a/b at level 12 (ADR-0045).
 var schema12CopyKey = regexp.MustCompile(`^a/b/023123/[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$`)
+
+// belowLevel12 is what a node of this release says of a change it refuses
+// because a member of the metadata group does not know entry schema 12,
+// in each of the three words it has: raftmeta's belowLevel12 (the settings
+// of sub-buckets, a rule into a sub-bucket), the proposer's refusal of an
+// entry of a schema the cluster does not write yet (a nested sub-bucket),
+// and a leader's refusal of one (aboveLevel). A 503 is answered without a
+// detail (adminapi tells the caller nothing of an outage), so the words are
+// read from the node's log, by the request ID of the answer.
+var belowLevel12 = regexp.MustCompile(`the cluster is at metadata level 11, sub-buckets nest from 12|` +
+	`this change needs metadata version 12, and a node that only understands version 11 is still a member|` +
+	`metadata entry version 12, the cluster is at 11`)
+
+// loggedError returns the error a node logged for the request whose
+// problem+json answer is body, waiting for its log to hold it, and the
+// request ID; "" when the answer names no request.
+func loggedError(ctx context.Context, t *testing.T, c *clustertest.Cluster, id string, body []byte) (logged, requestID string) {
+	t.Helper()
+	var answer struct {
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || answer.RequestID == "" {
+		return "", ""
+	}
+	c.Eventually(fmt.Sprintf("%s to log request %s", id, answer.RequestID), time.Minute, func() bool {
+		for line := range strings.SplitSeq(c.LogsContext(ctx, id), "\n") {
+			at := strings.IndexByte(line, '{')
+			if at < 0 || !strings.Contains(line, answer.RequestID) {
+				continue
+			}
+			var record struct {
+				RequestID string `json:"request_id"`
+				Error     string `json:"error"`
+			}
+			if json.Unmarshal([]byte(line[at:]), &record) == nil && record.RequestID == answer.RequestID && record.Error != "" {
+				logged = record.Error
+				return true
+			}
+		}
+		return false
+	})
+	return logged, answer.RequestID
+}
 
 // raftLogSchemas reads the Raft log a stopped node left in its volume and
 // returns the highest entry schema of its commands and how many commands it
@@ -132,7 +176,9 @@ func TestRollingUpgradeFromSchema11ToSchema12(t *testing.T) {
 		"pattern": map[string]any{"item_length": 6, "item_class": "digits", "sequence_length": 1, "extension": "required"},
 	}}}
 	// heldAt11 says through a node of this release that the deployment keeps
-	// to schema 11: each of the three is answered 503.
+	// to schema 11: each of the four is answered 503 for the metadata level.
+	// A 503 for anything else - an election, a node still catching up - is
+	// asked again; any other answer fails.
 	heldAt11 := func(when, id string) {
 		t.Helper()
 		for _, request := range []struct {
@@ -144,11 +190,36 @@ func TestRollingUpgradeFromSchema11ToSchema12(t *testing.T) {
 			{http.MethodPut, "/settings/sub-buckets", map[string]any{"max_depth": 4}},
 			{http.MethodPut, "/buckets/uploads/transformations", rules},
 		} {
-			if status, body := call(id, request.method, request.path, request.body); status != http.StatusServiceUnavailable {
-				t.Errorf("%s: %s %s through %s = %d %s, want 503", when, request.method, request.path, id, status, body)
-			}
+			what := fmt.Sprintf("%s: %s %s through %s to be refused for the metadata level", when, request.method, request.path, id)
+			c.Eventually(what, 2*time.Minute, func() bool {
+				status, _, body, err := gridCall(ctx, c, id, root, request.method, request.path, request.body)
+				switch {
+				case err != nil || status == 0:
+					return false
+				case status != http.StatusServiceUnavailable:
+					t.Fatalf("%s: %s %s through %s = %d %s, want 503 for the metadata level", when, request.method, request.path, id, status, body)
+				}
+				logged, requestID := loggedError(ctx, t, c, id, body)
+				if !belowLevel12.MatchString(logged) {
+					t.Logf("%s: %s %s through %s = 503 (request %q) for another reason, %q: asked again", when, request.method, request.path, id, requestID, logged)
+					return false
+				}
+				return true
+			})
 		}
-		t.Logf("%s, through %s: a nested sub-bucket, the settings of sub-buckets and a rule into a sub-bucket refused", when, id)
+		t.Logf("%s, through %s: a nested sub-bucket, the settings of sub-buckets and a rule into a sub-bucket refused for the metadata level", when, id)
+	}
+	// keptBy reads the rules of uploads through a node.
+	keptBy := func(id string) []map[string]any {
+		t.Helper()
+		status, body := call(id, http.MethodGet, "/buckets/uploads/transformations", nil)
+		var kept struct {
+			Rules []map[string]any `json:"rules"`
+		}
+		if err := json.Unmarshal(body, &kept); status != http.StatusOK || err != nil {
+			t.Fatalf("the rules of uploads through %s = %d %s (%v)", id, status, body, err)
+		}
+		return kept.Rules
 	}
 	// nothingOf12 reads the log and the state a stopped node left: neither
 	// holds anything of schema 12.
@@ -176,6 +247,23 @@ func TestRollingUpgradeFromSchema11ToSchema12(t *testing.T) {
 	}
 	level("node4", before)
 	heldAt11("at level 11", "node4")
+	// A node of the release before knows no target sub-bucket: it keeps the
+	// rule as one into the bucket itself and answers 200 (README, the upgrade
+	// to schema 12; ADR-0045). So such a rule is set only once
+	// /settings/sub-buckets answers 200; the console checks what was kept.
+	if status, body := call("node1", http.MethodPut, "/buckets/uploads/transformations", rules); status != http.StatusOK {
+		t.Fatalf("a rule into catalogue/a/b through node1 of the release before = %d %s, want 200", status, body)
+	}
+	for _, id := range []string{"node1", "node4"} {
+		kept := keptBy(id)
+		if len(kept) != 1 || kept[0]["target_bucket"] != "catalogue" {
+			t.Fatalf("at level 11 the rules of uploads through %s: %v, want the one into catalogue", id, kept)
+		}
+		if target, ok := kept[0]["target_sub_bucket"]; ok {
+			t.Errorf("at level 11 the rule through %s keeps the target sub-bucket %v: the release before was to ignore it", id, target)
+		}
+	}
+	t.Logf("at level 11 a rule into catalogue/a/b through node1 of the release before was kept into catalogue itself")
 	answering("node4")
 	c.Stop("node4")
 	nothingOf12("at level 11", "node4")

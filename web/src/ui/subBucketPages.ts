@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { api, unwrap, type SubBucketPage, type SubBucketSummary } from '../api/client';
+import { api, unwrap, type SubBucketPage, type SubBucketSettings, type SubBucketSummary } from '../api/client';
 import { useLoad } from './hooks';
+import { refused } from './sections';
 
 /**
  * The most levels a sub-bucket can have (ADR-0039, `bucket.MaxSubBucketDepth`):
@@ -21,12 +22,28 @@ export function childPath(parent: string, name: string): string {
 }
 
 /**
- * The whole path of a sub-bucket a page listed under `parent`. A node of a
- * release before nesting answers no `path`: its sub-buckets are of the
- * first level, and the name is the path.
+ * The whole path of a sub-bucket a page listed. A node of a release before
+ * nesting (before metadata level 12) answers no `path` and ignores
+ * `parent`: what it lists are always the first level, where the name is
+ * the path. `readSubBucketPage` refuses such a page for any other level
+ * (`OlderNodeNesting`), so the name stands for the path only at the first.
  */
-export function pathOf(summary: { name: string; path?: string }, parent: string): string {
-  return summary.path ?? childPath(parent, summary.name);
+export function pathOf(summary: { name: string; path?: string }): string {
+  return summary.path ?? summary.name;
+}
+
+/**
+ * What reading the sub-buckets inside a sub-bucket fails with when the node
+ * that answered is of a release before nesting: it ignored `parent` and
+ * listed the first level, without a `path` - children that are not there.
+ */
+export class OlderNodeNesting extends Error {
+  constructor(parent: string) {
+    super(
+      `The sub-buckets inside ${parent} cannot be read from the node that answered: it is of an older release, without sub-buckets inside sub-buckets (metadata level 12); try again.`,
+    );
+    this.name = 'OlderNodeNesting';
+  }
 }
 
 /** What one page of sub-buckets is asked with, beyond the bucket. */
@@ -44,9 +61,13 @@ export interface SubBucketPageAsk {
  * Reads one page of the sub-buckets of a bucket, or of one of its
  * sub-buckets, through `GET /buckets/{bucket}/subbucket-pages` - the only
  * listing of sub-buckets the console uses. What is left out is not sent.
+ * A page inside a sub-bucket whose items have no `path` came from a node
+ * of an older release, which listed the first level instead: it fails with
+ * `OlderNodeNesting` rather than show those as children. (An empty page
+ * from such a node cannot be told from an empty sub-bucket.)
  */
-export function readSubBucketPage(bucket: string, ask: SubBucketPageAsk, signal?: AbortSignal): Promise<SubBucketPage> {
-  return unwrap(
+export async function readSubBucketPage(bucket: string, ask: SubBucketPageAsk, signal?: AbortSignal): Promise<SubBucketPage> {
+  const page = await unwrap(
     api.GET('/buckets/{bucket}/subbucket-pages', {
       params: {
         path: { bucket },
@@ -60,7 +81,21 @@ export function readSubBucketPage(bucket: string, ask: SubBucketPageAsk, signal?
       signal,
     }),
   );
+  if (ask.parent !== '' && page.items.some((item: { path?: string }) => item.path === undefined)) {
+    throw new OlderNodeNesting(ask.parent);
+  }
+  return page;
 }
+
+/**
+ * Whether the deployment's depth of sub-buckets is known: `loading` until
+ * `GET /settings/sub-buckets` answered; `read` when it answered 200;
+ * `refused` when it answered 403 - the caller may not read the setting,
+ * which says nothing of the metadata level; `unavailable` for any other
+ * failure - 503 below metadata level 12, 404 from a node of an older
+ * release, no answer - when a target sub-bucket may not be kept.
+ */
+export type SubBucketDepthState = 'loading' | 'read' | 'refused' | 'unavailable';
 
 /** What the console knows of how deep sub-buckets may nest. */
 export interface SubBucketDepth {
@@ -72,22 +107,36 @@ export interface SubBucketDepth {
   maxDepth: number | undefined;
   /** True until the setting was answered. */
   loading: boolean;
+  /** Whether it was read, and if not why not. */
+  state: SubBucketDepthState;
+  /** Why it could not be read, or null. */
+  error: unknown;
+  /** Asks for the setting again. */
+  reload: () => void;
 }
 
-async function readSubBucketDepth(signal: AbortSignal): Promise<number | undefined> {
-  try {
-    const settings = await unwrap(api.GET('/settings/sub-buckets', { signal }));
-    return settings.max_depth;
-  } catch {
-    // Refused, below level 12 or not answered: the API decides each change.
-    return undefined;
-  }
+function readSubBucketDepth(signal: AbortSignal): Promise<SubBucketSettings> {
+  return unwrap(api.GET('/settings/sub-buckets', { signal }));
 }
 
 /** Reads the deployment's maximum depth of sub-buckets, once. */
 export function useSubBucketDepth(): SubBucketDepth {
   const loaded = useLoad(readSubBucketDepth);
-  return { maxDepth: loaded.data, loading: loaded.loading };
+  const state: SubBucketDepthState =
+    loaded.data !== undefined
+      ? 'read'
+      : loaded.loading
+        ? 'loading'
+        : refused(loaded.error)
+          ? 'refused'
+          : 'unavailable';
+  return {
+    maxDepth: loaded.data?.max_depth,
+    loading: loaded.loading,
+    state,
+    error: loaded.error,
+    reload: loaded.reload,
+  };
 }
 
 /**

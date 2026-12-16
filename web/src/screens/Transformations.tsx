@@ -35,6 +35,58 @@ const TRANSFORMS_ON_AN_OLDER_NODE = olderNode('Name transformations are');
 export const TRANSFORMS_SAVED =
   'Saved. New objects whose names fit a rule are copied from now on; to copy those already in the bucket, use Run now.';
 
+/**
+ * What is said in place of the tree of a target bucket when the deployment's
+ * setting of sub-buckets could not be read - 503 below metadata level 12, a
+ * node of an older release, no answer: a node of a release before 12 would
+ * keep a rule with a target sub-bucket as one into the bucket itself.
+ */
+export const SUB_BUCKET_CHOICE_NEEDS_LEVEL_12 =
+  'Choosing a sub-bucket needs every node at metadata level 12, and the setting of sub-buckets could not be read (Settings › Sub-buckets): the copies go into the target bucket itself.';
+
+/**
+ * What is said above the tree when the caller may not read the setting of
+ * sub-buckets: the level cannot be told, and the save says what was kept.
+ */
+export const SUB_BUCKET_LEVEL_NOT_KNOWN =
+  'You may not read the setting of sub-buckets, so it cannot be told whether every node is at metadata level 12, which a target sub-bucket needs; the save says if it was not kept.';
+
+/** Where the copies of a rule go, in words: a sub-bucket of a bucket, or the bucket itself. */
+function placeOf(bucket: string, path: string): string {
+  return path === '' ? `bucket ${bucket} itself` : `${bucket}/${path}`;
+}
+
+/** What one rule was sent with and kept with, when the two differ in their target sub-bucket. */
+export interface IgnoredTarget {
+  name: string;
+  bucket: string;
+  sent: string;
+  kept: string;
+}
+
+/**
+ * The rules whose target sub-bucket the API's answer does not have as it
+ * was sent: a node of a release before metadata level 12 ignores
+ * `target_sub_bucket` and keeps the rule as one into the bucket itself.
+ */
+function ignoredTargetsOf(sent: TransformRule[], answer: BucketTransformations): IgnoredTarget[] {
+  const ignored: IgnoredTarget[] = [];
+  sent.forEach((rule, index) => {
+    const wanted = rule.target_sub_bucket ?? '';
+    const kept = answer.rules[index]?.target_sub_bucket ?? '';
+    if (wanted !== kept) {
+      ignored.push({ name: nameOf(rule, index), bucket: rule.target_bucket, sent: wanted, kept });
+    }
+  });
+  return ignored;
+}
+
+/** What is said when an older node ignored the target sub-bucket of rules it saved. */
+export function ignoredTargetWords(ignored: IgnoredTarget[]): string {
+  const each = ignored.map((one) => `${one.name} was saved into ${placeOf(one.bucket, one.kept)}, not into ${placeOf(one.bucket, one.sent)}`);
+  return `An older node ignored the target sub-bucket: ${each.join('; ')}. Its copies go there until it is changed. A target sub-bucket needs every node at metadata level 12: once Settings › Sub-buckets can be read, edit the rule and save it again.`;
+}
+
 /** The preset of Albie's example name, 0231231.jpg. */
 export const ALBIES_EXAMPLE = "Example: 6-digit item, 1-digit sequence, keep extension";
 
@@ -155,6 +207,14 @@ function TransformationsBody({ bucket }: { bucket: string }) {
       api.PUT('/buckets/{bucket}/transformations', { params: { path: { bucket } }, body: { rules: list } }),
     );
     setKept(answer);
+    // A node of a release before metadata level 12 answers 200 and keeps a
+    // rule's target sub-bucket out: the list shows what was kept, and the
+    // form closes, so that it is not saved again as a new rule.
+    const ignored = ignoredTargetsOf(list, answer);
+    if (ignored.length > 0) {
+      setEditing(null);
+      throw new Error(ignoredTargetWords(ignored));
+    }
     setSaid(words);
   };
   const put = (list: TransformRule[], words: string) => guarded(() => send(list, words));
@@ -729,16 +789,58 @@ interface TargetTreeProps {
  * Where in the target bucket the copies go: the tree of its sub-buckets
  * (ADR-0045). Shown while a target bucket is chosen, it reads the
  * deployment's depth once - not for each bucket, nor at each key of a typed
- * name - and the tree starts afresh for each bucket.
+ * name - and the tree starts afresh for each bucket. Until the depth was
+ * answered the tree is offered as the contract allows. When it could not be
+ * read for any reason but a 403 - below metadata level 12, a node of an
+ * older release, no answer - no sub-bucket is offered: an older node would
+ * keep the rule as one into the bucket itself. A rule saved with a path
+ * still shows it, and can be moved into the bucket itself.
  */
 function TargetTree({ bucket, value, disabled, tail, onChange }: TargetTreeProps) {
   const depth = useSubBucketDepth();
+  if (depth.state === 'unavailable') {
+    return (
+      <div className="field-full transform-target-tree">
+        <p className="bucket-facts-note">{SUB_BUCKET_CHOICE_NEEDS_LEVEL_12}</p>
+        {value === '' ? null : (
+          <p className="bucket-facts-note">
+            This rule copies into sub-bucket {value} of {bucket}, and keeps it unless the bucket itself is chosen.
+          </p>
+        )}
+        <div className="d-flex flex-wrap gap-2">
+          {value === '' ? null : (
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              disabled={disabled}
+              title={`Copy into bucket ${bucket} itself, not into sub-bucket ${value}`}
+              onClick={() => {
+                onChange('');
+              }}
+            >
+              <i className="bi bi-bucket" aria-hidden="true" /> <span className="btn-text">Into the bucket itself</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-outline-secondary btn-sm"
+            disabled={disabled}
+            title="Ask for the setting of sub-buckets again"
+            onClick={depth.reload}
+          >
+            <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Try again</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="field-full transform-target-tree">
       <span className="form-hint">
         Where in {bucket} the copies go: the bucket itself, or a sub-bucket of it. Choose one to see the sub-buckets
         inside it.
       </span>
+      {depth.state === 'refused' ? <p className="bucket-facts-note">{SUB_BUCKET_LEVEL_NOT_KNOWN}</p> : null}
       <SubBucketTree
         bucket={bucket}
         value={value}

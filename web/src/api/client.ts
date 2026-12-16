@@ -36,6 +36,8 @@ export type BucketPolicy = Schemas['BucketPolicy'];
 export type SubBucketSummary = Schemas['SubBucketSummary'];
 /** A sub-bucket of a bucket and its policy; `policy` is absent when it has none of its own. */
 export type SubBucket = Schemas['SubBucket'];
+/** The deployment's settings of sub-buckets: how many levels they may nest (ADR-0039). */
+export type SubBucketSettings = Schemas['SubBucketSettings'];
 /** A tag of a bucket or of a version of an object: a key and a value. */
 export type Tag = Schemas['Tag'];
 /** The tags of a bucket, in key order. */

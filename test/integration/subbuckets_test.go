@@ -534,16 +534,34 @@ func nestedAnswers(ctx context.Context, c *clustertest.Cluster, id string, root 
 	return errors.Join(errs...)
 }
 
-// chainAnswers asks one node, as the writer, to write under the chain of
-// tree/a: refused under a/b/c - a's Deny wins over a/b's Allow - and allowed
-// beside it, under side/.
+// chainAnswers asks one node, as the writer - who has no role, so that
+// only the policies of the sub-buckets grant them anything - to write under
+// the chain of tree/a: allowed under a/x by a's Allow and under a/b by
+// a/b's own Allow (a's covers only a/x); refused under a/b/c, where a/b's
+// Deny, on the second level of the chain, wins over a/b's Allow; and refused
+// beside the sub-buckets, under side/, where nothing grants it. Every
+// request is made, whatever came before; the error wraps errWrongAnswer when
+// any answer was wrong.
 func chainAnswers(ctx context.Context, writer *s3.Client, id string) error {
-	_, denied := writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("tree"), Key: aws.String("a/b/c/k"), Body: bytes.NewReader([]byte("x"))})
-	_, allowed := writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("tree"), Key: aws.String("side/k"), Body: bytes.NewReader([]byte("x"))})
-	if status := sdkStatus(allowed); status != http.StatusOK && status != 0 && status < http.StatusInternalServerError {
-		allowed = fmt.Errorf("%w: PUT tree/side/k as writer through %s = %d: %w", errWrongAnswer, id, status, allowed)
+	put := func(key string) error {
+		_, err := writer.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("tree"), Key: aws.String(key), Body: bytes.NewReader([]byte("x"))})
+		return err
 	}
-	return errors.Join(mustRefuse("PUT tree/a/b/c/k as writer through "+id, sdkStatus(denied), apiCode(denied), denied), allowed)
+	allowed := func(key string) error {
+		err := put(key)
+		if status := sdkStatus(err); err != nil && status != 0 && status < http.StatusInternalServerError {
+			return fmt.Errorf("%w: PUT tree/%s as writer through %s = %d: %w", errWrongAnswer, key, id, status, err)
+		}
+		return err
+	}
+	refused := func(key string) error {
+		err := put(key)
+		if err == nil {
+			return fmt.Errorf("%w: PUT tree/%s as writer through %s was allowed, want 403 AccessDenied", errWrongAnswer, key, id)
+		}
+		return mustRefuse("PUT tree/"+key+" as writer through "+id, sdkStatus(err), apiCode(err), err)
+	}
+	return errors.Join(allowed("a/x/k"), allowed("a/b/k"), refused("a/b/c/k"), refused("side/k"))
 }
 
 // TestNestedSubBucketsAcrossTheCluster (PLAN AC.8, ADR-0039): nested
@@ -552,7 +570,9 @@ func chainAnswers(ctx context.Context, writer *s3.Client, id string) error {
 // through one is listed by its parent through every other; every node
 // refuses the same create that is too deep, one inside a sub-bucket that is
 // not there, and the deletion of a sub-bucket with one inside it. A Deny on
-// a binds a user under a/b/c however a/b's own policy allows them. The
+// a/b, the second level of the chain, binds a user without a role under
+// a/b/c however a/b's own policy and a's allow them; a's Allow lets them
+// write under a/x, and only a/b's lets them write under a/b. The
 // leader is stopped; through the nodes left a sub-bucket is made, the depth
 // lowered - those deeper stay, none deeper is made - and an empty one
 // deleted, and every node, the old leader back among them, agrees.
@@ -626,26 +646,33 @@ func TestNestedSubBucketsAcrossTheCluster(t *testing.T) {
 	want := nestedTree{depth: 3, children: map[string][]string{"": {"a"}, "a": {"b"}, "a/b": {"c"}, "a/b/c": nil}}
 	agree("at depth 3", clustertest.Nodes, want)
 
-	// The chain: a denies writing under it to anyone; a/b allows the writer.
+	// The chain, for a writer with no role: a allows them under a/x; a/b
+	// allows them under a/b and denies anyone under a/b/c.
 	must("node2", http.StatusOK, http.MethodPut, nestedPath("tree", "a"), map[string]any{"policy": map[string]any{
 		"Version": "2012-10-17",
 		"Statement": []any{map[string]any{
-			"Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::tree/a/*",
+			"Effect": "Allow", "Principal": map[string]any{"AWS": "arn:aws:iam:::user/writer"},
+			"Action": "s3:PutObject", "Resource": "arn:aws:s3:::tree/a/x/*",
 		}},
 	}})
 	must("node3", http.StatusOK, http.MethodPut, nestedPath("tree", "a/b"), map[string]any{"policy": map[string]any{
 		"Version": "2012-10-17",
-		"Statement": []any{map[string]any{
-			"Effect": "Allow", "Principal": map[string]any{"AWS": "arn:aws:iam:::user/writer"},
-			"Action": "s3:PutObject", "Resource": "arn:aws:s3:::tree/a/b/*",
-		}},
+		"Statement": []any{
+			map[string]any{
+				"Effect": "Allow", "Principal": map[string]any{"AWS": "arn:aws:iam:::user/writer"},
+				"Action": "s3:PutObject", "Resource": "arn:aws:s3:::tree/a/b/*",
+			},
+			map[string]any{
+				"Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::tree/a/b/c/*",
+			},
+		},
 	}})
-	keyID, secret, err := gridUser(ctx, c, "node1", root, "writer", map[string]any{"roles": []string{"read-write"}})
+	keyID, secret, err := gridUser(ctx, c, "node1", root, "writer", map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	writer := func(id string) *s3.Client { return gridS3(c, id, keyID, secret) }
-	chain("with the Deny on a", clustertest.Nodes, writer)
+	chain("with the Deny on a/b", clustertest.Nodes, writer)
 	// The policies set kept the sub-buckets inside them.
 	agree("with the policies", clustertest.Nodes, want)
 

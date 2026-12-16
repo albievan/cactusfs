@@ -394,7 +394,7 @@ function SubBucketList({ list, parent = '', filter, loading, error, onRetry, bus
         </thead>
         <tbody>
           {list.map((sub) => {
-            const path = pathOf(sub, parent);
+            const path = pathOf(sub);
             return (
               <tr key={path}>
                 <td data-label="Name">{sub.name}</td>

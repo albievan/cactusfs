@@ -64,9 +64,9 @@ function loadingLevel(previous: Level | undefined, asked: string): Level {
   };
 }
 
-/** The children a page names, under `parent`. */
-function childrenOf(page: SubBucketPage, parent: string): Child[] {
-  return page.items.map((item) => ({ name: item.name, path: pathOf(item, parent) }));
+/** The children a page names. */
+function childrenOf(page: SubBucketPage): Child[] {
+  return page.items.map((item) => ({ name: item.name, path: pathOf(item) }));
 }
 
 /** The children a level shows: those read and those revealed that fit its filter, each once, in name order. */
@@ -225,7 +225,7 @@ class TreeReads {
         if (controller.signal.aborted) {
           return;
         }
-        const children = childrenOf(page, path);
+        const children = childrenOf(page);
         this.update(path, (level) => ({
           ...level,
           items: [...level.items, ...children],
@@ -272,7 +272,7 @@ class TreeReads {
         if (controller.signal.aborted) {
           return;
         }
-        const children = childrenOf(page, path);
+        const children = childrenOf(page);
         this.update(path, (level) => ({
           ...level,
           state: 'ready',
@@ -326,7 +326,7 @@ class TreeReads {
         if (controller.signal.aborted) {
           return;
         }
-        const found = childrenOf(page, path).find((child) => child.name === segment);
+        const found = childrenOf(page).find((child) => child.name === segment);
         if (found === undefined) {
           this.revealing = '';
           return;

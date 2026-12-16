@@ -924,7 +924,7 @@ Which write that is depends on the release you come from:
 | From a release of | The way back ends with |
 |---|---|
 | entry schema 3 | the first upload, the first flushed count of downloads or the first bucket created |
-| entry schema 11 (this tree raises it to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) |
+| entry schema 11 (this tree raises it to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) by the nodes of this release, while a node of the release before ignores a rule's `target_sub_bucket` and saves the rule into the target bucket itself (200): set such rules only once `GET /api/v1/settings/sub-buckets` answers 200 - until then the console offers no sub-bucket (unless that read is refused 403, when it cannot tell), and after a save says if an older node kept a rule without its sub-bucket |
 | entry schema 10 (a release of Goal AJ raises it to 11; this tree to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
 | entry schema 4 (a release of milestone 8 raises it to 5) | **within seconds of the last node's upgrade**: the node that leads begins by itself to count what each bucket you already have holds ([Quotas](#quotas)), and that count is a write of schema 5 - as is the first bucket created, a quota set and a target defined. A deployment without a bucket keeps its way back until its first bucket. A node that runs alone has no other node to wait for: it writes schema 5 from its first start on this release, and its first count of a bucket ends the way back |
 
@@ -1581,7 +1581,11 @@ the sub-buckets inside it with a breadcrumb, and **Create a sub-bucket inside
   node reads each level of the chain with the bucket's policy, and answers `503` (try
   again) rather than decide from levels that changed while the request was judged.
 - **Before level 12** (a node of an older release in the cluster) a sub-bucket has one
-  level, and a nested one, the depth setting and a page with `parent` answer `503`.
+  level, and a nested one, the depth setting and a page with `parent` answer `503`. A
+  node of the older release itself ignores what it does not know: it lists the first
+  level for any `parent`, and keeps a transformation's `target_sub_bucket` out of the rule
+  it saves - so set a rule into a sub-bucket only once `/settings/sub-buckets` answers
+  200.
 
 ### Transformations
 
