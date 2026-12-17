@@ -1879,6 +1879,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The default maximum size of an upload
+         * @description The deployment's settings of uploads (ADR-0046): the size of the largest object a user without a limit
+         *     of their own may upload, 5 TiB unless set. Needs `admin:GetUploadSettings` (`cluster-admin`,
+         *     `auditor`); a refusal is written to the audit trail. Needs metadata level 13: while a member of an
+         *     older release remains, no limit can have been set and this is answered 503.
+         */
+        get: operations["getUploadSettings"];
+        /**
+         * Set the default maximum size of an upload
+         * @description Sets the size of the largest object a user without a limit of their own may upload, 1 to 5 TiB
+         *     (5497558138880 bytes), for the whole deployment (ADR-0046). It is replicated: every node holds uploads
+         *     to the same default. It bounds the size of one object - a single upload's body, a multipart upload's
+         *     total - and S3's 5 GiB for a single PUT or a part stays on top of it. A user's own limit
+         *     (`max_upload_bytes`) holds instead of it, above or below it; root and the deployment's services are held
+         *     to it. Uploads already stored are kept. Needs `admin:PutUploadSettings` (`cluster-admin`); the change
+         *     and a refusal are written to the audit trail. Needs metadata level 13: while a member of an older
+         *     release remains, it is refused with 503.
+         */
+        put: operations["putUploadSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates": {
         parameters: {
             query?: never;
@@ -2361,6 +2395,14 @@ export interface components {
              */
             expires_at: string;
             server: components["schemas"]["ServerVersion"];
+            /**
+             * Format: int64
+             * @description The largest object the signed-in user may upload, in bytes (ADR-0046): their own limit when they
+             *     have one, the deployment's default otherwise. S3's maxima stay on top of it: one upload of this
+             *     API, a single PUT or a part is at most 5 GiB. Absent from a node of a release without upload
+             *     limits.
+             */
+            max_upload_bytes?: number;
         };
         Identity: {
             server: components["schemas"]["ServerVersion"];
@@ -2395,6 +2437,14 @@ export interface components {
              *     whose token only the tab that signed in knows.
              */
             csrf_token?: string;
+            /**
+             * Format: int64
+             * @description The largest object the caller may upload, in bytes (ADR-0046): a user's own limit when they have
+             *     one, the deployment's default otherwise (root's too); as `Session.max_upload_bytes`, so that a
+             *     console that is loaded again knows it. S3's maxima stay on top of it. Absent from a node of a
+             *     release without upload limits.
+             */
+            max_upload_bytes?: number;
         };
         Bucket: {
             name: string;
@@ -2551,6 +2601,16 @@ export interface components {
          */
         SubBucketSettings: {
             max_depth: number;
+        };
+        /**
+         * @description The deployment's settings of uploads (ADR-0046), the same on every node. `default_max_upload_bytes`
+         *     is the size of the largest object a user without a limit of their own may upload, in bytes: 1 to
+         *     5 TiB (5497558138880), and 5 TiB while none was set. A user's own limit, when set, holds instead,
+         *     above or below it. S3's maxima stay on top of either: a single PUT or a part is at most 5 GiB.
+         */
+        UploadSettings: {
+            /** Format: int64 */
+            default_max_upload_bytes: number;
         };
         /** @description The key of a tag: 1 to 128 characters - letters, digits, spaces and `+ - = . _ : / @`. */
         TagKey: string;
@@ -2730,8 +2790,9 @@ export interface components {
              *     a new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,
              *     and is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target
              *     sub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's
-             *     sub-bucket would be deeper than the deployment allows now. More reasons may be added; a client shows
-             *     one it does not know as it is.
+             *     sub-bucket would be deeper than the deployment allows now; `too_large` - the object is larger than
+             *     the upload limit of the rules' owner (ADR-0046). More reasons may be added; a client shows one it
+             *     does not know as it is.
              */
             reason: string;
             /** Format: int64 */
@@ -3478,6 +3539,12 @@ export interface components {
             version?: string;
             /** @description Where a link to reset the user's password is sent. Absent when the user has none. */
             email?: string;
+            /**
+             * Format: int64
+             * @description The size of the largest object the user may upload, in bytes, above or below the deployment's
+             *     default (ADR-0046). Absent when the user has none of their own and the default holds.
+             */
+            max_upload_bytes?: number;
             /** Format: date-time */
             created_at: string;
         };
@@ -3486,6 +3553,12 @@ export interface components {
             policies?: components["schemas"]["Name"][];
             /** @description Where a link to reset the user's password is sent (PLAN Goal W). Empty or absent is none. */
             email?: string;
+            /**
+             * Format: int64
+             * @description The size of the largest object the user may upload, in bytes, 1 to 5 TiB, above or below the
+             *     deployment's default (ADR-0046). Absent, the default holds. Needs metadata level 13.
+             */
+            max_upload_bytes?: number;
             name: components["schemas"]["Name"];
             groups?: components["schemas"]["Name"][];
             roles?: components["schemas"]["Name"][];
@@ -3574,6 +3647,13 @@ export interface components {
              *     the user has is kept.
              */
             email?: string;
+            /**
+             * Format: int64
+             * @description When given, sets the size of the largest object the user may upload, in bytes, 1 to 5 TiB, above
+             *     or below the deployment's default (ADR-0046); 0 removes it, and the default holds. When absent,
+             *     the limit the user has is kept. Needs metadata level 13 when given.
+             */
+            max_upload_bytes?: number;
             groups: components["schemas"]["Name"][];
             roles: components["schemas"]["Name"][];
             disabled: boolean;
@@ -6353,6 +6433,19 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /**
+             * @description The object is larger than the caller's upload limit (ADR-0046) - their own, or the deployment's
+             *     default - or than 5 GiB (`code` is `EntityTooLarge`; `detail` names the limit in bytes). Nothing was
+             *     stored; a body whose length was declared is refused before any of it is read.
+             */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             default: components["responses"]["Problem"];
         };
     };
@@ -7038,6 +7131,18 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /**
+             * @description `max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13
+             *     (ADR-0046), or the change could not be committed now. Nothing was created.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             default: components["responses"]["Problem"];
         };
     };
@@ -7109,6 +7214,20 @@ export interface operations {
                 headers: {
                     /** @description After how many seconds to send the request again. */
                     "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description `max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13
+             *     (ADR-0046), or the change could not be committed now - nothing was changed; or, with the problem
+             *     code `OwnedNotStopped`, the change was made and the user's name transformations are not turned off
+             *     yet (see above).
+             */
+            503: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
@@ -8145,6 +8264,102 @@ export interface operations {
                 };
             };
             /** @description A member of the cluster is of a release below metadata level 12, or the change could not be committed now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getUploadSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSettings"];
+                };
+            };
+            /** @description The caller is not allowed `admin:GetUploadSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is of a release below metadata level 13, or the metadata cannot be read now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putUploadSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadSettings"];
+            };
+        };
+        responses: {
+            /** @description The settings now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSettings"];
+                };
+            };
+            /** @description A size out of 1 to 5497558138880 bytes (`code` is `InvalidArgument`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller is not allowed `admin:PutUploadSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is of a release below metadata level 13, or the change could not be committed now. */
             503: {
                 headers: {
                     [name: string]: unknown;

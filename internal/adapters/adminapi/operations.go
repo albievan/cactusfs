@@ -664,6 +664,9 @@ func (o *operations) CreateUser(ctx context.Context, request api.CreateUserReque
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
 	b := request.Body
+	if b.MaxUploadBytes != nil {
+		return nil, uploadLimitNotYet()
+	}
 	u, err := o.h.cfg.IAM.CreateUser(ctx, who(ctx), app.UserInput{
 		Name: b.Name, Groups: optional(b.Groups), Roles: optional(b.Roles), Disabled: optional(b.Disabled), Password: optional(b.Password),
 		Email: b.Email, Policies: b.Policies,
@@ -689,6 +692,9 @@ func (o *operations) UpdateUser(ctx context.Context, request api.UpdateUserReque
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
 	b := request.Body
+	if b.MaxUploadBytes != nil {
+		return nil, uploadLimitNotYet()
+	}
 	version, err := versionOf(request.Params.IfMatch)
 	if err != nil {
 		return nil, err
@@ -701,6 +707,27 @@ func (o *operations) UpdateUser(ctx context.Context, request api.UpdateUserReque
 		return nil, err
 	}
 	return api.UpdateUser200JSONResponse(userOf(u)), nil
+}
+
+// --- upload limits (ADR-0046) ---
+//
+// The default maximum size of an upload and a user's own limit are in the
+// contract (PLAN AM.2) before their use cases and entry schema 13 (AM.3 to
+// AM.6). Until then a request that would set or read one is answered 501
+// and saves nothing - never a user made or changed without the limit it
+// names.
+
+// uploadLimitNotYet is the answer of an operation on an upload limit.
+func uploadLimitNotYet() error { return notYet("upload limits") }
+
+// GetUploadSettings implements api.StrictServerInterface.
+func (o *operations) GetUploadSettings(context.Context, api.GetUploadSettingsRequestObject) (api.GetUploadSettingsResponseObject, error) {
+	return nil, uploadLimitNotYet()
+}
+
+// PutUploadSettings implements api.StrictServerInterface.
+func (o *operations) PutUploadSettings(context.Context, api.PutUploadSettingsRequestObject) (api.PutUploadSettingsResponseObject, error) {
+	return nil, uploadLimitNotYet()
 }
 
 // DeleteUser implements api.StrictServerInterface.

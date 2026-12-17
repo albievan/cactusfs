@@ -298,9 +298,12 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 // included, and TestEveryOperationIsWritten and TestALockedSessionOnlyUploads
 // hold them to it, so that the list does not outlive its reason.
 func notYetWritten() map[string]string {
-	// None today: the settings of sub-buckets (ADR-0039) were the last,
-	// written with PLAN AC.6.
-	return map[string]string{}
+	// The settings of uploads (ADR-0046) are in the contract with PLAN AM.2
+	// and written with AM.6.
+	return map[string]string{
+		"getUploadSettings": "PLAN AM.6",
+		"putUploadSettings": "PLAN AM.6",
+	}
 }
 
 func wellFormedCalls(keyID string, document map[string]any) map[string]call {
@@ -399,6 +402,8 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"getMailSettings":            {path: "/mail/settings"},
 		"getSubBucketSettings":       {path: "/settings/sub-buckets"},
 		"putSubBucketSettings":       {path: "/settings/sub-buckets", body: map[string]any{"max_depth": 15}},
+		"getUploadSettings":          {path: "/settings/uploads"},
+		"putUploadSettings":          {path: "/settings/uploads", body: map[string]any{"default_max_upload_bytes": 8 << 20}},
 		"startDeletion":              {path: "/buckets/some-bucket/deletions", body: map[string]any{"keys": []string{"k"}}},
 		"listActivities":             {path: "/activities"},
 		"getActivity":                {path: "/activities/0123456789abcdef0123456789abcdef"},

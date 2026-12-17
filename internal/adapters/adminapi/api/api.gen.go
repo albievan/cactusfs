@@ -1749,6 +1749,12 @@ type Identity struct {
 	// user is uploading objects: it may store objects, ask this, unlock and sign out, and nothing else.
 	Locked *bool `json:"locked,omitempty"`
 
+	// MaxUploadBytes The largest object the caller may upload, in bytes (ADR-0046): a user's own limit when they have
+	// one, the deployment's default otherwise (root's too); as `Session.max_upload_bytes`, so that a
+	// console that is loaded again knows it. S3's maxima stay on top of it. Absent from a node of a
+	// release without upload limits.
+	MaxUploadBytes *int64 `json:"max_upload_bytes,omitempty"`
+
 	// Server Which build of CactusFS answered. It is told to a caller who has proved who they are, and to nobody
 	// else: no answer to a request without a credential names it, and no response header does.
 	Server ServerVersion `json:"server"`
@@ -2527,6 +2533,12 @@ type Session struct {
 	// ExpiresAt When the session reaches its timeout.
 	ExpiresAt time.Time `json:"expires_at"`
 
+	// MaxUploadBytes The largest object the signed-in user may upload, in bytes (ADR-0046): their own limit when they
+	// have one, the deployment's default otherwise. S3's maxima stay on top of it: one upload of this
+	// API, a single PUT or a part is at most 5 GiB. Absent from a node of a release without upload
+	// limits.
+	MaxUploadBytes *int64 `json:"max_upload_bytes,omitempty"`
+
 	// Server Which build of CactusFS answered. It is told to a caller who has proved who they are, and to nobody
 	// else: no answer to a request without a credential names it, and no response header does.
 	Server ServerVersion `json:"server"`
@@ -3182,8 +3194,9 @@ type TransformSkip struct {
 	// a new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,
 	// and is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target
 	// sub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's
-	// sub-bucket would be deeper than the deployment allows now. More reasons may be added; a client shows
-	// one it does not know as it is.
+	// sub-bucket would be deeper than the deployment allows now; `too_large` - the object is larger than
+	// the upload limit of the rules' owner (ADR-0046). More reasons may be added; a client shows one it
+	// does not know as it is.
 	Reason string `json:"reason"`
 }
 
@@ -3414,6 +3427,14 @@ type UpgradeRequest struct {
 // UpgradeState Where an upgrade stands (see `UpgradeProgress`). Values are only ever added to.
 type UpgradeState string
 
+// UploadSettings The deployment's settings of uploads (ADR-0046), the same on every node. `default_max_upload_bytes`
+// is the size of the largest object a user without a limit of their own may upload, in bytes: 1 to
+// 5 TiB (5497558138880), and 5 TiB while none was set. A user's own limit, when set, holds instead,
+// above or below it. S3's maxima stay on top of either: a single PUT or a part is at most 5 GiB.
+type UploadSettings struct {
+	DefaultMaxUploadBytes int64 `json:"default_max_upload_bytes"`
+}
+
 // User defines model for User.
 type User struct {
 	CreatedAt time.Time `json:"created_at"`
@@ -3425,6 +3446,10 @@ type User struct {
 
 	// HasPassword Whether the user can sign in to the console.
 	HasPassword bool `json:"has_password"`
+
+	// MaxUploadBytes The size of the largest object the user may upload, in bytes, above or below the deployment's
+	// default (ADR-0046). Absent when the user has none of their own and the default holds.
+	MaxUploadBytes *int64 `json:"max_upload_bytes,omitempty"`
 
 	// Name The name of a user, group, role or policy.
 	Name Name `json:"name"`
@@ -3446,6 +3471,10 @@ type UserCreate struct {
 	// Email Where a link to reset the user's password is sent (PLAN Goal W). Empty or absent is none.
 	Email  *string `json:"email,omitempty"`
 	Groups *[]Name `json:"groups,omitempty"`
+
+	// MaxUploadBytes The size of the largest object the user may upload, in bytes, 1 to 5 TiB, above or below the
+	// deployment's default (ADR-0046). Absent, the default holds. Needs metadata level 13.
+	MaxUploadBytes *int64 `json:"max_upload_bytes,omitempty"`
 
 	// Name The name of a user, group, role or policy.
 	Name     Name    `json:"name"`
@@ -3481,6 +3510,11 @@ type UserUpdate struct {
 	// the user has is kept.
 	Email  *string `json:"email,omitempty"`
 	Groups []Name  `json:"groups"`
+
+	// MaxUploadBytes When given, sets the size of the largest object the user may upload, in bytes, 1 to 5 TiB, above
+	// or below the deployment's default (ADR-0046); 0 removes it, and the default holds. When absent,
+	// the limit the user has is kept. Needs metadata level 13 when given.
+	MaxUploadBytes *int64 `json:"max_upload_bytes,omitempty"`
 
 	// Password When given, replaces the console password.
 	Password *string `json:"password,omitempty"`
@@ -4205,6 +4239,15 @@ type PutSubBucketSettingsParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// PutUploadSettingsParams defines parameters for PutUploadSettings.
+type PutUploadSettingsParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // CreateTagDefinitionParams defines parameters for CreateTagDefinition.
 type CreateTagDefinitionParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -4410,6 +4453,9 @@ type UnlockSessionJSONRequestBody = UnlockRequest
 
 // PutSubBucketSettingsJSONRequestBody defines body for PutSubBucketSettings for application/json ContentType.
 type PutSubBucketSettingsJSONRequestBody = SubBucketSettings
+
+// PutUploadSettingsJSONRequestBody defines body for PutUploadSettings for application/json ContentType.
+type PutUploadSettingsJSONRequestBody = UploadSettings
 
 // CreateTagDefinitionJSONRequestBody defines body for CreateTagDefinition for application/json ContentType.
 type CreateTagDefinitionJSONRequestBody = TagDefinitionCreate
@@ -4724,6 +4770,12 @@ type ServerInterface interface {
 	// PutSubBucketSettings Set how deep sub-buckets may nest
 	// (PUT /settings/sub-buckets)
 	PutSubBucketSettings(w http.ResponseWriter, r *http.Request, params PutSubBucketSettingsParams)
+	// GetUploadSettings The default maximum size of an upload
+	// (GET /settings/uploads)
+	GetUploadSettings(w http.ResponseWriter, r *http.Request)
+	// PutUploadSettings Set the default maximum size of an upload
+	// (PUT /settings/uploads)
+	PutUploadSettings(w http.ResponseWriter, r *http.Request, params PutUploadSettingsParams)
 	// ListTagDefinitions List the catalogue of tags
 	// (GET /tag-definitions)
 	ListTagDefinitions(w http.ResponseWriter, r *http.Request)
@@ -10574,6 +10626,94 @@ func (siw *ServerInterfaceWrapper) PutSubBucketSettings(w http.ResponseWriter, r
 	handler.ServeHTTP(w, r)
 }
 
+// GetUploadSettings operation middleware
+func (siw *ServerInterfaceWrapper) GetUploadSettings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetUploadSettings(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutUploadSettings operation middleware
+func (siw *ServerInterfaceWrapper) PutUploadSettings(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutUploadSettingsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutUploadSettings(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListTagDefinitions operation middleware
 func (siw *ServerInterfaceWrapper) ListTagDefinitions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -11964,6 +12104,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings/sub-buckets", wrapper.GetSubBucketSettings)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/settings/sub-buckets", wrapper.PutSubBucketSettings)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings/uploads", wrapper.GetUploadSettings)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/settings/uploads", wrapper.PutUploadSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/updates", wrapper.GetUpdates)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/updates/check", wrapper.CheckForUpdates)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/upgrade", wrapper.GetUpgrade)
@@ -12831,6 +12973,19 @@ func (response PutObject403ApplicationProblemPlusJSONResponse) VisitPutObjectRes
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutObject413ApplicationProblemPlusJSONResponse Problem
+
+func (response PutObject413ApplicationProblemPlusJSONResponse) VisitPutObjectResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -16242,6 +16397,144 @@ func (response PutSubBucketSettingsdefaultApplicationProblemPlusJSONResponse) Vi
 	return err
 }
 
+type GetUploadSettingsRequestObject struct{}
+
+type GetUploadSettingsResponseObject interface {
+	VisitGetUploadSettingsResponse(w http.ResponseWriter) error
+}
+
+type GetUploadSettings200JSONResponse UploadSettings
+
+func (response GetUploadSettings200JSONResponse) VisitGetUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUploadSettings403ApplicationProblemPlusJSONResponse Problem
+
+func (response GetUploadSettings403ApplicationProblemPlusJSONResponse) VisitGetUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUploadSettings503ApplicationProblemPlusJSONResponse Problem
+
+func (response GetUploadSettings503ApplicationProblemPlusJSONResponse) VisitGetUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetUploadSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetUploadSettingsdefaultApplicationProblemPlusJSONResponse) VisitGetUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutUploadSettingsRequestObject struct {
+	Params PutUploadSettingsParams
+	Body   *PutUploadSettingsJSONRequestBody
+}
+
+type PutUploadSettingsResponseObject interface {
+	VisitPutUploadSettingsResponse(w http.ResponseWriter) error
+}
+
+type PutUploadSettings200JSONResponse UploadSettings
+
+func (response PutUploadSettings200JSONResponse) VisitPutUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutUploadSettings400ApplicationProblemPlusJSONResponse Problem
+
+func (response PutUploadSettings400ApplicationProblemPlusJSONResponse) VisitPutUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutUploadSettings403ApplicationProblemPlusJSONResponse Problem
+
+func (response PutUploadSettings403ApplicationProblemPlusJSONResponse) VisitPutUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutUploadSettings503ApplicationProblemPlusJSONResponse Problem
+
+func (response PutUploadSettings503ApplicationProblemPlusJSONResponse) VisitPutUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutUploadSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutUploadSettingsdefaultApplicationProblemPlusJSONResponse) VisitPutUploadSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListTagDefinitionsRequestObject struct{}
 
 type ListTagDefinitionsResponseObject interface {
@@ -17102,6 +17395,19 @@ func (response CreateUser429ApplicationProblemPlusJSONResponse) VisitCreateUserR
 	return err
 }
 
+type CreateUser503ApplicationProblemPlusJSONResponse Problem
+
+func (response CreateUser503ApplicationProblemPlusJSONResponse) VisitCreateUserResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateUserdefaultApplicationProblemPlusJSONResponse struct {
 	Body       Problem
 	StatusCode int
@@ -17229,6 +17535,19 @@ func (response UpdateUser429ApplicationProblemPlusJSONResponse) VisitUpdateUserR
 		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
 	}
 	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateUser503ApplicationProblemPlusJSONResponse Problem
+
+func (response UpdateUser503ApplicationProblemPlusJSONResponse) VisitUpdateUserResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -17655,6 +17974,12 @@ type StrictServerInterface interface {
 	// PutSubBucketSettings Set how deep sub-buckets may nest
 	// (PUT /settings/sub-buckets)
 	PutSubBucketSettings(ctx context.Context, request PutSubBucketSettingsRequestObject) (PutSubBucketSettingsResponseObject, error)
+	// GetUploadSettings The default maximum size of an upload
+	// (GET /settings/uploads)
+	GetUploadSettings(ctx context.Context, request GetUploadSettingsRequestObject) (GetUploadSettingsResponseObject, error)
+	// PutUploadSettings Set the default maximum size of an upload
+	// (PUT /settings/uploads)
+	PutUploadSettings(ctx context.Context, request PutUploadSettingsRequestObject) (PutUploadSettingsResponseObject, error)
 	// ListTagDefinitions List the catalogue of tags
 	// (GET /tag-definitions)
 	ListTagDefinitions(ctx context.Context, request ListTagDefinitionsRequestObject) (ListTagDefinitionsResponseObject, error)
@@ -20500,6 +20825,63 @@ func (sh *strictHandler) PutSubBucketSettings(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutSubBucketSettingsResponseObject); ok {
 		if err := validResponse.VisitPutSubBucketSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetUploadSettings operation middleware
+func (sh *strictHandler) GetUploadSettings(w http.ResponseWriter, r *http.Request) {
+	var request GetUploadSettingsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetUploadSettings(ctx, request.(GetUploadSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetUploadSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetUploadSettingsResponseObject); ok {
+		if err := validResponse.VisitGetUploadSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutUploadSettings operation middleware
+func (sh *strictHandler) PutUploadSettings(w http.ResponseWriter, r *http.Request, params PutUploadSettingsParams) {
+	var request PutUploadSettingsRequestObject
+
+	request.Params = params
+
+	var body PutUploadSettingsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutUploadSettings(ctx, request.(PutUploadSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutUploadSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutUploadSettingsResponseObject); ok {
+		if err := validResponse.VisitPutUploadSettingsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

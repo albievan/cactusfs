@@ -2380,6 +2380,16 @@
               }
             }
           },
+          "413": {
+            "description": "The object is larger than the caller's upload limit (ADR-0046) - their own, or the deployment's\ndefault - or than 5 GiB (`code` is `EntityTooLarge`; `detail` names the limit in bytes). Nothing was\nstored; a body whose length was declared is refused before any of it is read.\n",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/Problem"
           }
@@ -3284,6 +3294,16 @@
               }
             }
           },
+          "503": {
+            "description": "`max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13\n(ADR-0046), or the change could not be committed now. Nothing was created.\n",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/Problem"
           }
@@ -3373,6 +3393,16 @@
                 }
               }
             },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13\n(ADR-0046), or the change could not be committed now - nothing was changed; or, with the problem\ncode `OwnedNotStopped`, the change was made and the user's name transformations are not turned off\nyet (see above).\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4760,6 +4790,124 @@
         }
       }
     },
+    "/settings/uploads": {
+      "get": {
+        "operationId": "getUploadSettings",
+        "tags": [
+          "cluster"
+        ],
+        "summary": "The default maximum size of an upload",
+        "description": "The deployment's settings of uploads (ADR-0046): the size of the largest object a user without a limit\nof their own may upload, 5 TiB unless set. Needs `admin:GetUploadSettings` (`cluster-admin`,\n`auditor`); a refusal is written to the audit trail. Needs metadata level 13: while a member of an\nolder release remains, no limit can have been set and this is answered 503.\n",
+        "x-cactusfs-action": "admin:GetUploadSettings",
+        "responses": {
+          "200": {
+            "description": "The settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed `admin:GetUploadSettings`. The refusal is written to the audit trail.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A member of the cluster is of a release below metadata level 13, or the metadata cannot be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putUploadSettings",
+        "tags": [
+          "cluster"
+        ],
+        "summary": "Set the default maximum size of an upload",
+        "description": "Sets the size of the largest object a user without a limit of their own may upload, 1 to 5 TiB\n(5497558138880 bytes), for the whole deployment (ADR-0046). It is replicated: every node holds uploads\nto the same default. It bounds the size of one object - a single upload's body, a multipart upload's\ntotal - and S3's 5 GiB for a single PUT or a part stays on top of it. A user's own limit\n(`max_upload_bytes`) holds instead of it, above or below it; root and the deployment's services are held\nto it. Uploads already stored are kept. Needs `admin:PutUploadSettings` (`cluster-admin`); the change\nand a refusal are written to the audit trail. Needs metadata level 13: while a member of an older\nrelease remains, it is refused with 503.\n",
+        "x-cactusfs-action": "admin:PutUploadSettings",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settings now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A size out of 1 to 5497558138880 bytes (`code` is `InvalidArgument`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed `admin:PutUploadSettings`. The refusal is written to the audit trail.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A member of the cluster is of a release below metadata level 13, or the change could not be committed now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/updates": {
       "get": {
         "operationId": "getUpdates",
@@ -5874,6 +6022,13 @@
           },
           "server": {
             "$ref": "#/components/schemas/ServerVersion"
+          },
+          "max_upload_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 5497558138880,
+            "description": "The largest object the signed-in user may upload, in bytes (ADR-0046): their own limit when they\nhave one, the deployment's default otherwise. S3's maxima stay on top of it: one upload of this\nAPI, a single PUT or a part is at most 5 GiB. Absent from a node of a release without upload\nlimits.\n"
           }
         }
       },
@@ -5925,6 +6080,13 @@
           "csrf_token": {
             "type": "string",
             "description": "Only with `via: session`. The CSRF token of the session the cookie of this request stands for -\nthe one signing in and unlocking returned - to send in `X-CSRF-Token`. Every tab of a browser\nshares the cookie: a tab keeps the token it is given here, and asks again when a change is\nanswered `CSRFTokenInvalid`. Left out for a session begun by a node of an earlier release,\nwhose token only the tab that signed in knows.\n"
+          },
+          "max_upload_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 5497558138880,
+            "description": "The largest object the caller may upload, in bytes (ADR-0046): a user's own limit when they have\none, the deployment's default otherwise (root's too); as `Session.max_upload_bytes`, so that a\nconsole that is loaded again knows it. S3's maxima stay on top of it. Absent from a node of a\nrelease without upload limits.\n"
           }
         }
       },
@@ -6171,6 +6333,21 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 15
+          }
+        }
+      },
+      "UploadSettings": {
+        "type": "object",
+        "description": "The deployment's settings of uploads (ADR-0046), the same on every node. `default_max_upload_bytes`\nis the size of the largest object a user without a limit of their own may upload, in bytes: 1 to\n5 TiB (5497558138880), and 5 TiB while none was set. A user's own limit, when set, holds instead,\nabove or below it. S3's maxima stay on top of either: a single PUT or a part is at most 5 GiB.\n",
+        "required": [
+          "default_max_upload_bytes"
+        ],
+        "properties": {
+          "default_max_upload_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 5497558138880
           }
         }
       },
@@ -6533,7 +6710,7 @@
         "properties": {
           "reason": {
             "type": "string",
-            "description": "Why objects were not copied, a reason that does not heal by itself, so the object is not tried\nagain: `no_match` - no enabled rule is about it; `owner_gone` - the owner of the rules is no longer\nwho set them (removed, disabled, a key revoked or expired, a password changed); `access_denied` -\nthe owner may not read the object, create the sub-bucket or write the copy; `no_target_bucket`;\n`quota` - the target has no room; `sse_c` - an object under a customer's key, which is never read;\n`transform_output` - a copy a transformation made; `source_gone` - the version is no longer the\nobject's (a newer write is copied by its own row); `replica` - a version that arrived by\nreplication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -\na new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,\nand is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target\nsub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's\nsub-bucket would be deeper than the deployment allows now. More reasons may be added; a client shows\none it does not know as it is.\n",
+            "description": "Why objects were not copied, a reason that does not heal by itself, so the object is not tried\nagain: `no_match` - no enabled rule is about it; `owner_gone` - the owner of the rules is no longer\nwho set them (removed, disabled, a key revoked or expired, a password changed); `access_denied` -\nthe owner may not read the object, create the sub-bucket or write the copy; `no_target_bucket`;\n`quota` - the target has no room; `sse_c` - an object under a customer's key, which is never read;\n`transform_output` - a copy a transformation made; `source_gone` - the version is no longer the\nobject's (a newer write is copied by its own row); `replica` - a version that arrived by\nreplication; `rejected` - a copy the target refused for another reason of the request; `gave_up` -\na new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,\nand is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target\nsub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's\nsub-bucket would be deeper than the deployment allows now; `too_large` - the object is larger than\nthe upload limit of the rules' owner (ADR-0046). More reasons may be added; a client shows one it\ndoes not know as it is.\n",
             "x-extensible-enum": [
               "no_match",
               "owner_gone",
@@ -6547,7 +6724,8 @@
               "rejected",
               "gave_up",
               "no_target_sub_bucket",
-              "sub_bucket_too_deep"
+              "sub_bucket_too_deep",
+              "too_large"
             ]
           },
           "count": {
@@ -7971,6 +8149,13 @@
             "maxLength": 254,
             "description": "Where a link to reset the user's password is sent. Absent when the user has none."
           },
+          "max_upload_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 5497558138880,
+            "description": "The size of the largest object the user may upload, in bytes, above or below the deployment's\ndefault (ADR-0046). Absent when the user has none of their own and the default holds.\n"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -7995,6 +8180,13 @@
             "type": "string",
             "maxLength": 254,
             "description": "Where a link to reset the user's password is sent (PLAN Goal W). Empty or absent is none."
+          },
+          "max_upload_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 5497558138880,
+            "description": "The size of the largest object the user may upload, in bytes, 1 to 5 TiB, above or below the\ndeployment's default (ADR-0046). Absent, the default holds. Needs metadata level 13.\n"
           },
           "name": {
             "$ref": "#/components/schemas/Name"
@@ -8296,6 +8488,13 @@
             "type": "string",
             "maxLength": 254,
             "description": "When given, sets the user's email address; an empty string removes it. When absent, the address\nthe user has is kept.\n"
+          },
+          "max_upload_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 5497558138880,
+            "description": "When given, sets the size of the largest object the user may upload, in bytes, 1 to 5 TiB, above\nor below the deployment's default (ADR-0046); 0 removes it, and the default holds. When absent,\nthe limit the user has is kept. Needs metadata level 13 when given.\n"
           },
           "groups": {
             "type": "array",
