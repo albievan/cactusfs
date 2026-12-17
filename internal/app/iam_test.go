@@ -1843,3 +1843,95 @@ func TestPoliciesOfAUsersOwnAndChangesAtAVersion(t *testing.T) {
 		t.Errorf("ReplaceGroup by a read-only user = %v", err)
 	}
 }
+
+// TestUserUploadLimit: a user is made with an upload limit of their own or
+// without one (the default), and a change keeps it when it names none,
+// changes it, or removes it with 0; a limit out of range is refused, and so
+// is 0 on a creation; below metadata level 13 a creation or a change that
+// names a limit is unavailable and makes or changes nothing, while one that
+// names none is made; the audit record says what became of the limit.
+func TestUserUploadLimit(t *testing.T) {
+	t.Parallel()
+	limit := func(n int64) *int64 { return &n }
+	const mib = 1 << 20
+	tests := []struct {
+		name    string
+		level   int
+		create  *int64 // the limit dave is made with; nil makes him without
+		update  *int64 // when set, the change of dave that follows
+		updates bool
+		want    int64  // dave's limit after all
+		detail  string // the record's max_upload_bytes of the last change
+		wantErr error
+	}{
+		{name: "made without a limit", want: 0, detail: ""},
+		{name: "made with a limit", create: limit(32 * mib), want: 32 * mib, detail: "33554432"},
+		{name: "made with 1 byte", create: limit(1), want: 1, detail: "1"},
+		{name: "made with 5 TiB", create: limit(object.MaxMultipartSize), want: object.MaxMultipartSize, detail: "5497558138880"},
+		{name: "made with 0", create: limit(0), wantErr: domain.ErrInvalidArgument},
+		{name: "made with less than nothing", create: limit(-1), wantErr: domain.ErrInvalidArgument},
+		{name: "made with more than 5 TiB", create: limit(object.MaxMultipartSize + 1), wantErr: domain.ErrInvalidArgument},
+		{name: "a change that names none keeps it", create: limit(32 * mib), updates: true, want: 32 * mib, detail: ""},
+		{name: "a change that changes it", create: limit(32 * mib), updates: true, update: limit(4 * mib), want: 4 * mib, detail: "4194304"},
+		{name: "a change that gives one", updates: true, update: limit(4 * mib), want: 4 * mib, detail: "4194304"},
+		{name: "a change that removes it", create: limit(32 * mib), updates: true, update: limit(0), want: 0, detail: "removed"},
+		{name: "a change to more than 5 TiB", create: limit(32 * mib), updates: true, update: limit(object.MaxMultipartSize + 1), want: 32 * mib, wantErr: domain.ErrInvalidArgument},
+		{name: "a change to less than nothing", create: limit(32 * mib), updates: true, update: limit(-1), want: 32 * mib, wantErr: domain.ErrInvalidArgument},
+		{name: "made with a limit below level 13", level: ports.Level12, create: limit(32 * mib), wantErr: domain.ErrUnavailable},
+		{name: "made without one below level 13", level: ports.Level12, want: 0, detail: ""},
+		{name: "given one below level 13", level: ports.Level12, updates: true, update: limit(4 * mib), want: 0, wantErr: domain.ErrUnavailable},
+		{name: "a change below level 13 that names none", level: ports.Level12, updates: true, want: 0, detail: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newIAMFixture(t)
+			f.store.IAMLevel = tt.level
+			created, err := f.iam.CreateUser(ctx, f.root, app.UserInput{Name: "dave", Roles: []string{iam.RoleReadOnly}, MaxUploadBytes: tt.create})
+			if !tt.updates {
+				if tt.wantErr != nil {
+					if !errors.Is(err, tt.wantErr) {
+						t.Fatalf("CreateUser = %+v, %v, want %v", created, err, tt.wantErr)
+					}
+					if _, err := f.store.GetUser(ctx, "dave"); !errors.Is(err, domain.ErrEntityNotFound) {
+						t.Errorf("a refused creation made the user: %v", err)
+					}
+					return
+				}
+				if err != nil || created.MaxUploadBytes != tt.want {
+					t.Fatalf("CreateUser = %+v, %v; want a limit of %d", created, err, tt.want)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("CreateUser: %v", err)
+				}
+				updated, err := f.iam.UpdateUser(ctx, f.root, app.UserInput{
+					Name: "dave", Roles: []string{iam.RoleReadWrite}, MaxUploadBytes: tt.update, IfMatch: created.Version(),
+				})
+				if tt.wantErr != nil {
+					if !errors.Is(err, tt.wantErr) {
+						t.Fatalf("UpdateUser = %+v, %v, want %v", updated, err, tt.wantErr)
+					}
+				} else if err != nil || updated.MaxUploadBytes != tt.want {
+					t.Fatalf("UpdateUser = %+v, %v; want a limit of %d", updated, err, tt.want)
+				}
+			}
+			stored, err := f.store.GetUser(ctx, "dave")
+			if err != nil || stored.MaxUploadBytes != tt.want {
+				t.Fatalf("dave is stored as %+v, %v; want a limit of %d", stored, err, tt.want)
+			}
+			if tt.wantErr != nil {
+				if tt.updates && (len(stored.Roles) != 1 || stored.Roles[0] != iam.RoleReadOnly) {
+					t.Errorf("a refused change changed dave: %+v", stored)
+				}
+				return
+			}
+			trail := f.trail(t)
+			last := trail[len(trail)-1]
+			if last.Action != string(iam.ActionPutUser) || last.Details["max_upload_bytes"] != tt.detail {
+				t.Errorf("the record of the change is %+v, want max_upload_bytes %q", last, tt.detail)
+			}
+		})
+	}
+}

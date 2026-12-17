@@ -17,6 +17,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -131,6 +132,13 @@ type UserInput struct {
 	// (PLAN Goal AA); nil keeps them as they are, and an empty list takes
 	// them all away.
 	Policies *[]string
+	// MaxUploadBytes, when not nil, is the size of the largest object the
+	// user may upload, in bytes, above or below the deployment's default
+	// (ADR-0046): 1 to object.MaxMultipartSize. On a change 0 removes it,
+	// and the user is held to the default again; nil keeps it as it is. A
+	// user made without one is held to the default. Below metadata level
+	// 13 one that is given makes or changes nothing (domain.ErrUnavailable).
+	MaxUploadBytes *int64
 	// IfMatch, on a change, is the version of the user (iam.User.Version)
 	// the change was made from: the change is made only while the user is
 	// still of that version, and is otherwise refused with
@@ -236,7 +244,13 @@ func (s *IAMService) CreateUser(ctx context.Context, p iam.Principal, in UserInp
 	if err := checkEmail(in.Email); err != nil {
 		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
 	}
+	if err := checkUploadLimit(in.MaxUploadBytes, true); err != nil {
+		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
+	}
 	user := iam.User{Name: in.Name, Groups: in.Groups, Roles: in.Roles, Disabled: in.Disabled, CreatedAt: s.clock.Now().UTC()}
+	if in.MaxUploadBytes != nil {
+		user.MaxUploadBytes = *in.MaxUploadBytes
+	}
 	if in.Policies != nil {
 		user.Policies = *in.Policies
 	}
@@ -269,6 +283,9 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 	if err != nil {
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
 	}
+	if err := checkUploadLimit(in.MaxUploadBytes, false); err != nil {
+		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
+	}
 	user, err := s.store.GetUser(ctx, in.Name)
 	if err != nil {
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
@@ -279,6 +296,11 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 	}
 	if in.Email != nil {
 		user.Email = *in.Email
+	}
+	// Naming none keeps the limit read above: with IfMatch it is the one
+	// stored when the change is made, for the version covers it.
+	if in.MaxUploadBytes != nil {
+		user.MaxUploadBytes = *in.MaxUploadBytes
 	}
 	if in.Password != "" {
 		if user.PasswordHash, err = s.hash(in.Password); err != nil {
@@ -350,7 +372,24 @@ func userDetails(kind string, in UserInput) map[string]string {
 			details["email"] = "removed"
 		}
 	}
+	// The upload limit in bytes (ADR-0046), or that it was removed.
+	if in.MaxUploadBytes != nil {
+		details["max_upload_bytes"] = strconv.FormatInt(*in.MaxUploadBytes, 10)
+		if *in.MaxUploadBytes == 0 {
+			details["max_upload_bytes"] = "removed"
+		}
+	}
 	return details
+}
+
+// checkUploadLimit refuses an upload limit a user cannot be given: one out
+// of 1 byte to object.MaxMultipartSize - or 0, which on a change removes
+// the limit and on a creation means nothing. nil names none.
+func checkUploadLimit(limit *int64, creating bool) error {
+	if limit == nil || (*limit == 0 && !creating) {
+		return nil
+	}
+	return object.ValidateUploadLimit("the maximum upload size of a user", *limit)
 }
 
 // checkEmail refuses an address a user cannot have; nil and "" are no address.

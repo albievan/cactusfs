@@ -53,6 +53,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		idempotency   *app.IdempotencyService
 		transforms    *app.TransformService
 		subSettings   *app.SubBucketSettingsService
+		uploads       *app.UploadSettingsService
 	}{
 		iam: app.NewIAMService(app.IAMServiceConfig{
 			Store: identities, Trail: identities, Authz: f.authz, Auditor: auditor, KMS: f.kms, Hasher: &porttest.Hasher{},
@@ -90,6 +91,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 			SubBuckets: f.meta, SubBucketSettings: f.meta,
 		}),
 		subSettings: app.NewSubBucketSettingsService(f.meta, f.authz, auditor),
+		uploads:     app.NewUploadSettingsService(identities, f.authz, auditor),
 	}
 	var err error
 	if services.search, err = app.NewSearchService(app.SearchServiceConfig{
@@ -298,6 +300,9 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		// The settings of sub-buckets (ADR-0039).
 		ignore(services.subSettings.Get(ctx, p))
 		ignore(services.subSettings.Put(ctx, p, bucket.SubBucketSettings{MaxDepth: 4}))
+		// The default upload limit (ADR-0046).
+		ignore(services.uploads.Get(ctx, p))
+		ignore(services.uploads.Put(ctx, p, object.UploadSettings{DefaultMaxBytes: 8 << 20}))
 		ignore(mailSettings.Put(ctx, p, app.MailSettingsInput{Settings: mail.Settings{
 			Host: "smtp.example.com", Port: 587, TLS: mail.TLSStartTLS, From: "cactusfs@example.com", ConsoleURL: "https://console.example.com",
 		}}))
@@ -403,10 +408,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 // domain's, written first (PLAN AC.1, AM.1), and the walk must not reach
 // them until the step that asks them takes them off this list.
 func askedLater() map[iam.Action]string {
-	return map[iam.Action]string{
-		iam.ActionGetUploadSettings: "PLAN AM.4 (UploadSettingsService)",
-		iam.ActionPutUploadSettings: "PLAN AM.4 (UploadSettingsService)",
-	}
+	return map[iam.Action]string{}
 }
 
 // askedByAdapters are the actions of the catalogue that no use case asks -
