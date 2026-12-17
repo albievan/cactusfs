@@ -1,0 +1,5 @@
+entry	upload.settings.put	{"type":"upload.settings.put","put_upload_settings":{"settings":{"default_max_upload_bytes":8388608}}}
+entry	iam.user.put creating a user with a limit	{"type":"iam.user.put","iam":{"create":true,"user":{"name":"alice","created_at":"2026-12-17T10:00:00Z","max_upload_bytes":33554432}}}
+entry	iam.user.put replacing a user with a limit	{"type":"iam.user.put","iam":{"known":["read-write"],"user":{"name":"alice","roles":["read-write"],"created_at":"2026-12-17T10:00:00Z","max_upload_bytes":1048576},"if_match":"c25f393f940c50e60717288461d66b33","keep_password":true}}
+record	upload settings	{"default_max_upload_bytes":8388608}
+record	user	{"name":"alice","roles":["read-write"],"created_at":"2026-12-17T10:00:00Z","max_upload_bytes":1048576}

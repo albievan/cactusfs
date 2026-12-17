@@ -23,6 +23,11 @@ import (
 // domain.ErrEntityExists when the name is taken; without it, it replaces an
 // existing one and fails with domain.ErrEntityNotFound when there is none.
 // Get and Delete fail with domain.ErrEntityNotFound.
+//
+// A user with an upload limit of their own (iam.User.MaxUploadBytes, entry
+// schema 13, ADR-0046) is put or replaced only from Level13: below it the
+// change wraps domain.ErrUnavailable and nothing is made or changed. A user
+// without one is put at every level.
 type IAMStore interface {
 	PutUser(ctx context.Context, u iam.User, create bool, record audit.Record) error
 	// ReplaceUser replaces a user only while what is stored of them is of

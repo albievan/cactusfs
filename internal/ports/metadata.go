@@ -335,6 +335,12 @@ type UploadStore interface {
 	// ListParts returns up to limit parts of an upload with a number
 	// greater than after, in ascending order of number.
 	ListParts(ctx context.Context, bucketName, key string, id object.ID, after, limit int) ([]object.Part, error)
+	// PartsSize returns the sum of the sizes of the stored parts of an
+	// upload, in one read: what a limit on the size of the object the
+	// upload makes is judged by while it is in progress (ADR-0046). The
+	// error wraps domain.ErrUploadNotFound when there is none with that ID
+	// for the key.
+	PartsSize(ctx context.Context, bucketName, key string, id object.ID) (int64, error)
 	// CompleteUpload turns an upload into a version of its key, in one
 	// step: the version appears, and the upload and the parts that were
 	// not listed are gone. Whether the listed parts make an object is

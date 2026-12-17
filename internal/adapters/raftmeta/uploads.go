@@ -881,6 +881,38 @@ func (s *Store) ListParts(ctx context.Context, bucketName, key string, id object
 	return out, nil
 }
 
+// PartsSize implements ports.UploadStore.
+func (s *Store) PartsSize(ctx context.Context, bucketName, key string, id object.ID) (int64, error) {
+	var total int64
+	err := s.view(ctx, func(tx *bbolt.Tx) error {
+		total = 0
+		upload, err := readUpload(tx, bucketName, key, id)
+		if err != nil {
+			return err
+		}
+		if upload == nil {
+			return fmt.Errorf("%w: %s", domain.ErrUploadNotFound, id)
+		}
+		parts, err := nested(tx, partsBucket(), bucketName, false)
+		if err != nil || parts == nil {
+			return err
+		}
+		c := parts.Cursor()
+		for k, raw := c.Seek(id[:]); k != nil && bytes.HasPrefix(k, id[:]); k, raw = c.Next() {
+			record, err := decodePart(raw)
+			if err != nil {
+				return err
+			}
+			total += max(record.Size, 0)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("raftmeta.PartsSize: %w", err)
+	}
+	return total, nil
+}
+
 // CompleteUpload implements ports.UploadStore.
 func (s *Store) CompleteUpload(ctx context.Context, c ports.Completion) (ports.PutResult, error) {
 	cmd := &completeUploadCmd{

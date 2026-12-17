@@ -152,6 +152,21 @@ func (m *MemMetadata) ListParts(_ context.Context, bucketName, key string, id ob
 	return out, nil
 }
 
+// PartsSize implements ports.UploadStore.
+func (m *MemMetadata) PartsSize(_ context.Context, bucketName, key string, id object.ID) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, err := m.upload(bucketName, key, id)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, part := range u.parts {
+		total += max(part.Size, 0)
+	}
+	return total, nil
+}
+
 // CompleteUpload implements ports.UploadStore.
 func (m *MemMetadata) CompleteUpload(_ context.Context, c ports.Completion) (ports.PutResult, error) {
 	m.mu.Lock()

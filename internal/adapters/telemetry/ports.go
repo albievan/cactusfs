@@ -357,6 +357,14 @@ func (m *metadata) ListParts(ctx context.Context, bucketName, key string, id obj
 	return parts, err
 }
 
+// PartsSize implements ports.UploadStore.
+func (m *metadata) PartsSize(ctx context.Context, bucketName, key string, id object.ID) (int64, error) {
+	ctx, done := m.t.call(ctx, portMetadata, "PartsSize")
+	total, err := m.next.PartsSize(ctx, bucketName, key, id)
+	done(err)
+	return total, err
+}
+
 // CompleteUpload implements ports.UploadStore.
 func (m *metadata) CompleteUpload(ctx context.Context, c ports.Completion) (ports.PutResult, error) {
 	ctx, done := m.t.call(ctx, portMetadata, "CompleteUpload")

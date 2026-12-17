@@ -100,6 +100,10 @@ const (
 	// transformations that copy into a sub-bucket of their target - a
 	// document of version 2 (schema12.go).
 	entrySchema12 = 12
+	// entrySchema13 is the schema of ADR-0046: the deployment's settings
+	// of uploads, and a user with an upload limit of their own
+	// (schema13.go).
+	entrySchema13 = 13
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -114,8 +118,9 @@ const (
 // a change of any of them needs a new schema. It is 8 (ADR-0038), then 10
 // (ADR-0041; 9 is reserved, see entrySchema9), then 11 (ADR-0043; its entries
 // are pinned by testdata/schema11.golden.txt), then 12 (ADR-0039, ADR-0045;
-// pinned by testdata/schema12.golden.txt).
-const MetadataVersion = entrySchema12
+// pinned by testdata/schema12.golden.txt), then 13 (ADR-0046; pinned by
+// testdata/schema13.golden.txt).
+const MetadataVersion = entrySchema13
 
 // Command types.
 const (
@@ -188,6 +193,8 @@ type entry struct {
 	Activity *activityCmd `json:"activity,omitempty"`
 	// Schema 12 (ADR-0039): the deployment's settings of sub-buckets.
 	PutSubBucketSettings *subBucketSettingsCmd `json:"put_sub_bucket_settings,omitempty"`
+	// Schema 13 (ADR-0046): the deployment's settings of uploads.
+	PutUploadSettings *uploadSettingsCmd `json:"put_upload_settings,omitempty"`
 }
 
 // bucketConfigCmd replaces one configuration document of a bucket; without
@@ -531,6 +538,11 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the thirteenth schema says (ADR-0046): a binary of the
+	// twelfth would stop at the command and drop a user's limit.
+	if ofSchema13(e) {
+		return entrySchema13
+	}
 	// What only the twelfth schema says (ADR-0039, ADR-0045): a binary of
 	// the eleventh would refuse the path, the command and the document.
 	if ofSchema12(e) {
@@ -649,6 +661,10 @@ func versionOf(e entry) byte {
 // they do changes with it - a first-level sub-bucket is decided as in
 // schema 11 - but the state says this release's schema from the first
 // ordinary write on, as it did at 11.
+//
+// And so for schema 13 (ADR-0046): once every member knows it, the same
+// three are written as 13, and the first of them makes the state schema 13,
+// which the release of schema 12 does not open.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -656,7 +672,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, min(level, entrySchema12))
+			return max(needs, min(level, entrySchema13))
 		}
 	}
 	switch e.Type {
@@ -710,6 +726,10 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// sub-buckets.
 		e.PutSubBucketSettings = nil
 	}
+	if data[0] < entrySchema13 {
+		// Nor does a binary of the twelfth see the settings of uploads.
+		e.PutUploadSettings = nil
+	}
 	set := 0
 	for _, present := range []bool{
 		e.CreateBucket != nil, e.DeleteBucket != nil, e.PutObject != nil, e.DeleteObject != nil, e.SetRoot != nil, e.SetTopology != nil,
@@ -720,7 +740,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		e.AddReads != nil, e.PutSubBucket != nil, e.DeleteSubBucket != nil, e.PutTagDefinition != nil, e.DeleteTagDefinition != nil,
 		e.SetBucketQuota != nil, e.WalkBucketUsage != nil, e.PutTarget != nil, e.DeleteTarget != nil,
 		e.AckOutbox != nil, e.SetBucketReplica != nil, e.PutResync != nil,
-		e.RevokeNode != nil, e.Activity != nil, e.PutSubBucketSettings != nil,
+		e.RevokeNode != nil, e.Activity != nil, e.PutSubBucketSettings != nil, e.PutUploadSettings != nil,
 	} {
 		if present {
 			set++
@@ -801,11 +821,17 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		ok = ok && e.Activity != nil && data[0] >= entrySchema10
 	case cmdPutSubBucketSettings:
 		ok = ok && e.PutSubBucketSettings != nil && data[0] >= entrySchema12
+	case cmdPutUploadSettings:
+		ok = ok && e.PutUploadSettings != nil && data[0] >= entrySchema13
 	default:
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)
 		}
-		ok = ok && e.IAM != nil && iamPayloadFits(e.Type, *e.IAM) && (data[0] >= entrySchema7 || !ofSchema7(e))
+		// A user's upload limit is of schema 13 (ADR-0046): a binary of
+		// the twelfth would drop it, and its replica would part from the
+		// others.
+		ok = ok && e.IAM != nil && iamPayloadFits(e.Type, *e.IAM) && (data[0] >= entrySchema7 || !ofSchema7(e)) &&
+			(data[0] >= entrySchema13 || !ofSchema13(e))
 	}
 	if !ok {
 		return entry{}, fmt.Errorf("%w: metadata command %q does not match its payload", domain.ErrUnsupportedFormat, e.Type)

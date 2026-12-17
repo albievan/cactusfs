@@ -72,6 +72,8 @@ type testCluster struct {
 	schema10 map[string]bool
 	// schema11 those that run the binary of the release of entry schema 11.
 	schema11 map[string]bool
+	// schema12 those that run the binary of the release of entry schema 12.
+	schema12 map[string]bool
 }
 
 type recorder struct {
@@ -98,7 +100,7 @@ func newTestCluster(t *testing.T) *testCluster {
 		t: t, base: t.TempDir(), stores: map[string]*Store{}, members: map[string]Member{}, sockets: map[string]*heldSocket{},
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
 		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, schema10: map[string]bool{},
-		schema11: map[string]bool{}, deaf: map[string]bool{},
+		schema11: map[string]bool{}, schema12: map[string]bool{}, deaf: map[string]bool{},
 	}
 }
 
@@ -202,8 +204,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The release of schema 11 first, then 10, 8, 7, 6, 5: a node of one
-	// that is taken back further runs the older one.
+	// The release of schema 12 first, then 11, 10, 8, 7, 6, 5: a node of
+	// one that is taken back further runs the older one.
+	if c.schema12[id] {
+		asSchema12Release(store)
+	}
 	if c.schema11[id] {
 		asSchema11Release(store)
 	}
@@ -385,6 +390,20 @@ func asSchema3Release(s *Store) {
 	s.supported = entrySchema3
 	s.fsm.supported = entrySchema3
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
+}
+
+// asSchema12Release makes a store behave like the binary of the release of
+// schema 12 (0.10.0, build 429; 0.10.1, build 432), which applies entry
+// schema 12 and nothing newer: it announces 12, writes nothing above it -
+// the settings of uploads and a user with an upload limit are refused as
+// unavailable when they are proposed - stops at an entry of schema 13 and
+// does not open a state of schema 13. It is an imitation by its supported
+// schema only, as asSchema11Release is: the real release has no field for a
+// user's limit and would drop it from an entry that claimed schema 12,
+// which is why no binary writes one (decodeEntry refuses it).
+func asSchema12Release(s *Store) {
+	s.supported = entrySchema12
+	s.fsm.supported = entrySchema12
 }
 
 // asSchema11Release makes a store behave like the binary of the release of

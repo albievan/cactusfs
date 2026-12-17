@@ -11,6 +11,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -29,6 +30,15 @@ type MemIAM struct {
 	// mail and resets are of schema 7 (mail.go).
 	mail   *ports.StoredMailSettings
 	resets map[string]ports.ResetToken
+	// uploadSettings are of schema 13 (schema13.go); nil while none were
+	// set.
+	uploadSettings *object.UploadSettings
+	// IAMLevel, when set, is the metadata level of the fake's cluster as
+	// its identities see it, in place of the newest (ports.Level13). Below
+	// ports.Level13 the settings of uploads and a user with an upload
+	// limit are domain.ErrUnavailable, as in the real store. Set it before
+	// the fake is used.
+	IAMLevel int
 	// Now is the time a redemption is decided at; time.Now when nil.
 	Now func() time.Time
 
@@ -129,6 +139,12 @@ func (m *MemIAM) putUser(u iam.User, create bool, version string, keepPassword b
 		return err
 	}
 	return m.change(record, func() error {
+		if u.MaxUploadBytes != 0 {
+			// A limit is of schema 13 (ADR-0046).
+			if err := m.belowLevel13(); err != nil {
+				return err
+			}
+		}
 		for _, name := range u.Policies {
 			if _, ok := m.policies[name]; !ok && !iam.IsBuiltIn(name) {
 				return fmt.Errorf("%w: policy %s", domain.ErrEntityNotFound, name)

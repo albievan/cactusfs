@@ -325,6 +325,25 @@ func TestMemSubBucketsBelowLevel12Contract(t *testing.T) {
 	})
 }
 
+// memSchema13 is the identities of the fake with the level they see.
+type memSchema13 struct{ *porttest.MemIAM }
+
+func (m memSchema13) MetadataLevel() (int, error) { return m.IdentitiesLevel(), nil }
+
+func TestMemSchema13Contract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema13Contract(t, func(*testing.T) porttest.Schema13 { return memSchema13{porttest.NewMemIAM()} })
+}
+
+func TestMemUploadLimitsBelowLevel13Contract(t *testing.T) {
+	t.Parallel()
+	porttest.UploadLimitsBelowLevel13Contract(t, func(*testing.T) porttest.Schema13 {
+		m := porttest.NewMemIAM()
+		m.IAMLevel = ports.Level12
+		return memSchema13{m}
+	})
+}
+
 func TestMemSubBucketLimitContract(t *testing.T) {
 	t.Parallel()
 	porttest.SubBucketLimitContract(t, func(*testing.T) porttest.Schema3 {

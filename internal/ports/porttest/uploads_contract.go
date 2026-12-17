@@ -175,6 +175,44 @@ func uploadsContract(t *testing.T, open func(t *testing.T) Metadata) {
 		}
 	})
 
+	t.Run("the size of an upload's parts", func(t *testing.T) {
+		store := newStore(t, bucket.Bucket{Name: "b"})
+		u, other := SampleUpload("b", "movie", 1), SampleUpload("b", "movie", 2)
+		if _, err := store.PartsSize(ctx, "b", "movie", u.ID); !errors.Is(err, domain.ErrUploadNotFound) {
+			t.Errorf("PartsSize before the upload exists = %v, want %v", err, domain.ErrUploadNotFound)
+		}
+		for _, upload := range []object.Upload{u, other} {
+			if err := store.CreateUpload(ctx, upload); err != nil {
+				t.Fatalf("CreateUpload: %v", err)
+			}
+		}
+		if total, err := store.PartsSize(ctx, "b", "movie", u.ID); err != nil || total != 0 {
+			t.Errorf("PartsSize of an upload without parts = %d, %v", total, err)
+		}
+		put(t, store, u, SamplePart(u, 1, big, 0), SamplePart(u, 2, big, 0), SamplePart(u, 9, 10, 0))
+		put(t, store, other, SamplePart(other, 1, 7, 0))
+		if total, err := store.PartsSize(ctx, "b", "movie", u.ID); err != nil || total != 2*big+10 {
+			t.Errorf("PartsSize = %d, %v; want %d", total, err, 2*big+10)
+		}
+		// A part uploaded again counts once, at its new size.
+		put(t, store, u, SamplePart(u, 2, 3, 1))
+		if total, err := store.PartsSize(ctx, "b", "movie", u.ID); err != nil || total != big+13 {
+			t.Errorf("PartsSize after a part was replaced = %d, %v; want %d", total, err, big+13)
+		}
+		if total, err := store.PartsSize(ctx, "b", "movie", other.ID); err != nil || total != 7 {
+			t.Errorf("PartsSize of the other upload = %d, %v; want 7", total, err)
+		}
+		if _, err := store.PartsSize(ctx, "b", "other", u.ID); !errors.Is(err, domain.ErrUploadNotFound) {
+			t.Errorf("PartsSize under another key = %v, want %v", err, domain.ErrUploadNotFound)
+		}
+		if _, err := store.AbortUpload(ctx, "b", "movie", u.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.PartsSize(ctx, "b", "movie", u.ID); !errors.Is(err, domain.ErrUploadNotFound) {
+			t.Errorf("PartsSize after the abort = %v, want %v", err, domain.ErrUploadNotFound)
+		}
+	})
+
 	t.Run("an upload that cannot begin", func(t *testing.T) {
 		store := newStore(t, bucket.Bucket{Name: "b"})
 		taken := SampleVersion("b", "k", 1)

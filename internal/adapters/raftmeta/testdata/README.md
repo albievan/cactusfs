@@ -78,3 +78,16 @@ into a sub-bucket), and - as it is stored - the record of the settings of sub-bu
 holds it to its SHA-256; the writer `TestWriteSchema12Golden` (`schema12_golden_gen_test.go`)
 is kept to show how it came to be. The files of schemas 8, 10 and 11 are unchanged
 (`TestTheGoldenFilesOfSchema8To11AreUnchanged`).
+
+## Frozen: the bytes of entry schema 13
+
+`schema13.golden.txt` is **frozen from PLAN AM.3 on**, the step in which this release
+announced entry schema 13 (`MetadataVersion = 13`, ADR-0046): the command
+`upload.settings.put`, an `iam.user.put` that makes a user with an upload limit and one
+that replaces a user with a limit, and - as they are stored - the record of the settings
+of uploads and of a user with a limit. A user without a limit is written and stored as
+before: the field `max_upload_bytes` is omitted when it is 0.
+`TestTheEntriesOfSchema13ArePinned` holds the code to it and `TestTheGoldenFileOfSchema13IsFrozen`
+holds it to its SHA-256; the writer `TestWriteSchema13Golden` (`schema13_golden_gen_test.go`)
+is kept to show how it came to be. The files of schemas 7 to 12 are unchanged
+(`TestTheGoldenFilesOfSchema12AndBeforeAreUnchanged`).

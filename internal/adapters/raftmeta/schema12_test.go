@@ -452,11 +452,15 @@ func TestStoreSchema12Contract(t *testing.T) {
 
 // TestEveryNodeOfAClusterHonoursTheContractOfSchema12: what schema 12
 // added, asked of a node that neither leads nor votes, in a cluster whose
-// members have all said that they apply it.
+// members have all said that they apply it - and nothing newer: they run the
+// release of schema 12.
 func TestEveryNodeOfAClusterHonoursTheContractOfSchema12(t *testing.T) {
 	t.Parallel()
 	porttest.Schema12Contract(t, func(t *testing.T) porttest.Schema12 {
 		c := newTestCluster(t)
+		for _, id := range []string{"m1", "m2", "m3", "s4"} {
+			c.schema12[id] = true
+		}
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 		c.register("m1", "m2", "m3", "s4")
 		eventually(t, "the node to see every member's version", func() bool {
@@ -525,7 +529,8 @@ func nothingOfSchema12(t *testing.T, step, id string, s *Store) {
 // sub-bucket are unavailable - definitely, and nothing of schema 12 is in the
 // log of any node; once every member has registered schema 12 all three are
 // made, through a node that does not lead, and the state of every node is of
-// schema 12.
+// schema 12. Each member is upgraded to the release of schema 12
+// (asSchema12Release); the upgrade to 13 is TestRollingUpgradeToSchema13.
 func TestRollingUpgradeToSchema12(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -575,7 +580,7 @@ func TestRollingUpgradeToSchema12(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema11[id] = false
+		c.schema11[id], c.schema12[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -619,12 +624,16 @@ func TestRollingUpgradeToSchema12(t *testing.T) {
 // TestAMemberThatHasNotRegisteredDoesNotTakeSchema12Back: once the state is
 // of schema 12, a member that has not registered runs this release or a
 // newer one (the release of schema 11 cannot open the state), and the
-// cluster goes on writing schema 12.
+// cluster goes on writing schema 12. Every member runs the release of schema
+// 12; for schema 13 see TestAMemberThatHasNotRegisteredDoesNotTakeSchema13Back.
 func TestAMemberThatHasNotRegisteredDoesNotTakeSchema12Back(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema12[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")
