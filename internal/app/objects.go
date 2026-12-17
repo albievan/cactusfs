@@ -56,6 +56,10 @@ type ObjectService struct {
 	// and leaves every quota to the store.
 	quota *QuotaService
 
+	// limits reads the upload limit a principal is held to (ADR-0046);
+	// nil holds everyone to the built-in default, S3's own maxima.
+	limits ports.UploadSettingsStore
+
 	// previewMaxSize is the largest object previewed, but for the text
 	// kinds; previews counts the previews being read (ADR-0028).
 	previewMaxSize int64
@@ -140,6 +144,11 @@ type ObjectServiceConfig struct {
 	// and every read as a download until its body is closed, so that the
 	// node's background work gives way to them (PLAN Goal AG).
 	Governor *Governor
+	// UploadLimits reads the size of the largest object a principal may
+	// upload - their own limit, or the deployment's default (ADR-0046) -
+	// which every put, part, completion and copy is held to. Without it
+	// everyone is held to the built-in default: S3's own maxima.
+	UploadLimits ports.UploadSettingsStore
 }
 
 // NewObjectService returns an ObjectService.
@@ -160,8 +169,8 @@ func NewObjectService(cfg ObjectServiceConfig) (*ObjectService, error) {
 		index: cfg.Index, buckets: cfg.Buckets, uploads: cfg.Uploads, storage: storage, kms: cfg.KMS,
 		authz: cfg.Authz, clock: cfg.Clock, logger: cfg.Logger, entropy: cfg.Entropy, auditor: cfg.Auditor,
 		access: cfg.Access, accessStore: cfg.AccessStore, tagDefinitions: cfg.TagDefinitions, counts: cfg.Usage, quota: cfg.Quota, previewMaxSize: previewMaxSize,
-		governor: cfg.Governor,
-		healer:   newHealer(cfg.Index, cfg.Uploads, storage, cfg.Logger, cfg.OnHeal),
+		governor: cfg.Governor, limits: cfg.UploadLimits,
+		healer: newHealer(cfg.Index, cfg.Uploads, storage, cfg.Logger, cfg.OnHeal),
 	}, nil
 }
 
@@ -283,11 +292,20 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 	if in.Size > object.MaxSize {
 		return object.Version{}, fmt.Errorf("%w: %d bytes declared", domain.ErrEntityTooLarge, in.Size)
 	}
+	// The limit in force when the request begins, as the authorization;
+	// a declared size over it is refused before a byte is read.
+	limit, err := s.uploadLimit(ctx, principal)
+	if err != nil {
+		return object.Version{}, err
+	}
+	if in.Size > limit {
+		return object.Version{}, &object.TooLargeError{Size: in.Size, Limit: limit}
+	}
 	if err := s.admit(ctx, principal, resource, in.UserMetadata, in.Lock); err != nil {
 		return object.Version{}, err
 	}
 
-	tags, err := s.admitTags(ctx, principal, resource, tags)
+	tags, err = s.admitTags(ctx, principal, resource, tags)
 	if err != nil {
 		return object.Version{}, err
 	}
@@ -322,7 +340,7 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 		version.Replica = in.Replica.replica()
 		verify = in.Replica.verify(verify)
 	}
-	err = s.write(ctx, version.DataID, keys.stream, in.Body, in.Size, verify, func(w written) (object.Extent, error) {
+	err = s.write(ctx, version.DataID, keys.stream, in.Body, in.Size, capOf(limit, object.MaxSize), verify, func(w written) (object.Extent, error) {
 		version.Size, version.ETag, version.Layout = w.size, w.etag, w.layout
 		// ... then visible, through Raft. Nothing was acknowledged before this.
 		version.ModifiedAt = s.clock.Now().UTC()
@@ -407,11 +425,13 @@ type written struct {
 // stable storage on a write quorum, and only then call commit, which makes
 // them visible through Raft. Nothing is acknowledged before commit returns.
 //
-// declared is the length the client declared, or -1. verify is called once
-// the body has been read to its end and before anything becomes durable.
-// When commit fails, it returns what was written so that it can be removed.
+// declared is the length the client declared, or -1; bound is the most the
+// body may hold (streamCap), past which nothing is committed. verify is
+// called once the body has been read to its end and before anything becomes
+// durable. When commit fails, it returns what was written so that it can be
+// removed.
 func (s *ObjectService) write(
-	ctx context.Context, dataID object.ID, stream *object.Stream, source io.Reader, declared int64,
+	ctx context.Context, dataID object.ID, stream *object.Stream, source io.Reader, declared int64, bound streamCap,
 	verify func() (string, error), commit func(w written) (object.Extent, error),
 ) error {
 	writer, err := s.storage.create(ctx, dataID)
@@ -429,7 +449,7 @@ func (s *ObjectService) write(
 		}
 	}()
 
-	body := &countingReader{reader: io.LimitReader(source, object.MaxSize+1)}
+	body := &countingReader{reader: io.LimitReader(source, bound.bytes+1)}
 	if _, err := io.Copy(writer, stream.Encrypt(body)); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			// The transport reports a body that was cut short.
@@ -438,8 +458,11 @@ func (s *ObjectService) write(
 		return err
 	}
 	switch {
-	case body.count > object.MaxSize:
-		return fmt.Errorf("%w: more than %d bytes", domain.ErrEntityTooLarge, int64(object.MaxSize))
+	case body.count > bound.bytes:
+		// Cut at the cap: nothing over it is committed, and what was
+		// written is left to the collector, as any write that does not
+		// commit.
+		return bound.refusal()
 	case declared >= 0 && body.count < declared:
 		return fmt.Errorf("%w: got %d of %d bytes", domain.ErrIncompleteBody, body.count, declared)
 	case declared >= 0 && body.count > declared:
@@ -472,6 +495,60 @@ func (s *ObjectService) write(
 		return err
 	}
 	return nil
+}
+
+// streamCap is the most one stream may hold, and what a stream past it is
+// refused as.
+type streamCap struct {
+	// bytes is the most the stream may hold: never more than
+	// object.MaxSize.
+	bytes int64
+	// limit is the upload limit the cap comes of (ADR-0046): what the
+	// refusal names. It is at least bytes; above object.MaxSize no limit
+	// but S3's is in the way.
+	limit int64
+}
+
+// capOf returns the cap of a stream that may hold room bytes of an object
+// whose upload limit is limit, and never more than object.MaxSize.
+func capOf(limit, room int64) streamCap {
+	return streamCap{bytes: max(min(room, limit, object.MaxSize), 0), limit: limit}
+}
+
+// refusal is the error of a stream past the cap: S3's own when only
+// object.MaxSize was in the way, and the upload limit's otherwise.
+func (c streamCap) refusal() error {
+	if c.bytes == object.MaxSize && c.limit > object.MaxSize {
+		return fmt.Errorf("%w: more than %d bytes", domain.ErrEntityTooLarge, int64(object.MaxSize))
+	}
+	return &object.TooLargeError{Limit: c.limit}
+}
+
+// uploadLimit returns the size of the largest object principal may upload,
+// as the state is when the request begins (ADR-0046): a user's own limit,
+// or the deployment's default; root, a service and a node have no user
+// record and are held to the default, as is a caller who is no one. An API
+// key acts as its owner. A user who is gone, or one of another time of
+// creation than the principal's, is refused access, as an authorization
+// would be.
+func (s *ObjectService) uploadLimit(ctx context.Context, principal iam.Principal) (int64, error) {
+	if s.limits == nil {
+		return object.MaxMultipartSize, nil
+	}
+	user := ""
+	if !principal.Root && principal.NodeID == "" && principal.Service == "" {
+		user = principal.User
+	}
+	limit, err := s.limits.UploadLimitOf(ctx, user)
+	switch {
+	case errors.Is(err, domain.ErrEntityNotFound):
+		return 0, fmt.Errorf("%w: the user is no longer there", domain.ErrAccessDenied)
+	case err != nil:
+		return 0, err
+	case user != "" && !principal.UserCreatedAt.IsZero() && !limit.UserCreatedAt.Equal(principal.UserCreatedAt):
+		return 0, fmt.Errorf("%w: the user is no longer who signed the request", domain.ErrAccessDenied)
+	}
+	return limit.Bytes(), nil
 }
 
 // random returns n bytes from the service's source of randomness.

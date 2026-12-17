@@ -59,7 +59,12 @@ func newTransformFixture(t *testing.T, level int) *transformFixture {
 	f := &transformFixture{fixture: base, identities: porttest.NewMemIAM(), rootKey: porttest.Root().AccessKeyID}
 	f.auditor = app.NewAuditor(f.identities, f.clock, logger)
 	f.authz = app.NewAuthorizer(logger, f.clock, f.auditor).WithBucketPolicies(f.meta)
-	f.objects = f.objectServiceWith(t, func(cfg *app.ObjectServiceConfig) { cfg.Authz = f.authz })
+	// alice is held to the upload limit her record says (ADR-0046): none
+	// of her own, so the default, until a test gives her one.
+	if err := f.identities.PutUser(t.Context(), iam.User{Name: "alice", CreatedAt: transformUserCreated}, true, audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	f.objects = f.objectServiceWith(t, func(cfg *app.ObjectServiceConfig) { cfg.Authz, cfg.UploadLimits = f.authz, f.identities })
 	f.buckets = app.NewBucketService(f.meta, f.authz, f.clock)
 	f.subs = app.NewSubBucketService(f.meta, f.authz, f.auditor, f.clock, logger)
 	f.users = &activityIdentities{users: map[string]iam.Identity{}, keys: map[string]iam.Identity{}}
@@ -423,6 +428,27 @@ func TestApplySkips(t *testing.T) {
 			change: func(t *testing.T, f *transformFixture, _ *bucket.Transformations, _ object.Version) *object.VersionRef {
 				t.Helper()
 				if err := f.buckets.Delete(t.Context(), porttest.Root(), "catalogue"); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+		},
+		{
+			name: "an owner held to a smaller upload limit", owner: alice(), key: "0231231.jpg", want: app.ReasonTooLarge,
+			change: func(t *testing.T, f *transformFixture, _ *bucket.Transformations, _ object.Version) *object.VersionRef {
+				t.Helper()
+				u := iam.User{Name: "alice", CreatedAt: transformUserCreated, MaxUploadBytes: 1}
+				if err := f.identities.PutUser(t.Context(), u, false, audit.Record{}); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+		},
+		{
+			name: "a root owner held to a smaller default", owner: porttest.Root(), key: "0231231.jpg", want: app.ReasonTooLarge,
+			change: func(t *testing.T, f *transformFixture, _ *bucket.Transformations, _ object.Version) *object.VersionRef {
+				t.Helper()
+				if err := f.identities.PutUploadSettings(t.Context(), object.UploadSettings{DefaultMaxBytes: 1}, audit.Record{}); err != nil {
 					t.Fatal(err)
 				}
 				return nil

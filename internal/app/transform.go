@@ -506,6 +506,9 @@ const (
 	ReasonSubBucketTooDeep TransformReason = "sub_bucket_too_deep"
 	// ReasonQuota is a target whose quota has no room for the copy.
 	ReasonQuota TransformReason = "quota"
+	// ReasonTooLarge is a copy larger than the upload limit its owner is
+	// held to (ADR-0046).
+	ReasonTooLarge TransformReason = "too_large"
 	// ReasonSSEC is an object under a customer's key, which is never
 	// held: it cannot be read.
 	ReasonSSEC TransformReason = "sse_c"
@@ -790,6 +793,8 @@ func (e *TransformExecutor) refused(err error, notFound TransformReason) (Transf
 		reason = ReasonAccessDenied
 	case errors.Is(err, domain.ErrQuotaExceeded):
 		reason = ReasonQuota
+	case errors.Is(err, domain.ErrEntityTooLarge):
+		reason = ReasonTooLarge
 	case errors.Is(err, domain.ErrBucketNotFound):
 		reason = notFound
 	case notFound == ReasonSourceGone && (errors.Is(err, domain.ErrObjectNotFound) || errors.Is(err, domain.ErrVersionNotFound) ||

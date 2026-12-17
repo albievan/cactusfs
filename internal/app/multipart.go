@@ -217,6 +217,15 @@ func (s *ObjectService) uploadPart(ctx context.Context, principal iam.Principal,
 	if in.Size > object.MaxSize {
 		return object.Part{}, fmt.Errorf("%w: %d bytes declared", domain.ErrEntityTooLarge, in.Size)
 	}
+	// The limit in force when the request begins (ADR-0046): a part
+	// declared over it is refused before a byte is read.
+	limit, err := s.uploadLimit(ctx, principal)
+	if err != nil {
+		return object.Part{}, err
+	}
+	if in.Size > limit {
+		return object.Part{}, &object.TooLargeError{Size: in.Size, Limit: limit}
+	}
 	upload, err := s.uploads.GetUpload(ctx, in.Bucket, in.Key, in.UploadID)
 	if err != nil {
 		return object.Part{}, err
@@ -225,6 +234,10 @@ func (s *ObjectService) uploadPart(ctx context.Context, principal iam.Principal,
 		return object.Part{}, err
 	}
 	if err := s.admitPart(ctx, principal, resource, upload, in); err != nil {
+		return object.Part{}, err
+	}
+	bound, err := s.partRoom(ctx, in, limit)
+	if err != nil {
 		return object.Part{}, err
 	}
 	// Nothing is written that the quota cannot take.
@@ -241,7 +254,7 @@ func (s *ObjectService) uploadPart(ctx context.Context, principal iam.Principal,
 		return object.Part{}, err
 	}
 	defer keys.tag.forget()
-	err = s.write(ctx, part.DataID, keys.stream, in.Body, in.Size, keys.tag.verify(in.Verify), func(w written) (object.Extent, error) {
+	err = s.write(ctx, part.DataID, keys.stream, in.Body, in.Size, bound, keys.tag.verify(in.Verify), func(w written) (object.Extent, error) {
 		part.Size, part.ETag, part.Layout = w.size, w.etag, w.layout
 		part.ModifiedAt = s.clock.Now().UTC()
 		// The checksums of a part under SSE-C were verified and are not
@@ -269,6 +282,32 @@ func (s *ObjectService) uploadPart(ctx context.Context, principal iam.Principal,
 		return object.Part{}, err
 	}
 	return part, nil
+}
+
+// partRoom returns the cap of a part's stream under an upload limit
+// (ADR-0046). While the limit is below object.MaxMultipartSize the running
+// total of the upload counts: the stored parts, less the one this part
+// replaces, plus this one, over the limit is refused before a byte is read,
+// and a stream of no declared size is capped at what is left. Parts sent at
+// once may each pass this together; the completion is what holds the object
+// to the limit. Without a limit below 5 TiB nothing is read.
+func (s *ObjectService) partRoom(ctx context.Context, in UploadPartInput, limit int64) (streamCap, error) {
+	if limit >= object.MaxMultipartSize {
+		return capOf(limit, object.MaxSize), nil
+	}
+	stored, err := s.uploads.PartsSize(ctx, in.Bucket, in.Key, in.UploadID)
+	if err != nil {
+		return streamCap{}, err
+	}
+	replaced, err := s.replacedPart(in.Bucket, in.Key, in.UploadID, in.Number)(ctx)
+	if err != nil {
+		return streamCap{}, err
+	}
+	others := max(stored-replaced, 0)
+	if in.Size >= 0 && others+in.Size > limit {
+		return streamCap{}, &object.TooLargeError{Size: others + in.Size, Limit: limit}
+	}
+	return capOf(limit, limit-others), nil
 }
 
 // replacedPart returns what a part frees, as the store reckons it: the part
@@ -431,6 +470,12 @@ func (s *ObjectService) completeUpload(ctx context.Context, principal iam.Princi
 	if err := s.checkUploadKey(ctx, upload, in.CustomerKey); err != nil {
 		return object.Version{}, err
 	}
+	// The object is judged by the upload limit of now (ADR-0046), against
+	// the exact total of the parts it is made of (sealParts).
+	limit, err := s.uploadLimit(ctx, principal)
+	if err != nil {
+		return object.Version{}, err
+	}
 	// The rules may have changed since the upload began: the version is
 	// judged by those of now, with the tags it will have - those of the
 	// upload, which are not changed now. An upload whose tags the rules no
@@ -480,7 +525,7 @@ func (s *ObjectService) completeUpload(ctx context.Context, principal iam.Princi
 			}
 			completion.At, completion.Replica = in.Replica.ModifiedAt.UTC(), in.Replica.replica()
 		}
-		if completion.Parts, err = s.sealParts(ctx, in, manifest); err != nil {
+		if completion.Parts, err = s.sealParts(ctx, in, manifest, limit); err != nil {
 			return object.Version{}, err
 		}
 		// The state machine decides, against the parts as they are when
@@ -551,8 +596,10 @@ func (s *ObjectService) completedReplica(ctx context.Context, in CompleteUploadI
 }
 
 // sealParts reads the stored parts of an upload, checks that the listed ones
-// make an object, and returns them with the seal of the place each takes.
-func (s *ObjectService) sealParts(ctx context.Context, in CompleteUploadInput, manifest *object.Manifest) ([]object.Part, error) {
+// make an object no larger than limit (ADR-0046: an object.TooLargeError,
+// and nothing is committed), and returns them with the seal of the place
+// each takes.
+func (s *ObjectService) sealParts(ctx context.Context, in CompleteUploadInput, manifest *object.Manifest, limit int64) ([]object.Part, error) {
 	stored := map[int]object.Part{}
 	for after := 0; ; {
 		page, err := s.uploads.ListParts(ctx, in.Bucket, in.Key, in.UploadID, after, partPage)
@@ -573,6 +620,9 @@ func (s *ObjectService) sealParts(ctx context.Context, in CompleteUploadInput, m
 	})
 	if err != nil {
 		return nil, err
+	}
+	if total > limit {
+		return nil, &object.TooLargeError{Size: total, Limit: limit}
 	}
 	sealed := make([]object.Part, len(in.Parts))
 	var offset int64
