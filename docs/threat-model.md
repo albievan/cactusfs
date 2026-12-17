@@ -44,7 +44,7 @@ sub-buckets without a limit at entry schema 11 (ADR-0043) are built (PLAN Goal A
 2026-12-15; 0.9.0) and in no published release yet. Nested sub-buckets with
 their depth a setting (ADR-0039) and transformations into a sub-bucket of their target
 (ADR-0045), at entry schema 12, are built (PLAN Goals AC and AK, 2026-12-15; this tree is
-0.10.0) and in no published release yet.
+0.10.1) and in no published release yet.
 
 ## 1. Assets
 
