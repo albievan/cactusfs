@@ -465,6 +465,74 @@ describe('the user page in sections (PLAN AN.1)', () => {
     expect(signIn.compareDocumentPosition(saveAlert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(saveAlert.closest('.form-save')).not.toBeNull();
   });
+
+  it('lets a save that was made but not finished be sent again after the user is read again', async () => {
+    let reads = 0;
+    let puts = 0;
+    const api = fakeApi({
+      // Read again at a new version: a fresh form, with nothing changed in it.
+      'GET /users/bob': () => {
+        reads += 1;
+        return json(200, user({ disabled: reads > 1, version: `v-${String(reads)}` }));
+      },
+      'GET /users/bob/keys': () => json(200, []),
+      'PUT /users/bob': () => {
+        puts += 1;
+        return puts === 1
+          ? refusal(503, 'OwnedNotStopped', 'Name transformations not stopped')
+          : json(200, user({ disabled: true, version: 'v-9' }));
+      },
+    });
+    render(<UserScreen name="bob" />);
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Disabled' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText(/save again if this stays/);
+    await waitFor(() => {
+      expect((screen.getByRole('switch', { name: 'Disabled' }) as HTMLInputElement).checked).toBe(true);
+    });
+    expect(api.callsTo('GET', '/users/bob').length).toBeGreaterThan(1);
+
+    // The screen asks for the save again: it can be made.
+    const again = screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    expect(screen.getByText('The last save is not finished: save again.')).toBeDefined();
+    fireEvent.click(again);
+
+    await screen.findByText('Saved.');
+    const second = api.callsTo('PUT', '/users/bob')[1];
+    expect(body(second)).toEqual({ roles: ['read-only'], groups: ['ops'], disabled: true });
+    expect(second?.headers.get('If-Match')).toBe('v-2');
+    // Finished: nothing is left to save.
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+  });
+
+  it('sees a name typed twice in place of another as a change', async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user({ groups: ['ops', 'dev'] })),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => problem(403, 'Access denied', 'admin:ListGroups is not allowed.'),
+      'PUT /users/bob': () => json(200, user({ groups: ['ops'] })),
+    });
+    render(<UserScreen name="bob" />);
+
+    const typed = (await screen.findByLabelText('Groups (separated by commas)')) as HTMLInputElement;
+    expect(typed.value).toBe('ops, dev');
+    const saveButton = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    expect(saveButton().disabled).toBe(true);
+    typeInto('Groups (separated by commas)', 'ops, ops');
+    expect(saveButton().disabled).toBe(false);
+    typeInto('Groups (separated by commas)', 'dev, ops, dev');
+    expect(saveButton().disabled).toBe(true);
+    typeInto('Groups (separated by commas)', 'ops, ops');
+    fireEvent.click(saveButton());
+
+    await screen.findByText('Saved.');
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({ roles: ['read-only'], groups: ['ops', 'ops'], disabled: false });
+  });
 });
 
 describe('the create-user form in sections (PLAN AN.1)', () => {

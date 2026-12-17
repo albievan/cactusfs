@@ -11,6 +11,7 @@ import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { SecretInput } from '../ui/SecretInput';
 import { ownedNotStopped, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
+import { GROUPS_HELP, NoGroups, ROLES_HELP } from '../ui/userHelp';
 import { changedMeanwhile, ifMatch } from '../ui/version';
 import { ApiKeys } from './ApiKeys';
 import { UserPolicies } from './UserPolicies';
@@ -30,6 +31,11 @@ export function UserScreen({ name }: UserScreenProps) {
   // Said by the form, kept here: the form is made anew when the user is
   // read again after it saved. Empty until a save was made.
   const [said, setSaid] = useState('');
+  // Whether the last save was made but not finished - the user's name
+  // transformations not turned off yet (503 OwnedNotStopped) - so that it is
+  // to be sent again. Kept here with what is said: the user read again makes
+  // a fresh form, which would have nothing changed to save.
+  const [retry, setRetry] = useState(false);
 
   const remove = () => {
     void removing.run(async () => {
@@ -69,9 +75,11 @@ export function UserScreen({ name }: UserScreenProps) {
               busy={saving.busy || removing.busy}
               onReload={user.reload}
               said={said}
-              onSaved={(words) => {
+              retry={retry}
+              onSaved={(words, unfinished = false) => {
                 setSaid(words);
                 if (words !== '') {
+                  setRetry(unfinished);
                   // Read again, so that the rest of the screen - the
                   // policies - goes on from the user's new version.
                   user.reload();
@@ -120,30 +128,22 @@ interface UserFormProps {
   onReload: () => void;
   /** What is said of the last save: empty until one was made. */
   said: string;
-  /** Called with '' when a save begins, and with what is said of it when it was made. */
-  onSaved: (words: string) => void;
+  /** True while the last save was made but not finished, and is to be sent again. */
+  retry: boolean;
+  /**
+   * Called with '' when a save begins, and with what is said of it when it
+   * was made - `unfinished` when it is to be sent again.
+   */
+  onSaved: (words: string, unfinished?: boolean) => void;
   /** Takes away what is said of the last save. */
   onDismiss: () => void;
 }
 
-/** Whether two lists hold the same names, in any order. */
+/** Whether two lists hold the same names, in any order and however often each is given. */
 function sameNames(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((name) => b.includes(name));
-}
-
-/** What is said under the roles, of a user made and of a user changed. */
-export const ROLES_HELP = 'What the user may do. Built-in roles come with CactusFS.';
-
-/** What is said under the groups. */
-export const GROUPS_HELP = 'The user also gets the roles of every group they are in.';
-
-/** What the groups picker says when there are no groups at all, with where to make one. */
-export function NoGroups() {
-  return (
-    <>
-      No groups yet. <a href={routeHref(['groups'])}>Create a group</a> to give several users the same roles.
-    </>
-  );
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((name) => right.has(name));
 }
 
 /**
@@ -162,7 +162,7 @@ function UserLimits({ children }: { children?: ReactNode }) {
   );
 }
 
-function UserForm({ user, action, busy, onReload, said, onSaved, onDismiss }: UserFormProps) {
+function UserForm({ user, action, busy, onReload, said, retry, onSaved, onDismiss }: UserFormProps) {
   const id = useId();
   const [saved, setSaved] = useState(user);
   const [roles, setRoles] = useState(user.roles);
@@ -179,6 +179,8 @@ function UserForm({ user, action, busy, onReload, said, onSaved, onDismiss }: Us
     disabled !== saved.disabled ||
     password !== '' ||
     email.trim() !== (saved.email ?? '');
+  // A save that was made but not finished is sent again as it is, unchanged.
+  const canSave = dirty || retry;
 
   const save = (event: FormEvent) => {
     event.preventDefault();
@@ -213,7 +215,7 @@ function UserForm({ user, action, busy, onReload, said, onSaved, onDismiss }: Us
       });
       if (changed === undefined) {
         setPassword('');
-        onSaved(`Saved. ${RULES_NOT_STOPPED_ON_SAVE}`);
+        onSaved(`Saved. ${RULES_NOT_STOPPED_ON_SAVE}`, true);
         return;
       }
       setSaved(changed);
@@ -325,14 +327,18 @@ function UserForm({ user, action, busy, onReload, said, onSaved, onDismiss }: Us
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={busy || !dirty}
+            disabled={busy || !canSave}
             aria-describedby={`${id}-state`}
-            title={dirty ? 'Save the changes' : 'Nothing to save yet'}
+            title={canSave ? 'Save the changes' : undefined}
           >
             <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save changes</span>
           </button>
           <span id={`${id}-state`} className="form-text form-save-state">
-            {dirty ? 'You have unsaved changes.' : 'No unsaved changes.'}
+            {dirty
+              ? 'You have unsaved changes.'
+              : retry
+                ? 'The last save is not finished: save again.'
+                : 'No unsaved changes.'}
           </span>
         </div>
       </div>

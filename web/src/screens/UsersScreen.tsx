@@ -10,8 +10,8 @@ import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { SecretInput } from '../ui/SecretInput';
 import { ownedNotStopped, RULES_NOT_STOPPED_ON_REVOKE, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
+import { GROUPS_HELP, NoGroups, ROLES_HELP } from '../ui/userHelp';
 import { atVersion, ifMatch } from '../ui/version';
-import { GROUPS_HELP, NoGroups, ROLES_HELP } from './UserScreen';
 
 function loadUsers() {
   return unwrap(api.GET('/users'));
