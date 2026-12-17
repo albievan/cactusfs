@@ -2126,11 +2126,21 @@ func TestVersionsWhenAMemberHasNotRegistered(t *testing.T) {
 	store := c.store("m1")
 	// The last registration was committed through s4; m1 learns of it when
 	// it has applied that entry, which on a busy machine is a moment later.
-	// Until then it says, rightly, that the cluster is being upgraded.
-	eventually(t, "m1 to see every member on schema 2", func() bool {
-		level, err := store.entryVersion()
-		return err == nil && level >= entrySchemaTimed
-	})
+	// Until then it says, rightly, that the cluster is being upgraded. So
+	// does s4, which deletes below: until it has applied every
+	// registration it writes schema 1, and - should it not yet have
+	// applied the entries that make the state one of schema 2 when its
+	// view of the members is taken from it by the removal below - refuses
+	// the delete for its schema. Both are waited for: once s4 sees every
+	// member, it has either not applied the removal (and writes schema 2)
+	// or has applied all that came before it, versioning included.
+	for _, id := range []string{"m1", "s4"} {
+		node := c.store(id)
+		eventually(t, id+" to see every member on schema 2", func() bool {
+			level, err := node.entryVersion()
+			return err == nil && level >= entrySchemaTimed
+		})
+	}
 	if err := store.CreateBucket(ctx, bucket.Bucket{Name: "ver"}); err != nil {
 		t.Fatal(err)
 	}
