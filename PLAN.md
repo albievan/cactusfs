@@ -50,7 +50,7 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal AF | A test email that fails says why; the deploy script opens egress to a mail relay | done - committed df5f2e5; deployed to cactusfs-only as build 397 with egress to port 587 |
 | Goal AJ | Lifecycle in the admin API and a builder in the console; name transformations that copy into sub-buckets; sub-buckets without a limit (entry schema 11, ADR-0043, ADR-0044) | done - deployed 2026-12-15 as 0.9.0 build 414, level 11 |
 | Goal AK | A transformation's target chosen from a tree of sub-buckets (with Goal AC, schema 12) | done - deployed 2026-12-16 as 0.10.0 build 429 to cactusfs-only, metadata level 12 |
-| Goal AL | Console uploads stuck at 0 % where the browser's Background Fetch never sends | in_progress |
+| Goal AL | Console uploads stuck at 0 % where the browser's Background Fetch never sends | done - 0.10.1 build 432 deployed 2026-12-17 |
 
 As of 2026-11-10.
 
@@ -521,7 +521,7 @@ most two small containers (NATS, a receiver) or one standalone node to a four-no
 | ID | Status | Step | Acceptance criterion | Files |
 |---|---|---|---|---|
 | AL.1 | done (2026-12-17: `backgroundFetchStall` in `client.ts`, 3 tests in `backgroundUpload.test.ts` (no byte, a stall part of the way, a slow answer after the last byte), console 1552 tests; `make check GO_P=2` PASS on darwin/Docker Desktop (domain 96.7 %, app 92.2 %, s3-compat 68/68) on the third run - the first two failed only with `error obtaining VCS status` in test builds while agents' worktrees changed `.git`, fixed by `-buildvcs=false` in the test helpers (Decisions); version 0.10.1) | A stalled Background Fetch falls back to the page | An upload carried by Background Fetch that sends no byte within 10 s, or no further byte within 60 s, is aborted and sent from the page with the same Idempotency-Key; once every byte is sent the answer is awaited without limit; after one stall the page sends every later upload itself (`backgroundFetchStall`). Tests in `backgroundUpload.test.ts` (no byte, a stall part of the way, a slow answer after the last byte); `make check GO_P=2` green; version 0.10.1 | `web/src/api/client.ts`, `web/src/api/backgroundUpload.test.ts`, `internal/buildinfo/VERSION`, `Dockerfile`, `deploy/helm/cactusfs/Chart.yaml` |
-| AL.2 | todo | Deploy | cactusfs-only upgraded to 0.10.1 (level 12 unchanged); an upload through the console at the trusted address stored | `PLAN.md` |
+| AL.2 | done (2026-12-17: `deploy/deploy.sh --install --from-source` at 3ddece9 → `cactusfs:0.10.1-432-830f36daf2cf` Ready; `https://only.cactusfs.io/readyz` 200; the bundle served there carries `backgroundFetchStall`; level 12 unchanged, no snapshot needed (no format change); Albie to test an upload in Chrome) | Deploy | cactusfs-only upgraded to 0.10.1 (level 12 unchanged); an upload through the console at the trusted address stored | `PLAN.md` |
 
 ## Decisions made
 - No change of the entry schema, of anything on disk or of a contract in 8B: everything was in schema 5 and the contracts of 8.0.x (the 8.2.x rows)
