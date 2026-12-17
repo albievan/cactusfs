@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { fakeApi, json } from '../test/fakeApi';
-import { ApiError, uploadObjectWithProgress, uploadsCarried } from './client';
+import { ApiError, backgroundFetchStall, uploadObjectWithProgress, uploadsCarried } from './client';
 
 // Uploads carried by the browser's Background Fetch (PLAN Goal AG): they go
 // on after the tab is closed. jsdom has none: a fake stands for it.
@@ -68,6 +68,7 @@ function offerBackgroundFetch() {
 
 afterEach(() => {
   Reflect.deleteProperty(navigator, 'serviceWorker');
+  Object.assign(backgroundFetchStall, { firstByteMs: 10_000, stallMs: 60_000, seen: false });
 });
 
 async function until(what: () => boolean) {
@@ -134,5 +135,54 @@ describe('an upload carried by Background Fetch', () => {
     const error: unknown = await done.catch((caught: unknown) => caught);
     expect(error instanceof ApiError && error.problem.title === 'The upload was stopped').toBe(true);
     expect(registration.aborted).toBe(true);
+  });
+
+  // Chrome on macOS took the request and never sent a byte (2026-12-17): the
+  // upload sat at 0 % with no failure. The page sends it instead.
+  it('is sent from the page when the browser takes it and sends nothing', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    offerBackgroundFetch();
+    Object.assign(backgroundFetchStall, { firstByteMs: 20, stallMs: 1_000 });
+    const done = uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), () => undefined, 'key-3');
+    await until(() => requests.length === 1);
+    await expect(done).resolves.toEqual(METADATA);
+    expect(registration.aborted).toBe(true);
+    expect(api.xhrs).toHaveLength(1);
+    // The same key: an upload the browser did deliver is not stored twice.
+    expect(api.callsTo('PUT', '/buckets/b/object').map((call) => call.headers.get('Idempotency-Key'))).toEqual(['key-3']);
+    expect(uploadsCarried()).toBe(0);
+    // Later uploads of this page are sent from it at once.
+    await expect(uploadObjectWithProgress('b', 'k2', new File(['x'], 'x.txt'), () => undefined)).resolves.toEqual(METADATA);
+    expect(requests).toHaveLength(1);
+    expect(api.xhrs).toHaveLength(2);
+  });
+
+  it('is sent from the page when it stops part of the way', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    offerBackgroundFetch();
+    Object.assign(backgroundFetchStall, { firstByteMs: 1_000, stallMs: 30 });
+    const done = uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), () => undefined);
+    await until(() => requests.length === 1);
+    registration.step(2);
+    await expect(done).resolves.toEqual(METADATA);
+    expect(registration.aborted).toBe(true);
+    expect(api.xhrs).toHaveLength(1);
+  });
+
+  it('waits for the answer however long it takes once every byte is sent', async () => {
+    const api = fakeApi();
+    offerBackgroundFetch();
+    Object.assign(backgroundFetchStall, { firstByteMs: 10, stallMs: 10 });
+    const done = uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), () => undefined);
+    await until(() => requests.length === 1);
+    registration.step(5);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 60);
+    });
+    expect(registration.aborted).toBe(false);
+    registration.step(5, 'success');
+    await expect(done).resolves.toEqual(METADATA);
+    expect(api.xhrs).toHaveLength(0);
+    expect(backgroundFetchStall.seen).toBe(false);
   });
 });

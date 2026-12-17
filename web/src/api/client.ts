@@ -873,6 +873,20 @@ export function uploadsCarried(): number {
   return carried;
 }
 
+/**
+ * How long an upload carried by Background Fetch may go without progress
+ * before the page sends it itself. Some browsers take the request and then
+ * never send it (Chrome on macOS, 2026-12-17: 0 bytes of 256 KiB after 15 s,
+ * no result, no failure, while the same PUT from the page was stored in under
+ * 2 s). `firstByteMs` is the wait for the first byte, `stallMs` the wait for
+ * more once some were sent; once every byte is sent the server's answer is
+ * awaited however long it takes. When it happens once, `seen` is set and the
+ * page sends every later upload itself until it is loaded again. The upload
+ * keeps its Idempotency-Key, so one that did reach the server is not stored
+ * twice. Tests may change these.
+ */
+export const backgroundFetchStall = { firstByteMs: 10_000, stallMs: 60_000, seen: false };
+
 /** What the console uses of the Background Fetch API, which lib.dom does not describe. */
 interface BackgroundFetchRecordLike {
   responseReady: Promise<Response>;
@@ -921,6 +935,9 @@ async function sendInBackground(
   signal: AbortSignal | undefined,
   tagging: string | undefined,
 ): Promise<ObjectMetadata | null> {
+  if (backgroundFetchStall.seen) {
+    return null;
+  }
   const manager = await backgroundFetch();
   if (manager === null || signal?.aborted === true) {
     return null;
@@ -953,12 +970,40 @@ async function sendInBackground(
   const stopped = () =>
     new ApiError({ type: 'about:blank', title: 'The upload was stopped', status: 0, code: 'UnexpectedResponse' });
   carried += 1;
-  const carriedUpload = new Promise<ObjectMetadata>((resolve, reject) => {
+  // Resolves to null when the browser took the upload and then did not send
+  // it: the page sends it instead (see backgroundFetchStall).
+  const carriedUpload = new Promise<ObjectMetadata | null>((resolve, reject) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastUploaded = -1;
+    const total = () => (registration.uploadTotal > 0 ? registration.uploadTotal : file.size);
+    const done = () => {
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      registration.removeEventListener('progress', progress);
+    };
+    const stalled = () => {
+      if (settled) {
+        return;
+      }
+      done();
+      backgroundFetchStall.seen = true;
+      void registration.abort();
+      resolve(null);
+    };
+    // Waits for the next byte; once every byte is sent, for the answer only.
+    const watch = () => {
+      clearTimeout(timer);
+      if (registration.uploaded >= total()) {
+        return;
+      }
+      timer = setTimeout(stalled, registration.uploaded > 0 ? backgroundFetchStall.stallMs : backgroundFetchStall.firstByteMs);
+    };
     const stop = () => {
       void registration.abort();
       if (!settled) {
-        settled = true;
+        done();
         reject(stopped());
       }
     };
@@ -967,9 +1012,7 @@ async function sendInBackground(
       if (settled) {
         return;
       }
-      settled = true;
-      signal?.removeEventListener('abort', stop);
-      registration.removeEventListener('progress', progress);
+      done();
       if (registration.result !== 'success') {
         reject(
           new ApiError({
@@ -997,15 +1040,26 @@ async function sendInBackground(
       }
     };
     const progress = () => {
-      onProgress(registration.uploaded, registration.uploadTotal > 0 ? registration.uploadTotal : file.size);
+      if (settled) {
+        return;
+      }
+      onProgress(registration.uploaded, total());
       if (registration.result !== '') {
         void finish();
+        return;
+      }
+      if (registration.uploaded !== lastUploaded) {
+        lastUploaded = registration.uploaded;
+        watch();
       }
     };
     registration.addEventListener('progress', progress);
     // It may have ended before anybody listened.
     if (registration.result !== '') {
       void finish();
+    } else {
+      lastUploaded = registration.uploaded;
+      watch();
     }
   });
   return carriedUpload.finally(() => {

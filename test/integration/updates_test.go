@@ -83,7 +83,7 @@ func updatesVersionsOf(t *testing.T) updatesVersions {
 func buildBinaryAs(t *testing.T, version string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "cactusfs")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin,
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin,
 		"-ldflags", "-X "+modulePath+"/internal/buildinfo.version="+version, modulePath+"/cmd/cactusfs")
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {

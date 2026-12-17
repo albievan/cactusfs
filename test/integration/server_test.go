@@ -28,7 +28,7 @@ func buildBinary(t *testing.T) string {
 	t.Helper()
 
 	bin := filepath.Join(t.TempDir(), "cactusfs")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, modulePath+"/cmd/cactusfs")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, modulePath+"/cmd/cactusfs")
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)

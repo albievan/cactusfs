@@ -45,7 +45,7 @@ func exeSuffix() string {
 func buildFake(t *testing.T, version, behaviour string) []byte {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), "go", "install", "-trimpath", "./testdata/fakecactusfs")
+	cmd := exec.CommandContext(t.Context(), "go", "install", "-buildvcs=false", "-trimpath", "./testdata/fakecactusfs")
 	cmd.Env = append(os.Environ(), "GOBIN="+dir, "CGO_ENABLED=0", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH,
 		"GOFLAGS=-ldflags=-X=main.fake="+version+"/"+behaviour)
 	if output, err := cmd.CombinedOutput(); err != nil {

@@ -82,7 +82,7 @@ func run(m *testing.M) (int, error) {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	bin := filepath.Join(dir, "cactusfs")
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, modulePath+"/cmd/cactusfs")
+	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", bin, modulePath+"/cmd/cactusfs")
 	build.Env = append(build.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		return 0, fmt.Errorf("go build: %w\n%s", err, out)

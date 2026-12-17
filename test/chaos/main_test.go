@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binary = filepath.Join(dir, "cactusfs")
-	build := exec.CommandContext(context.Background(), "go", "build", "-o", binary, modulePath+"/cmd/cactusfs")
+	build := exec.CommandContext(context.Background(), "go", "build", "-buildvcs=false", "-o", binary, modulePath+"/cmd/cactusfs")
 	build.Env = append(build.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "chaos: go build: %v\n%s", err, out)

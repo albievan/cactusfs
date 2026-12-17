@@ -244,7 +244,7 @@ func buildProgram(ctx context.Context, t *testing.T, name string) string {
 		t.Fatalf("the engine runs on %q, for which %s is not built", info.Info.Architecture, name)
 	}
 	bin := filepath.Join(t.TempDir(), name)
-	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "integration", "-trimpath", "-o", bin, modulePath+"/test/integration/"+name)
+	cmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-tags", "integration", "-trimpath", "-o", bin, modulePath+"/test/integration/"+name)
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", name, err, out)
