@@ -1,14 +1,17 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 
 import { api, unwrap, type User } from '../api/client';
 import { routeHref } from '../router';
 import { formatTime, joinNames } from '../ui/format';
+import { FormSection } from '../ui/FormSection';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { SecretInput } from '../ui/SecretInput';
 import { ownedNotStopped, RULES_NOT_STOPPED_ON_REVOKE, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
 import { atVersion, ifMatch } from '../ui/version';
+import { GROUPS_HELP, NoGroups, ROLES_HELP } from './UserScreen';
 
 function loadUsers() {
   return unwrap(api.GET('/users'));
@@ -16,6 +19,7 @@ function loadUsers() {
 
 /** The users: list them and create one. A user is changed on its own screen. */
 export function UsersScreen() {
+  const id = useId();
   const users = useLoad(loadUsers);
   const action = useAction();
   const [name, setName] = useState('');
@@ -55,55 +59,92 @@ export function UsersScreen() {
 
       <section className="card card-body panel" aria-labelledby="create-user">
         <h2 id="create-user">Create a user</h2>
-        <form className="form-grid" onSubmit={create}>
-          <label className="field">
-            <span>User name</span>
-            <input
-              className="form-control"
-              name="name"
-              required
-              autoCapitalize="none"
-              spellCheck={false}
-              autoComplete="off"
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value);
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>Console password (optional)</span>
-            <input
-              className="form-control"
-              name="password"
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>Email address (optional - for resetting the password)</span>
-            <input
-              className="form-control"
-              name="email"
-              type="email"
-              autoComplete="off"
-              maxLength={254}
-              value={email}
-              onChange={(event) => {
-                setEmail(event.target.value);
-              }}
-            />
-          </label>
-          <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} />
-          <NamePicker label="Groups" kind="groups" selected={groups} onChange={setGroups} />
-          <div className="form-actions d-flex flex-wrap gap-2">
-            <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this user">
-              <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Create user</span>
-            </button>
+        <form className="user-form" onSubmit={create}>
+          <FormSection title="Account" lead="The name the user signs in with and is known by.">
+            <div className="form-section-pair">
+              <div className="field">
+                <label className="field-label" htmlFor={`${id}-name`}>
+                  User name
+                </label>
+                <input
+                  id={`${id}-name`}
+                  className="form-control"
+                  name="name"
+                  required
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-describedby={`${id}-name-help`}
+                  value={name}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                  }}
+                />
+                <div id={`${id}-name-help`} className="form-text">
+                  Up to 64 letters, digits and + = , . @ _ -, starting with a letter or digit. It cannot be changed later.
+                </div>
+              </div>
+            </div>
+          </FormSection>
+          <FormSection title="Access" lead="What the user may do, through their roles and the groups they are in.">
+            <div className="form-section-pair form-section-pickers">
+              <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} help={ROLES_HELP} />
+              <NamePicker
+                label="Groups"
+                kind="groups"
+                selected={groups}
+                onChange={setGroups}
+                help={GROUPS_HELP}
+                none={<NoGroups />}
+              />
+            </div>
+          </FormSection>
+          <FormSection title="Sign-in" lead="How the user signs in to the console. Both are optional.">
+            <div className="form-section-pair">
+              <div className="field">
+                <label className="field-label" htmlFor={`${id}-password`}>
+                  Password
+                </label>
+                <SecretInput
+                  id={`${id}-password`}
+                  name="password"
+                  value={password}
+                  onChange={setPassword}
+                  describedBy={`${id}-password-help`}
+                />
+                <div id={`${id}-password-help`} className="form-text">
+                  At least 12 characters. Without one the user cannot sign in to the console; API keys still work.
+                </div>
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor={`${id}-email`}>
+                  Email
+                </label>
+                <input
+                  id={`${id}-email`}
+                  className="form-control"
+                  name="email"
+                  type="email"
+                  autoComplete="off"
+                  maxLength={254}
+                  aria-describedby={`${id}-email-help`}
+                  value={email}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                  }}
+                />
+                <div id={`${id}-email-help`} className="form-text">
+                  Where a link to reset the password is sent. Leave empty for none.
+                </div>
+              </div>
+            </div>
+          </FormSection>
+          <div className="form-save">
+            <div className="form-actions d-flex flex-wrap gap-2">
+              <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this user">
+                <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Create user</span>
+              </button>
+            </div>
           </div>
         </form>
       </section>

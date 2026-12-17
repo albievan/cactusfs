@@ -1,4 +1,4 @@
-import { useCallback, useId, useState } from 'react';
+import { useCallback, useId, useState, type ReactNode } from 'react';
 
 import { api, unwrap } from '../api/client';
 import { joinNames, parseNames } from './format';
@@ -43,6 +43,14 @@ interface NamePickerProps {
   selected: string[];
   onChange: (names: string[]) => void;
   disabled?: boolean;
+  /** One line under the label that says what the names are for, read with the field. */
+  help?: ReactNode;
+  /**
+   * What is said in place of the search and the list when the node lists
+   * none of the names at all: "No groups yet", with where to make one.
+   * Without it, an empty list is said as one in which nothing matches.
+   */
+  none?: ReactNode;
 }
 
 /**
@@ -52,8 +60,16 @@ interface NamePickerProps {
  * caller - is kept and marked, never dropped. When the list cannot be read the
  * names are typed, separated by commas, and it says why.
  */
-export function NamePicker({ label, kind, selected, onChange, disabled = false }: NamePickerProps) {
+export function NamePicker({ label, kind, selected, onChange, disabled = false, help, none }: NamePickerProps) {
   const id = useId();
+  const helpId = `${id}-help`;
+  const helpText =
+    help === undefined ? null : (
+      <div id={helpId} className="form-text name-picker-help">
+        {help}
+      </div>
+    );
+  const describedBy = help === undefined ? undefined : helpId;
   const options = useNames(kind);
   const [filter, setFilter] = useState('');
   const [typed, setTyped] = useState(() => joinNames(selected));
@@ -73,6 +89,7 @@ export function NamePicker({ label, kind, selected, onChange, disabled = false }
             spellCheck={false}
             autoCapitalize="none"
             disabled={disabled}
+            aria-describedby={describedBy}
             value={typed}
             onChange={(event) => {
               setTyped(event.target.value);
@@ -80,6 +97,7 @@ export function NamePicker({ label, kind, selected, onChange, disabled = false }
             }}
           />
         </label>
+        {helpText}
         <span className="form-hint">
           The {kind} could not be listed ({reasonOf(options.error, 'the request failed')}), so type their names.
         </span>
@@ -90,32 +108,39 @@ export function NamePicker({ label, kind, selected, onChange, disabled = false }
   const known = new Set((options.data ?? []).map((option) => option.name));
   const unknown = selected.filter((name) => options.data !== undefined && !known.has(name));
   const shown = (options.data ?? []).filter((option) => option.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  // The node lists none at all: there is nothing to search or tick.
+  const nothing = none !== undefined && options.data !== undefined && options.data.length === 0;
 
   return (
-    <fieldset className="name-picker field" disabled={disabled}>
+    <fieldset className="name-picker field" disabled={disabled} aria-describedby={describedBy}>
       <legend>{label}</legend>
-      <div className="chips" aria-label={`${label}: chosen`}>
-        {selected.length === 0 ? <span className="form-hint">None chosen.</span> : null}
-        {selected.map((name) => (
-          <span key={name} className={`chip chip-placed${unknown.includes(name) ? ' chip-unknown' : ''}`}>
-            {name}
-            {unknown.includes(name) ? <span className="visually-hidden"> (not in the list)</span> : null}
-            <button
-              type="button"
-              className="chip-remove"
-              aria-label={`Take ${name} out of ${label}`}
-              title={unknown.includes(name) ? 'Not in the list the node gives; take it out' : 'Take it out'}
-              onClick={() => {
-                toggle(name);
-              }}
-            >
-              <i className="bi bi-x" aria-hidden="true" />
-            </button>
-          </span>
-        ))}
-      </div>
+      {helpText}
+      {nothing && selected.length === 0 ? null : (
+        <div className="chips" aria-label={`${label}: chosen`}>
+          {selected.length === 0 ? <span className="form-hint">None chosen.</span> : null}
+          {selected.map((name) => (
+            <span key={name} className={`chip chip-placed${unknown.includes(name) ? ' chip-unknown' : ''}`}>
+              {name}
+              {unknown.includes(name) ? <span className="visually-hidden"> (not in the list)</span> : null}
+              <button
+                type="button"
+                className="chip-remove"
+                aria-label={`Take ${name} out of ${label}`}
+                title={unknown.includes(name) ? 'Not in the list the node gives; take it out' : 'Take it out'}
+                onClick={() => {
+                  toggle(name);
+                }}
+              >
+                <i className="bi bi-x" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {options.loading && options.data === undefined ? (
         <span className="form-hint">Reading the {kind}…</span>
+      ) : nothing ? (
+        <p className="name-picker-none">{none}</p>
       ) : (
         <>
           <input

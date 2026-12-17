@@ -165,7 +165,7 @@ describe('users', () => {
     await screen.findByText('There are no users yet.');
 
     typeInto('User name', 'bob');
-    typeInto('Console password (optional)', 'a long enough password');
+    typeInto('Password', 'a long enough password');
     // Chosen from the lists the node gives, never typed (PLAN Goal V).
     await screen.findByRole('checkbox', { name: /^read-only/ });
     pick('Roles', 'read-only');
@@ -216,7 +216,7 @@ describe('users', () => {
     pick('Roles', 'read-only');
     pick('Roles', 'read-write');
     pick('Groups', 'ops');
-    typeInto('New console password (leave empty to keep the current one)', 'another long password');
+    typeInto('New password', 'another long password');
     fireEvent.click(screen.getByLabelText('Disabled'));
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -228,7 +228,7 @@ describe('users', () => {
       password: 'another long password',
     });
     expect(
-      (screen.getByLabelText('New console password (leave empty to keep the current one)') as HTMLInputElement).value,
+      (screen.getByLabelText('New password') as HTMLInputElement).value,
     ).toBe('');
   });
 
@@ -247,7 +247,7 @@ describe('users', () => {
     render(<UserScreen name="bob" />);
 
     await screen.findByRole('button', { name: 'Save changes' });
-    typeInto('New console password (leave empty to keep the current one)', 'another long password');
+    typeInto('New password', 'another long password');
     fireEvent.click(screen.getByLabelText('Disabled'));
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -262,7 +262,7 @@ describe('users', () => {
       expect(api.callsTo('GET', '/users/bob').length).toBeGreaterThan(1);
     });
     expect(
-      (screen.getByLabelText('New console password (leave empty to keep the current one)') as HTMLInputElement).value,
+      (screen.getByLabelText('New password') as HTMLInputElement).value,
     ).toBe('');
   });
 
@@ -270,17 +270,20 @@ describe('users', () => {
     const api = fakeApi({
       'GET /users/bob': () => json(200, user()),
       'GET /users/bob/keys': () => json(200, []),
-      'PUT /users/bob': () => json(200, user()),
+      'PUT /users/bob': () => json(200, user({ disabled: true })),
     });
     render(<UserScreen name="bob" />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+    // Something else is changed: Save is enabled only with a change (PLAN AN.1).
+    await screen.findByRole('button', { name: 'Save changes' });
+    fireEvent.click(screen.getByRole('switch', { name: 'Disabled' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     await screen.findByText('Saved.');
     expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({
       roles: ['read-only'],
       groups: ['ops'],
-      disabled: false,
+      disabled: true,
     });
   });
 
@@ -299,6 +302,203 @@ describe('users', () => {
       expect(window.location.hash).toBe('#/users');
     });
     expect(api.callsTo('DELETE', '/users/bob')).toHaveLength(1);
+  });
+});
+
+describe('the user page in sections (PLAN AN.1)', () => {
+  /** The help a control is described by, through aria-describedby. */
+  function helpOf(element: HTMLElement): string {
+    return (element.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ');
+  }
+
+  it('has Access, Sign-in, About and a danger zone, and no Limits section while it has nothing in it', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user()),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
+    });
+    render(<UserScreen name="bob" />);
+    await screen.findByRole('button', { name: 'Save changes' });
+
+    for (const name of ['Access', 'Sign-in', 'About', 'Danger zone']) {
+      expect(screen.getByRole('region', { name })).toBeDefined();
+    }
+    expect(screen.queryByRole('region', { name: 'Limits' })).toBeNull();
+    const about = within(screen.getByRole('region', { name: 'About' }));
+    expect(about.getByText('Console password')).toBeDefined();
+    expect(about.getByText('Set')).toBeDefined();
+    const danger = within(screen.getByRole('region', { name: 'Danger zone' }));
+    expect(danger.getByText(/cannot be undone/)).toBeDefined();
+    expect(danger.getByRole('button', { name: 'Delete user' })).toBeDefined();
+    // Every control says what it is for in help it is described by.
+    expect(helpOf(screen.getByLabelText('New password'))).toContain('Leave empty to keep the current one');
+    expect(helpOf(screen.getByLabelText('Email'))).toContain('reset the password');
+    expect(helpOf(screen.getByRole('group', { name: 'Roles' }))).toContain('What the user may do');
+  });
+
+  it('enables Save only when something changed, and disables it again when it is changed back', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user({ email: 'bob@example.com' })),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
+    });
+    render(<UserScreen name="bob" />);
+    await screen.findAllByRole('checkbox', { name: /^read-only/ });
+    const saveButton = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.getByText('No unsaved changes.')).toBeDefined();
+
+    typeInto('New password', 'another long password');
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.getByText('You have unsaved changes.')).toBeDefined();
+    typeInto('New password', '');
+    expect(saveButton().disabled).toBe(true);
+
+    // A role taken out and put back is no change, though its place differs.
+    pick('Roles', 'read-only');
+    expect(saveButton().disabled).toBe(false);
+    pick('Roles', 'read-only');
+    expect(saveButton().disabled).toBe(true);
+
+    typeInto('Email', ' bob@example.com ');
+    expect(saveButton().disabled).toBe(true);
+    typeInto('Email', '');
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it('says there are no groups yet, with a link to make one, instead of an empty list', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user({ groups: [] })),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, []),
+    });
+    render(<UserScreen name="bob" />);
+
+    const groups = within(await screen.findByRole('group', { name: 'Groups' }));
+    expect(await groups.findByText(/No groups yet\./)).toBeDefined();
+    expect(groups.getByRole('link', { name: 'Create a group' }).getAttribute('href')).toBe('#/groups');
+    expect(groups.queryByText('None chosen.')).toBeNull();
+    expect(groups.queryByText('No groups match.')).toBeNull();
+    expect(groups.queryByRole('searchbox')).toBeNull();
+  });
+
+  it('still lists the groups and what is chosen when there are some', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user({ groups: [] })),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
+    });
+    render(<UserScreen name="bob" />);
+
+    const groups = within(await screen.findByRole('group', { name: 'Groups' }));
+    expect(await groups.findByRole('checkbox', { name: 'ops' })).toBeDefined();
+    expect(groups.getByText('None chosen.')).toBeDefined();
+    expect(groups.queryByText(/No groups yet/)).toBeNull();
+  });
+
+  it('makes Disabled a switch that says what disabling does', async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user()),
+      'GET /users/bob/keys': () => json(200, []),
+      'PUT /users/bob': () => json(200, user({ disabled: true })),
+    });
+    render(<UserScreen name="bob" />);
+
+    const toggle = (await screen.findByRole('switch', { name: 'Disabled' })) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(helpOf(toggle)).toContain('cannot sign in, and their API keys are refused');
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await screen.findByText('Saved.');
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({ roles: ['read-only'], groups: ['ops'], disabled: true });
+  });
+
+  it('says a save succeeded in an alert that can be dismissed', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user()),
+      'GET /users/bob/keys': () => json(200, []),
+      'PUT /users/bob': () => json(200, user({ email: 'bob@example.com' })),
+    });
+    render(<UserScreen name="bob" />);
+    await screen.findByRole('button', { name: 'Save changes' });
+
+    typeInto('Email', 'bob@example.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    const said = await screen.findByText('Saved.');
+    const alert = said.closest('.alert') as HTMLElement;
+    expect(alert.classList.contains('alert-success')).toBe(true);
+    expect(alert.closest('[role="status"]')).not.toBeNull();
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText('Saved.')).toBeNull();
+  });
+
+  it('says why a deletion failed in the danger zone, and why a save failed by the Save button', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user()),
+      'GET /users/bob/keys': () => json(200, []),
+      'DELETE /users/bob': () => problem(403, 'Access denied', 'admin:DeleteUser is not allowed.'),
+      'PUT /users/bob': () => problem(400, 'Invalid request', 'password is too short.'),
+    });
+    render(<UserScreen name="bob" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete user' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete user' }));
+    const danger = within(screen.getByRole('region', { name: 'Danger zone' }));
+    expect((await danger.findByRole('alert')).textContent).toContain('admin:DeleteUser is not allowed.');
+
+    typeInto('New password', 'short');
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    const saveAlert = await screen.findByText('password is too short.');
+    // By the Save button, after the fields it saves - not in the danger zone.
+    expect(danger.queryByText('password is too short.')).toBeNull();
+    const signIn = screen.getByRole('region', { name: 'Sign-in' });
+    expect(signIn.compareDocumentPosition(saveAlert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(saveAlert.closest('.form-save')).not.toBeNull();
+  });
+});
+
+describe('the create-user form in sections (PLAN AN.1)', () => {
+  it('has Account, Access and Sign-in, with help under the fields and no groups said as none yet', async () => {
+    fakeApi({
+      'GET /users': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, []),
+    });
+    render(<UsersScreen />);
+    await screen.findByText('There are no users yet.');
+
+    for (const name of ['Account', 'Access', 'Sign-in']) {
+      expect(screen.getByRole('region', { name })).toBeDefined();
+    }
+    const field = screen.getByLabelText('Password');
+    expect(document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent).toContain('At least 12 characters');
+    const groups = within(screen.getByRole('group', { name: 'Groups' }));
+    expect(await groups.findByRole('link', { name: 'Create a group' })).toBeDefined();
+  });
+
+  it('shows and hides the password typed', async () => {
+    fakeApi({ 'GET /users': () => json(200, []) });
+    render(<UsersScreen />);
+    await screen.findByText('There are no users yet.');
+
+    const field = screen.getByLabelText('Password') as HTMLInputElement;
+    expect(field.type).toBe('password');
+    const eye = screen.getByRole('button', { name: 'Show the password' });
+    fireEvent.click(eye);
+    expect(field.type).toBe('text');
+    expect(eye.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(eye);
+    expect(field.type).toBe('password');
   });
 });
 
@@ -467,9 +667,11 @@ describe('pickers and policies of a user (PLAN Goal V)', () => {
     const typed = (await screen.findByLabelText('Groups (separated by commas)')) as HTMLInputElement;
     expect(typed.value).toBe('ops');
     expect(screen.getByText(/The groups could not be listed/)).toBeDefined();
+    // A change, so that there is something to save (PLAN AN.1): the names are sent as they were.
+    fireEvent.click(screen.getByRole('switch', { name: 'Disabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await screen.findByText('Saved.');
-    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({ roles: ['read-only', 'gone'], groups: ['ops'], disabled: false });
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({ roles: ['read-only', 'gone'], groups: ['ops'], disabled: true });
   });
 
   it('shows the policies a user gets and where from, and saves their own at the version read (PLAN Goal AA)', async () => {
@@ -517,7 +719,9 @@ describe('pickers and policies of a user (PLAN Goal V)', () => {
       'PUT /users/bob': () => refusal(412, 'PreconditionFailed', 'Changed since it was read'),
     });
     render(<UserScreen name="bob" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+    await screen.findByRole('button', { name: 'Save changes' });
+    fireEvent.click(screen.getByRole('switch', { name: 'Disabled' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Changed since it was read');
     await waitFor(() => {
       expect(reads).toBeGreaterThan(1);

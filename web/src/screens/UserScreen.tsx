@@ -1,13 +1,15 @@
-import { useCallback, useState, type FormEvent } from 'react';
+import { useCallback, useId, useState, type FormEvent, type ReactNode } from 'react';
 
 import { api, unwrap, type User } from '../api/client';
 import { navigate, routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
 import { formatTime } from '../ui/format';
+import { FormSection } from '../ui/FormSection';
 import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
+import { SecretInput } from '../ui/SecretInput';
 import { ownedNotStopped, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
 import { changedMeanwhile, ifMatch } from '../ui/version';
 import { ApiKeys } from './ApiKeys';
@@ -22,13 +24,15 @@ interface UserScreenProps {
 export function UserScreen({ name }: UserScreenProps) {
   const load = useCallback(() => unwrap(api.GET('/users/{name}', { params: { path: { name } } })), [name]);
   const user = useLoad(load);
-  const action = useAction();
+  // A save and a deletion each say why they failed where they were asked for.
+  const saving = useAction();
+  const removing = useAction();
   // Said by the form, kept here: the form is made anew when the user is
   // read again after it saved. Empty until a save was made.
   const [said, setSaid] = useState('');
 
   const remove = () => {
-    void action.run(async () => {
+    void removing.run(async () => {
       await unwrap(api.DELETE('/users/{name}', { params: { path: { name } } }));
       navigate(routeHref(['users']));
     });
@@ -50,7 +54,7 @@ export function UserScreen({ name }: UserScreenProps) {
           <span className="btn-text">What may {name} do?</span>
         </a>
       </p>
-      <ProblemNotice error={action.error ?? user.error} />
+      <ProblemNotice error={user.error} />
 
       <section className="card card-body panel" aria-labelledby="edit-user">
         <h2 id="edit-user">Settings</h2>
@@ -61,7 +65,8 @@ export function UserScreen({ name }: UserScreenProps) {
             <UserForm
               key={user.data.version ?? user.data.roles.join('\n')}
               user={user.data}
-              action={action}
+              action={saving}
+              busy={saving.busy || removing.busy}
               onReload={user.reload}
               said={said}
               onSaved={(words) => {
@@ -72,15 +77,23 @@ export function UserScreen({ name }: UserScreenProps) {
                   user.reload();
                 }
               }}
+              onDismiss={() => {
+                setSaid('');
+              }}
             />
-            <div className="danger-zone">
+            <FormSection
+              title="Danger zone"
+              lead={`Deleting ${name} also deletes their API keys and ends their sessions. It cannot be undone.`}
+              className="form-section-danger"
+            >
+              <ProblemNotice error={removing.error} />
               <ConfirmButton
                 label="Delete user"
                 question={`Delete user ${name}?`}
-                disabled={action.busy}
+                disabled={saving.busy || removing.busy}
                 onConfirm={remove}
               />
-            </div>
+            </FormSection>
           </>
         )}
       </section>
@@ -99,22 +112,73 @@ export function UserScreen({ name }: UserScreenProps) {
 
 interface UserFormProps {
   user: User;
+  /** The save: why it failed is said above the Save button. */
   action: Action;
+  /** True while the user is being saved or deleted. */
+  busy: boolean;
   /** Reads the user again. */
   onReload: () => void;
   /** What is said of the last save: empty until one was made. */
   said: string;
   /** Called with '' when a save begins, and with what is said of it when it was made. */
   onSaved: (words: string) => void;
+  /** Takes away what is said of the last save. */
+  onDismiss: () => void;
 }
 
-function UserForm({ user, action, onReload, said, onSaved }: UserFormProps) {
+/** Whether two lists hold the same names, in any order. */
+function sameNames(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((name) => b.includes(name));
+}
+
+/** What is said under the roles, of a user made and of a user changed. */
+export const ROLES_HELP = 'What the user may do. Built-in roles come with CactusFS.';
+
+/** What is said under the groups. */
+export const GROUPS_HELP = 'The user also gets the roles of every group they are in.';
+
+/** What the groups picker says when there are no groups at all, with where to make one. */
+export function NoGroups() {
+  return (
+    <>
+      No groups yet. <a href={routeHref(['groups'])}>Create a group</a> to give several users the same roles.
+    </>
+  );
+}
+
+/**
+ * The Limits section of a user (PLAN AN.1). Goal AM's console step (PLAN
+ * AM.7) puts the max upload size field in as its children. Until it has a
+ * field it shows nothing: an empty section is not shown to anybody.
+ */
+function UserLimits({ children }: { children?: ReactNode }) {
+  if (children === undefined || children === null) {
+    return null;
+  }
+  return (
+    <FormSection title="Limits" lead="How much this user may send to CactusFS.">
+      {children}
+    </FormSection>
+  );
+}
+
+function UserForm({ user, action, busy, onReload, said, onSaved, onDismiss }: UserFormProps) {
+  const id = useId();
   const [saved, setSaved] = useState(user);
   const [roles, setRoles] = useState(user.roles);
   const [groups, setGroups] = useState(user.groups);
   const [disabled, setDisabled] = useState(user.disabled);
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState(user.email ?? '');
+
+  // Whether there is something to save: the same tests that decide what the
+  // body carries. Names chosen again in another order are no change.
+  const dirty =
+    !sameNames(roles, saved.roles) ||
+    !sameNames(groups, saved.groups) ||
+    disabled !== saved.disabled ||
+    password !== '' ||
+    email.trim() !== (saved.email ?? '');
 
   const save = (event: FormEvent) => {
     event.preventDefault();
@@ -163,60 +227,124 @@ function UserForm({ user, action, onReload, said, onSaved }: UserFormProps) {
   };
 
   return (
-    <form className="form-grid" onSubmit={save}>
-      <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} />
-      <NamePicker label="Groups" kind="groups" selected={groups} onChange={setGroups} />
-      <label className="field">
-        <span>New console password (leave empty to keep the current one)</span>
-        <input
-          className="form-control"
-          name="password"
-          type="password"
-          autoComplete="new-password"
-          value={password}
-          onChange={(event) => {
-            setPassword(event.target.value);
-          }}
-        />
-      </label>
-      <label className="field">
-        <span>Email address (where a link to reset the password is sent; empty for none)</span>
-        <input
-          className="form-control"
-          name="email"
-          type="email"
-          autoComplete="off"
-          maxLength={254}
-          value={email}
-          onChange={(event) => {
-            setEmail(event.target.value);
-          }}
-        />
-      </label>
-      <label className="check">
-        <input
-          className="form-check-input"
-          name="disabled"
-          type="checkbox"
-          checked={disabled}
-          onChange={(event) => {
-            setDisabled(event.target.checked);
-          }}
-        />
-        <span>Disabled</span>
-      </label>
-      <dl className="facts">
-        <dt>Console password</dt>
-        <dd>{saved.has_password ? 'Set' : 'Not set'}</dd>
-        <dt>Created</dt>
-        <dd>{formatTime(saved.created_at)}</dd>
-      </dl>
-      <div className="form-actions d-flex flex-wrap gap-2">
-        <button type="submit" className="btn btn-primary" disabled={action.busy} title="Save the changes">
-          <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save changes</span>
-        </button>
-        <span role="status">{said}</span>
+    <form className="user-form" onSubmit={save}>
+      <FormSection title="Access" lead="What this user may do, through their roles and the groups they are in.">
+        <div className="form-section-pair form-section-pickers">
+          <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} help={ROLES_HELP} />
+          <NamePicker
+            label="Groups"
+            kind="groups"
+            selected={groups}
+            onChange={setGroups}
+            help={GROUPS_HELP}
+            none={<NoGroups />}
+          />
+        </div>
+      </FormSection>
+
+      <FormSection title="Sign-in" lead="How this user signs in to the console, and whether they may.">
+        <div className="form-section-pair">
+          <div className="field">
+            <label className="field-label" htmlFor={`${id}-password`}>
+              New password
+            </label>
+            <SecretInput
+              id={`${id}-password`}
+              name="password"
+              value={password}
+              onChange={setPassword}
+              describedBy={`${id}-password-help`}
+            />
+            <div id={`${id}-password-help`} className="form-text">
+              {saved.has_password
+                ? 'Leave empty to keep the current one. At least 12 characters; a new one ends their sessions.'
+                : 'They have none yet, so they cannot sign in to the console. At least 12 characters.'}
+            </div>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor={`${id}-email`}>
+              Email
+            </label>
+            <input
+              id={`${id}-email`}
+              className="form-control"
+              name="email"
+              type="email"
+              autoComplete="off"
+              maxLength={254}
+              aria-describedby={`${id}-email-help`}
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value);
+              }}
+            />
+            <div id={`${id}-email-help`} className="form-text">
+              Where a link to reset the password is sent. Leave empty for none.
+            </div>
+          </div>
+        </div>
+        <div className="form-check form-switch form-section-switch">
+          <input
+            id={`${id}-disabled`}
+            className="form-check-input"
+            name="disabled"
+            type="checkbox"
+            role="switch"
+            aria-describedby={`${id}-disabled-help`}
+            checked={disabled}
+            onChange={(event) => {
+              setDisabled(event.target.checked);
+            }}
+          />
+          <label className="form-check-label" htmlFor={`${id}-disabled`}>
+            Disabled
+          </label>
+          <div id={`${id}-disabled-help`} className="form-text">
+            A disabled user cannot sign in, and their API keys are refused. Saving ends their sessions; their keys are kept
+            for when they are enabled again.
+          </div>
+        </div>
+      </FormSection>
+
+      <UserLimits>{/* PLAN AM.7: the max upload size field goes here. */}</UserLimits>
+
+      <div className="form-save">
+        <ProblemNotice error={action.error} />
+        <div className="notice-region" role="status">
+          {said === '' ? null : (
+            <div className="alert alert-success notice form-saved">
+              <i className="bi bi-check-circle-fill" aria-hidden="true" />
+              <span className="form-saved-text">{said}</span>
+              <button type="button" className="form-saved-close" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}>
+                <i className="bi bi-x-lg" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="form-actions d-flex flex-wrap align-items-center gap-2">
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={busy || !dirty}
+            aria-describedby={`${id}-state`}
+            title={dirty ? 'Save the changes' : 'Nothing to save yet'}
+          >
+            <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">Save changes</span>
+          </button>
+          <span id={`${id}-state`} className="form-text form-save-state">
+            {dirty ? 'You have unsaved changes.' : 'No unsaved changes.'}
+          </span>
+        </div>
       </div>
+
+      <FormSection title="About" lead="Kept by CactusFS; not changed here.">
+        <dl className="facts">
+          <dt>Console password</dt>
+          <dd>{saved.has_password ? 'Set' : 'Not set'}</dd>
+          <dt>Created</dt>
+          <dd>{formatTime(saved.created_at)}</dd>
+        </dl>
+      </FormSection>
     </form>
   );
 }

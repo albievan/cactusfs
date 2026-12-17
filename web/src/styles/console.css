@@ -1605,12 +1605,6 @@ textarea[readonly] {
   font-weight: 600;
 }
 
-.danger-zone {
-  margin-top: 1.25rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--line);
-}
-
 /* Notices */
 
 .notice {
@@ -4385,6 +4379,168 @@ details[open] > summary .node-card-mark {
 .chip-unknown {
   border-style: dashed;
   color: var(--muted);
+}
+
+.name-picker-help {
+  margin: -0.15rem 0 0.2rem;
+}
+
+.name-picker-none {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+}
+
+/* A form in sections (PLAN AN.1): the settings of a user and the form that
+   makes one. Each section has a short heading and one line of what it is
+   for, a line between them; two fields or pickers side by side where there
+   is room, of one height, one under the other on a phone. Labels are short;
+   what they mean is the help (`form-text`) under each control. */
+.user-form {
+  max-width: 72rem;
+}
+
+.form-section + .form-section,
+.form-section + .form-save,
+.form-save + .form-section,
+.user-form + .form-section {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+
+.form-section-title {
+  margin: 0 0 0.15rem;
+  color: var(--night-green);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.form-section-lead {
+  margin: 0 0 0.9rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.form-section-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  align-items: start;
+  gap: 1rem 1.5rem;
+}
+
+.field-label {
+  color: var(--night-green);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.field .form-text {
+  margin-top: 0;
+}
+
+/* Roles and groups side by side end level: the list of each takes the room
+   left under its chips, and scrolls inside it. */
+.form-section-pickers {
+  align-items: stretch;
+}
+
+.form-section-pickers .name-picker {
+  display: flex;
+  flex-direction: column;
+}
+
+.form-section-pickers .name-options {
+  flex: 1 1 10rem;
+  max-height: 14rem;
+  min-height: 10rem;
+}
+
+.form-section .facts {
+  margin-bottom: 0;
+}
+
+.form-section-switch {
+  margin: 1rem 0 0;
+}
+
+.form-section-switch .form-check-label {
+  font-weight: 600;
+}
+
+.form-section-switch .form-text {
+  margin-top: 0.1rem;
+}
+
+.form-section-danger .form-section-title {
+  color: var(--danger);
+}
+
+/* What is said of a save, and the button: after the fields it saves. */
+.form-saved {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
+.form-saved-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.form-saved-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  margin: -0.35rem -0.35rem -0.35rem 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+}
+
+.form-saved-close:hover {
+  background: rgb(0 0 0 / 6%);
+}
+
+.form-save-state {
+  margin: 0;
+}
+
+/* A password and, inside its field at the right, the eye that shows it: the
+   sign-in screen's, in the colours of the console. */
+.secret-input {
+  position: relative;
+}
+
+.secret-input .form-control {
+  padding-right: 2.75rem;
+}
+
+.secret-eye {
+  position: absolute;
+  top: 50%;
+  right: 0.3rem;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--muted);
+  transform: translateY(-50%);
+}
+
+.secret-eye:hover {
+  color: var(--ink);
 }
 
 .names-editor {
