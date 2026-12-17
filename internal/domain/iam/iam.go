@@ -195,6 +195,12 @@ const (
 	// ActionPutSubBucketSettings allows changing them. Lowering the depth
 	// refuses new sub-buckets deeper than it and leaves those there.
 	ActionPutSubBucketSettings Action = "admin:PutSubBucketSettings"
+	// ActionGetUploadSettings allows reading the deployment's settings of
+	// uploads: the default maximum size of an upload (ADR-0046).
+	ActionGetUploadSettings Action = "admin:GetUploadSettings"
+	// ActionPutUploadSettings allows changing them. A user's own limit is
+	// set with the user, under ActionPutUser.
+	ActionPutUploadSettings Action = "admin:PutUploadSettings"
 	// ActionGetActivity allows seeing an activity - background work such
 	// as a bulk deletion - on "activity/<id>" (PLAN Goal AG). Who started
 	// one may see it without it (Request.Initiator).

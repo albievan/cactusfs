@@ -400,10 +400,13 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 
 // askedLater are the actions of the catalogue whose use case is written by
 // a later step of PLAN.md, each with that step: the catalogue is the
-// domain's, written first (PLAN AC.1), and the walk must not reach them
-// until the step that asks them takes them off this list.
+// domain's, written first (PLAN AC.1, AM.1), and the walk must not reach
+// them until the step that asks them takes them off this list.
 func askedLater() map[iam.Action]string {
-	return map[iam.Action]string{}
+	return map[iam.Action]string{
+		iam.ActionGetUploadSettings: "PLAN AM.4 (UploadSettingsService)",
+		iam.ActionPutUploadSettings: "PLAN AM.4 (UploadSettingsService)",
+	}
 }
 
 // askedByAdapters are the actions of the catalogue that no use case asks -

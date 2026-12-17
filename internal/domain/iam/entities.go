@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/object"
 )
 
 // maxNameLength bounds the name of a user, group, role or policy.
@@ -72,8 +73,12 @@ type User struct {
 	// Email is where a link to reset the password is sent (PLAN Goal W,
 	// ADR-0036); empty for none. It is personal data: never logged, never
 	// in an audit record.
-	Email     string
-	CreatedAt time.Time
+	Email string
+	// MaxUploadBytes is the size of the largest object the user may
+	// upload, in bytes, 1 to object.MaxMultipartSize, above or below the
+	// deployment's default; 0 means the default (ADR-0046).
+	MaxUploadBytes int64
+	CreatedAt      time.Time
 }
 
 // Validate reports whether the user is well formed.
@@ -92,6 +97,11 @@ func (u User) Validate() error {
 	if err := validateNames("policies", u.Policies); err != nil {
 		return err
 	}
+	if u.MaxUploadBytes != 0 {
+		if err := object.ValidateUploadLimit("the maximum upload size of a user", u.MaxUploadBytes); err != nil {
+			return err
+		}
+	}
 	return validateNames("roles", u.Roles)
 }
 
@@ -100,10 +110,19 @@ func (u User) Validate() error {
 // roles, policies, status, email address or time of creation. The password
 // hash is not part of it: a change of password alone is no change another
 // administrator's edit could undo, since an edit that names no password
-// keeps the one there is.
+// keeps the one there is. The upload limit is part of it only when it is
+// set (ADR-0046): the version of a user without one is what the releases
+// before compute, as members of both compute it where an entry is applied.
 func (u User) Version() string {
-	return version("user", []string{u.Name}, u.Groups, u.Roles, u.Policies,
-		[]string{strconv.FormatBool(u.Disabled), u.Email, u.CreatedAt.UTC().Format(time.RFC3339Nano)})
+	lists := [][]string{
+		{u.Name},
+		u.Groups, u.Roles, u.Policies,
+		{strconv.FormatBool(u.Disabled), u.Email, u.CreatedAt.UTC().Format(time.RFC3339Nano)},
+	}
+	if u.MaxUploadBytes != 0 {
+		lists = append(lists, []string{strconv.FormatInt(u.MaxUploadBytes, 10)})
+	}
+	return version("user", lists...)
 }
 
 // Version is a version of what is stored of the group, for a precondition.

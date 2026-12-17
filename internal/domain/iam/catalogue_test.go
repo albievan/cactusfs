@@ -632,3 +632,49 @@ func TestBucketPolicyPrincipals(t *testing.T) {
 		}
 	}
 }
+
+// TestUploadSettingsActions (ADR-0046): the deployment's default upload
+// limit is the cluster-admin's to change and the auditor's to read, through
+// "admin:Get*"; no role of buckets or objects touches it. Both actions are
+// in the catalogue, asked on "upload-settings", the read flagged so.
+func TestUploadSettingsActions(t *testing.T) {
+	t.Parallel()
+	settings := iam.Resource{Admin: "upload-settings"}
+	for role, want := range map[string][2]bool{
+		iam.RoleClusterAdmin: {true, true},
+		iam.RoleAuditor:      {true, false},
+		iam.RoleBucketAdmin:  {false, false},
+		iam.RoleReadWrite:    {false, false},
+		iam.RoleReadOnly:     {false, false},
+	} {
+		p := iam.Principal{AccessKeyID: "A", User: "u", Policies: []iam.Document{iam.BuiltInPolicies()[role]}}
+		for i, action := range []iam.Action{iam.ActionGetUploadSettings, iam.ActionPutUploadSettings} {
+			err := iam.Decide(iam.Request{Principal: p, Action: action, Resource: settings, Now: policyNow})
+			if (err == nil) != want[i] {
+				t.Errorf("%s, %s: %v, want allowed %v", role, action, err, want[i])
+			}
+		}
+	}
+	tests := []struct {
+		action iam.Action
+		name   string
+		read   bool
+	}{
+		{iam.ActionGetUploadSettings, "admin:GetUploadSettings", true},
+		{iam.ActionPutUploadSettings, "admin:PutUploadSettings", false},
+	}
+	for _, tt := range tests {
+		if string(tt.action) != tt.name {
+			t.Errorf("%s is named %s", tt.name, tt.action)
+		}
+		i := slices.IndexFunc(iam.Catalogue(), func(a iam.CatalogueAction) bool { return a.Name == tt.action })
+		if i < 0 {
+			t.Errorf("%s is not in the catalogue", tt.action)
+			continue
+		}
+		got := iam.Catalogue()[i]
+		if got.Read != tt.read || !slices.Equal(got.Resources, []string{"arn:cactusfs:admin:::upload-settings"}) {
+			t.Errorf("%s: read %v, resources %v", tt.action, got.Read, got.Resources)
+		}
+	}
+}
