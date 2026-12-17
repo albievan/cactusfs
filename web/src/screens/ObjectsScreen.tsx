@@ -22,8 +22,8 @@ import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { reasonOf } from '../ui/reason';
-import { refused } from '../ui/sections';
 import {
+  OlderNodeNesting,
   parentOfPrefix,
   pathOf,
   SUB_BUCKET_PAGE_SIZE,
@@ -131,20 +131,24 @@ interface KnownDetails {
 }
 
 /**
- * Whether a failed read of the sub-buckets of a level says only that there
- * are none to show: 404 - the prefix is a folder and no sub-bucket, or the
- * node is of a release without the listing - and 400, a prefix no
- * sub-bucket can be. Anything else is said, quietly, above the folders.
+ * Whether a failed read of the sub-buckets of a level is passed over in
+ * silence: 404 - the prefix is a folder and no sub-bucket, or the node is
+ * of a release without the listing; 400, a prefix no sub-bucket can be;
+ * 403, a caller who may not list them, who would otherwise be told so on
+ * every folder; and a node of a release before nesting (`OlderNodeNesting`),
+ * which is only met during a rolling upgrade. Anything else - 503, no
+ * answer - is said, quietly, above the folders.
  */
 function noSubBucketsHere(error: unknown): boolean {
-  return error instanceof ApiError && (error.problem.status === 404 || error.problem.status === 400);
+  return (
+    error instanceof OlderNodeNesting ||
+    (error instanceof ApiError && [400, 403, 404].includes(error.problem.status))
+  );
 }
 
 /** What the object browser says, in one quiet line, of sub-buckets it could not read. */
 function subBucketsNote(error: unknown): string {
-  return refused(error)
-    ? 'You may not list the sub-buckets here: the folders are those the objects are under.'
-    : `The sub-buckets here could not be read (${reasonOf(error, 'the request failed')}): the folders are those the objects are under.`;
+  return `The sub-buckets here could not be read (${reasonOf(error, 'the request failed')}): the folders are those the objects are under.`;
 }
 
 /** What the Objects table shows: a page of the folder, or of what a search found. */
@@ -498,9 +502,17 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // AO.1). A folder that is one of them is listed as it, once - on every
   // page, so that the level names it once.
   const withSubBuckets = sought === null && tokens.length === 0;
-  const subBucketPrefixes = new Set((subBuckets.items ?? []).map((sub) => `${pathOf(sub)}${DELIMITER}`));
-  const subBucketRows = withSubBuckets ? (subBuckets.items ?? []) : [];
+  // What the last read said: none while it failed - the rows of an earlier
+  // read may be of sub-buckets that are gone - and the folders then are
+  // those the listing has.
+  const subBucketsRead = subBuckets.error === null ? (subBuckets.items ?? []) : [];
+  const subBucketPrefixes = new Set(subBucketsRead.map((sub) => `${pathOf(sub)}${DELIMITER}`));
+  const subBucketRows = withSubBuckets ? subBucketsRead : [];
   const folders = page?.common_prefixes.filter((commonPrefix) => !subBucketPrefixes.has(commonPrefix)) ?? [];
+  // Whether the table would have no row: a page whose only folders are
+  // sub-buckets listed on the first page shows nothing on a later one.
+  const nothingShown =
+    (page === undefined || (page.objects.length === 0 && folders.length === 0)) && subBucketRows.length === 0;
   const subBucketsFailed =
     withSubBuckets && subBuckets.error !== null && !noSubBucketsHere(subBuckets.error) ? subBuckets.error : null;
   const subBucketsPending = withSubBuckets && level !== undefined && subBuckets.loading;
@@ -672,7 +684,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             </button>
           </p>
         ) : null}
-        {empty && listing.error === null && sought === null && subBucketRows.length === 0 && !subBucketsPending ? (
+        {page !== undefined && nothingShown && listing.error === null && sought === null && !subBucketsPending ? (
           <p>There is nothing here.</p>
         ) : null}
         {subBucketsFailed === null ? null : <p className="form-hint">{subBucketsNote(subBucketsFailed)}</p>}
@@ -727,7 +739,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             ) : null}
           </div>
         ) : null}
-        {(page !== undefined && !empty) || subBucketRows.length > 0 ? (
+        {!nothingShown ? (
           <div className="table-responsive grid-scroll grid-scroll-details">
             <table className={`table table-hover align-middle grid grid-keep${withAccess ? ' grid-wide' : ''}`}>
               <thead>
@@ -749,7 +761,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                     withAccess={withAccess}
                   />
                 ))}
-                {withSubBuckets ? <MoreSubBuckets pages={subBuckets} columns={columns.length} /> : null}
+                {withSubBuckets && subBuckets.error === null ? <MoreSubBuckets pages={subBuckets} columns={columns.length} /> : null}
                 {folders.map((commonPrefix) => (
                   <tr key={`prefix ${commonPrefix}`}>
                     <td className="grid-check" />

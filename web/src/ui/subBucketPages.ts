@@ -87,8 +87,15 @@ export async function readSubBucketPage(bucket: string, ask: SubBucketPageAsk, s
   return page;
 }
 
-/** What a path a sub-bucket can hold sub-buckets at is: 1 to 14 segments (the contract's `SubBucketParentValue`). */
-const PARENT_PATH = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,13}$/;
+/**
+ * What a path a sub-bucket can hold sub-buckets at is: 1 to 14 segments.
+ * It must be the `pattern` of `SubBucketParentValue` in
+ * `api/openapi/admin.yaml`, character for character - subBucketPages.test.ts
+ * reads the contract and compares.
+ */
+export const SUB_BUCKET_PARENT_PATTERN = '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,13}$';
+
+const PARENT_PATH = new RegExp(SUB_BUCKET_PARENT_PATTERN);
 
 /**
  * The sub-bucket whose sub-buckets are those of a level of the object

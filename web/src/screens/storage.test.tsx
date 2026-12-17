@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { App } from '../App';
 import { DeletionsProvider } from '../deletions/DeletionsProvider';
-import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn } from '../test/fakeApi';
+import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn, type FakeApi, type Handler } from '../test/fakeApi';
 import { UploadsProvider } from '../uploads/UploadsProvider';
 import { BucketsScreen } from './BucketsScreen';
 import { ObjectsScreen } from './ObjectsScreen';
@@ -1952,21 +1952,54 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     });
   });
 
-  it('lists the objects when the sub-buckets may not be read, with a quiet note', async () => {
-    fakeApi({
+  it('lists the objects, and says nothing, when the sub-buckets may not be read (403)', async () => {
+    const api = fakeApi({
       'GET /buckets/photos/objects': () => listingOf([object('a.txt')], ['videos/']),
       'GET /buckets/photos/subbucket-pages': () => problem(403, 'Access denied', 's3:ListSubBuckets is not allowed.'),
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    expect(
-      await screen.findByText('You may not list the sub-buckets here: the folders are those the objects are under.'),
-    ).toBeDefined();
-    expect(screen.getByText('a.txt')).toBeDefined();
+    expect(await screen.findByText('a.txt')).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
+    });
     expect(screen.getByRole('link', { name: 'videos/' }).querySelector('.bi-folder')).not.toBeNull();
     expect(screen.queryByText('sub-bucket')).toBeNull();
+    expect(screen.queryByText(/sub-buckets here/)).toBeNull();
     expect(screen.queryByText(/s3:ListSubBuckets is not allowed/)).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says nothing of a prefix the API calls no sub-bucket name (400)', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')], ['b/']),
+      'GET /buckets/photos/subbucket-pages': () => refusal(400, 'InvalidArgument', 'Invalid argument'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    expect(await screen.findByText('a.txt')).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
+    });
+    expect(screen.getByRole('link', { name: 'b/' })).toBeDefined();
+    expect(screen.queryByText(/sub-buckets here/)).toBeNull();
+  });
+
+  it('says nothing when a node of an older release lists the first level for a nested one', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('videos/intro.mp4')]),
+      // No `path`, the parent ignored: what a node before metadata level 12 answers.
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [{ name: 'videos', created_at: CREATED }] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="videos/" />);
+
+    expect(await screen.findByText('intro.mp4')).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
+    });
+    expect(screen.queryByText('sub-bucket')).toBeNull();
+    expect(screen.queryByText(/sub-buckets here/)).toBeNull();
+    expect(screen.queryByText(/older release/)).toBeNull();
   });
 
   it('lists the objects when the sub-buckets cannot be read now, and says why in one line', async () => {
@@ -2083,5 +2116,175 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create sub-bucket' }));
     expect(await screen.findByRole('link', { name: 'videos/' })).toBeDefined();
     expect(screen.queryByText('There is nothing here.')).toBeNull();
+  });
+
+  it('says that there is nothing here on a later page whose only folder is a sub-bucket listed on the first', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': (call) =>
+        call.query.get('continuation_token') === 'page-2'
+          ? listingOf([], ['videos/'])
+          : listingOf([object('a.txt')], [], { truncated: true, next_continuation_token: 'page-2' }),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByRole('link', { name: 'videos/' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText('There is nothing here.')).toBeDefined();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'videos/' })).toBeNull();
+  });
+
+  it('shows no sub-bucket of an earlier read once reading them again failed', async () => {
+    let failing = false;
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')], ['videos/']),
+      'GET /buckets/photos/subbucket-pages': () =>
+        failing ? problem(503, 'Unavailable', 'The metadata cannot be read now.') : json(200, { items: [sub('videos'), sub('empty')] }),
+      'PUT /buckets/photos/subbuckets/more': () => json(200, sub('more')),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByRole('link', { name: 'empty/' });
+
+    // Making a sub-bucket reads them again; that read fails.
+    failing = true;
+    fireEvent.click(screen.getByRole('button', { name: 'New sub-bucket' }));
+    fireEvent.change(screen.getByLabelText('Sub-bucket name'), { target: { value: 'more' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create sub-bucket' }));
+
+    expect(await screen.findByText(/^The sub-buckets here could not be read/)).toBeDefined();
+    expect(screen.queryByRole('link', { name: 'empty/' })).toBeNull();
+    expect(screen.queryByText('sub-bucket')).toBeNull();
+    // The folder the listing has is shown as one again.
+    expect(screen.getByRole('link', { name: 'videos/' }).querySelector('.bi-folder')).not.toBeNull();
+    expect(screen.getByText('a.txt')).toBeDefined();
+  });
+
+  it('says why the next page of sub-buckets could not be read, and keeps those it has', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([]),
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('start_after') === 'alpha'
+          ? problem(503, 'Unavailable', 'The metadata cannot be read now.')
+          : json(200, { items: [sub('alpha')], next_start_after: 'alpha' }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    await screen.findByRole('link', { name: 'alpha/' });
+    fireEvent.click(screen.getByRole('button', { name: 'Load more sub-buckets' }));
+    expect(await screen.findByText(/^More sub-buckets could not be read/)).toBeDefined();
+    expect(screen.getByRole('link', { name: 'alpha/' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Load more sub-buckets' })).toBeDefined();
+  });
+
+  /** Unfolds the sub-buckets of Bucket details, folded on arrival. */
+  async function unfoldSubBuckets() {
+    fireEvent.click(screen.getByRole('button', { name: /^Bucket details/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sub-buckets' }));
+  }
+
+  it('takes away the row of a sub-bucket deleted in Bucket details › Sub-buckets', async () => {
+    let listed = [sub('videos'), sub('empty')];
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: listed }),
+      'DELETE /buckets/photos/subbuckets/empty': () => {
+        listed = [sub('videos')];
+        return noContent();
+      },
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByRole('link', { name: 'empty/' });
+
+    await unfoldSubBuckets();
+    const row = (await screen.findByRole('button', { name: 'Open sub-bucket empty' })).closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: 'empty/' })).toBeNull();
+    });
+    expect(screen.getByRole('link', { name: 'videos/' })).toBeDefined();
+  });
+
+  /** The answers behind a bucket whose sub-bucket `videos` holds sub-buckets, browsed at `videos/`. */
+  function nestedRoutes(inside: () => ReturnType<typeof sub>[]): Record<string, Handler> {
+    return {
+      'GET /buckets/photos/objects': () => listingOf([object('videos/intro.mp4')]),
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('parent') === 'videos' ? json(200, { items: inside() }) : json(200, { items: [sub('videos')] }),
+      'GET /buckets/photos/subbuckets/videos': () => json(200, sub('videos')),
+      'GET /settings/sub-buckets': () => json(200, { max_depth: 15 }),
+    };
+  }
+
+  /** Opens `videos` in Bucket details › Sub-buckets and unfolds the sub-buckets inside it. */
+  async function openInsideVideos() {
+    await unfoldSubBuckets();
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket videos' }));
+    const panel = within(await screen.findByRole('region', { name: 'Sub-bucket videos' }));
+    fireEvent.click(panel.getByRole('button', { name: 'Sub-buckets inside videos' }));
+    const list = await screen.findByRole('region', { name: 'Sub-buckets inside videos' });
+    return within(list.closest('.nested-sub-buckets') as HTMLElement);
+  }
+
+  /** The reads of the sub-buckets inside `videos` so far. */
+  function insideVideosReads(api: FakeApi): number {
+    return api.callsTo('GET', '/buckets/photos/subbucket-pages').filter((call) => call.query.get('parent') === 'videos').length;
+  }
+
+  it('lists a sub-bucket made inside the one shown, asking again with it as the parent', async () => {
+    let inside = [sub('videos/2026')];
+    const api = fakeApi({
+      ...nestedRoutes(() => inside),
+      'PUT /buckets/photos/subbuckets/videos%2F2027': () => {
+        inside = [sub('videos/2026'), sub('videos/2027')];
+        return json(200, sub('videos/2027'));
+      },
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="videos/" />);
+    await screen.findByRole('link', { name: '2026/' });
+    expect(screen.queryByRole('link', { name: '2027/' })).toBeNull();
+
+    const nested = await openInsideVideos();
+    // The Objects card's read, and the one of the unfolded list.
+    await nested.findByRole('button', { name: 'Open sub-bucket videos/2026' });
+    const before = insideVideosReads(api);
+    const create = within(
+      (await nested.findByRole('heading', { name: 'Create a sub-bucket inside videos' })).closest('section') as HTMLElement,
+    );
+    fireEvent.change(create.getByLabelText('Sub-bucket name'), { target: { value: '2027' } });
+    fireEvent.click(create.getByRole('button', { name: 'Create sub-bucket' }));
+
+    const made = await screen.findByRole('link', { name: '2027/' });
+    expect(made.getAttribute('href')).toBe('#/buckets/photos?prefix=videos%2F2027%2F');
+    expect(within(made.closest('tr') as HTMLElement).getByText('sub-bucket')).toBeDefined();
+    // Both lists ask again: the nested one and the Objects card, each with `videos` as the parent.
+    await waitFor(() => {
+      expect(insideVideosReads(api)).toBe(before + 2);
+    });
+  });
+
+  it('takes away the row of a sub-bucket deleted inside the one shown', async () => {
+    let inside = [sub('videos/2026'), sub('videos/old')];
+    fakeApi({
+      ...nestedRoutes(() => inside),
+      'DELETE /buckets/photos/subbuckets/videos%2Fold': () => {
+        inside = [sub('videos/2026')];
+        return noContent();
+      },
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="videos/" />);
+    await screen.findByRole('link', { name: 'old/' });
+
+    const nested = await openInsideVideos();
+    const row = (await nested.findByRole('button', { name: 'Open sub-bucket videos/old' })).closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(nested.getByRole('button', { name: 'Yes, delete' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: 'old/' })).toBeNull();
+    });
+    expect(screen.getByRole('link', { name: '2026/' })).toBeDefined();
   });
 });
