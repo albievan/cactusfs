@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { App } from '../App';
 import { DeletionsProvider } from '../deletions/DeletionsProvider';
-import { fakeApi, json, noContent, problem, serverDeletions, signedIn } from '../test/fakeApi';
+import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn } from '../test/fakeApi';
 import { UploadsProvider } from '../uploads/UploadsProvider';
 import { BucketsScreen } from './BucketsScreen';
 import { ObjectsScreen } from './ObjectsScreen';
@@ -1523,9 +1523,12 @@ describe('object browser', () => {
     expect(within(table).getByRole('columnheader', { name: 'Uploaded by' }).className).not.toContain('grid-number');
 
     // All of it came with the one listing: no question an object. The page's
-    // other questions are of the bucket - its details and its usage - and of
-    // no object.
-    const ofObjects = api.calls.filter((call) => call.path !== '/buckets' && call.path !== '/buckets/photos/usage');
+    // other questions are of the bucket - its details, its usage and its
+    // sub-buckets (PLAN AO.1) - and of no object.
+    const ofObjects = api.calls.filter(
+      (call) =>
+        call.path !== '/buckets' && call.path !== '/buckets/photos/usage' && call.path !== '/buckets/photos/subbucket-pages',
+    );
     expect(ofObjects).toHaveLength(1);
     expect(ofObjects[0]?.query.get('access')).toBe('true');
     expect(api.callsTo('GET', '/buckets/photos/object/access')).toHaveLength(0);
@@ -1825,5 +1828,260 @@ describe('searching the objects of a bucket (PLAN AH.4)', () => {
     expect(await screen.findByText(/missing closing \)/)).toBeDefined();
     expect(screen.queryByText('2026/readme.txt')).toBeNull();
     expect(screen.queryByText(/The list could not be read again/)).toBeNull();
+  });
+});
+
+describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
+  /** A listing of one level of the bucket "photos". */
+  const listingOf = (objects: ReturnType<typeof object>[], commonPrefixes: string[] = [], more: Record<string, unknown> = {}) =>
+    json(200, { objects, common_prefixes: commonPrefixes, truncated: false, access_included: false, ...more });
+  /** A sub-bucket as a page of them has it. */
+  const sub = (path: string) => ({ name: path.split('/').at(-1) ?? path, path, created_at: CREATED });
+
+  it('lists an empty sub-bucket at the top of the bucket, marked as one, and calls nothing empty', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    const link = await screen.findByRole('link', { name: 'videos/' });
+    expect(link.getAttribute('href')).toBe('#/buckets/photos?prefix=videos%2F');
+    expect(link.querySelector('.bi-folder-symlink')).not.toBeNull();
+    const row = link.closest('tr') as HTMLTableRowElement;
+    expect(within(row).getByText('sub-bucket')).toBeDefined();
+    expect(screen.queryByText('There is nothing here.')).toBeNull();
+
+    // The first level: asked without a parent, a page of 100.
+    const [call] = api.callsTo('GET', '/buckets/photos/subbucket-pages');
+    expect(call?.query.has('parent')).toBe(false);
+    expect(call?.query.get('limit')).toBe('100');
+    expect(call?.query.has('prefix')).toBe(false);
+  });
+
+  it('lists an empty sub-bucket inside a sub-bucket under its prefix', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('videos/intro.mp4')]),
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('parent') === 'videos' ? json(200, { items: [sub('videos/2026')] }) : json(200, { items: [sub('videos')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="videos/" />);
+
+    const link = await screen.findByRole('link', { name: '2026/' });
+    expect(link.getAttribute('href')).toBe('#/buckets/photos?prefix=videos%2F2026%2F');
+    expect(screen.getByText('intro.mp4')).toBeDefined();
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').map((c) => c.query.get('parent'))).toEqual(['videos']);
+  });
+
+  it('asks nothing of a prefix no sub-bucket can be, and says nothing of a folder that is no sub-bucket', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([]),
+      'GET /buckets/photos/subbucket-pages': () => refusal(404, 'NoSuchSubBucket', 'No such sub-bucket'),
+    });
+    const { unmount } = renderObjects(<ObjectsScreen bucket="photos" prefix="Holiday Snaps/" />);
+    await screen.findByText('There is nothing here.');
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(0);
+    unmount();
+
+    renderObjects(<ObjectsScreen bucket="photos" prefix="2026/january/" />);
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
+    });
+    expect(await screen.findByText('There is nothing here.')).toBeDefined();
+    expect(screen.queryByText(/sub-buckets here/)).toBeNull();
+  });
+
+  it('lists a sub-bucket that is also a folder of the listing once, as a sub-bucket', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')], ['other/', 'videos/']),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('empty'), sub('videos')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    const videos = await screen.findAllByRole('link', { name: 'videos/' });
+    expect(videos).toHaveLength(1);
+    expect(videos[0]?.querySelector('.bi-folder-symlink')).not.toBeNull();
+    expect(screen.getByRole('link', { name: 'empty/' }).querySelector('.bi-folder-symlink')).not.toBeNull();
+    // A folder that is no sub-bucket stays a folder, below the sub-buckets.
+    const other = screen.getByRole('link', { name: 'other/' });
+    expect(other.querySelector('.bi-folder')).not.toBeNull();
+    const table = within(screen.getByRole('table'));
+    const folderNames = table.getAllByRole('link').flatMap((link) => (link.textContent?.endsWith('/') === true ? [link.textContent] : []));
+    expect(folderNames).toEqual(['empty/', 'videos/', 'other/']);
+    expect(screen.getAllByText('sub-bucket')).toHaveLength(2);
+  });
+
+  it('walks into a sub-bucket when it is opened, as into a folder', async () => {
+    const api = signedIn({
+      'GET /buckets/photos/objects': (call) =>
+        call.query.get('prefix') === 'videos/' ? listingOf([object('videos/inside.mp4')]) : listingOf([]),
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('parent') === 'videos' ? json(200, { items: [] }) : json(200, { items: [sub('videos')] }),
+    });
+    window.location.hash = '#/buckets/photos';
+    render(<App />);
+
+    const link = await screen.findByRole('link', { name: 'videos/' });
+    window.location.hash = link.getAttribute('href') ?? '';
+
+    expect(await screen.findByText('inside.mp4')).toBeDefined();
+    expect(api.callsTo('GET', '/buckets/photos/objects').at(-1)?.query.get('prefix')).toBe('videos/');
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').at(-1)?.query.get('parent')).toBe('videos');
+  });
+
+  it('offers no tick for a sub-bucket: what is selected and deleted are objects only', async () => {
+    const server = serverDeletions('photos', () => noContent());
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+      ...server.routes,
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    const row = (await screen.findByRole('link', { name: 'videos/' })).closest('tr') as HTMLTableRowElement;
+    expect(within(row).queryByRole('checkbox')).toBeNull();
+    expect(within(row).queryByRole('button')).toBeNull();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+    expect(screen.getByText('1 selected')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    expect(screen.getByRole('group', { name: 'Delete 1 object?' })).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
+    await waitFor(() => {
+      expect(server.tried).toEqual(['a.txt']);
+    });
+  });
+
+  it('lists the objects when the sub-buckets may not be read, with a quiet note', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')], ['videos/']),
+      'GET /buckets/photos/subbucket-pages': () => problem(403, 'Access denied', 's3:ListSubBuckets is not allowed.'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    expect(
+      await screen.findByText('You may not list the sub-buckets here: the folders are those the objects are under.'),
+    ).toBeDefined();
+    expect(screen.getByText('a.txt')).toBeDefined();
+    expect(screen.getByRole('link', { name: 'videos/' }).querySelector('.bi-folder')).not.toBeNull();
+    expect(screen.queryByText('sub-bucket')).toBeNull();
+    expect(screen.queryByText(/s3:ListSubBuckets is not allowed/)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('lists the objects when the sub-buckets cannot be read now, and says why in one line', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => problem(503, 'Unavailable', 'The metadata cannot be read now.'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    expect(await screen.findByText(/^The sub-buckets here could not be read/)).toBeDefined();
+    expect(screen.getByText('a.txt')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows the sub-buckets even when the objects may not be listed', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => problem(403, 'Access denied'),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    expect(await screen.findByRole('link', { name: 'videos/' })).toBeDefined();
+    expect(screen.getByText(/You may not list the objects of this bucket/)).toBeDefined();
+  });
+
+  it('lists the sub-buckets on the first page of a level only, and pages the objects as before', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': (call) =>
+        call.query.get('continuation_token') === 'page-2'
+          ? listingOf([object('b.txt')], ['videos/'])
+          : listingOf([object('a.txt')], [], { truncated: true, next_continuation_token: 'page-2' }),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    await screen.findByText('a.txt');
+    expect(await screen.findByRole('link', { name: 'videos/' })).toBeDefined();
+    expect(screen.getByText('Page 1')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByText('b.txt');
+    expect(screen.queryByText('a.txt')).toBeNull();
+    expect(screen.getByText('Page 2')).toBeDefined();
+    expect(api.callsTo('GET', '/buckets/photos/objects').at(-1)?.query.get('continuation_token')).toBe('page-2');
+    // Listed on the first page, it is not listed again as a folder of the second.
+    expect(screen.queryByRole('link', { name: 'videos/' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    await screen.findByText('a.txt');
+    expect(screen.getByRole('link', { name: 'videos/' })).toBeDefined();
+    expect(api.callsTo('GET', '/buckets/photos/objects').at(-1)?.query.has('continuation_token')).toBe(false);
+    // Turning the pages of objects reads the sub-buckets no more.
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
+  });
+
+  it('reads the next page of sub-buckets when asked, after the last one shown', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([]),
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.get('start_after') === 'alpha'
+          ? json(200, { items: [sub('beta')] })
+          : json(200, { items: [sub('alpha')], next_start_after: 'alpha' }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    await screen.findByRole('link', { name: 'alpha/' });
+    fireEvent.click(screen.getByRole('button', { name: 'Load more sub-buckets' }));
+    expect(await screen.findByRole('link', { name: 'beta/' })).toBeDefined();
+    expect(screen.getByRole('link', { name: 'alpha/' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Load more sub-buckets' })).toBeNull();
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').at(-1)?.query.get('start_after')).toBe('alpha');
+  });
+
+  it('shows only what a search found while it is shown, and the sub-buckets again once it is cleared', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+      'GET /search': () =>
+        json(200, {
+          results: [{ kind: 'object', bucket: 'photos', key: 'videos/clip.mp4', size: 10, etag: '"e"', last_modified: CREATED }],
+          match: 'substring',
+          examined: 2,
+          complete: true,
+        }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByRole('link', { name: 'videos/' });
+
+    fireEvent.change(screen.getByLabelText('Search objects in photos'), { target: { value: 'video' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText('videos/clip.mp4')).toBeDefined();
+    expect(screen.queryByRole('link', { name: 'videos/' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(await screen.findByRole('link', { name: 'videos/' })).toBeDefined();
+  });
+
+  it('lists a sub-bucket made from the browser at once', async () => {
+    let made = false;
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: made ? [sub('videos')] : [] }),
+      'PUT /buckets/photos/subbuckets/videos': () => {
+        made = true;
+        return json(200, sub('videos'));
+      },
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByText('There is nothing here.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'New sub-bucket' }));
+    fireEvent.change(screen.getByLabelText('Sub-bucket name'), { target: { value: 'videos' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create sub-bucket' }));
+    expect(await screen.findByRole('link', { name: 'videos/' })).toBeDefined();
+    expect(screen.queryByText('There is nothing here.')).toBeNull();
   });
 });

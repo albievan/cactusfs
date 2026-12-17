@@ -22,6 +22,15 @@ import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { reasonOf } from '../ui/reason';
+import { refused } from '../ui/sections';
+import {
+  parentOfPrefix,
+  pathOf,
+  SUB_BUCKET_PAGE_SIZE,
+  SubBucketsChanged,
+  useSubBucketPages,
+  type SubBucketPages,
+} from '../ui/subBucketPages';
 import { taggingOf, tagsOf, withRequired, type TagRow } from '../ui/tags';
 import { useUploadList, useUploads } from '../uploads/context';
 import { UPLOADS_AT_ONCE } from '../uploads/engine';
@@ -121,6 +130,23 @@ interface KnownDetails {
   metadata: ObjectMetadata;
 }
 
+/**
+ * Whether a failed read of the sub-buckets of a level says only that there
+ * are none to show: 404 - the prefix is a folder and no sub-bucket, or the
+ * node is of a release without the listing - and 400, a prefix no
+ * sub-bucket can be. Anything else is said, quietly, above the folders.
+ */
+function noSubBucketsHere(error: unknown): boolean {
+  return error instanceof ApiError && (error.problem.status === 404 || error.problem.status === 400);
+}
+
+/** What the object browser says, in one quiet line, of sub-buckets it could not read. */
+function subBucketsNote(error: unknown): string {
+  return refused(error)
+    ? 'You may not list the sub-buckets here: the folders are those the objects are under.'
+    : `The sub-buckets here could not be read (${reasonOf(error, 'the request failed')}): the folders are those the objects are under.`;
+}
+
 /** What the Objects table shows: a page of the folder, or of what a search found. */
 interface Shown {
   page: ObjectList;
@@ -206,6 +232,12 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
     [bucket, prefix, token, sought],
   );
   const listing = useLoad(load);
+  // The sub-buckets of this level, empty or not (PLAN AO.1): at the top of
+  // the bucket those of the first level, under `a/` those inside `a`. Who is
+  // shown which is the API's to say; a level that cannot be a sub-bucket is
+  // not asked about.
+  const level = parentOfPrefix(prefix);
+  const subBuckets = useSubBucketPages(bucket, '', SUB_BUCKET_PAGE_SIZE, level ?? '', level !== undefined);
   // A search the API would not run - a regular expression it cannot read -
   // is said under the field, and what was shown before is not shown with it.
   const searchRefused =
@@ -461,6 +493,17 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   }
   const nextToken = page?.truncated === true ? page.next_continuation_token : undefined;
   const empty = page !== undefined && page.objects.length === 0 && page.common_prefixes.length === 0;
+  // The sub-buckets of the level are listed above its folders and objects,
+  // on the first page of the folder and not while a search is shown (PLAN
+  // AO.1). A folder that is one of them is listed as it, once - on every
+  // page, so that the level names it once.
+  const withSubBuckets = sought === null && tokens.length === 0;
+  const subBucketPrefixes = new Set((subBuckets.items ?? []).map((sub) => `${pathOf(sub)}${DELIMITER}`));
+  const subBucketRows = withSubBuckets ? (subBuckets.items ?? []) : [];
+  const folders = page?.common_prefixes.filter((commonPrefix) => !subBucketPrefixes.has(commonPrefix)) ?? [];
+  const subBucketsFailed =
+    withSubBuckets && subBuckets.error !== null && !noSubBucketsHere(subBuckets.error) ? subBuckets.error : null;
+  const subBucketsPending = withSubBuckets && level !== undefined && subBuckets.loading;
   // Whether the bucket holds nothing to delete, as far as is known: its usage
   // counted no object to the end, or the top of it lists nothing.
   const bucketEmpty =
@@ -478,7 +521,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   const columns = columnsOf(withAccess);
 
   return (
-    <>
+    <SubBucketsChanged.Provider value={subBuckets.reload}>
       <h1>{bucket}</h1>
       <Breadcrumbs bucket={bucket} prefix={prefix} />
       {/* A listing refused is no failure: the caller may still upload, or make a sub-bucket (PLAN Goal U). */}
@@ -629,7 +672,10 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             </button>
           </p>
         ) : null}
-        {empty && listing.error === null && sought === null ? <p>There is nothing here.</p> : null}
+        {empty && listing.error === null && sought === null && subBucketRows.length === 0 && !subBucketsPending ? (
+          <p>There is nothing here.</p>
+        ) : null}
+        {subBucketsFailed === null ? null : <p className="form-hint">{subBucketsNote(subBucketsFailed)}</p>}
         {listingRefused && page === undefined ? (
           <p role="status">You may not list the objects of this bucket. You can still upload, and make a sub-bucket, where you are allowed to.</p>
         ) : null}
@@ -681,7 +727,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             ) : null}
           </div>
         ) : null}
-        {page !== undefined && !empty ? (
+        {(page !== undefined && !empty) || subBucketRows.length > 0 ? (
           <div className="table-responsive grid-scroll grid-scroll-details">
             <table className={`table table-hover align-middle grid grid-keep${withAccess ? ' grid-wide' : ''}`}>
               <thead>
@@ -694,7 +740,17 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                 </tr>
               </thead>
               <tbody>
-                {page.common_prefixes.map((commonPrefix) => (
+                {subBucketRows.map((sub) => (
+                  <SubBucketRow
+                    key={`sub-bucket ${pathOf(sub)}`}
+                    bucket={bucket}
+                    path={pathOf(sub)}
+                    name={sub.name}
+                    withAccess={withAccess}
+                  />
+                ))}
+                {withSubBuckets ? <MoreSubBuckets pages={subBuckets} columns={columns.length} /> : null}
+                {folders.map((commonPrefix) => (
                   <tr key={`prefix ${commonPrefix}`}>
                     <td className="grid-check" />
                     <td data-label="Name">
@@ -713,7 +769,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                     <td data-label="Actions">-</td>
                   </tr>
                 ))}
-                {page.objects.map((object, index) => (
+                {page?.objects.map((object, index) => (
                   <ObjectRow
                     key={`object ${object.key}`}
                     bucket={bucket}
@@ -776,7 +832,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
           <span>Page {tokens.length + 1}</span>
         </div>
       </section>
-    </>
+    </SubBucketsChanged.Provider>
   );
 }
 
@@ -1374,6 +1430,87 @@ function ObjectAccessFacts({ bucket, objectKey }: { bucket: string; objectKey: s
         minute or so after it was made, and a node that fails loses what it had counted and not yet recorded.
       </p>
     </section>
+  );
+}
+
+interface SubBucketRowProps {
+  /** The bucket it is a sub-bucket of. */
+  bucket: string;
+  /** Its whole path: `a/b`. */
+  path: string;
+  /** Its name: the last segment of the path. */
+  name: string;
+  /** Whether the grid has the columns of who uploaded and downloaded. */
+  withAccess: boolean;
+}
+
+/**
+ * The row of a sub-bucket of the level shown (PLAN AO.1): a folder that is
+ * there whether anything was stored under it or not, marked as a
+ * sub-bucket. Opening it walks into its prefix as a folder's link does. It
+ * has no tick: it is no object, and a sub-bucket is deleted in Bucket
+ * details › Sub-buckets.
+ */
+function SubBucketRow({ bucket, path, name, withAccess }: SubBucketRowProps) {
+  return (
+    <tr className="grid-sub-bucket">
+      <td className="grid-check" />
+      <td data-label="Name">
+        <a
+          className="btn btn-link-row"
+          href={routeHref(['buckets', bucket], { prefix: `${path}${DELIMITER}` })}
+          title="Open this sub-bucket"
+        >
+          <i className="bi bi-folder-symlink" aria-hidden="true" />
+          {name}
+          {DELIMITER}
+        </a>{' '}
+        <span
+          className="badge text-bg-light"
+          title="A registered prefix with a policy of its own, listed even while nothing is stored in it. It is deleted, once empty, in Bucket details › Sub-buckets."
+        >
+          sub-bucket
+        </span>
+      </td>
+      <td data-label="Size">-</td>
+      <td data-label="Last modified">-</td>
+      {withAccess ? <AccessCells access={undefined} /> : null}
+      <td data-label="Actions">-</td>
+    </tr>
+  );
+}
+
+/**
+ * The row under the sub-buckets of a level with "Load more" where another
+ * page of them follows, and why the last ask for one failed. Nothing
+ * otherwise.
+ */
+function MoreSubBuckets({ pages, columns }: { pages: SubBucketPages; columns: number }) {
+  if (pages.items === undefined || (!pages.more && pages.moreError === null)) {
+    return null;
+  }
+  return (
+    <tr className="grid-sub-bucket-more">
+      <td colSpan={columns}>
+        {pages.moreError === null ? null : (
+          <p className="form-hint">
+            More sub-buckets could not be read ({reasonOf(pages.moreError, 'the request failed')}).
+          </p>
+        )}
+        {pages.more ? (
+          <button
+            type="button"
+            className="btn btn-outline-secondary btn-sm"
+            disabled={pages.loadingMore}
+            onClick={pages.loadMore}
+            title="Show the next sub-buckets of this level"
+          >
+            <i className="bi bi-chevron-down" aria-hidden="true" />{' '}
+            <span className="btn-text">{pages.loadingMore ? 'Loading…' : 'Load more sub-buckets'}</span>
+          </button>
+        ) : null}
+      </td>
+    </tr>
   );
 }
 

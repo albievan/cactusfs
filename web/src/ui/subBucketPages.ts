@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import { api, unwrap, type SubBucketPage, type SubBucketSettings, type SubBucketSummary } from '../api/client';
 import { useLoad } from './hooks';
@@ -85,6 +85,41 @@ export async function readSubBucketPage(bucket: string, ask: SubBucketPageAsk, s
     throw new OlderNodeNesting(ask.parent);
   }
   return page;
+}
+
+/** What a path a sub-bucket can hold sub-buckets at is: 1 to 14 segments (the contract's `SubBucketParentValue`). */
+const PARENT_PATH = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,13}$/;
+
+/**
+ * The sub-bucket whose sub-buckets are those of a level of the object
+ * browser: "" at the top of the bucket, `a/b` under the prefix `a/b/`.
+ * Undefined for a prefix no sub-bucket can be - one not ending in a slash,
+ * with an empty segment or a name no sub-bucket can have, or 15 levels
+ * deep: nothing is asked of the API for it. Whether `a/b` is a sub-bucket
+ * is the API's to say (404 `NoSuchSubBucket` when it is not).
+ */
+export function parentOfPrefix(prefix: string): string | undefined {
+  if (prefix === '') {
+    return '';
+  }
+  if (!prefix.endsWith('/')) {
+    return undefined;
+  }
+  const path = prefix.slice(0, -1);
+  return PARENT_PATH.test(path) ? path : undefined;
+}
+
+/**
+ * Told when a sub-bucket was made or deleted from a part of a screen, so
+ * that another part of it that lists sub-buckets reads them again - the
+ * object browser lists those of its level as folders. Outside a provider
+ * nobody is told.
+ */
+export const SubBucketsChanged = createContext<() => void>(() => undefined);
+
+/** What to call once a sub-bucket was made or deleted. */
+export function useSubBucketsChanged(): () => void {
+  return useContext(SubBucketsChanged);
 }
 
 /**
@@ -199,17 +234,21 @@ interface Further {
  * further one when it is asked for. Who is shown which is the API's to say;
  * a page may hold fewer than asked and still be followed by another. A new
  * prefix, or reading again, starts from the first page. With `parent` the
- * sub-buckets inside that one are read (ADR-0039).
+ * sub-buckets inside that one are read (ADR-0039). With `ask` false
+ * nothing is asked and the list is empty: for a level that cannot hold
+ * sub-buckets.
  */
 export function useSubBucketPages(
   bucket: string,
   prefix: string,
   limit = SUB_BUCKET_PAGE_SIZE,
   parent = '',
+  ask = true,
 ): SubBucketPages {
   const load = useCallback(
-    (signal: AbortSignal) => readSubBucketPage(bucket, { parent, prefix, limit }, signal),
-    [bucket, prefix, limit, parent],
+    (signal: AbortSignal): Promise<SubBucketPage> =>
+      ask ? readSubBucketPage(bucket, { parent, prefix, limit }, signal) : Promise.resolve({ items: [] }),
+    [bucket, prefix, limit, parent, ask],
   );
   const first = useLoad(load);
   // The pages after the first, kept with the first page they follow: once

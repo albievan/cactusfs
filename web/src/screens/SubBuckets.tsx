@@ -34,6 +34,7 @@ import {
   useDebounced,
   useSubBucketDepth,
   useSubBucketPages,
+  useSubBucketsChanged,
   type SubBucketPages,
 } from '../ui/subBucketPages';
 import { PathCrumbs } from '../ui/SubBucketTree';
@@ -175,6 +176,7 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
   // Asked for once the typing stops, not at every key.
   const asked = useDebounced(filter);
   const list = useSubBucketPages(bucket, asked);
+  const changed = useSubBucketsChanged();
   const removal = useAction();
   // The catalogue, read once for the page when a policy is first touched, never as it is shown.
   const tools = useSharedPolicyTools();
@@ -194,8 +196,9 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
         // The row, with the button the keyboard was on, goes: the list takes it.
         listRef.current?.focus();
       } finally {
-        // Deleted or not, the list says what is there now.
+        // Deleted or not, the list says what is there now - and so do the folders of the object browser.
         list.reload();
+        changed();
       }
     });
   };
@@ -642,6 +645,7 @@ function NestedSubBucketsBody({ bucket, parent, tools, onOpen }: NestedSubBucket
   const [filter, setFilter] = useState('');
   const asked = useDebounced(filter);
   const list = useSubBucketPages(bucket, asked, SUB_BUCKET_PAGE_SIZE, parent);
+  const changed = useSubBucketsChanged();
   const depth = useSubBucketDepth();
   const removal = useAction();
   const [deleting, setDeleting] = useState('');
@@ -652,6 +656,7 @@ function NestedSubBucketsBody({ bucket, parent, tools, onOpen }: NestedSubBucket
         await unwrap(api.DELETE('/buckets/{bucket}/subbuckets/{name}', { params: { path: { bucket, name: path } } }));
       } finally {
         list.reload();
+        changed();
       }
     });
   };
@@ -751,6 +756,8 @@ export function CreateSubBucket({ bucket, parent = '', shown, tools, onCreated, 
   const ruleId = useId();
   const policyId = useId();
   const action = useAction();
+  // The object browser lists the new one among its folders.
+  const changed = useSubBucketsChanged();
   const [name, setName] = useState(initialName);
   // The whole path of the sub-bucket the form makes: the name, inside `parent`.
   const path = childPath(parent, name);
@@ -836,6 +843,7 @@ export function CreateSubBucket({ bucket, parent = '', shown, tools, onCreated, 
       setText('');
       setMade(`Sub-bucket ${parent === '' ? answer.name : created} created.`);
       onCreated();
+      changed();
     });
   };
 
