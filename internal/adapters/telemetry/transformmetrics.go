@@ -30,7 +30,8 @@ func transformOutcomes() []string {
 func transformReasons() []string {
 	return []string{
 		string(app.ReasonNoMatch), string(app.ReasonOwnerGone), string(app.ReasonAccessDenied), string(app.ReasonNoTargetBucket),
-		string(app.ReasonNoTargetSubBucket), string(app.ReasonSubBucketTooDeep), string(app.ReasonQuota), string(app.ReasonSSEC), string(app.ReasonTransformOutput), string(app.ReasonReplica),
+		string(app.ReasonNoTargetSubBucket), string(app.ReasonSubBucketTooDeep), string(app.ReasonQuota), string(app.ReasonTooLarge),
+		string(app.ReasonSSEC), string(app.ReasonTransformOutput), string(app.ReasonReplica),
 		string(app.ReasonSourceGone), string(app.ReasonRejected), string(app.ReasonGaveUp),
 	}
 }

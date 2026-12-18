@@ -48,6 +48,9 @@ func (t *Telemetry) ObserveAdmin(ctx context.Context, o adminapi.Observation) {
 	code := strconv.Itoa(o.Status)
 	t.adminRequests.WithLabelValues(o.Operation, code).Inc()
 	t.adminSeconds.WithLabelValues(o.Operation).Observe(o.Duration.Seconds())
+	if o.OverUploadLimit {
+		t.uploadLimitRefusals.WithLabelValues(apiAdmin).Inc()
+	}
 
 	span := trace.SpanFromContext(ctx)
 	span.SetName("admin " + o.Operation)
@@ -65,6 +68,9 @@ func (t *Telemetry) ObserveS3(ctx context.Context, o s3api.Observation) {
 	t.requestSeconds.WithLabelValues(o.Operation).Observe(o.Duration.Seconds())
 	t.requestBytes.WithLabelValues(o.Operation, "in").Add(float64(o.BytesIn))
 	t.requestBytes.WithLabelValues(o.Operation, "out").Add(float64(o.BytesOut))
+	if o.OverUploadLimit {
+		t.uploadLimitRefusals.WithLabelValues(apiS3).Inc()
+	}
 
 	span := trace.SpanFromContext(ctx)
 	span.SetName("s3." + o.Operation)

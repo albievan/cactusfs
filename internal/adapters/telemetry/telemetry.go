@@ -91,19 +91,22 @@ type Telemetry struct {
 	requestSeconds *prometheus.HistogramVec
 	requestBytes   *prometheus.CounterVec
 	adminRequests  *prometheus.CounterVec
-	adminSeconds   *prometheus.HistogramVec
-	portCalls      *prometheus.CounterVec
-	portSeconds    *prometheus.HistogramVec
-	healObjects    *prometheus.CounterVec
-	healShards     prometheus.Counter
-	scrubPasses    prometheus.Counter
-	scrubObjects   prometheus.Counter
-	scrubBytes     prometheus.Counter
-	gcPasses       prometheus.Counter
-	gcRemoved      prometheus.Counter
-	lifecycle      *prometheus.CounterVec
-	accessDropped  prometheus.Counter
-	events         *prometheus.CounterVec
+	// uploadLimitRefusals counts the uploads refused for an upload limit
+	// (ADR-0046), by API.
+	uploadLimitRefusals *prometheus.CounterVec
+	adminSeconds        *prometheus.HistogramVec
+	portCalls           *prometheus.CounterVec
+	portSeconds         *prometheus.HistogramVec
+	healObjects         *prometheus.CounterVec
+	healShards          prometheus.Counter
+	scrubPasses         prometheus.Counter
+	scrubObjects        prometheus.Counter
+	scrubBytes          prometheus.Counter
+	gcPasses            prometheus.Counter
+	gcRemoved           prometheus.Counter
+	lifecycle           *prometheus.CounterVec
+	accessDropped       prometheus.Counter
+	events              *prometheus.CounterVec
 	// Quotas (ADR-0024): writes refused, and recounts that found other
 	// totals than were kept.
 	quotaRefusals prometheus.Counter
@@ -159,6 +162,7 @@ func New(ctx context.Context, cfg Config) (*Telemetry, error) {
 	t.adminRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "cactusfs_admin_requests_total", Help: "Management API requests by operation and HTTP status code.",
 	}, []string{"operation", "code"})
+	t.uploadLimitRefusals = newUploadLimitRefusals()
 	t.adminSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "cactusfs_admin_request_duration_seconds", Help: "Duration of management API requests by operation.",
 		Buckets: prometheus.ExponentialBuckets(0.001, 4, 9),
@@ -242,7 +246,7 @@ func New(ctx context.Context, cfg Config) (*Telemetry, error) {
 	t.updates = newUpdateMetrics()
 	collected := append(append(t.updates.collectors(), t.replication.collectors()...), t.transform.collectors()...)
 	for _, collector := range append([]prometheus.Collector{
-		buildInfo, t.requests, t.requestSeconds, t.requestBytes, t.adminRequests, t.adminSeconds, t.portCalls, t.portSeconds,
+		buildInfo, t.requests, t.requestSeconds, t.requestBytes, t.adminRequests, t.adminSeconds, t.uploadLimitRefusals, t.portCalls, t.portSeconds,
 		t.healObjects, t.healShards, t.scrubPasses, t.scrubObjects, t.scrubBytes, t.gcPasses, t.gcRemoved, t.lifecycle, t.accessDropped, t.events,
 		t.quotaRefusals, t.usageDrift, t.deliveryAttempts, t.egressRefusals, t.delivery, t.rpcRequests, t.rpcSeconds, t.handshakes, t.state, t.background,
 		collectors.NewGoCollector(),

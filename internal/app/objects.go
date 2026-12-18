@@ -524,6 +524,17 @@ func (c streamCap) refusal() error {
 	return &object.TooLargeError{Limit: c.limit}
 }
 
+// UploadLimit returns the size of the largest object principal may upload,
+// in bytes, as the state is now (ADR-0046): what the console tells its user
+// before a file is sent. Every upload is judged again when it is made.
+func (s *ObjectService) UploadLimit(ctx context.Context, principal iam.Principal) (int64, error) {
+	limit, err := s.uploadLimit(ctx, principal)
+	if err != nil {
+		return 0, fmt.Errorf("object.UploadLimit: %w", err)
+	}
+	return limit, nil
+}
+
 // uploadLimit returns the size of the largest object principal may upload,
 // as the state is when the request begins (ADR-0046): a user's own limit,
 // or the deployment's default; root, a service and a node have no user

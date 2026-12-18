@@ -214,7 +214,7 @@ var wiredKinds = []string{
 	"ports.AuditLog", "ports.SessionStore", "ports.IdempotencyStore", "ports.PasswordHasher", "ports.IdentityProvider",
 	"ports.EventPublisher", "ports.ClusterView", "app.BucketPolicySource", "ports.TargetStore", "ports.SubBucketLister", "ports.SubBucketStore",
 	"ports.ReleaseVerifier", "ports.Upgrader", "ports.BucketUsageStore", "ports.Outbox", "ports.DeliveryStatusReader",
-	"ports.ReplicationStore", "ports.TransformStatusReader", "ports.SubBucketSettingsStore", "app.TransformSubBuckets",
+	"ports.ReplicationStore", "ports.TransformStatusReader", "ports.SubBucketSettingsStore", "ports.UploadSettingsStore", "app.TransformSubBuckets",
 }
 
 // TestEveryPortIsWiredThroughItsDecorator: a node on its own, started as

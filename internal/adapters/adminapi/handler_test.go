@@ -318,6 +318,8 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		Index: meta, Buckets: meta, Uploads: meta, Drives: drives, Codec: porttest.NewCodec(), KMS: kms,
 		Authz: authz, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
 		Access: f.access, AccessStore: meta, TagDefinitions: meta, Usage: meta, Quota: f.quotas,
+		// Upload limits are read where users are (ADR-0046).
+		UploadLimits: f.store,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -377,6 +379,9 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		// How deep sub-buckets nest (ADR-0039) carries its audit record to
 		// the trail, as targets do.
 		SubBucketSettings: app.NewSubBucketSettingsService(meta, authz, f.auditor),
+		// The default upload limit (ADR-0046) carries its audit record to
+		// the trail, as a user's limit does.
+		UploadSettings: app.NewUploadSettingsService(f.store, authz, f.auditor),
 		// The catalogue of tags carries its audit record to the trail, as
 		// targets do.
 		TagDefinitions: app.NewTagDefinitionService(app.TagDefinitionServiceConfig{Store: meta, Authz: authz, Auditor: f.auditor, Clock: f.clock}),

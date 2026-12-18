@@ -476,6 +476,7 @@ Prometheus client and are not listed.
 | `cactusfs_s3_request_duration_seconds` | histogram | `operation` | duration of S3 requests |
 | `cactusfs_s3_request_bytes_total` | counter | `operation`, `direction` | bytes received from (`in`) and sent to (`out`) S3 clients |
 | `cactusfs_admin_requests_total` | counter | `operation`, `code` | management API requests by route and HTTP status |
+| `cactusfs_upload_limit_refusals_total` | counter | `api` | uploads refused for being larger than the caller's upload limit (ADR-0046), by the API that refused them (`s3`, `admin`); no user or bucket is named, and a refusal is not audited |
 | `cactusfs_admin_request_duration_seconds` | histogram | `operation` | duration of management API requests |
 | `cactusfs_port_calls_total` | counter | `port`, `method`, `result` | calls across an outbound port; `result` is `ok` or `error` |
 | `cactusfs_port_call_duration_seconds` | histogram | `port`, `method` | duration of calls across an outbound port |

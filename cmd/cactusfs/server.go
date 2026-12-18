@@ -206,7 +206,7 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 	if cfg.Roles.Has(cluster.RoleGateway) {
 		admin.Handle(adminapi.BasePath+"/", tel.TraceAdmin(adminapi.NewHandler(adminapi.Config{
 			Buckets: n.buckets, Objects: n.objects, Search: n.search, IAM: n.iam, Sessions: n.sessions, Cluster: n.cluster,
-			Settings: n.settings, SubBuckets: n.subBuckets, SubBucketSettings: n.subBucketSettings, Targets: n.targets, TagDefinitions: n.tagDefinitions, Updates: n.updates,
+			Settings: n.settings, SubBuckets: n.subBuckets, SubBucketSettings: n.subBucketSettings, UploadSettings: n.uploadSettings, Targets: n.targets, TagDefinitions: n.tagDefinitions, Updates: n.updates,
 			Quotas: n.quotas, Counter: n.counter, Notifications: n.notifications, Replication: n.replication,
 			PolicyTools: n.policyTools, Explain: n.explain, BucketLinks: n.bucketLinks,
 			MailSettings: n.mailSettings, PasswordResets: n.passwordResets, Activities: n.activities, Transforms: n.transforms,

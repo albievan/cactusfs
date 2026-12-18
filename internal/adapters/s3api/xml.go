@@ -24,6 +24,11 @@ type errorResponse struct {
 	Message   string   `xml:"Message"`
 	Resource  string   `xml:"Resource"`
 	RequestID string   `xml:"RequestId"`
+	// ProposedSize and MaxSizeAllowed are said of an EntityTooLarge when
+	// they are known: the size of the upload, and the upload limit it is
+	// over (ADR-0046).
+	ProposedSize   int64 `xml:"ProposedSize,omitempty"`
+	MaxSizeAllowed int64 `xml:"MaxSizeAllowed,omitempty"`
 }
 
 type owner struct {

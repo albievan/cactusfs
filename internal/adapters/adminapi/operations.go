@@ -70,7 +70,10 @@ func (o *operations) SignIn(ctx context.Context, request api.SignInRequestObject
 	// locked, which is longer than to its timeout: it is what unlocks.
 	cookie := httpsession.Cookie(signed.Token, signed.CookieExpires).String()
 	return api.SignIn200JSONResponse{
-		Body:    api.Session{User: signed.User, CsrfToken: signed.CSRFToken, ExpiresAt: signed.ExpiresAt, Server: o.server()},
+		Body: api.Session{
+			User: signed.User, CsrfToken: signed.CSRFToken, ExpiresAt: signed.ExpiresAt, Server: o.server(),
+			MaxUploadBytes: o.uploadLimitOf(ctx, iam.Principal{User: signed.User}),
+		},
 		Headers: api.SignIn200ResponseHeaders{SetCookie: &cookie},
 	}, nil
 }
@@ -103,6 +106,7 @@ func (o *operations) GetSession(ctx context.Context, _ api.GetSessionRequestObje
 	} else {
 		identity.AccessKeyId = &info.principal.AccessKeyID
 	}
+	identity.MaxUploadBytes = o.uploadLimitOf(ctx, info.principal)
 	return api.GetSession200JSONResponse(identity), nil
 }
 
@@ -159,7 +163,10 @@ func (o *operations) UnlockSession(ctx context.Context, request api.UnlockSessio
 	}
 	cookie := httpsession.Cookie(unlocked.Token, unlocked.CookieExpires).String()
 	return api.UnlockSession200JSONResponse{
-		Body:    api.Session{User: unlocked.User, CsrfToken: unlocked.CSRFToken, ExpiresAt: unlocked.ExpiresAt, Server: o.server()},
+		Body: api.Session{
+			User: unlocked.User, CsrfToken: unlocked.CSRFToken, ExpiresAt: unlocked.ExpiresAt, Server: o.server(),
+			MaxUploadBytes: o.uploadLimitOf(ctx, iam.Principal{User: unlocked.User}),
+		},
 		Headers: api.UnlockSession200ResponseHeaders{SetCookie: &cookie},
 	}, nil
 }
@@ -638,11 +645,17 @@ func timeOrNil(t time.Time) *time.Time {
 
 func userOf(u iam.User) api.User {
 	policies, version := names(u.Policies), u.Version()
-	return api.User{
+	out := api.User{
 		Name: u.Name, Groups: names(u.Groups), Roles: names(u.Roles), Disabled: u.Disabled,
 		HasPassword: u.PasswordHash != "", CreatedAt: u.CreatedAt, Email: stringOrNil(u.Email),
 		Policies: &policies, Version: &version,
 	}
+	// Absent when the user has none, and is held to the default.
+	if u.MaxUploadBytes != 0 {
+		limit := u.MaxUploadBytes
+		out.MaxUploadBytes = &limit
+	}
+	return out
 }
 
 // ListUsers implements api.StrictServerInterface.
@@ -664,12 +677,9 @@ func (o *operations) CreateUser(ctx context.Context, request api.CreateUserReque
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
 	b := request.Body
-	if b.MaxUploadBytes != nil {
-		return nil, uploadLimitNotYet()
-	}
 	u, err := o.h.cfg.IAM.CreateUser(ctx, who(ctx), app.UserInput{
 		Name: b.Name, Groups: optional(b.Groups), Roles: optional(b.Roles), Disabled: optional(b.Disabled), Password: optional(b.Password),
-		Email: b.Email, Policies: b.Policies,
+		Email: b.Email, Policies: b.Policies, MaxUploadBytes: b.MaxUploadBytes,
 	})
 	if err != nil {
 		return nil, err
@@ -692,42 +702,18 @@ func (o *operations) UpdateUser(ctx context.Context, request api.UpdateUserReque
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
 	b := request.Body
-	if b.MaxUploadBytes != nil {
-		return nil, uploadLimitNotYet()
-	}
 	version, err := versionOf(request.Params.IfMatch)
 	if err != nil {
 		return nil, err
 	}
 	u, err := o.h.cfg.IAM.UpdateUser(ctx, who(ctx), app.UserInput{
 		Name: request.Name, Groups: b.Groups, Roles: b.Roles, Disabled: b.Disabled, Password: optional(b.Password),
-		Email: b.Email, Policies: b.Policies, IfMatch: version,
+		Email: b.Email, Policies: b.Policies, MaxUploadBytes: b.MaxUploadBytes, IfMatch: version,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return api.UpdateUser200JSONResponse(userOf(u)), nil
-}
-
-// --- upload limits (ADR-0046) ---
-//
-// The default maximum size of an upload and a user's own limit are in the
-// contract (PLAN AM.2) before their use cases and entry schema 13 (AM.3 to
-// AM.6). Until then a request that would set or read one is answered 501
-// and saves nothing - never a user made or changed without the limit it
-// names.
-
-// uploadLimitNotYet is the answer of an operation on an upload limit.
-func uploadLimitNotYet() error { return notYet("upload limits") }
-
-// GetUploadSettings implements api.StrictServerInterface.
-func (o *operations) GetUploadSettings(context.Context, api.GetUploadSettingsRequestObject) (api.GetUploadSettingsResponseObject, error) {
-	return nil, uploadLimitNotYet()
-}
-
-// PutUploadSettings implements api.StrictServerInterface.
-func (o *operations) PutUploadSettings(context.Context, api.PutUploadSettingsRequestObject) (api.PutUploadSettingsResponseObject, error) {
-	return nil, uploadLimitNotYet()
 }
 
 // DeleteUser implements api.StrictServerInterface.

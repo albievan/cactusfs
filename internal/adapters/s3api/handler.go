@@ -118,6 +118,9 @@ type Observation struct {
 	Duration  time.Duration
 	BytesIn   int64
 	BytesOut  int64
+	// OverUploadLimit says that the request was refused for an upload
+	// larger than the caller's upload limit (ADR-0046).
+	OverUploadLimit bool
 }
 
 // Config configures a Handler.
@@ -188,6 +191,9 @@ type request struct {
 	replica bool
 	// version is the version the request names with versionId, if any.
 	version *object.VersionRef
+	// overUploadLimit says that the request was refused for an upload
+	// larger than the caller's upload limit (ADR-0046).
+	overUploadLimit bool
 }
 
 // responseWriter records what was sent.
@@ -272,6 +278,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Observe != nil {
 		h.cfg.Observe(ctx, Observation{
 			Operation: req.operation, Status: req.w.status, Duration: duration, BytesIn: body.bytes, BytesOut: req.w.bytes,
+			OverUploadLimit: req.overUploadLimit,
 		})
 	}
 }
@@ -862,6 +869,8 @@ func (h *Handler) routeObject(ctx context.Context, req *request, query url.Value
 // learn about are logged here and reported as InternalError.
 func (h *Handler) writeError(ctx context.Context, req *request, err error) {
 	api := toAPIError(err)
+	var overLimit *object.TooLargeError
+	req.overUploadLimit = errors.As(err, &overLimit)
 	if req.replica && errors.Is(err, domain.ErrObjectLocked) {
 		api = errReplicaObjectLocked()
 	}
@@ -891,9 +900,11 @@ func (h *Handler) writeError(ctx context.Context, req *request, err error) {
 		req.w.WriteHeader(api.status)
 		return
 	}
-	h.writeXML(ctx, req, api.status, errorResponse{
-		Code: api.code, Message: api.message, Resource: req.URL.Path, RequestID: req.id,
-	})
+	response := errorResponse{Code: api.code, Message: api.message, Resource: req.URL.Path, RequestID: req.id}
+	if req.overUploadLimit {
+		response.ProposedSize, response.MaxSizeAllowed = overLimit.Size, overLimit.Limit
+	}
+	h.writeXML(ctx, req, api.status, response)
 }
 
 // nodeFault reports whether an answer is no fault of the client: a 5xx

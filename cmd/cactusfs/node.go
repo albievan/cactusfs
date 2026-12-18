@@ -92,6 +92,8 @@ type node struct {
 
 	// subBucketSettings is how deep sub-buckets nest (ADR-0039).
 	subBucketSettings *app.SubBucketSettingsService
+	// uploadSettings is the deployment's default upload limit (ADR-0046).
+	uploadSettings *app.UploadSettingsService
 	// policyTools answers the catalogue of the policy language and
 	// validates a policy before it is put; explain answers "Who may do
 	// this?" through the one explainer of the node (ADR-0032).
@@ -312,6 +314,11 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	// creation is applied, changed through Raft with its audit record.
 	subBucketSettingsStore := n.telemetry.InstrumentSubBucketSettings(n.meta)
 	n.subBucketSettings = app.NewSubBucketSettingsService(subBucketSettingsStore, n.authorizer, n.auditor)
+	// Upload limits (ADR-0046): the default and a user's own, replicated,
+	// read by every upload when it begins and changed through Raft with
+	// the audit record.
+	uploadLimits := n.telemetry.InstrumentUploadSettings(n.meta)
+	n.uploadSettings = app.NewUploadSettingsService(uploadLimits, n.authorizer, n.auditor)
 	// Who read what: counted in memory and handed to the metadata store in
 	// the background, by this node under its own name (ADR-0016).
 	accessStore := n.telemetry.InstrumentObjectAccess(n.meta)
@@ -360,7 +367,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		},
 		Authz: n.authorizer, Clock: n.clock, Entropy: rand.Reader, Logger: logger,
 		Auditor: n.auditor, Access: n.access, AccessStore: accessStore,
-		PreviewMaxSize: int64(cfg.PreviewMaxSizeMiB) << 20, Governor: n.governor,
+		PreviewMaxSize: int64(cfg.PreviewMaxSizeMiB) << 20, Governor: n.governor, UploadLimits: uploadLimits,
 	})
 	if err != nil {
 		return err

@@ -16,6 +16,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -35,6 +36,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/mail"
+	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -181,6 +183,9 @@ type Observation struct {
 	Operation string
 	Status    int
 	Duration  time.Duration
+	// OverUploadLimit says that the request was refused for an upload
+	// larger than the caller's upload limit (ADR-0046).
+	OverUploadLimit bool
 }
 
 // Config lists what a Handler depends on.
@@ -198,6 +203,9 @@ type Config struct {
 	// nil on a node that was not given the use case: its operations then
 	// answer 501. The policies of buckets are Buckets'.
 	SubBuckets *app.SubBucketService
+	// UploadSettings reads and changes the deployment's default upload
+	// limit (ADR-0046). Nil answers its operations 501.
+	UploadSettings *app.UploadSettingsService
 	// SubBucketSettings reads and changes how deep sub-buckets may nest
 	// (ADR-0039). It may be nil on a node that was not given the use case:
 	// its operations then answer 501.
@@ -338,6 +346,9 @@ type requestInfo struct {
 	contentLength int64
 	// started is set once the response has begun.
 	started bool
+	// overUploadLimit is set when the request is refused for an upload
+	// larger than the caller's upload limit (ADR-0046).
+	overUploadLimit bool
 }
 
 type infoKey struct{}
@@ -408,7 +419,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if operation == "" || strings.HasSuffix(operation, BasePath+"/") {
 			operation = "Unknown"
 		}
-		h.cfg.Observe(ctx, Observation{Operation: operation, Status: sw.status, Duration: h.cfg.Clock.Now().Sub(begun)})
+		h.cfg.Observe(ctx, Observation{
+			Operation: operation, Status: sw.status, Duration: h.cfg.Clock.Now().Sub(begun), OverUploadLimit: info.overUploadLimit,
+		})
 	}
 }
 
@@ -816,6 +829,7 @@ type problem struct {
 func problemOf(err error) problem {
 	is := func(target error) bool { return errors.Is(err, target) }
 	var tooLarge *http.MaxBytesError
+	var overLimit *object.TooLargeError
 	switch {
 	case onlyOwnedNotStopped(err):
 		// Before every other: the change was made, and is not to be taken
@@ -827,6 +841,13 @@ func problemOf(err error) problem {
 			status: http.StatusServiceUnavailable, code: codeOwnedNotStopped, title: "Done, but the user's name transformations are not stopped",
 			detail: "the change was made; the name transformations the user set could not be stopped now and are tried again - " +
 				"if this persists, an administrator should disable the user or remove the rules",
+		}
+	case errors.As(err, &overLimit):
+		// Over the caller's upload limit (ADR-0046): the limit is said,
+		// in bytes, so that the console can say it.
+		return problem{
+			status: http.StatusRequestEntityTooLarge, code: "EntityTooLarge", title: "Larger than the upload limit",
+			detail: fmt.Sprintf("the upload limit is %d bytes", overLimit.Limit),
 		}
 	case is(domain.ErrEntityTooLarge), errors.As(err, &tooLarge):
 		return problem{status: http.StatusRequestEntityTooLarge, code: "EntityTooLarge", title: "Request body too large"}
@@ -964,6 +985,8 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
 	info := infoOf(ctx)
 	p := problemOf(err)
+	var overLimit *object.TooLargeError
+	info.overUploadLimit = errors.As(err, &overLimit)
 	if info.sessionEnded && !info.started {
 		httpsession.Clear(w)
 	}
@@ -1037,6 +1060,9 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// A refusal says nothing about what it protects.
 	case p.code == codeEntityInUse:
 		p.detail = detailEntityInUse
+	case info.overUploadLimit:
+		// The limit, in bytes, as problemOf said it (ADR-0046): what the
+		// console tells its user.
 	case p.code == codeReleaseNotVerified:
 		// The whole chain to the log: it names no secret - the source's
 		// origin at most, never a path, a token or a password.

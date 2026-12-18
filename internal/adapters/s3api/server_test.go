@@ -155,6 +155,8 @@ func startTestServer(t *testing.T, domainName string, secure bool, tune ...func(
 			Buckets: s.meta, Usage: s.meta, Authz: authz, Auditor: s.auditor,
 			Level: func(context.Context) (int, error) { return s.meta.MetadataLevel() },
 		}),
+		// Upload limits are read where users are (ADR-0046).
+		UploadLimits: s.iamStore,
 	})
 	if err != nil {
 		t.Fatalf("NewObjectService: %v", err)

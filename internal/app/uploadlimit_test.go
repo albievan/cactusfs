@@ -486,3 +486,29 @@ func TestAReplicaIsHeldToItsUsersLimit(t *testing.T) {
 		t.Errorf("a copy within its user's limit = %v", err)
 	}
 }
+
+// TestTheUploadLimitIsTold: what the console is told of the caller's limit
+// is the limit an upload of theirs is held to.
+func TestTheUploadLimitIsTold(t *testing.T) {
+	t.Parallel()
+	f := newLimitFixture(t)
+	tests := []struct {
+		name    string
+		p       iam.Principal
+		want    int64
+		wantErr error
+	}{
+		{name: "a user's own limit", p: limitedAnn, want: limitAnn},
+		{name: "a user held to the default", p: limitedBen, want: limitDefault},
+		{name: "root", p: porttest.Root(), want: limitDefault},
+		{name: "a node", p: limitedNode, want: limitDefault},
+		{name: "a user who is gone", p: limitedGone, wantErr: domain.ErrAccessDenied},
+		{name: "a user made again", p: limitedReborn, wantErr: domain.ErrAccessDenied},
+	}
+	for _, tt := range tests {
+		got, err := f.objects.UploadLimit(t.Context(), tt.p)
+		if tt.wantErr != nil && !errors.Is(err, tt.wantErr) || tt.wantErr == nil && (err != nil || got != tt.want) {
+			t.Errorf("%s: %d, %v; want %d, %v", tt.name, got, err, tt.want, tt.wantErr)
+		}
+	}
+}

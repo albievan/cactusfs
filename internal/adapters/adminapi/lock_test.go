@@ -298,12 +298,7 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 // included, and TestEveryOperationIsWritten and TestALockedSessionOnlyUploads
 // hold them to it, so that the list does not outlive its reason.
 func notYetWritten() map[string]string {
-	// The settings of uploads (ADR-0046) are in the contract with PLAN AM.2
-	// and written with AM.6.
-	return map[string]string{
-		"getUploadSettings": "PLAN AM.6",
-		"putUploadSettings": "PLAN AM.6",
-	}
+	return map[string]string{}
 }
 
 func wellFormedCalls(keyID string, document map[string]any) map[string]call {
