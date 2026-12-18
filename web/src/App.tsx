@@ -388,7 +388,7 @@ export function App() {
       // password again.
       return (
         <NoticesProvider key={whoIs(session.identity)}>
-          <UploadsProvider tally={tally}>
+          <UploadsProvider tally={tally} maxUploadBytes={session.identity.max_upload_bytes}>
             <DeletionsProvider user={session.identity.via === 'session' ? session.identity.user : undefined}>
               {session.locked ? (
                 <LockScreen

@@ -1,9 +1,26 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
 
+import { uploadCeiling } from '../ui/size';
 import type { UploadsActions, UploadsEngine } from './engine';
 import type { Upload } from './state';
 
 export const UploadsContext = createContext<UploadsEngine | null>(null);
+
+/**
+ * The upload limit the API named on the session (`max_upload_bytes`, ADR-0046),
+ * or undefined when it named none: a node of a release without upload limits.
+ */
+export const UploadLimitContext = createContext<number | undefined>(undefined);
+
+/**
+ * The largest file the console expects the API to take in one upload: the
+ * session's upload limit, and never more than 5 GiB (uploadCeiling). It is
+ * for saying so before a file is sent; the API decides.
+ */
+export function useUploadCeiling(): { ceiling: number; limit: number | undefined } {
+  const limit = useContext(UploadLimitContext);
+  return { ceiling: uploadCeiling(limit), limit };
+}
 
 function engineOf(engine: UploadsEngine | null): UploadsEngine {
   if (engine === null) {

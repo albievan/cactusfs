@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { fakeApi, json } from '../test/fakeApi';
+import { createUploads } from '../uploads/engine';
 import { ApiError, backgroundFetchStall, uploadObjectWithProgress, uploadsCarried } from './client';
 
 // Uploads carried by the browser's Background Fetch (PLAN Goal AG): they go
@@ -113,6 +114,58 @@ describe('an upload carried by Background Fetch', () => {
     registration.step(1, 'success');
     const error: unknown = await done.catch((caught: unknown) => caught);
     expect(error instanceof ApiError && error.problem.code === 'AccessDenied').toBe(true);
+  });
+
+  it('is refused as too large (413) as the API refuses it, and is not sent from the page instead (PLAN AM.7)', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    offerBackgroundFetch();
+    registration.response = new Response(
+      JSON.stringify({ type: 'about:blank', title: 'Request body too large', status: 413, code: 'EntityTooLarge', detail: '8388608' }),
+      { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+    const done = uploadObjectWithProgress('b', 'k', new File(['x'], 'x.txt'), () => undefined);
+    await until(() => requests.length === 1);
+    registration.step(1, 'success');
+    const error: unknown = await done.catch((caught: unknown) => caught);
+    expect(error instanceof ApiError && error.problem.status === 413 && error.problem.detail === '8388608').toBe(true);
+    expect(api.xhrs).toHaveLength(0);
+    expect(backgroundFetchStall.seen).toBe(false);
+    expect(uploadsCarried()).toBe(0);
+  });
+
+  it('is a 413 too when the answer is not problem+json', async () => {
+    fakeApi();
+    offerBackgroundFetch();
+    registration.response = new Response('<html>413 Request Entity Too Large</html>', { status: 413 });
+    const done = uploadObjectWithProgress('b', 'k', new File(['x'], 'x.txt'), () => undefined);
+    await until(() => requests.length === 1);
+    registration.step(1, 'success');
+    const error: unknown = await done.catch((caught: unknown) => caught);
+    expect(error instanceof ApiError && error.problem.status === 413).toBe(true);
+  });
+
+  it('is said by the uploads to be larger than the limit, once, and not tried again (PLAN AM.7)', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    offerBackgroundFetch();
+    registration.response = new Response(
+      JSON.stringify({ type: 'about:blank', title: 'Request body too large', status: 413, code: 'EntityTooLarge', detail: '1048576' }),
+      { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+    const notices: unknown[] = [];
+    const engine = createUploads((notice) => {
+      notices.push(notice);
+    });
+    engine.start('b', [{ file: new File(['x'], 'x.txt'), key: 'k' }]);
+    await until(() => requests.length === 1);
+    registration.step(1, 'success');
+    await until(() => notices.length === 1);
+    expect(engine.getState().uploads[0]).toMatchObject({
+      state: 'failed',
+      reason: 'Not stored: the file is larger than your upload limit of 1 MiB.',
+    });
+    expect(requests).toHaveLength(1);
+    expect(api.xhrs).toHaveLength(0);
+    engine.dispose();
   });
 
   it('is sent from the page where the browser will not carry it', async () => {

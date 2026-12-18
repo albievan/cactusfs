@@ -1661,6 +1661,73 @@ describe('object browser', () => {
     });
   });
 
+  it('says before sending which files are larger than the upload limit of the session, and sends only the others (PLAN AM.7)', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
+      'PUT /buckets/photos/object': (call) =>
+        json(200, {
+          bucket: 'photos',
+          key: call.query.get('key'),
+          size: call.body.length,
+          etag: '"e"',
+          last_modified: CREATED,
+          content_type: 'text/plain',
+          encryption: 'SSE-S3',
+        }),
+    });
+    // The session's limit: 4 bytes.
+    render(
+      <UploadsProvider maxUploadBytes={4}>
+        <DeletionsProvider>
+          <ObjectsScreen bucket="photos" prefix="" />
+        </DeletionsProvider>
+      </UploadsProvider>,
+    );
+    await screen.findByText('There is nothing here.');
+    const form = screen.getByRole('button', { name: 'Upload' }).closest('form') as HTMLFormElement;
+
+    // One file, over the limit: said, and not sent.
+    const large = new NodeFile(['hello'], 'hello.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [large] } });
+    expect(
+      screen.getByText(/hello\.txt \(5 bytes\) is larger than your upload limit of 4 bytes: it will not be sent\./),
+    ).toBeDefined();
+    fireEvent.submit(form);
+    expect(api.callsTo('PUT', '/buckets/photos/object')).toHaveLength(0);
+
+    // Two files, one over: the other is sent.
+    const small = new NodeFile(['hi'], 'hi.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [large, small] } });
+    expect(screen.getByText(/The other files are sent as usual\./)).toBeDefined();
+    fireEvent.submit(form);
+    await waitFor(() => {
+      expect(api.callsTo('PUT', '/buckets/photos/object')).toHaveLength(1);
+    });
+    expect(api.callsTo('PUT', '/buckets/photos/object')[0]?.query.get('key')).toBe('hi.txt');
+  });
+
+  it('expects no file over 5 GiB in one upload, whatever the limit, and says nothing of files below it', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
+    });
+    render(
+      <UploadsProvider maxUploadBytes={5 * 1024 ** 4}>
+        <DeletionsProvider>
+          <ObjectsScreen bucket="photos" prefix="" />
+        </DeletionsProvider>
+      </UploadsProvider>,
+    );
+    await screen.findByText('There is nothing here.');
+    const huge = new NodeFile(['x'], 'huge.iso', { type: 'application/octet-stream' });
+    Object.defineProperty(huge, 'size', { value: 6 * 1024 ** 3 });
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [huge] } });
+    expect(screen.getByText(/huge\.iso \(6 GiB\) is larger than your upload limit of 5 GiB/)).toBeDefined();
+
+    const small = new NodeFile(['hi'], 'hi.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [small] } });
+    expect(screen.queryByText(/larger than your upload limit/)).toBeNull();
+  });
+
   it('shows the problem of the API when a listing is refused', async () => {
     fakeApi({
       'GET /buckets/photos/objects': () => problem(404, 'No such bucket', 'There is no bucket photos.', 'req-7'),

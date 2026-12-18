@@ -11,7 +11,20 @@ import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { SecretInput } from '../ui/SecretInput';
 import { ownedNotStopped, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
-import { GROUPS_HELP, NoGroups, ROLES_HELP } from '../ui/userHelp';
+import { formatSize } from '../ui/size';
+import {
+  defaultLimitWords,
+  explainLimitUnavailable,
+  GROUPS_HELP,
+  LIMITS_LEAD,
+  limitBytesOf,
+  MaxUploadField,
+  NO_SIZE,
+  NoGroups,
+  ROLES_HELP,
+  sizeTextOf,
+  useDefaultUploadLimit,
+} from '../ui/userHelp';
 import { changedMeanwhile, ifMatch } from '../ui/version';
 import { ApiKeys } from './ApiKeys';
 import { UserPolicies } from './UserPolicies';
@@ -25,6 +38,8 @@ interface UserScreenProps {
 export function UserScreen({ name }: UserScreenProps) {
   const load = useCallback(() => unwrap(api.GET('/users/{name}', { params: { path: { name } } })), [name]);
   const user = useLoad(load);
+  // The default upload limit, named beside the user's own; read once, not with every fresh form.
+  const defaultLimit = useDefaultUploadLimit();
   // A save and a deletion each say why they failed where they were asked for.
   const saving = useAction();
   const removing = useAction();
@@ -71,6 +86,7 @@ export function UserScreen({ name }: UserScreenProps) {
             <UserForm
               key={user.data.version ?? user.data.roles.join('\n')}
               user={user.data}
+              defaultLimit={defaultLimit}
               action={saving}
               busy={saving.busy || removing.busy}
               onReload={user.reload}
@@ -120,6 +136,8 @@ export function UserScreen({ name }: UserScreenProps) {
 
 interface UserFormProps {
   user: User;
+  /** The deployment's default upload limit, when it could be read. */
+  defaultLimit: number | undefined;
   /** The save: why it failed is said above the Save button. */
   action: Action;
   /** True while the user is being saved or deleted. */
@@ -147,22 +165,22 @@ function sameNames(a: string[], b: string[]): boolean {
 }
 
 /**
- * The Limits section of a user (PLAN AN.1). Goal AM's console step (PLAN
- * AM.7) puts the max upload size field in as its children. Until it has a
- * field it shows nothing: an empty section is not shown to anybody.
+ * The Limits section of a user (PLAN AN.1): the max upload size field of
+ * PLAN AM.7 as its children. Without children it shows nothing: an empty
+ * section is not shown to anybody.
  */
 function UserLimits({ children }: { children?: ReactNode }) {
   if (children === undefined || children === null) {
     return null;
   }
   return (
-    <FormSection title="Limits" lead="How much this user may send to CactusFS.">
+    <FormSection title="Limits" lead={LIMITS_LEAD}>
       {children}
     </FormSection>
   );
 }
 
-function UserForm({ user, action, busy, onReload, said, retry, onSaved, onDismiss }: UserFormProps) {
+function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onSaved, onDismiss }: UserFormProps) {
   const id = useId();
   const [saved, setSaved] = useState(user);
   const [roles, setRoles] = useState(user.roles);
@@ -170,6 +188,18 @@ function UserForm({ user, action, busy, onReload, said, retry, onSaved, onDismis
   const [disabled, setDisabled] = useState(user.disabled);
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState(user.email ?? '');
+  // The user's own upload limit as typed (PLAN AM.7); empty, the default holds.
+  const [limitShown, setLimitShown] = useState(() => sizeTextOf(user.max_upload_bytes));
+  const [limit, setLimit] = useState(limitShown);
+  const savedLimit = saved.max_upload_bytes ?? 0;
+  // The bytes asked for, or undefined while what is typed is not a size.
+  let wantedLimit: number | undefined;
+  try {
+    wantedLimit = limitBytesOf(limit, limitShown, savedLimit);
+  } catch {
+    wantedLimit = undefined;
+  }
+  const limitChanged = wantedLimit !== savedLimit;
 
   // Whether there is something to save: the same tests that decide what the
   // body carries. Names chosen again in another order are no change.
@@ -178,12 +208,21 @@ function UserForm({ user, action, busy, onReload, said, retry, onSaved, onDismis
     !sameNames(groups, saved.groups) ||
     disabled !== saved.disabled ||
     password !== '' ||
-    email.trim() !== (saved.email ?? '');
+    email.trim() !== (saved.email ?? '') ||
+    limitChanged;
   // A save that was made but not finished is sent again as it is, unchanged.
   const canSave = dirty || retry;
 
   const save = (event: FormEvent) => {
     event.preventDefault();
+    // What is typed is not a size: the rule is said, and nothing is sent.
+    let maxUploadBytes: number;
+    try {
+      maxUploadBytes = limitBytesOf(limit, limitShown, savedLimit);
+    } catch (error) {
+      action.fail(error);
+      return;
+    }
     onSaved('');
     void action.run(async () => {
       // Made from the user as this form read them (PLAN Goal AA): changed by
@@ -199,6 +238,8 @@ function UserForm({ user, action, busy, onReload, said, retry, onSaved, onDismis
             password: password === '' ? undefined : password,
             // Sent only when changed; an empty field then removes the address.
             email: email.trim() === (saved.email ?? '') ? undefined : email.trim(),
+            // Sent only when changed; 0 removes it, and the default holds.
+            max_upload_bytes: maxUploadBytes === savedLimit ? undefined : maxUploadBytes,
           },
         }),
       ).catch((error: unknown) => {
@@ -224,6 +265,9 @@ function UserForm({ user, action, busy, onReload, said, retry, onSaved, onDismis
       setGroups(changed.groups);
       setDisabled(changed.disabled);
       setPassword('');
+      const nowShown = sizeTextOf(changed.max_upload_bytes);
+      setLimitShown(nowShown);
+      setLimit(nowShown);
       onSaved('Saved.');
     });
   };
@@ -308,10 +352,37 @@ function UserForm({ user, action, busy, onReload, said, retry, onSaved, onDismis
         </div>
       </FormSection>
 
-      <UserLimits>{/* PLAN AM.7: the max upload size field goes here. */}</UserLimits>
+      <UserLimits>
+        <div className="form-section-pair">
+          <MaxUploadField
+            id={`${id}-limit`}
+            value={limit}
+            onChange={setLimit}
+            defaultBytes={defaultLimit}
+            help={
+              savedLimit > 0
+                ? `Their own limit, ${formatSize(savedLimit)}, holds instead of ${defaultLimitWords(defaultLimit)}. Empty, the default holds.`
+                : `None of their own: ${defaultLimitWords(defaultLimit)} holds. Leave empty to keep it so.`
+            }
+          >
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={limit.text === ''}
+              title="Take away this user's own limit: the deployment's default holds once saved"
+              onClick={() => {
+                setLimit(NO_SIZE);
+              }}
+            >
+              <i className="bi bi-arrow-counterclockwise" aria-hidden="true" />{' '}
+              <span className="btn-text">Use the default</span>
+            </button>
+          </MaxUploadField>
+        </div>
+      </UserLimits>
 
       <div className="form-save">
-        <ProblemNotice error={action.error} />
+        <ProblemNotice error={action.error} explain={limitChanged ? explainLimitUnavailable : undefined} />
         <div className="notice-region" role="status">
           {said === '' ? null : (
             <div className="alert alert-success notice form-saved">

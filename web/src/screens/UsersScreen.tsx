@@ -10,7 +10,18 @@ import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { SecretInput } from '../ui/SecretInput';
 import { ownedNotStopped, RULES_NOT_STOPPED_ON_REVOKE, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
-import { GROUPS_HELP, NoGroups, ROLES_HELP } from '../ui/userHelp';
+import { parseSize } from '../ui/size';
+import {
+  defaultLimitWords,
+  explainLimitUnavailable,
+  GROUPS_HELP,
+  LIMITS_LEAD,
+  MaxUploadField,
+  NO_SIZE,
+  NoGroups,
+  ROLES_HELP,
+  useDefaultUploadLimit,
+} from '../ui/userHelp';
 import { atVersion, ifMatch } from '../ui/version';
 
 function loadUsers() {
@@ -27,9 +38,25 @@ export function UsersScreen() {
   const [email, setEmail] = useState('');
   const [roles, setRoles] = useState<string[]>([]);
   const [groups, setGroups] = useState<string[]>([]);
+  const [limit, setLimit] = useState(NO_SIZE);
+  const defaultLimit = useDefaultUploadLimit();
+  // Whether the last create named a limit: only then is a 503 said to be of the level.
+  const [namedLimit, setNamedLimit] = useState(false);
 
   const create = (event: FormEvent) => {
     event.preventDefault();
+    // Empty, the deployment's default holds: nothing is sent. Otherwise the
+    // bytes typed, or - when they are not a size - the rule, before anything is sent.
+    let maxUploadBytes: number | undefined;
+    if (limit.text.trim() !== '') {
+      try {
+        maxUploadBytes = parseSize(limit.text, limit.unit);
+      } catch (error) {
+        action.fail(error);
+        return;
+      }
+    }
+    setNamedLimit(maxUploadBytes !== undefined);
     void action.run(async () => {
       await unwrap(
         api.POST('/users', {
@@ -40,6 +67,7 @@ export function UsersScreen() {
             // Without a password the user cannot sign in to the console.
             password: password === '' ? undefined : password,
             email: email.trim() === '' ? undefined : email.trim(),
+            max_upload_bytes: maxUploadBytes,
           },
         }),
       );
@@ -48,6 +76,7 @@ export function UsersScreen() {
       setEmail('');
       setRoles([]);
       setGroups([]);
+      setLimit(NO_SIZE);
       users.reload();
     });
   };
@@ -55,7 +84,9 @@ export function UsersScreen() {
   return (
     <>
       <h1>Users</h1>
-      <ProblemNotice error={action.error ?? users.error} />
+      <ProblemNotice error={action.error ?? users.error} 
+        explain={action.error !== null && namedLimit ? explainLimitUnavailable : undefined}
+      />
 
       <section className="card card-body panel" aria-labelledby="create-user">
         <h2 id="create-user">Create a user</h2>
@@ -137,6 +168,17 @@ export function UsersScreen() {
                   Where a link to reset the password is sent. Leave empty for none.
                 </div>
               </div>
+            </div>
+          </FormSection>
+          <FormSection title="Limits" lead={LIMITS_LEAD}>
+            <div className="form-section-pair">
+              <MaxUploadField
+                id={`${id}-limit`}
+                value={limit}
+                onChange={setLimit}
+                defaultBytes={defaultLimit}
+                help={`Optional. Leave empty for ${defaultLimitWords(defaultLimit)}.`}
+              />
             </div>
           </FormSection>
           <div className="form-save">

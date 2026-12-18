@@ -4930,3 +4930,30 @@ details[open] > summary .node-card-mark {
     top: 22px;
   }
 }
+
+/* A size typed as an amount and a unit (PLAN AM.7): the unit takes only the
+   room it needs, and a button beside the pair wraps under it on a phone. */
+.size-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.size-field-row .size-input {
+  flex: 1 1 14rem;
+  width: auto;
+}
+
+.size-input .size-unit {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.size-exact {
+  font-variant-numeric: tabular-nums;
+}
+
+.upload-too-large {
+  margin: 0.75rem 0 0;
+}

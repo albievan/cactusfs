@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { fakeApi, json, noContent, problem, refusal } from '../test/fakeApi';
 import { formatPolicyDocument } from '../ui/format';
+import { SIZE_RULE } from '../ui/size';
+import { LIMIT_BELOW_LEVEL_13 } from '../ui/userHelp';
 import { ApiKeys } from './ApiKeys';
 import { GroupsScreen } from './GroupsScreen';
 import { PoliciesScreen } from './PoliciesScreen';
@@ -314,7 +316,7 @@ describe('the user page in sections (PLAN AN.1)', () => {
       .join(' ');
   }
 
-  it('has Access, Sign-in, About and a danger zone, and no Limits section while it has nothing in it', async () => {
+  it('has Access, Sign-in, Limits, About and a danger zone', async () => {
     fakeApi({
       'GET /users/bob': () => json(200, user()),
       'GET /users/bob/keys': () => json(200, []),
@@ -324,10 +326,12 @@ describe('the user page in sections (PLAN AN.1)', () => {
     render(<UserScreen name="bob" />);
     await screen.findByRole('button', { name: 'Save changes' });
 
-    for (const name of ['Access', 'Sign-in', 'About', 'Danger zone']) {
+    for (const name of ['Access', 'Sign-in', 'Limits', 'About', 'Danger zone']) {
       expect(screen.getByRole('region', { name })).toBeDefined();
     }
-    expect(screen.queryByRole('region', { name: 'Limits' })).toBeNull();
+    // The Limits section AN.1 laid out holds the max upload size of PLAN AM.7.
+    const limits = within(screen.getByRole('region', { name: 'Limits' }));
+    expect(limits.getByLabelText('Max upload size')).toBeDefined();
     const about = within(screen.getByRole('region', { name: 'About' }));
     expect(about.getByText('Console password')).toBeDefined();
     expect(about.getByText('Set')).toBeDefined();
@@ -567,6 +571,214 @@ describe('the create-user form in sections (PLAN AN.1)', () => {
     expect(eye.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(eye);
     expect(field.type).toBe('password');
+  });
+});
+
+describe("a user's upload limit (PLAN AM.7)", () => {
+  const MIB = 1024 ** 2;
+  const amount = () => screen.getByLabelText('Max upload size') as HTMLInputElement;
+  const unit = () => screen.getByLabelText('Unit of the max upload size') as HTMLSelectElement;
+  const saveButton = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+  function helpOf(element: HTMLElement): string {
+    return document.getElementById(element.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+  }
+
+  it('is optional on the create form: empty sends none, and the default is the placeholder', async () => {
+    const api = fakeApi({
+      'GET /users': () => json(200, []),
+      'GET /settings/uploads': () => json(200, { default_max_upload_bytes: 5 * 1024 ** 4 }),
+      'POST /users': () => json(201, user()),
+    });
+    render(<UsersScreen />);
+    await screen.findByText('There are no users yet.');
+
+    expect(within(screen.getByRole('region', { name: 'Limits' })).getByLabelText('Max upload size')).toBeDefined();
+    await waitFor(() => {
+      expect(amount().placeholder).toBe('Default: 5 TiB');
+    });
+    expect(helpOf(amount())).toContain("Leave empty for the deployment's default (5 TiB).");
+    typeInto('User name', 'bob');
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+    await waitFor(() => {
+      expect(api.callsTo('POST', '/users')).toHaveLength(1);
+    });
+    expect(body(api.callsTo('POST', '/users')[0])).toEqual({ name: 'bob', roles: [], groups: [] });
+  });
+
+  it('sends a limit typed on the create form in bytes, and says the exact bytes under it', async () => {
+    const api = fakeApi({
+      'GET /users': () => json(200, []),
+      'POST /users': () => json(201, user({ max_upload_bytes: 512 * MIB })),
+    });
+    render(<UsersScreen />);
+    await screen.findByText('There are no users yet.');
+
+    // The default could not be read: it is named without a figure.
+    expect(amount().placeholder).toBe("The deployment's default");
+    expect(helpOf(amount())).toContain("Leave empty for the deployment's default.");
+    typeInto('User name', 'bob');
+    typeInto('Max upload size', '0.5');
+    expect(unit().value).toBe('GiB');
+    expect(helpOf(amount())).toContain('= 536,870,912 bytes');
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+    await waitFor(() => {
+      expect(api.callsTo('POST', '/users')).toHaveLength(1);
+    });
+    expect(body(api.callsTo('POST', '/users')[0])).toEqual({
+      name: 'bob',
+      roles: [],
+      groups: [],
+      max_upload_bytes: 512 * MIB,
+    });
+    // Made: the field is emptied with the others.
+    await waitFor(() => {
+      expect(amount().value).toBe('');
+    });
+  });
+
+  it('sends no create whose limit is not a size, and says the rule', async () => {
+    const api = fakeApi({ 'GET /users': () => json(200, []) });
+    render(<UsersScreen />);
+    await screen.findByText('There are no users yet.');
+
+    typeInto('User name', 'bob');
+    for (const [typed, chosen] of [
+      ['1,5', 'GiB'],
+      ['0', 'MiB'],
+      ['6', 'TiB'],
+      ['1.2345', 'GiB'],
+    ] as const) {
+      typeInto('Max upload size', typed);
+      fireEvent.change(unit(), { target: { value: chosen } });
+      expect(helpOf(amount())).toContain('Not a size');
+      fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+      expect((await screen.findByRole('alert')).textContent).toContain(SIZE_RULE);
+    }
+    expect(api.callsTo('POST', '/users')).toHaveLength(0);
+  });
+
+  it('says a create with a limit refused with 503 is of a deployment below level 13', async () => {
+    fakeApi({
+      'GET /users': () => json(200, []),
+      'POST /users': () => refusal(503, 'Unavailable', 'Service unavailable'),
+    });
+    render(<UsersScreen />);
+    await screen.findByText('There are no users yet.');
+    typeInto('User name', 'bob');
+    typeInto('Max upload size', '8');
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(LIMIT_BELOW_LEVEL_13);
+  });
+
+  it("shows a user's own limit, and sends it only when it is changed", async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user({ max_upload_bytes: 8 * MIB, version: 'v1' })),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /settings/uploads': () => json(200, { default_max_upload_bytes: 1024 ** 3 }),
+      'PUT /users/bob': () => json(200, user({ max_upload_bytes: 16 * MIB, version: 'v2' })),
+    });
+    render(<UserScreen name="bob" />);
+    await waitFor(() => {
+      expect(amount().value).toBe('8');
+    });
+    expect(unit().value).toBe('MiB');
+    await waitFor(() => {
+      expect(helpOf(amount())).toContain("Their own limit, 8 MiB, holds instead of the deployment's default (1 GiB).");
+    });
+    expect(helpOf(amount())).toContain('= 8,388,608 bytes');
+    expect(saveButton().disabled).toBe(true);
+
+    // Typed back as it was: no change.
+    typeInto('Max upload size', '16');
+    expect(saveButton().disabled).toBe(false);
+    typeInto('Max upload size', '8');
+    expect(saveButton().disabled).toBe(true);
+
+    typeInto('Max upload size', '16');
+    fireEvent.click(saveButton());
+    expect(await screen.findByText('Saved.')).toBeDefined();
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({
+      roles: ['read-only'],
+      groups: ['ops'],
+      disabled: false,
+      max_upload_bytes: 16 * MIB,
+    });
+  });
+
+  it('removes a limit with "Use the default", which sends 0', async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user({ max_upload_bytes: 8 * MIB })),
+      'GET /users/bob/keys': () => json(200, []),
+      'PUT /users/bob': () => json(200, user()),
+    });
+    render(<UserScreen name="bob" />);
+    await waitFor(() => {
+      expect(amount().value).toBe('8');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Use the default' }));
+    expect(amount().value).toBe('');
+    expect((screen.getByRole('button', { name: 'Use the default' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(saveButton());
+    expect(await screen.findByText('Saved.')).toBeDefined();
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({
+      roles: ['read-only'],
+      groups: ['ops'],
+      disabled: false,
+      max_upload_bytes: 0,
+    });
+  });
+
+  it('leaves the limit out of a save of something else, though it is shown rounded', async () => {
+    const odd = 1024 ** 3 + 1;
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user({ max_upload_bytes: odd })),
+      'GET /users/bob/keys': () => json(200, []),
+      'PUT /users/bob': () => json(200, user({ disabled: true, max_upload_bytes: odd })),
+    });
+    render(<UserScreen name="bob" />);
+    await waitFor(() => {
+      expect(amount().value).toBe('1');
+    });
+    expect(unit().value).toBe('GiB');
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('Disabled'));
+    fireEvent.click(saveButton());
+    expect(await screen.findByText('Saved.')).toBeDefined();
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({
+      roles: ['read-only'],
+      groups: ['ops'],
+      disabled: true,
+    });
+  });
+
+  it('gives a user without a limit one, and sends no save whose limit is not a size', async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user()),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
+      'PUT /users/bob': () => refusal(503, 'Unavailable', 'Service unavailable'),
+    });
+    render(<UserScreen name="bob" />);
+    await screen.findByRole('button', { name: 'Save changes' });
+    expect(amount().value).toBe('');
+    expect(amount().placeholder).toBe("The deployment's default");
+    expect(helpOf(amount())).toContain("None of their own: the deployment's default holds.");
+    expect((screen.getByRole('button', { name: 'Use the default' }) as HTMLButtonElement).disabled).toBe(true);
+
+    typeInto('Max upload size', 'lots');
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(saveButton());
+    expect((await screen.findByRole('alert')).textContent).toContain(SIZE_RULE);
+    expect(api.callsTo('PUT', '/users/bob')).toHaveLength(0);
+
+    typeInto('Max upload size', '2');
+    fireEvent.change(unit(), { target: { value: 'TiB' } });
+    fireEvent.click(saveButton());
+    // Refused below level 13: said as such, and nothing was changed.
+    expect((await screen.findByRole('alert')).textContent).toContain(LIMIT_BELOW_LEVEL_13);
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toMatchObject({ max_upload_bytes: 2 * 1024 ** 4 });
   });
 });
 

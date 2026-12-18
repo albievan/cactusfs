@@ -486,3 +486,100 @@ describe('the sending of uploads', () => {
     expect(api.callsTo('PUT', '/buckets/films/object')).toHaveLength(1);
   });
 });
+
+describe('a file larger than the upload limit (PLAN AM.7)', () => {
+  const MIB = 1024 ** 2;
+  /** What the API answers a file over the caller's limit: 413, the limit in bytes in `detail`. */
+  const tooLarge = (detail?: string) => () => problem(413, 'Request body too large', detail);
+
+  it('is said to be larger than the limit the refusal names, and is not sent again', async () => {
+    const api = fakeApi({ 'PUT /buckets/photos/object': tooLarge('8388608') });
+    const { engine, notices } = uploadsOf();
+
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => notices.length === 1, 'the notice of the refusal');
+
+    expect(api.xhrs).toHaveLength(1);
+    expect(engine.getState().uploads[0]).toMatchObject({
+      state: 'failed',
+      reason: 'Not stored: the file is larger than your upload limit of 8 MiB.',
+    });
+    expect(notices[0]).toMatchObject({
+      kind: 'error',
+      title: '1 of 1 object was not stored in photos',
+      detail: 'Not stored: the file is larger than your upload limit of 8 MiB.',
+    });
+  });
+
+  it('draws no new key when a repeat is answered with a kept 413: the file is as large as it was', async () => {
+    const api = fakeApi({
+      'PUT /buckets/photos/object': inTurn(connectionFails, () => replayed(tooLarge('8388608')())),
+    });
+    const { engine } = uploadsOf();
+
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await paused();
+    await vi.advanceTimersByTimeAsync(UPLOAD_RETRY_MS);
+    await until(() => statesOf(engine)[0] === 'failed', 'the file to fail');
+
+    const keys = keysOf(api);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(engine.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit of 8 MiB.');
+  });
+
+  it('names the limit of the session when the refusal names none, and no limit when there is none', async () => {
+    fakeApi({ 'PUT /buckets/photos/object': tooLarge('Request body too large') });
+    const notices: NoticeInput[] = [];
+    const limited = createUploads((notice) => {
+      notices.push(notice);
+    });
+    limited.setUploadLimit(32 * MIB);
+    limited.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => notices.length === 1, 'the notice of the refusal');
+    expect(limited.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit of 32 MiB.');
+
+    // A limit above 5 GiB: one upload of the console is at most 5 GiB all the same.
+    const large = createUploads((notice) => {
+      notices.push(notice);
+    });
+    large.setUploadLimit(1024 ** 4);
+    large.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => notices.length === 2, 'the notice of the second refusal');
+    expect(large.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit of 5 GiB.');
+
+    const { engine, notices: told } = uploadsOf();
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => told.length === 1, 'the notice of the third refusal');
+    expect(engine.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit.');
+  });
+
+  it('is said so as well when the 413 is not problem+json - a proxy in front of the API, say', async () => {
+    const api = fakeApi({
+      'PUT /buckets/photos/object': () => new Response('<html>413 Request Entity Too Large</html>', { status: 413 }),
+    });
+    const { engine, notices } = uploadsOf();
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => notices.length === 1, 'the notice of the refusal');
+    expect(api.xhrs).toHaveLength(1);
+    expect(engine.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit.');
+  });
+
+  it('is sent again, as a new upload, when whoever uploads asks for it: the limit may have been raised meanwhile', async () => {
+    let raised = false;
+    const api = fakeApi({
+      'PUT /buckets/photos/object': (call) => (raised ? stores(call) : tooLarge('8388608')()),
+    });
+    const { engine, notices } = uploadsOf();
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => notices.length === 1, 'the notice of the refusal');
+
+    raised = true;
+    engine.retryFailed();
+    await until(() => notices.length === 2, 'the notice of the second attempt');
+    expect(statesOf(engine)).toEqual(['stored']);
+    const keys = keysOf(api);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+});

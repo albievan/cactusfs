@@ -3,6 +3,7 @@ import type { NoticeInput } from '../notices/state';
 import { routeHref } from '../router';
 import { limiter } from '../ui/limiter';
 import { reasonOf } from '../ui/reason';
+import { limitOfDetail, tooLargeReason, uploadCeiling } from '../ui/size';
 import {
   inFlight,
   inScope,
@@ -115,6 +116,11 @@ export interface UploadsEngine extends UploadsActions {
   subscribe: (onChange: () => void) => () => void;
   /** Stops everything that is on its way, without a word: the console is going away. */
   dispose: () => void;
+  /**
+   * Keeps the upload limit the API named on the session (`max_upload_bytes`),
+   * or undefined for none: named when a 413 does not name one itself.
+   */
+  setUploadLimit: (bytes: number | undefined) => void;
 }
 
 // What sending a file needs and its state does not show.
@@ -152,6 +158,15 @@ function mayPass(error: unknown): boolean {
   return status === 0 || status === 502 || status === 503 || status === 504;
 }
 
+/**
+ * Whether the API refused the file as larger than the caller's upload limit,
+ * or than one upload may be (413, ADR-0046). The file is what it is: sending
+ * it again as it is would be refused again, so it is not.
+ */
+function tooLarge(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.problem.status === 413;
+}
+
 /** Whether the API answered with a refusal: an answer it keeps, and gives again to the same Idempotency-Key. */
 function refusal(error: unknown): boolean {
   return (
@@ -169,9 +184,16 @@ function keptRefusal(error: unknown): boolean {
 
 /**
  * Why a file was not stored, in the words of the API - but for a file with
- * tags that a locked session was refused: that is said as what it is.
+ * tags that a locked session was refused, and a file larger than the upload
+ * limit: those are said as what they are. The limit is the one the refusal
+ * names; when it names none, the one the session named (`limit`), at most
+ * 5 GiB; when there is none either, the reason goes without a figure.
  */
-function reasonFor(error: unknown, job: Job): string {
+function reasonFor(error: unknown, job: Job, limit: number | undefined): string {
+  if (tooLarge(error)) {
+    const named = limitOfDetail(error.problem.detail);
+    return tooLargeReason(named ?? (limit === undefined ? undefined : uploadCeiling(limit)));
+  }
   if (
     job.tagging !== undefined &&
     job.tagging !== '' &&
@@ -215,10 +237,16 @@ function objects(count: number): string {
  * working on the first request with that key, the file is asked for again,
  * with the same key, at longer intervals: see UPLOAD_BUSY_WAITS.
  *
+ * A file the API refuses as too large (413) is not sent again, under the
+ * same key or a new one: it is said to be larger than the upload limit -
+ * the one the refusal names, or else the session's (setUploadLimit).
+ *
  * `notify` is told once what became of a batch, not once a file.
  */
 export function createUploads(notify: (notice: NoticeInput) => void): UploadsEngine {
   let state = NO_UPLOADS;
+  // The upload limit the session names (setUploadLimit), or undefined.
+  let uploadLimit: number | undefined;
   const jobs = new Map<string, Job>();
   const subscribers = new Set<() => void>();
   const listeners = new Set<(event: UploadEvent) => void>();
@@ -363,7 +391,7 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
           }
           continue;
         }
-        if (repeat && !renewed && keptRefusal(error)) {
+        if (repeat && !renewed && keptRefusal(error) && !tooLarge(error)) {
           // A repeat was answered with a refusal the API had kept: the one
           // it gave to the attempt before, whose body was cut short, say.
           // It is no word on the file as it is sent now, and the key would
@@ -380,7 +408,7 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
         apply(
           working
             ? { type: 'failed', id, reason: STILL_WORKING, undecided: true }
-            : { type: 'failed', id, reason: reasonFor(error, job) },
+            : { type: 'failed', id, reason: reasonFor(error, job, uploadLimit) },
         );
         settle(job.batch);
         return;
@@ -508,6 +536,9 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
       return () => {
         subscribers.delete(onChange);
       };
+    },
+    setUploadLimit: (bytes) => {
+      uploadLimit = bytes;
     },
     dispose: () => {
       for (const job of jobs.values()) {

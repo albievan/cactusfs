@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 
 import { uploadsCarried } from '../api/client';
 import { useNoticeActions } from '../notices/context';
-import { UploadsContext } from './context';
+import { UploadLimitContext, UploadsContext } from './context';
 import { createUploads } from './engine';
 import { batchesInFlight, inFlight, NO_RUN, ofBatches, runAfter, totalsOf, type UploadTotals } from './state';
 
@@ -15,6 +15,13 @@ interface UploadsProviderProps {
    * does not change, and that only keeps what it is told.
    */
   tally?: (lastRun: UploadTotals) => void;
+  /**
+   * The upload limit the API named on the session (`max_upload_bytes`), or
+   * undefined when it named none. The upload form says beforehand what is
+   * over it, and the uploads name it when the API refuses a file as too
+   * large without naming it; the API decides.
+   */
+  maxUploadBytes?: number;
   children: ReactNode;
 }
 
@@ -32,10 +39,14 @@ interface UploadsProviderProps {
  * not have. So while files are on their way the browser is asked to ask
  * first.
  */
-export function UploadsProvider({ tally, children }: UploadsProviderProps) {
+export function UploadsProvider({ tally, maxUploadBytes, children }: UploadsProviderProps) {
   const { notify } = useNoticeActions();
   // One for as long as the provider is there. `notify` never changes.
   const [engine] = useState(() => createUploads(notify));
+  // The limit as the session names it now, for the engine, which is made once.
+  useEffect(() => {
+    engine.setUploadLimit(maxUploadBytes);
+  }, [engine, maxUploadBytes]);
 
   useEffect(
     () => () => {
@@ -84,7 +95,11 @@ export function UploadsProvider({ tally, children }: UploadsProviderProps) {
     };
   }, [busy, engine]);
 
-  return <UploadsContext.Provider value={engine}>{children}</UploadsContext.Provider>;
+  return (
+    <UploadsContext.Provider value={engine}>
+      <UploadLimitContext.Provider value={maxUploadBytes}>{children}</UploadLimitContext.Provider>
+    </UploadsContext.Provider>
+  );
 }
 
 /** Whether this browser carries an upload on after its tab is closed: it has Background Fetch. */

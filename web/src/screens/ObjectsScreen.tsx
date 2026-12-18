@@ -31,8 +31,9 @@ import {
   useSubBucketPages,
   type SubBucketPages,
 } from '../ui/subBucketPages';
+import { formatSize } from '../ui/size';
 import { taggingOf, tagsOf, withRequired, type TagRow } from '../ui/tags';
-import { useUploadList, useUploads } from '../uploads/context';
+import { useUploadCeiling, useUploadList, useUploads } from '../uploads/context';
 import { UPLOADS_AT_ONCE } from '../uploads/engine';
 import { totalsOf } from '../uploads/state';
 import { UploadTile } from '../uploads/UploadTile';
@@ -303,6 +304,11 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
 
   const several = files.length > 1;
   const { reload } = listing;
+  // The files the API would refuse as larger than the session's upload limit
+  // (or 5 GiB), said before anything is sent, and not sent (PLAN AM.7). The
+  // API decides every upload; this only spares a request it would refuse.
+  const { ceiling } = useUploadCeiling();
+  const tooLarge = files.filter((file) => file.size > ceiling);
 
   // What the uploads tell this screen. A file stored under the prefix that
   // is shown belongs in the list, so the list is read again: when the batch
@@ -408,14 +414,15 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // time, and go on whatever screen is shown.
   const upload = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (files.length === 0 || submitted.current !== null) {
+    const sendable = files.filter((file) => file.size <= ceiling);
+    if (sendable.length === 0 || submitted.current !== null) {
       return;
     }
     submittedFiles.current = files;
     const tagging = taggingOf(tagsOf(tagRows));
     submitted.current = uploads.start(
       bucket,
-      files.map((file) => ({
+      sendable.map((file) => ({
         file,
         key: several ? key + file.name : key,
         tagging: tagging === '' ? undefined : tagging,
@@ -582,6 +589,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             <i className="bi bi-upload" aria-hidden="true" /> <span className="btn-text">Upload</span>
           </button>
         </form>
+        {tooLarge.length === 0 ? null : <TooLargeFiles files={tooLarge} ceiling={ceiling} all={files.length} />}
         <UploadTags
           bucket={bucket}
           rows={tagRows}
@@ -845,6 +853,24 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
         </div>
       </section>
     </SubBucketsChanged.Provider>
+  );
+}
+
+/**
+ * Says which of the chosen files are larger than the upload limit, before
+ * any is sent: they are not sent (PLAN AM.7). The others are.
+ */
+function TooLargeFiles({ files, ceiling, all }: { files: File[]; ceiling: number; all: number }) {
+  const [first] = files;
+  const limit = formatSize(ceiling);
+  return (
+    <div className="alert alert-warning notice upload-too-large" role="status">
+      <i className="bi bi-exclamation-triangle-fill" aria-hidden="true" />{' '}
+      {files.length === 1 && first !== undefined
+        ? `${first.name} (${formatSize(first.size)}) is larger than your upload limit of ${limit}: it will not be sent.`
+        : `${String(files.length)} files are larger than your upload limit of ${limit} and will not be sent: ${files.map((file) => file.name).join(', ')}.`}
+      {files.length < all ? ' The other files are sent as usual.' : ' Choose smaller files, or ask an administrator for a larger limit.'}
+    </div>
   );
 }
 

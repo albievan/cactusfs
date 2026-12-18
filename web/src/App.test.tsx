@@ -149,6 +149,7 @@ describe('session', () => {
       'Settings',
       'Email',
       'Sub-buckets',
+      'Uploads',
       'CactusFS Nodes',
       'Activities',
       'Updates',
@@ -533,6 +534,15 @@ describe('navigation', () => {
     expect(await screen.findByRole('heading', { name: 'Sub-buckets', level: 1 })).toBeDefined();
     await waitFor(() => {
       expect(api.callsTo('GET', '/settings/sub-buckets')).toHaveLength(1);
+    });
+    // How large an upload may be, beside Sub-buckets (ADR-0046).
+    const uploads = pages.getByRole('link', { name: 'Uploads' });
+    expect(uploads.getAttribute('href')).toBe('#/settings/uploads');
+    expect(uploads.querySelector('i.bi-cloud-arrow-up')).not.toBeNull();
+    window.location.hash = '#/settings/uploads';
+    expect(await screen.findByRole('heading', { name: 'Uploads', level: 1 })).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/settings/uploads')).toHaveLength(1);
     });
 
     // Settings itself leads to Email.
