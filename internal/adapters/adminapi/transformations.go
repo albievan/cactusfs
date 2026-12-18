@@ -251,7 +251,7 @@ func (o *operations) ListSubBucketPages(ctx context.Context, request api.ListSub
 		// "" is not one, and is not taken for the first level.
 		parent = *request.Params.Parent
 		if parent == "" {
-			return nil, fmt.Errorf("%w: a parent of sub-buckets is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
+			return nil, fmt.Errorf("%w: a parent of sub-buckets is a path of segments joined by '/', at most %d bytes", domain.ErrInvalidArgument, bucket.MaxSubBucketParentBytes)
 		}
 	}
 	// start_after and prefix are about the last segment under the parent

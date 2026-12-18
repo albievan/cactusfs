@@ -625,13 +625,16 @@ func (s *SessionService) SignIn(ctx context.Context, username, password string, 
 		return SignedIn{}, fmt.Errorf("session.SignIn: %w", err)
 	}
 	csrf := csrfTokenFor(token)
-	// Its lifetime is counted from now: the user gets all of it.
+	// Its lifetime is counted from now: the user gets all of it. Now is
+	// also when the user signed in (ADR-0047), recorded with the session
+	// in one entry from metadata level 14.
+	signedIn := s.clock.Now().UTC()
 	stored := ports.Session{
-		TokenHash: hashToken(token), User: name, CSRFHash: hashToken(csrf), CreatedAt: begun, ExpiresAt: s.clock.Now().UTC().Add(s.lifetime),
+		TokenHash: hashToken(token), User: name, CSRFHash: hashToken(csrf), CreatedAt: begun, ExpiresAt: signedIn.Add(s.lifetime),
 	}
 	principal := iam.Principal{User: name, Session: session}
 	record := s.auditor.Record(principal, ActionSignIn, iam.Resource{Admin: "user/" + name}, audit.Succeeded, nil)
-	if err := s.sessions.PutSession(ctx, stored, record); err != nil {
+	if err := s.sessions.PutSignIn(ctx, stored, signedIn, record); err != nil {
 		return SignedIn{}, fmt.Errorf("session.SignIn: %w", err)
 	}
 	s.leases.remember(stored.TokenHash, stored.ExpiresAt, s.lockMax > 0)

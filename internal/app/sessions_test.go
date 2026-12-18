@@ -764,9 +764,18 @@ func TestSessionUnlock(t *testing.T) {
 			f.clock.Advance(7 * time.Second)
 			at := f.clock.Now()
 			checks := f.hasher.Verifications()
+			signedIn, err := f.iamFixture.store.GetUser(ctx, "alice")
+			if err != nil || signedIn.LastSignInAt.IsZero() {
+				t.Fatalf("alice's sign-in = %+v, %v", signedIn.LastSignInAt, err)
+			}
 			unlocked, err := f.sessions.Unlock(ctx, f.signed.Token, f.password, f.where)
 			if err != nil {
 				t.Fatalf("Unlock: %v", err)
+			}
+			// Unlocking renews the session: it is no sign-in (ADR-0047,
+			// open question 89).
+			if again, err := f.iamFixture.store.GetUser(ctx, "alice"); err != nil || !again.LastSignInAt.Equal(signedIn.LastSignInAt) {
+				t.Errorf("after an unlock alice last signed in at %v, want %v (%v)", again.LastSignInAt, signedIn.LastSignInAt, err)
 			}
 			if unlocked.User != "alice" || len(unlocked.Token) < 40 || len(unlocked.CSRFToken) < 40 ||
 				unlocked.Token == f.signed.Token || unlocked.CSRFToken == f.signed.CSRFToken || unlocked.Token == unlocked.CSRFToken ||

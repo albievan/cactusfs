@@ -655,6 +655,11 @@ func userOf(u iam.User) api.User {
 		limit := u.MaxUploadBytes
 		out.MaxUploadBytes = &limit
 	}
+	// Absent when no sign-in is recorded (ADR-0047).
+	if !u.LastSignInAt.IsZero() {
+		at := u.LastSignInAt.UTC()
+		out.LastSignInAt = &at
+	}
 	return out
 }
 
@@ -838,11 +843,21 @@ func (o *operations) ListAPIKeys(ctx context.Context, request api.ListAPIKeysReq
 	return out, nil
 }
 
-// ListAllAPIKeys implements api.StrictServerInterface. Every key of the
-// deployment is in the contract (PLAN AP.1, ADR-0047) before its use case
-// (AP.4): until then it is answered 501.
-func (o *operations) ListAllAPIKeys(context.Context, api.ListAllAPIKeysRequestObject) (api.ListAllAPIKeysResponseObject, error) {
-	return nil, notYet("every API key")
+// ListAllAPIKeys implements api.StrictServerInterface: every key of the
+// deployment, without its secret (ADR-0047). Who may list them is the use
+// case's to decide.
+func (o *operations) ListAllAPIKeys(ctx context.Context, _ api.ListAllAPIKeysRequestObject) (api.ListAllAPIKeysResponseObject, error) {
+	keys, err := o.h.cfg.IAM.ListAllAPIKeys(ctx, who(ctx))
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListAllAPIKeys200JSONResponse, len(keys))
+	for i, k := range keys {
+		if out[i], err = keyOf(k); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // CreateAPIKey implements api.StrictServerInterface.

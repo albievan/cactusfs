@@ -274,6 +274,38 @@ func (a *Authorizer) readAccess(ctx context.Context, source ports.BucketAccessRe
 	return access, nil
 }
 
+// readChainAccess reads the policy of a bucket and the registered
+// sub-buckets of chain - paths each inside the one before - down to the
+// first that is not, in one consistent read (ADR-0047), whatever the depth:
+// one question to the leader where a level at a time would be one each. A
+// bucket that is not there has neither. What the read answers must be the
+// paths asked, in their order; anything else is refused. Any failure is an
+// error: the request is refused, because either policy might have denied
+// it. A level the read finds gone, or without a policy, is forgotten by the
+// memory of parsed policies, as readAccess forgets one.
+func (a *Authorizer) readChainAccess(ctx context.Context, source ports.BucketAccessReader, bucketName string, chain []string) (ports.BucketAccess, error) {
+	access, err := source.GetSubBucketChainAccess(ctx, bucketName, chain)
+	if errors.Is(err, domain.ErrBucketNotFound) {
+		access, err = ports.BucketAccess{}, nil
+	}
+	if err != nil {
+		return ports.BucketAccess{}, fmt.Errorf("bucket access: %w", err)
+	}
+	if len(access.SubBuckets) > len(chain) {
+		return ports.BucketAccess{}, fmt.Errorf("%w: a read of %d sub-buckets answered %d", domain.ErrIntegrity, len(chain), len(access.SubBuckets))
+	}
+	for i, path := range chain {
+		switch {
+		case i < len(access.SubBuckets) && access.SubBuckets[i].Name != path:
+			return ports.BucketAccess{}, fmt.Errorf("%w: a read of the chain of sub-buckets answered another path", domain.ErrIntegrity)
+		case i < len(access.SubBuckets) && len(access.SubBuckets[i].Policy) > 0:
+		case i <= len(access.SubBuckets):
+			a.parsed.dropSubBucketPolicy(bucketName, path)
+		}
+	}
+	return access, nil
+}
+
 // samePolicy refuses a read that found another policy document of the
 // bucket than the one the scope decided by: a sub-bucket is decided beside
 // the bucket's policy the scope read first. Should that have changed
@@ -297,10 +329,12 @@ func (s *requestScope) samePolicy(bucketName string, policy []byte) error {
 //
 // The scope knows a sub-bucket when it was read with the policy of the
 // bucket (scopedPolicy), read here before, or told by a list
-// (primeSubBuckets); one it does not know is read here, alone - never judged
-// absent because a list did not hold it - as ADR-0043 reads one, and is
-// decided beside the bucket's policy the scope read before only when this
-// read finds the same policy document. Sub-buckets of the chain that were
+// (primeSubBuckets); one it does not know is read here - never judged
+// absent because a list did not hold it - together with every level of the
+// chain inside it, down to the first that is not registered, in one read
+// whatever the depth (ADR-0047), and is decided beside the bucket's policy
+// the scope read before only when this read finds the same policy
+// document. Sub-buckets of the chain that were
 // read at different moments are decided together only when each read
 // before the last is read again and found the same (sameChain): a Deny moved
 // from "a/b" into "a" between two reads must not be missed by both. A policy
@@ -337,11 +371,25 @@ func (a *Authorizer) subBucketPolicies(ctx context.Context, scope *requestScope,
 		known = scope.learnSubBucket(bucketName, path, access.SubBuckets, scope.reads)
 		return nil
 	}
+	// readFrom reads the levels of the chain from the i-th on, in one
+	// read: each found, and the first missing, are learnt at one number.
+	readFrom := func(i int) error {
+		access, err := a.readChainAccess(ctx, *source, bucketName, chain[i:])
+		if err != nil {
+			return err
+		}
+		if err := scope.samePolicy(bucketName, access.Policy); err != nil {
+			return err
+		}
+		scope.reads++
+		known = scope.learnChain(bucketName, chain[i:], access.SubBuckets, scope.reads)
+		return nil
+	}
 	for i, path := range chain {
 		document, registered, ok := known.lookupFor(path, req.Action)
 		fresh := false
 		if !ok {
-			if err := readNow(path); err != nil {
+			if err := readFrom(i); err != nil {
 				return nil, nil, err
 			}
 			document, registered, _ = known.lookup(path)
@@ -387,9 +435,10 @@ func (a *Authorizer) subBucketPolicies(ctx context.Context, scope *requestScope,
 }
 
 // sameChain makes sure that the sub-buckets of a chain the scope read at
-// different moments are decided as one state had them: each read before the
-// newest is read again, and the request is refused with
-// domain.ErrUnavailable when it is no longer what was read - or when the
+// different moments are decided as one state had them: those read before
+// the newest are read again - together, in one read of the chain from the
+// first of them (ADR-0047) - and the request is refused with
+// domain.ErrUnavailable when one is no longer what was read - or when the
 // bucket's policy is no longer the one the scope decided by. Once all are
 // found the same they are numbered as of the newest read, so that the next
 // request of the scope about the same chain reads nothing. A sub-bucket a
@@ -400,22 +449,30 @@ func (a *Authorizer) sameChain(ctx context.Context, source ports.BucketAccessRea
 	for _, path := range chain {
 		newest = max(newest, known.readAt[path])
 	}
-	for _, path := range chain {
+	first := slices.IndexFunc(chain, func(path string) bool {
 		at, read := known.readAt[path]
-		if !read || at == newest {
-			continue
-		}
-		access, err := a.readAccess(ctx, source, bucketName, path)
+		return read && at != newest
+	})
+	if first >= 0 {
+		access, err := a.readChainAccess(ctx, source, bucketName, chain[first:])
 		if err != nil {
 			return err
 		}
 		if err := scope.samePolicy(bucketName, access.Policy); err != nil {
 			return err
 		}
-		document, registered, _ := known.lookup(path)
-		again := slices.IndexFunc(access.SubBuckets, func(s bucket.SubBucket) bool { return s.Name == path })
-		if registered != (again >= 0) || (registered && sha256.Sum256(document) != sha256.Sum256(access.SubBuckets[again].Policy)) {
-			return fmt.Errorf("%w: the policy of sub-bucket %s/%s changed during the request", domain.ErrUnavailable, bucketName, path)
+		for j, path := range chain[first:] {
+			at, read := known.readAt[path]
+			if !read || at == newest {
+				continue
+			}
+			// The read stops at the first level that is missing: one at
+			// j or deeper is not registered now.
+			document, registered, _ := known.lookup(path)
+			now := j < len(access.SubBuckets)
+			if registered != now || (registered && sha256.Sum256(document) != sha256.Sum256(access.SubBuckets[j].Policy)) {
+				return fmt.Errorf("%w: the policy of sub-bucket %s/%s changed during the request", domain.ErrUnavailable, bucketName, path)
+			}
 		}
 	}
 	for _, path := range chain {
@@ -808,6 +865,24 @@ func (s *requestScope) learnSubBucket(bucketName, path string, subs []bucket.Sub
 	return known
 }
 
+// learnChain keeps what the read numbered at of the sub-buckets chain - each
+// inside the one before - found: subs are those registered, from the first,
+// down to the first that is not, which is learnt as absent; the levels past
+// it were not read and stay as the scope knew them. It returns what the
+// scope now knows of the bucket. The lock is held.
+func (s *requestScope) learnChain(bucketName string, chain []string, subs []bucket.SubBucket, at uint64) *subBucketsOf {
+	known := s.knownOf(bucketName)
+	for i, path := range chain {
+		if i < len(subs) {
+			known.learn(path, subs[i:i+1], at)
+			continue
+		}
+		known.learn(path, nil, at)
+		break
+	}
+	return known
+}
+
 // primeSubBuckets tells the request scope of ctx of the sub-buckets of a
 // bucket the caller has just read - one page of them, of one level: those
 // inside parent, or of the first level when parent is "" - so that the
@@ -904,24 +979,26 @@ func (a *Authorizer) scopedPolicy(ctx context.Context, scope *requestScope, req 
 	}
 	var policy *iam.BucketPolicy
 	if source := a.access.Load(); source != nil {
-		// The sub-bucket the request is in, read with the policy unless
-		// the scope knows it; none for a request in none.
-		asked := ""
-		if name, in := subBucketOf(req); in {
-			if _, _, known := scope.subBuckets[bucketName].lookupFor(name, req.Action); !known {
-				asked = name
+		// The sub-buckets the request is in, read with the policy unless
+		// the scope knows the first of them: every level of the chain
+		// down to the first that is not registered, in the same read
+		// (ADR-0047); none for a request in none.
+		var asked []string
+		if chain := subBucketChainOf(req); len(chain) > 0 {
+			if _, _, known := scope.subBuckets[bucketName].lookupFor(chain[0], req.Action); !known {
+				asked = chain
 			}
 		}
-		access, err := a.readAccess(ctx, *source, bucketName, asked)
+		access, err := a.readChainAccess(ctx, *source, bucketName, asked)
 		if err != nil {
 			return nil, err
 		}
 		if policy, err = storedBucketPolicy(access.Policy, bucketName); err != nil {
 			return nil, err
 		}
-		if asked != "" {
+		if len(asked) > 0 {
 			scope.reads++
-			scope.learnSubBucket(bucketName, asked, access.SubBuckets, scope.reads)
+			scope.learnChain(bucketName, asked, access.SubBuckets, scope.reads)
 		}
 		scope.policySums[bucketName] = sha256.Sum256(access.Policy)
 	} else {

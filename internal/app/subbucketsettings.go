@@ -53,15 +53,17 @@ func (s *SubBucketSettingsService) Get(ctx context.Context, p iam.Principal) (bu
 // Put keeps the settings and returns them. The caller must hold
 // admin:PutSubBucketSettings, asked before the settings are looked at, so
 // that whoever may not change them learns nothing. Settings that do not
-// validate wrap domain.ErrInvalidArgument and nothing is changed. Lowering
-// the depth refuses later creations deeper than it and removes nothing.
-// Below metadata level 12 the error wraps domain.ErrUnavailable. The change
+// validate wrap domain.ErrInvalidArgument and nothing is changed: a depth of
+// 1 to bucket.MaxSubBucketDepth, or bucket.UnlimitedSubBucketDepth for no
+// limit (ADR-0047). Lowering the depth refuses later creations deeper than
+// it and removes nothing. Below metadata level 12 the error wraps
+// domain.ErrUnavailable, and so it does below 14 for no limit. The change
 // is audited in the entry that makes it, with the depth it was given.
 func (s *SubBucketSettingsService) Put(ctx context.Context, p iam.Principal, settings bucket.SubBucketSettings) (bucket.SubBucketSettings, error) {
 	if err := s.authz.Authorize(ctx, iam.Request{Principal: p, Action: iam.ActionPutSubBucketSettings, Resource: subBucketSettingsResource()}); err != nil {
 		return bucket.SubBucketSettings{}, fmt.Errorf("subbucketsettings.Put: %w", err)
 	}
-	if err := settings.Validate(); err != nil {
+	if err := settings.ValidateAllowingNoLimit(); err != nil {
 		return bucket.SubBucketSettings{}, fmt.Errorf("subbucketsettings.Put: %w", err)
 	}
 	if s.auditor == nil {

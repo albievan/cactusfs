@@ -177,3 +177,41 @@ func FuzzValidateDeepSubBucketPath(f *testing.F) {
 		}
 	})
 }
+
+// FuzzSubBucketChain: whatever the key, every path of its chain is a path a
+// sub-bucket can have without a limit of depth, each inside the one before
+// it and a prefix of the key followed by a slash; and the chain is cut only
+// at a segment no sub-bucket can have or at the bound of 959 bytes.
+func FuzzSubBucketChain(f *testing.F) {
+	for _, key := range []string{"a/k", "a/b/c/k", "a//b/k", "A/b", deepPath(20) + "/k", deepPath(480) + "/k", deepPath(490) + "/k", "a/b/"} {
+		f.Add(key)
+	}
+	f.Fuzz(func(t *testing.T, key string) {
+		chain := bucket.SubBucketChain(key)
+		for i, path := range chain {
+			if err := bucket.ValidateDeepSubBucketPath(path); err != nil {
+				t.Fatalf("%q is in the chain of %q: %v", path, key, err)
+			}
+			if !strings.HasPrefix(key, path+"/") {
+				t.Fatalf("%q is in the chain of %q, which does not begin with it", path, key)
+			}
+			if i > 0 && bucket.Parent(path) != chain[i-1] {
+				t.Fatalf("%q follows %q in the chain of %q", path, chain[i-1], key)
+			}
+		}
+		if len(chain) > bucket.MaxUnlimitedSubBucketDepth {
+			t.Fatalf("a chain of %d levels", len(chain))
+		}
+		// Where it ends: the next segment cannot name a sub-bucket, the key
+		// has no further slash, or the next path is longer than the bound.
+		end := 0
+		if len(chain) > 0 {
+			end = len(chain[len(chain)-1]) + 1
+		}
+		rest := key[end:]
+		slash := strings.IndexByte(rest, '/')
+		if slash >= 0 && bucket.ValidateSubBucketName(rest[:slash]) == nil && end+slash <= bucket.MaxSubBucketPathBytes {
+			t.Fatalf("the chain of %q ends at %d levels, before %q", key, len(chain), rest[:slash])
+		}
+	})
+}

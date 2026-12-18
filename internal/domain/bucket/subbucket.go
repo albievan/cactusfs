@@ -222,13 +222,15 @@ func Depth(path string) int {
 // prefix of a listing - would be in, outermost first: "a", "a/b" and
 // "a/b/c" for "a/b/c/k", and for the listing "a/b/". A path is in it when
 // the key goes on with a slash after it and every segment of it can name a
-// sub-bucket; the chain ends at the first segment that cannot, and after
-// MaxSubBucketDepth levels. Which of them are registered is for the caller
-// to look up.
+// sub-bucket; the chain ends at the first segment that cannot, and at the
+// last path of at most MaxSubBucketPathBytes (ADR-0047): at most
+// MaxUnlimitedSubBucketDepth levels, whatever the deployment's setting - a
+// sub-bucket deeper than the setting may be there, made before it was
+// lowered. Which of them are registered is for the caller to look up.
 func SubBucketChain(key string) []string {
 	var chain []string
 	start := 0
-	for i := 0; i < len(key) && len(chain) < MaxSubBucketDepth; i++ {
+	for i := 0; i < len(key) && i <= MaxSubBucketPathBytes; i++ {
 		if key[i] != '/' {
 			continue
 		}

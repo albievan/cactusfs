@@ -171,6 +171,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		ignore(services.iam.ListUsers(ctx, p))
 		creds, _, err := services.iam.CreateAPIKey(ctx, p, app.APIKeyInput{Owner: "bob", InlinePolicy: policy})
 		ignore(services.iam.ListAPIKeys(ctx, p, "bob"))
+		ignore(services.iam.ListAllAPIKeys(ctx, p))
 		ignore(services.iam.AuditLog(ctx, p, 0, 10))
 		if err == nil {
 			ignore(services.iam.DeleteAPIKey(ctx, p, creds.AccessKeyID))

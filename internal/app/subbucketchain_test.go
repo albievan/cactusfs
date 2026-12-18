@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -160,7 +161,7 @@ func TestAPolicyPutOnAPathHolds(t *testing.T) {
 		t.Errorf("GET beside it = %v", err)
 	}
 	// One path, judged alike whatever comes with it.
-	for _, name := range []string{"reports//secret", "Reports/secret", "reports/secret/", strings.Repeat("a/", 15) + "a"} {
+	for _, name := range []string{"reports//secret", "Reports/secret", "reports/secret/", strings.Repeat("a/", bucket.MaxUnlimitedSubBucketDepth) + "a"} {
 		_, withoutPolicy := f.subs.Put(ctx, subAdmin, "site", name, nil)
 		_, withPolicy := f.subs.Put(ctx, subAdmin, "site", name, []byte(deny))
 		if withoutPolicy == nil || withPolicy == nil || !errors.Is(withPolicy, errors.Unwrap(errors.Unwrap(withoutPolicy))) {
@@ -205,8 +206,8 @@ func TestTheChainIsDecidedAsOneState(t *testing.T) {
 			t.Errorf("%s = %v, want refused by the Deny in a", key, err)
 		}
 	}
-	if got := reads.one.Load() - before; got != 3 {
-		t.Errorf("three keys of a/c read the store %d times, want 3 (a with the policy, a/c, a again), then nothing", got)
+	if got := reads.one.Load() - before; got != 1 {
+		t.Errorf("three keys of a/c read the store %d times, want 1 (a and a/c with the policy, ADR-0047), then nothing", got)
 	}
 	// A key below a level that is not registered reads no deeper.
 	before = reads.one.Load()
@@ -492,7 +493,9 @@ func TestSubBucketSettingsService(t *testing.T) {
 		{name: "changed by a cluster admin", principal: admin, put: &bucket.SubBucketSettings{MaxDepth: 3}, want: bucket.SubBucketSettings{MaxDepth: 3}},
 		{name: "the auditor may not change them", principal: reader, put: &bucket.SubBucketSettings{MaxDepth: 3}, wantErr: domain.ErrAccessDenied},
 		{name: "a bucket admin may not read them", principal: bucketAdmin, wantErr: domain.ErrAccessDenied},
-		{name: "a depth of 0", principal: admin, put: &bucket.SubBucketSettings{}, wantErr: domain.ErrInvalidArgument},
+		{name: "no limit (ADR-0047)", principal: admin, put: &bucket.SubBucketSettings{}, want: bucket.SubBucketSettings{MaxDepth: bucket.UnlimitedSubBucketDepth}},
+		{name: "no limit below level 14", level: 13, principal: admin, put: &bucket.SubBucketSettings{}, wantErr: domain.ErrUnavailable},
+		{name: "a depth below 0", principal: admin, put: &bucket.SubBucketSettings{MaxDepth: -1}, wantErr: domain.ErrInvalidArgument},
 		{name: "a depth of 16", principal: admin, put: &bucket.SubBucketSettings{MaxDepth: 16}, wantErr: domain.ErrInvalidArgument},
 		{name: "a bad depth asked by whom may not", principal: reader, put: &bucket.SubBucketSettings{MaxDepth: 16}, wantErr: domain.ErrAccessDenied},
 		{name: "read below level 12", level: 11, principal: reader, wantErr: domain.ErrUnavailable},
@@ -541,7 +544,7 @@ func TestSubBucketSettingsService(t *testing.T) {
 				t.Errorf("Get after Put = %+v, %v", kept, err)
 			}
 			record := wantRecord(t, f.records(t), iam.ActionPutSubBucketSettings, audit.Succeeded)
-			if record.Details["max_depth"] != "3" || record.Resource != "arn:cactusfs:admin:::sub-bucket-settings" {
+			if record.Details["max_depth"] != strconv.Itoa(tt.want.MaxDepth) || record.Resource != "arn:cactusfs:admin:::sub-bucket-settings" {
 				t.Errorf("the record is %+v", record)
 			}
 		})

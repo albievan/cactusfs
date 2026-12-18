@@ -388,7 +388,7 @@ func TestValidatePolicyRequests(t *testing.T) {
 			return f.tools.ValidateSubBucket(ctx, f.admin, "site", "team/inner", []byte(strings.ReplaceAll(subValid, "site/team/", "site/team/inner/")))
 		}, nil},
 		{"a path deeper than any sub-bucket", func() (app.PolicyValidation, error) {
-			return f.tools.ValidateSubBucket(ctx, f.admin, "site", strings.Repeat("a/", 15)+"a", []byte(subValid))
+			return f.tools.ValidateSubBucket(ctx, f.admin, "site", strings.Repeat("a/", bucket.MaxUnlimitedSubBucketDepth)+"a", []byte(subValid))
 		}, domain.ErrSubBucketTooDeep},
 		{"a sub-bucket in a bucket name no bucket has", func() (app.PolicyValidation, error) {
 			return f.tools.ValidateSubBucket(ctx, f.admin, "A", "team", []byte(subValid))

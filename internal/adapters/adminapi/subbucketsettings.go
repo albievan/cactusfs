@@ -13,8 +13,20 @@ import (
 
 // The settings of sub-buckets (ADR-0039, PLAN AC.6): how many levels they
 // may nest. Who may read or change them, and whether the deployment is at
-// metadata level 12, is the use case's to decide (SubBucketSettingsService);
-// these carry the depth between the contract and it.
+// metadata level 12 - or 14 for no limit (ADR-0047) - is the use case's to
+// decide (SubBucketSettingsService); these carry the depth between the
+// contract and it.
+
+// subBucketSettingsOf is the settings as the contract answers them: no
+// limit is unlimited, with max_depth 15 - the deepest a client that does not
+// know unlimited can be told (ADR-0047, open question 88).
+func subBucketSettingsOf(settings bucket.SubBucketSettings) api.SubBucketSettings {
+	if settings.Unlimited() {
+		unlimited := true
+		return api.SubBucketSettings{MaxDepth: bucket.MaxSubBucketDepth, Unlimited: &unlimited}
+	}
+	return api.SubBucketSettings{MaxDepth: settings.MaxDepth}
+}
 
 // subBucketSettings is the use case of the settings of sub-buckets, or the
 // answer of a node that was not given it.
@@ -35,7 +47,7 @@ func (o *operations) GetSubBucketSettings(ctx context.Context, _ api.GetSubBucke
 	if err != nil {
 		return nil, err
 	}
-	return api.GetSubBucketSettings200JSONResponse{MaxDepth: current.MaxDepth}, nil
+	return api.GetSubBucketSettings200JSONResponse(subBucketSettingsOf(current)), nil
 }
 
 // PutSubBucketSettings implements api.StrictServerInterface. It answers the
@@ -52,7 +64,7 @@ func (o *operations) PutSubBucketSettings(ctx context.Context, request api.PutSu
 	if err != nil {
 		return nil, err
 	}
-	return api.PutSubBucketSettings200JSONResponse{MaxDepth: kept.MaxDepth}, nil
+	return api.PutSubBucketSettings200JSONResponse(subBucketSettingsOf(kept)), nil
 }
 
 // lastSegment is the name of a sub-bucket whose path is path: the segment

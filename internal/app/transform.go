@@ -241,7 +241,9 @@ func (s *TransformService) admitTarget(ctx context.Context, principal iam.Princi
 	case err != nil:
 		return err
 	}
-	if depth := bucket.Depth(target.path) + 1; depth > settings.MaxDepth {
+	// Without a limit of depth (ADR-0047) an item's sub-bucket is bounded
+	// by its bytes alone, where it is made.
+	if depth := bucket.Depth(target.path) + 1; !settings.Unlimited() && depth > settings.MaxDepth {
 		return fmt.Errorf("%w: the sub-buckets of items in %q would be %d levels deep, and this deployment allows %d",
 			domain.ErrSubBucketTooDeep, target.String(), depth, settings.MaxDepth)
 	}

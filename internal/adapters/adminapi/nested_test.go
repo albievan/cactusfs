@@ -94,7 +94,7 @@ func TestSubBucketSettingsOverHTTP(t *testing.T) {
 	}
 
 	for name, body := range map[string]map[string]any{
-		"zero": {"max_depth": 0}, "sixteen": {"max_depth": 16}, "none": {}, "a word": {"max_depth": "deep"},
+		"below zero": {"max_depth": -1}, "sixteen": {"max_depth": 16}, "none": {}, "a word": {"max_depth": "deep"},
 	} {
 		if p := f.must(http.StatusBadRequest, call{method: "PUT", path: path, body: body}).problem(t); p["code"] != "InvalidArgument" {
 			t.Errorf("%s: problem = %v", name, p)
@@ -146,6 +146,60 @@ func TestSubBucketSettingsOverHTTP(t *testing.T) {
 	f.meta.Level = ports.Level12
 	if got := depth(f.must(http.StatusOK, call{method: "GET", path: path})); got != 15 {
 		t.Errorf("the depth after a refusal below level 12 = %d, want 15", got)
+	}
+}
+
+// TestNoDepthLimitIsSaved (ADR-0047): a PUT of 0 keeps no limit of depth,
+// answered and read back as unlimited with max_depth 15; it is audited as 0;
+// a sub-bucket of 20 levels is then made; below metadata level 14 a PUT of 0
+// is 503 and changes nothing.
+func TestNoDepthLimitIsSaved(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	path := "/settings/sub-buckets"
+	settings := func(r reply) api.SubBucketSettings {
+		t.Helper()
+		var s api.SubBucketSettings
+		r.decode(t, &s)
+		return s
+	}
+	unlimited := func(s api.SubBucketSettings) bool { return s.Unlimited != nil && *s.Unlimited }
+	if got := settings(f.must(http.StatusOK, call{method: "GET", path: path})); got.MaxDepth != 15 || unlimited(got) {
+		t.Errorf("the settings before any were set = %+v", got)
+	}
+
+	// Below level 14: 503, nothing set.
+	f.meta.Level = ports.Level13
+	if p := f.must(http.StatusServiceUnavailable, call{method: "PUT", path: path, body: map[string]any{"max_depth": 0}}).problem(t); p["code"] != "ServiceUnavailable" {
+		t.Errorf("0 below level 14: problem = %v", p)
+	}
+	f.meta.Level = ports.Level14
+	if got := settings(f.must(http.StatusOK, call{method: "GET", path: path})); got.MaxDepth != 15 || unlimited(got) {
+		t.Errorf("after a refusal below level 14 the settings are %+v", got)
+	}
+
+	start := len(f.trail())
+	put := f.must(http.StatusOK, call{method: "PUT", path: path, body: map[string]any{"max_depth": 0}})
+	if got := settings(put); got.MaxDepth != 15 || !unlimited(got) {
+		t.Errorf("PUT of 0 answered %s", put.body)
+	}
+	if got := settings(f.must(http.StatusOK, call{method: "GET", path: path})); got.MaxDepth != 15 || !unlimited(got) {
+		t.Errorf("the settings after 0 = %+v", got)
+	}
+	recorded := false
+	for _, r := range f.trail()[start:] {
+		recorded = recorded || r.Action == string(iam.ActionPutSubBucketSettings) && r.Outcome == audit.Succeeded && r.Details["max_depth"] == "0"
+	}
+	if !recorded {
+		t.Errorf("the change to no limit is not in the trail: %+v", f.trail()[start:])
+	}
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "some-bucket"}})
+	for level := 1; level <= 20; level++ {
+		f.must(http.StatusOK, call{method: "PUT", path: subBucketPath(strings.TrimSuffix(strings.Repeat("a/", level), "/")), body: map[string]any{}})
+	}
+	// A number again is that number, and unlimited is gone.
+	if got := settings(f.must(http.StatusOK, call{method: "PUT", path: path, body: map[string]any{"max_depth": 5}})); got.MaxDepth != 5 || unlimited(got) {
+		t.Errorf("PUT of 5 after no limit = %+v", got)
 	}
 }
 
@@ -293,11 +347,12 @@ func TestSubBucketPagesByParent(t *testing.T) {
 		t.Errorf("the first level = %+v", p)
 	}
 
-	tooDeep := strings.TrimSuffix(strings.Repeat("s/", 15), "/")
+	fifteen := strings.TrimSuffix(strings.Repeat("s/", 15), "/")
+	tooLong := strings.TrimSuffix(strings.Repeat("s/", 480), "/")
 	for name, query := range map[string]url.Values{
 		"a parent no sub-bucket can have": {"parent": {"A"}},
 		"an empty parent":                 {"parent": {""}},
-		"a parent of 15 levels":           {"parent": {tooDeep}},
+		"a parent of 959 bytes":           {"parent": {tooLong}},
 		"a start_after with a slash":      {"parent": {"a"}, "start_after": {"b1/deep"}},
 		"a prefix with a slash":           {"parent": {"a"}, "prefix": {"b1/"}},
 		"a slash at the first level":      {"start_after": {"a/b1"}},
@@ -309,6 +364,15 @@ func TestSubBucketPagesByParent(t *testing.T) {
 	}
 	if p := f.must(http.StatusNotFound, call{method: "GET", path: pages + "?parent=x"}).problem(t); p["code"] != "NoSuchSubBucket" {
 		t.Errorf("a parent that is not there: problem = %v", p)
+	}
+	// A parent of 15 levels may hold sub-buckets from metadata level 14
+	// (ADR-0047): this one is not there. Below 14 it cannot be one.
+	if p := f.must(http.StatusNotFound, call{method: "GET", path: pages + "?" + url.Values{"parent": {fifteen}}.Encode()}).problem(t); p["code"] != "NoSuchSubBucket" {
+		t.Errorf("a parent of 15 levels at level 14: problem = %v", p)
+	}
+	f.meta.Level = ports.Level13
+	if p := f.must(http.StatusBadRequest, call{method: "GET", path: pages + "?" + url.Values{"parent": {fifteen}}.Encode()}).problem(t); p["code"] != "InvalidArgument" {
+		t.Errorf("a parent of 15 levels below level 14: problem = %v", p)
 	}
 	f.meta.Level = ports.Level12 - 1
 	if p := f.must(http.StatusServiceUnavailable, call{method: "GET", path: pages + "?parent=a"}).problem(t); p["code"] != "ServiceUnavailable" {

@@ -138,10 +138,11 @@ func (s *SubBucketService) ListPage(ctx context.Context, principal iam.Principal
 		return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w: a page holds 1 to %d sub-buckets", domain.ErrInvalidArgument, ports.MaxSubBucketPage)
 	}
 	if parent != "" {
-		// A parent that cannot hold sub-buckets says nothing of the
-		// bucket: refused before anything is asked.
-		if err := bucket.ValidateSubBucketPath(parent, bucket.MaxSubBucketDepth-1); err != nil {
-			return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w: a parent of sub-buckets is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
+		// A parent that cannot hold sub-buckets at any level says nothing
+		// of the bucket: refused before anything is asked. Below metadata
+		// level 14 the store holds it to 14 segments (ADR-0047).
+		if err := bucket.ValidateSubBucketParentPath(parent); err != nil {
+			return SubBucketPage{}, fmt.Errorf("subbucket.ListPage: %w", err)
 		}
 	}
 	page, err := s.listPage(ctx, principal, bucketName, parent, startAfter, namePrefix, limit)
@@ -378,12 +379,14 @@ func (s *SubBucketService) GetPolicy(ctx context.Context, principal iam.Principa
 // anything is proposed: one it refuses is an error wrapping
 // domain.ErrInvalidPolicy and the parser's *iam.PolicyError, with every
 // fault of the document (PolicyFaults), and nothing is changed. A path no
-// sub-bucket can have wraps domain.ErrInvalidArgument, and one of more than
-// bucket.MaxSubBucketDepth segments domain.ErrSubBucketTooDeep. Where the
-// change is committed, a new nested sub-bucket whose parent is not there is
-// refused with domain.ErrNoSuchParentSubBucket and one deeper than the
+// sub-bucket can have wraps domain.ErrInvalidArgument, and one longer than
+// bucket.MaxSubBucketPathBytes domain.ErrSubBucketTooDeep (ADR-0047). Where
+// the change is committed, a new nested sub-bucket whose parent is not there
+// is refused with domain.ErrNoSuchParentSubBucket and one deeper than the
 // deployment's setting with domain.ErrSubBucketTooDeep; below metadata
-// level 12 a path is domain.ErrUnavailable, and below 11 the eleventh
+// level 14 a path of more than bucket.MaxSubBucketDepth segments is
+// domain.ErrSubBucketTooDeep, below 12 a path is domain.ErrUnavailable, and
+// below 11 the eleventh
 // sub-bucket of a bucket domain.ErrTooManySubBuckets. The error wraps
 // domain.ErrBucketNotFound when there is no such bucket.
 //
@@ -406,8 +409,9 @@ func (s *SubBucketService) Put(ctx context.Context, principal iam.Principal, buc
 // the change is applied (ADR-0038).
 func (s *SubBucketService) put(ctx context.Context, principal iam.Principal, bucketName, name string, policy []byte, create bool) (bucket.SubBucket, error) {
 	details := map[string]string{"sub_bucket": name, "policy": "none"}
-	// The path is judged alike with a policy and without one.
-	if err := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth); err != nil {
+	// The path is judged alike with a policy and without one; its depth
+	// is the state's to judge, against the setting (ADR-0047).
+	if err := bucket.ValidateDeepSubBucketPath(name); err != nil {
 		return bucket.SubBucket{}, fmt.Errorf("subbucket.Put: %w", err)
 	}
 	if len(policy) == 0 {

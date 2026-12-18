@@ -169,13 +169,13 @@ func (s *PolicyToolsService) ValidateBucket(ctx context.Context, p iam.Principal
 // nest is the store's to say when the policy is put. A name no bucket or
 // sub-bucket can have, or no document - a sub-bucket without a policy has
 // nothing to validate - is an error wrapping domain.ErrInvalidArgument, and
-// a path of more than bucket.MaxSubBucketDepth segments
-// domain.ErrSubBucketTooDeep.
+// a path longer than bucket.MaxSubBucketPathBytes domain.ErrSubBucketTooDeep
+// (ADR-0047).
 func (s *PolicyToolsService) ValidateSubBucket(ctx context.Context, p iam.Principal, bucketName, name string, document []byte) (PolicyValidation, error) {
 	if bucket.ValidateName(bucketName) != nil {
 		return PolicyValidation{}, fmt.Errorf("policytools.ValidateSubBucket: %w: the bucket is no bucket name", domain.ErrInvalidArgument)
 	}
-	if err := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth); err != nil {
+	if err := bucket.ValidateDeepSubBucketPath(name); err != nil {
 		return PolicyValidation{}, fmt.Errorf("policytools.ValidateSubBucket: %w", err)
 	}
 	if len(document) == 0 {

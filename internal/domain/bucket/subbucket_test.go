@@ -86,8 +86,15 @@ func TestParentDepthAndChain(t *testing.T) {
 			t.Errorf("SubBucketChain(%q) = %q, want %q", key, got, want)
 		}
 	}
-	if got := bucket.SubBucketChain(deep); len(got) != bucket.MaxSubBucketDepth || got[len(got)-1] != strings.Repeat("a/", bucket.MaxSubBucketDepth-1)+"a" {
-		t.Errorf("the chain of a key of 20 levels is %q, want its first %d levels", got, bucket.MaxSubBucketDepth)
+	// A chain goes past 15 levels (ADR-0047): a key under 20 levels is in
+	// all 20.
+	if got := bucket.SubBucketChain(deep); len(got) != 20 || got[len(got)-1] != strings.Repeat("a/", 19)+"a" {
+		t.Errorf("the chain of a key of 20 levels is %q, want 20 levels", got)
+	}
+	// ...and ends at 959 bytes of path: 480 levels.
+	deepest := strings.Repeat("a/", bucket.MaxUnlimitedSubBucketDepth+10) + "k"
+	if got := bucket.SubBucketChain(deepest); len(got) != bucket.MaxUnlimitedSubBucketDepth || len(got[len(got)-1]) != bucket.MaxSubBucketPathBytes {
+		t.Errorf("the chain of a key of 491 levels has %d levels, the last of %d bytes", len(got), len(got[len(got)-1]))
 	}
 	if (bucket.SubBucket{Name: "a/b"}).Prefix() != "a/b/" {
 		t.Error("the prefix of a nested sub-bucket")

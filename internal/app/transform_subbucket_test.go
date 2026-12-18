@@ -76,6 +76,7 @@ func TestPutTransformationsIntoASubBucket(t *testing.T) {
 		level     int
 		subs      [][2]string
 		depth     int
+		noLimit   bool
 		p         iam.Principal
 		rules     []bucket.TransformRule
 		noStores  bool
@@ -119,6 +120,10 @@ func TestPutTransformationsIntoASubBucket(t *testing.T) {
 			rules: []bucket.TransformRule{intoShelf("shelf")}, wantAudit: "catalogue/shelf",
 		},
 		{
+			name: "no limit of depth (ADR-0047)", subs: [][2]string{{"shelf", ""}, {"shelf/top", ""}}, noLimit: true, p: alice(),
+			rules: []bucket.TransformRule{intoShelf("shelf/top")}, wantAudit: "catalogue/shelf/top",
+		},
+		{
 			name: "no target bucket", subs: [][2]string{{"shelf", ""}}, p: alice(), wantErr: domain.ErrInvalidArgument,
 			rules: []bucket.TransformRule{func() bucket.TransformRule { r := intoShelf("shelf"); r.TargetBucket = "nowhere"; return r }()},
 		},
@@ -135,7 +140,7 @@ func TestPutTransformationsIntoASubBucket(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := nestedTransformFixture(t, tt.level, tt.subs...)
-			if tt.depth != 0 {
+			if tt.depth != 0 || tt.noLimit {
 				f.setDepth(t, tt.depth)
 			}
 			svc := f.svc

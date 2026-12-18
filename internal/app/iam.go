@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -887,6 +888,28 @@ func (s *IAMService) ListAPIKeys(ctx context.Context, p iam.Principal, owner str
 	for i := range keys {
 		keys[i].Secret = iam.SealedSecret{}
 	}
+	return keys, nil
+}
+
+// ListAllAPIKeys returns every API key of the deployment, each with its
+// owner and never its secret, sorted by owner and then by access key ID
+// (ADR-0047). It is decided once, as iam.ActionListKeys on the users as a
+// whole: a caller allowed the keys of some users only is refused, and the
+// refusal audited - there is no filtering per owner.
+func (s *IAMService) ListAllAPIKeys(ctx context.Context, p iam.Principal) ([]iam.APIKey, error) {
+	if _, err := s.allow(ctx, p, iam.ActionListKeys, "user", "", nil); err != nil {
+		return nil, fmt.Errorf("iam.ListAllAPIKeys: %w", err)
+	}
+	keys, err := s.store.ListAPIKeys(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("iam.ListAllAPIKeys: %w", err)
+	}
+	for i := range keys {
+		keys[i].Secret = iam.SealedSecret{}
+	}
+	slices.SortFunc(keys, func(a, b iam.APIKey) int {
+		return cmp.Or(cmp.Compare(a.Owner, b.Owner), cmp.Compare(a.AccessKeyID, b.AccessKeyID))
+	})
 	return keys, nil
 }
 

@@ -55,10 +55,14 @@ func (c *accessReads) GetSubBucketAccess(ctx context.Context, bucketName, sub st
 }
 
 // GetSubBucketChainAccess is one read too, of the levels of a chain
-// (ADR-0047): each is asked.
+// (ADR-0047): each is asked, and "" for a chain of none - the policy alone,
+// as GetSubBucketAccess of "" is.
 func (c *accessReads) GetSubBucketChainAccess(ctx context.Context, bucketName string, chain []string) (ports.BucketAccess, error) {
 	c.one.Add(1)
 	c.mu <- struct{}{}
+	if len(chain) == 0 {
+		c.asked = append(c.asked, "")
+	}
 	c.asked = append(c.asked, chain...)
 	<-c.mu
 	return c.meta.GetSubBucketChainAccess(ctx, bucketName, chain)
