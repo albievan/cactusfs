@@ -258,6 +258,13 @@ func TestRemainingPortsAreCountedAndTraced(t *testing.T) {
 	if _, err := access.GetSubBucketAccess(ctx, "absent-sentinel", "sub-sentinel"); !errors.Is(err, domain.ErrBucketNotFound) {
 		t.Fatalf("error not passed through: %v", err)
 	}
+	if read, err := access.GetSubBucketChainAccess(ctx, "bucket-sentinel", []string{"sub-sentinel", "sub-sentinel/deeper"}); err != nil || string(read.Policy) != "policy-sentinel" ||
+		len(read.SubBuckets) != 1 || read.SubBuckets[0].Name != "sub-sentinel" {
+		t.Fatalf("GetSubBucketChainAccess = %+v, %v", read, err)
+	}
+	if _, err := access.GetSubBucketChainAccess(ctx, "absent-sentinel", []string{"sub-sentinel"}); !errors.Is(err, domain.ErrBucketNotFound) {
+		t.Fatalf("error not passed through: %v", err)
+	}
 	subs := tel.InstrumentLocalSubBuckets(mem)
 	if _, ok := subs.(ports.BucketAccessReader); ok {
 		t.Fatal("the decorator of this node's sub-buckets reads for the authorizer")

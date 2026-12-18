@@ -633,6 +633,107 @@ func IAMContract(t *testing.T, open func(t *testing.T) IAM) {
 			t.Errorf("a session survived sign-out: %v", err)
 		}
 	})
+
+	t.Run("the last sign-in", func(t *testing.T) {
+		t.Parallel()
+		s := open(t)
+		setup(t, s)
+		lastOf := func(name string) time.Time {
+			t.Helper()
+			got, err := s.GetUser(ctx, name)
+			if err != nil {
+				t.Fatalf("GetUser(%s): %v", name, err)
+			}
+			users, err := s.ListUsers(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range users {
+				if u.Name == name && !u.LastSignInAt.Equal(got.LastSignInAt) {
+					t.Errorf("ListUsers says %s signed in at %v, GetUser %v", name, u.LastSignInAt, got.LastSignInAt)
+				}
+			}
+			return got.LastSignInAt
+		}
+		if at := lastOf("alice"); !at.IsZero() {
+			t.Fatalf("alice signed in at %v before she did", at)
+		}
+		before, err := s.GetUser(ctx, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		signIn := func(hash string, at time.Time) error {
+			return s.PutSignIn(ctx, ports.Session{TokenHash: hash, User: "alice", CreatedAt: at, ExpiresAt: at.Add(time.Hour)}, at, auditOf("auth:SignIn", "user/alice"))
+		}
+		first := contractTime.Add(time.Hour)
+		if err := signIn("sign-in-1", first); err != nil {
+			t.Fatalf("PutSignIn: %v", err)
+		}
+		if _, err := s.GetSession(ctx, "sign-in-1"); err != nil {
+			t.Errorf("the session of a sign-in is not there: %v", err)
+		}
+		if at := lastOf("alice"); !at.Equal(first) {
+			t.Errorf("alice last signed in at %v, want %v", at, first)
+		}
+		// An older sign-in, applied after, does not move it back.
+		if err := signIn("sign-in-0", first.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if at := lastOf("alice"); !at.Equal(first) {
+			t.Errorf("after an older sign-in alice last signed in at %v, want %v", at, first)
+		}
+		// A sign-in is no change of the user: the version read before it
+		// still matches, and a change made at it keeps the sign-in.
+		now, err := s.GetUser(ctx, "alice")
+		if err != nil || now.Version() != before.Version() {
+			t.Fatalf("a sign-in changed alice's version: %v", err)
+		}
+		changed := now
+		changed.Disabled, changed.LastSignInAt = false, time.Time{}
+		changed.Roles = []string{iam.RoleReadOnly}
+		if err := s.ReplaceUser(ctx, changed, before.Version(), true, audit.Record{}); err != nil {
+			t.Fatalf("a change at the version read before the sign-in = %v", err)
+		}
+		if at := lastOf("alice"); !at.Equal(first) {
+			t.Errorf("a change of the user took the sign-in: %v", at)
+		}
+		// A user is not given a sign-in by an administrator's put.
+		fake := iam.User{Name: "bob", CreatedAt: contractTime, LastSignInAt: first}
+		if err := s.PutUser(ctx, fake, true, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if at := lastOf("bob"); !at.IsZero() {
+			t.Errorf("a put gave bob a sign-in at %v", at)
+		}
+		// A session put alone is no sign-in.
+		if err := s.PutSession(ctx, ports.Session{TokenHash: "lease", User: "bob", ExpiresAt: first.Add(time.Hour)}, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if at := lastOf("bob"); !at.IsZero() {
+			t.Errorf("a session put gave bob a sign-in at %v", at)
+		}
+		// The sign-in goes with the user: one made again has none.
+		if err := s.DeleteUser(ctx, "alice", audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		again := iam.User{Name: "alice", CreatedAt: contractTime.Add(2 * time.Hour)}
+		if err := s.PutUser(ctx, again, true, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if at := lastOf("alice"); !at.IsZero() {
+			t.Errorf("alice made again signed in at %v", at)
+		}
+		// Nor does a sign-in older than the user count.
+		if err := signIn("sign-in-old", first); err != nil {
+			t.Fatal(err)
+		}
+		if at := lastOf("alice"); !at.IsZero() {
+			t.Errorf("a sign-in before alice was made counts: %v", at)
+		}
+		if err := s.PutSignIn(ctx, ports.Session{TokenHash: "nobody", User: "carol", ExpiresAt: first}, first, audit.Record{}); !errors.Is(err, domain.ErrEntityNotFound) {
+			t.Errorf("a sign-in of a user who is not there = %v, want %v", err, domain.ErrEntityNotFound)
+		}
+	})
 }
 
 // containsDocs reports whether got holds every document of want.

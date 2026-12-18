@@ -160,9 +160,19 @@ func Schema12Contract(t *testing.T, open func(t *testing.T) Schema12) {
 		if got, err := s.GetSubBucketSettings(ctx); err != nil || got.MaxDepth != 1 {
 			t.Errorf("GetSubBucketSettings = %+v, %v", got, err)
 		}
-		for _, depth := range []int{0, bucket.MaxSubBucketDepth + 1} {
+		// 0 is no limit from level 14 (ADR-0047), Schema14Contract's to
+		// judge; below it, it is refused as out of range, or as
+		// unavailable by a store of this release.
+		refused := []int{-1, bucket.MaxSubBucketDepth + 1}
+		for _, depth := range refused {
 			if err := s.PutSubBucketSettings(ctx, bucket.SubBucketSettings{MaxDepth: depth}, noAudit); !errors.Is(err, domain.ErrInvalidArgument) {
 				t.Errorf("a depth of %d = %v, want %v", depth, err, domain.ErrInvalidArgument)
+			}
+		}
+		if levelOf(t, s) < ports.Level14 {
+			err := s.PutSubBucketSettings(ctx, bucket.SubBucketSettings{MaxDepth: bucket.UnlimitedSubBucketDepth}, noAudit)
+			if !errors.Is(err, domain.ErrInvalidArgument) && !definitelyUnavailable(err) {
+				t.Errorf("a depth of 0 below level 14 = %v, want it refused", err)
 			}
 		}
 		if got, err := s.GetSubBucketSettings(ctx); err != nil || got.MaxDepth != 1 {
@@ -176,6 +186,12 @@ func Schema12Contract(t *testing.T, open func(t *testing.T) Schema12) {
 		// a-x sorts between a and a/b, and a-x/y among a's children: a
 		// level is no range of the paths.
 		create(t, s, "a", "a-x", "a/b", "a-x/y", "a/b/c", "a/c", "z", "z/q")
+		// A path of 15 levels holds none below level 14; from it (ADR-0047)
+		// it may, and the bucket has none of that path.
+		fifteen := domain.ErrInvalidArgument
+		if levelOf(t, s) >= ports.Level14 {
+			fifteen = domain.ErrSubBucketNotFound
+		}
 		pages := []struct {
 			name                string
 			bucket              string
@@ -200,7 +216,8 @@ func Schema12Contract(t *testing.T, open func(t *testing.T) Schema12) {
 			{name: "a parent that is not there", parent: "q", limit: 10, err: domain.ErrSubBucketNotFound},
 			{name: "a parent in a bucket with none", bucket: "empty", parent: "a", limit: 10, err: domain.ErrSubBucketNotFound},
 			{name: "a parent that cannot be", parent: "a//b", limit: 10, err: domain.ErrInvalidArgument},
-			{name: "a parent that cannot hold one", parent: deepest, limit: 10, err: domain.ErrInvalidArgument},
+			{name: "a parent of 15 levels", parent: deepest, limit: 10, err: fifteen},
+			{name: "a parent that cannot hold one", parent: strings.Repeat("a/", bucket.MaxUnlimitedSubBucketDepth-1) + "a", limit: 10, err: domain.ErrInvalidArgument},
 			{name: "a bucket that is not", bucket: "missing", limit: 10, err: domain.ErrBucketNotFound},
 			{name: "a page of none", limit: 0, err: domain.ErrInvalidArgument},
 		}

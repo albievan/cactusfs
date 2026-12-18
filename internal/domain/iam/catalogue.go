@@ -361,7 +361,7 @@ func adminEntries() []entry {
 		{ActionDeletePolicy, groupPolicies, "Delete a named policy.", []string{templatePolicy}, false},
 		{ActionGetPolicyCatalogue, groupPolicies, "Read this catalogue of actions, condition keys, resources and limits.", []string{templatePolicyCatalog}, true},
 
-		{ActionListKeys, groupAPIKeys, "List the API keys of a user, without their secrets.", user, true},
+		{ActionListKeys, groupAPIKeys, "List the API keys of a user - or, on the users as a whole, every key of the deployment - without their secrets.", []string{templateUser, templateUsers}, true},
 		{ActionCreateKey, groupAPIKeys, "Make an API key for a user, with an inline policy or without.", user, false},
 		{ActionDeleteKey, groupAPIKeys, "Revoke an API key of a user.", []string{templateUser, templateUsers}, false},
 

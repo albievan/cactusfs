@@ -558,6 +558,15 @@ func (b *bucketAccess) GetSubBucketAccess(ctx context.Context, bucketName, sub s
 	return access, err
 }
 
+// GetSubBucketChainAccess implements ports.BucketAccessReader. Neither the
+// paths nor their number is a label or an attribute.
+func (b *bucketAccess) GetSubBucketChainAccess(ctx context.Context, bucketName string, chain []string) (ports.BucketAccess, error) {
+	ctx, done := b.t.call(ctx, portMetadata, "GetSubBucketChainAccess")
+	access, err := b.next.GetSubBucketChainAccess(ctx, bucketName, chain)
+	done(err)
+	return access, err
+}
+
 // InstrumentSubBucketStore returns the replicated store of sub-buckets
 // wrapped so that every call is traced and counted as one of the metadata
 // store. Neither a name nor a policy is a label or an attribute. It is no

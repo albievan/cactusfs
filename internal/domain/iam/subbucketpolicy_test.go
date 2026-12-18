@@ -151,7 +151,7 @@ func TestParseSubBucketPolicy(t *testing.T) {
 		"a sub-bucket in caps":  {"site", "Reports"},
 		"an empty segment":      {"site", "reports//2026"},
 		"a trailing slash":      {"site", "reports/"},
-		"sixteen levels":        {"site", strings.Repeat("a/", 15) + "a"},
+		"over 959 bytes":        {"site", strings.Repeat("a/", 480) + "a"},
 		"a sub-bucket pattern":  {"site", "rep*"},
 		"a sub-bucket too long": {"site", strings.Repeat("r", 64)},
 	} {
@@ -201,16 +201,18 @@ func TestParseSubBucketPolicy(t *testing.T) {
 }
 
 // TestSubBucketNamesAreTheBucketPackages: the names ParseSubBucketPolicy
-// takes for a sub-bucket are those the bucket package does, and it takes
-// every bucket name the bucket package does.
+// takes for a sub-bucket are those the bucket package does at its widest -
+// a path of at most 959 bytes, at any depth (ADR-0047) - and it takes every
+// bucket name the bucket package does.
 func TestSubBucketNamesAreTheBucketPackages(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
 		"reports", "r", "a-b", "2026", strings.Repeat("r", 63), strings.Repeat("r", 64), "", "-a", "a-", "A", "a_b", "a.b", "a/b", "a b", "é",
 		"a//b", "a/", "/a", "a/B", strings.Repeat("a/", 14) + "a", strings.Repeat("a/", 15) + "a",
+		strings.Repeat("a/", 479) + "a", strings.Repeat("a/", 480) + "a", strings.Repeat("a/", 300) + "B",
 	} {
 		_, err := iam.ParseSubBucketPolicy([]byte(subDocument(subStatement("Allow", aliceARN, `"s3:GetObject"`, `"arn:aws:s3:::site/*"`))), "site", name)
-		valid := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth) == nil
+		valid := bucket.ValidateDeepSubBucketPath(name) == nil
 		if named := !errors.Is(err, domain.ErrInvalidArgument) || errors.Is(err, domain.ErrInvalidPolicy); named != valid {
 			t.Errorf("sub-bucket %q: %v; the bucket package finds it valid: %v", name, err, valid)
 		}
@@ -229,13 +231,13 @@ func TestSubBucketNamesAreTheBucketPackages(t *testing.T) {
 // FuzzSubBucketNames: whatever the name, ParseSubBucketPolicy and the
 // bucket package agree whether a sub-bucket can be called that.
 func FuzzSubBucketNames(f *testing.F) {
-	for _, name := range []string{"reports", "a-", "-", "Reports", "a/b", "", strings.Repeat("x", 63), "a//b", strings.Repeat("a/", 15) + "a"} {
+	for _, name := range []string{"reports", "a-", "-", "Reports", "a/b", "", strings.Repeat("x", 63), "a//b", strings.Repeat("a/", 15) + "a", strings.Repeat("a/", 480) + "a"} {
 		f.Add(name)
 	}
 	f.Fuzz(func(t *testing.T, name string) {
 		_, err := iam.ParseSubBucketPolicy([]byte(readReports), "site", name)
 		refusedForTheName := errors.Is(err, domain.ErrInvalidArgument) && !errors.Is(err, domain.ErrInvalidPolicy)
-		if valid := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth) == nil; refusedForTheName == valid {
+		if valid := bucket.ValidateDeepSubBucketPath(name) == nil; refusedForTheName == valid {
 			t.Fatalf("sub-bucket %q: %v; the bucket package finds it valid: %v", name, err, valid)
 		}
 	})
@@ -270,7 +272,7 @@ func FuzzSubBucketPolicy(f *testing.F) {
 		if !json.Valid(document) {
 			t.Fatalf("a document that is not JSON was accepted: %q", document)
 		}
-		if bucket.ValidateSubBucketPath(sub, bucket.MaxSubBucketDepth) != nil || policy.Bucket() != "site" || policy.Name() != sub {
+		if bucket.ValidateDeepSubBucketPath(sub) != nil || policy.Bucket() != "site" || policy.Name() != sub {
 			t.Fatalf("kept as the policy of %q/%q, asked for %q", policy.Bucket(), policy.Name(), sub)
 		}
 		parsed := policy.Policy()
@@ -721,5 +723,15 @@ func TestSubBucketActionsOfTheBuiltInRoles(t *testing.T) {
 		if string(action) != name {
 			t.Errorf("%s is named %s in the contract", action, name)
 		}
+	}
+}
+
+// TestTheBoundOfAPathIsTheBucketPackages: the bound of a sub-bucket's path
+// this package keeps, unable to import the bucket package, is that
+// package's (ADR-0047).
+func TestTheBoundOfAPathIsTheBucketPackages(t *testing.T) {
+	t.Parallel()
+	if got := iam.MaxSubBucketPathBytes(); got != bucket.MaxSubBucketPathBytes {
+		t.Errorf("the iam package bounds a sub-bucket's path by %d bytes, the bucket package by %d", got, bucket.MaxSubBucketPathBytes)
 	}
 }

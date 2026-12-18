@@ -685,6 +685,14 @@ func (c *countingReads) GetSubBucketAccess(ctx context.Context, bucketName, sub 
 	return c.meta.GetSubBucketAccess(ctx, bucketName, sub)
 }
 
+func (c *countingReads) GetSubBucketChainAccess(ctx context.Context, bucketName string, chain []string) (ports.BucketAccess, error) {
+	c.reads.Add(1)
+	if c.err != nil {
+		return ports.BucketAccess{}, c.err
+	}
+	return c.meta.GetSubBucketChainAccess(ctx, bucketName, chain)
+}
+
 // TestSubBucketPolicyIsCachedAndFollowsChanges: within a request scope the
 // sub-buckets of a bucket are read once, however many keys are decided; from
 // one request to the next a policy is parsed once for as long as its document

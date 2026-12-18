@@ -104,6 +104,10 @@ const (
 	// of uploads, and a user with an upload limit of their own
 	// (schema13.go).
 	entrySchema13 = 13
+	// entrySchema14 is the schema of ADR-0047: the last sign-in of a
+	// user, recorded by the session.put of the sign-in, and sub-buckets
+	// without a limit of depth (schema14.go).
+	entrySchema14 = 14
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -119,8 +123,9 @@ const (
 // (ADR-0041; 9 is reserved, see entrySchema9), then 11 (ADR-0043; its entries
 // are pinned by testdata/schema11.golden.txt), then 12 (ADR-0039, ADR-0045;
 // pinned by testdata/schema12.golden.txt), then 13 (ADR-0046; pinned by
-// testdata/schema13.golden.txt).
-const MetadataVersion = entrySchema13
+// testdata/schema13.golden.txt), then 14 (ADR-0047; pinned by
+// testdata/schema14.golden.txt).
+const MetadataVersion = entrySchema14
 
 // Command types.
 const (
@@ -538,6 +543,11 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the fourteenth schema says (ADR-0047): a binary of the
+	// thirteenth would drop the time of a sign-in, and refuse the depth.
+	if ofSchema14(e) {
+		return entrySchema14
+	}
 	// What only the thirteenth schema says (ADR-0046): a binary of the
 	// twelfth would stop at the command and drop a user's limit.
 	if ofSchema13(e) {
@@ -664,7 +674,8 @@ func versionOf(e entry) byte {
 //
 // And so for schema 13 (ADR-0046): once every member knows it, the same
 // three are written as 13, and the first of them makes the state schema 13,
-// which the release of schema 12 does not open.
+// which the release of schema 12 does not open. And for 14 (ADR-0047) and
+// the release of 13.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -672,7 +683,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, min(level, entrySchema13))
+			return max(needs, min(level, entrySchema14))
 		}
 	}
 	switch e.Type {
@@ -830,8 +841,12 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// A user's upload limit is of schema 13 (ADR-0046): a binary of
 		// the twelfth would drop it, and its replica would part from the
 		// others.
+		// The time of a sign-in is of schema 14 (ADR-0047), and only a
+		// session.put carries one: a binary of the thirteenth would drop
+		// it.
 		ok = ok && e.IAM != nil && iamPayloadFits(e.Type, *e.IAM) && (data[0] >= entrySchema7 || !ofSchema7(e)) &&
-			(data[0] >= entrySchema13 || !ofSchema13(e))
+			(data[0] >= entrySchema13 || !ofSchema13(e)) &&
+			(e.IAM.SignedInAt.IsZero() || e.Type == cmdPutSession && data[0] >= entrySchema14)
 	}
 	if !ok {
 		return entry{}, fmt.Errorf("%w: metadata command %q does not match its payload", domain.ErrUnsupportedFormat, e.Type)

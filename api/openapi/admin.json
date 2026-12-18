@@ -937,7 +937,7 @@
           "buckets"
         ],
         "summary": "Create a sub-bucket, or set its policy",
-        "description": "Registers a sub-bucket of the bucket with the policy in the body, or - when the bucket has one of\nthis name - sets its policy in place of the one it had; it keeps the time it was created. Without\n`policy` the sub-bucket has no policy of its own, and one it had is removed. Registering a sub-bucket\nover keys that exist adopts them: nothing is moved, copied or renamed.\n\nA bucket may have any number of sub-buckets from metadata level 11 (ADR-0043). Below it - while a\nmember of an older release remains - a bucket has at most 10: an 11th is refused with 409 and the\nproblem code `TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit.\n\nSub-buckets nest from metadata level 12 (ADR-0039): `{name}` is then a path of segments joined by `/`,\nsent percent-encoded (`a%2Fb` for the sub-bucket `b` of `a`). A nested sub-bucket is made only inside\none that is there - otherwise 404 with the problem code `NoSuchParentSubBucket` - and at most as deep\nas the deployment's setting (`GET /settings/sub-buckets`, 1 to 15, 15 unless set) - otherwise 400\nwith the problem code `SubBucketTooDeep`; both are decided when the change is committed. Below level\n12 - while a member of an older release remains - a name with a `/` is refused with 503. A request on\na key of a nested sub-bucket is judged by the policy of every registered sub-bucket the key is in.\n\nThe policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:\nevery resource is its keys (`arn:aws:s3:::<bucket>/<path>/*`), or the bucket for listing; its actions\nare those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow\nanything to a caller who has not authenticated, and cannot deny listing. A document that does not\nkeep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code\n`InvalidPolicy`, and nothing is changed. The problem then carries `faults`: every fault of the\ndocument, located, as `validateSubBucketPolicy` gives them.\n\nThe authorizer judges a request on a key of the sub-bucket by the caller's own policies, the\nbucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this\naction is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.\n\nWith `If-None-Match: *` the request only creates (PLAN Goal U): when the bucket has a sub-bucket of\nthis name already it is refused with 412 and the problem code `SubBucketExists`, the refusal is\naudited, and the sub-bucket is left as it was. It is decided after the authorization, so who may\nnot create one learns nothing of whether it is there. The check is made before the change and is\nnot part of it: two requests that create the same sub-bucket at the same moment can both pass it,\nand the later one's policy is the one kept. A conditional change in the metadata is not yet made\n(open in PLAN.md).\n",
+        "description": "Registers a sub-bucket of the bucket with the policy in the body, or - when the bucket has one of\nthis name - sets its policy in place of the one it had; it keeps the time it was created. Without\n`policy` the sub-bucket has no policy of its own, and one it had is removed. Registering a sub-bucket\nover keys that exist adopts them: nothing is moved, copied or renamed.\n\nA bucket may have any number of sub-buckets from metadata level 11 (ADR-0043). Below it - while a\nmember of an older release remains - a bucket has at most 10: an 11th is refused with 409 and the\nproblem code `TooManySubBuckets`, decided when the change is committed. A name is 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit.\n\nSub-buckets nest from metadata level 12 (ADR-0039): `{name}` is then a path of segments joined by `/`,\nsent percent-encoded (`a%2Fb` for the sub-bucket `b` of `a`). A nested sub-bucket is made only inside\none that is there - otherwise 404 with the problem code `NoSuchParentSubBucket` - and at most as deep\nas the deployment's setting (`GET /settings/sub-buckets`, 1 to 15, 15 unless set, or no limit from\nmetadata level 14 - a path of at most 959 bytes, ADR-0047) - otherwise 400 with the problem code\n`SubBucketTooDeep`; both are decided when the change is committed. Below level 12 - while a member of\nan older release remains - a name with a `/` is refused with 503, and below level 14 a path of more\nthan 15 segments with 400 `SubBucketTooDeep`. A request on\na key of a nested sub-bucket is judged by the policy of every registered sub-bucket the key is in.\n\nThe policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:\nevery resource is its keys (`arn:aws:s3:::<bucket>/<path>/*`), or the bucket for listing; its actions\nare those on objects and listing. It cannot allow `s3:BypassGovernanceRetention`, cannot allow\nanything to a caller who has not authenticated, and cannot deny listing. A document that does not\nkeep to these rules, or is larger than 20 KiB, is refused with 400 and the problem code\n`InvalidPolicy`, and nothing is changed. The problem then carries `faults`: every fault of the\ndocument, located, as `validateSubBucketPolicy` gives them.\n\nThe authorizer judges a request on a key of the sub-bucket by the caller's own policies, the\nbucket's policy and this one together: a deny in any refuses, an allow in any allows. Having this\naction is worth what `s3:PutBucketPolicy` is, for the sub-bucket's keys.\n\nWith `If-None-Match: *` the request only creates (PLAN Goal U): when the bucket has a sub-bucket of\nthis name already it is refused with 412 and the problem code `SubBucketExists`, the refusal is\naudited, and the sub-bucket is left as it was. It is decided after the authorization, so who may\nnot create one learns nothing of whether it is there. The check is made before the change and is\nnot part of it: two requests that create the same sub-bucket at the same moment can both pass it,\nand the later one's policy is the one kept. A conditional change in the metadata is not yet made\n(open in PLAN.md).\n",
         "x-cactusfs-action": "s3:PutSubBucket",
         "parameters": [
           {
@@ -3559,6 +3559,45 @@
         }
       }
     },
+    "/keys": {
+      "get": {
+        "operationId": "listAllAPIKeys",
+        "tags": [
+          "keys"
+        ],
+        "summary": "List every API key",
+        "description": "Every API key of the deployment, each with its owner, never with its secret in any form (PLAN Goal AP,\nADR-0047). It is decided once, as `admin:ListAPIKeys` on the users as a whole\n(`arn:cactusfs:admin:::user`): there is no filtering per owner, and a caller allowed the keys of one user\nonly is refused - 403, written to the audit trail. `cluster-admin` and `auditor` hold it. The list is\nnot paged, as `listUsers` is not.\n",
+        "x-cactusfs-action": "admin:ListAPIKeys",
+        "responses": {
+          "200": {
+            "description": "Every key, without its secret, sorted by owner and then by access key ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/APIKey"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed `admin:ListAPIKeys` on the users as a whole. The refusal is written to the audit trail.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/keys/{access_key_id}": {
       "delete": {
         "operationId": "deleteAPIKey",
@@ -4679,7 +4718,7 @@
           "cluster"
         ],
         "summary": "How deep sub-buckets may nest",
-        "description": "The deployment's settings of sub-buckets (ADR-0039): how many levels a sub-bucket may be made at, 15\nunless set. Needs `admin:GetSubBucketSettings` (`cluster-admin`, `auditor`); a refusal is written to the\naudit trail. Needs metadata level 12: while a member of an older release remains, sub-buckets do not\nnest and this is answered 503.\n",
+        "description": "The deployment's settings of sub-buckets (ADR-0039, ADR-0047): how many levels a sub-bucket may be made\nat, 15 unless set, or no limit (`unlimited`). Needs `admin:GetSubBucketSettings` (`cluster-admin`, `auditor`); a refusal is written to the\naudit trail. Needs metadata level 12: while a member of an older release remains, sub-buckets do not\nnest and this is answered 503.\n",
         "x-cactusfs-action": "admin:GetSubBucketSettings",
         "responses": {
           "200": {
@@ -4723,7 +4762,7 @@
           "cluster"
         ],
         "summary": "Set how deep sub-buckets may nest",
-        "description": "Sets how many levels a sub-bucket may be made at, 1 to 15, for the whole deployment (ADR-0039). It is\nreplicated: every node refuses the same create that is too deep, decided when the create is committed.\nLowering it refuses new sub-buckets deeper than it and removes none. Needs `admin:PutSubBucketSettings`\n(`cluster-admin`); the change and a refusal are written to the audit trail. Needs metadata level 12:\nwhile a member of an older release remains, it is refused with 503.\n",
+        "description": "Sets how many levels a sub-bucket may be made at, 1 to 15, or 0 for no limit (a path of at most 959\nbytes), for the whole deployment (ADR-0039, ADR-0047). It is replicated: every node refuses the same\ncreate that is too deep, decided when the create is committed. Lowering it refuses new sub-buckets\ndeeper than it and removes none. Needs `admin:PutSubBucketSettings` (`cluster-admin`); the change and a\nrefusal are written to the audit trail. Needs metadata level 12, and 14 for 0: while a member of an\nolder release remains, it is refused with 503.\n",
         "x-cactusfs-action": "admin:PutSubBucketSettings",
         "parameters": [
           {
@@ -4738,7 +4777,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SubBucketSettings"
+                "$ref": "#/components/schemas/SubBucketSettingsPut"
               }
             }
           }
@@ -4755,7 +4794,7 @@
             }
           },
           "400": {
-            "description": "A depth out of 1 to 15 (`code` is `InvalidArgument`).",
+            "description": "A depth out of 0 to 15 (`code` is `InvalidArgument`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4775,7 +4814,7 @@
             }
           },
           "503": {
-            "description": "A member of the cluster is of a release below metadata level 12, or the change could not be committed now.",
+            "description": "A member of the cluster is of a release below metadata level 12 - or below 14 for a depth of 0 - or\nthe change could not be committed now.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6235,10 +6274,10 @@
       },
       "SubBucketPathValue": {
         "type": "string",
-        "description": "The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a\npath of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.\n",
+        "description": "The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,\ndigits and hyphens, beginning and ending with a letter or digit, at most 959 bytes in all. A sub-bucket\nof the first level is a path of one segment, its name. How deep a sub-bucket may be made is the\ndeployment's setting: 1 to 15 levels, or with no limit (from metadata level 14) as many as 959 bytes hold.\n",
         "minLength": 1,
         "maxLength": 959,
-        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,14}$"
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
       },
       "SubBucketParentValue": {
         "type": "string",
@@ -6324,7 +6363,7 @@
       },
       "SubBucketSettings": {
         "type": "object",
-        "description": "The deployment's settings of sub-buckets (ADR-0039), the same on every node. `max_depth` is how many\nlevels a sub-bucket may be made at: 1 to 15, and 15 while none was set. Lowering it refuses new\nsub-buckets deeper than it and leaves those that are there.\n",
+        "description": "The deployment's settings of sub-buckets (ADR-0039, ADR-0047), the same on every node. `max_depth` is how\nmany levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. `unlimited` true says that\n0 was set - no deployment limit, a path of at most 959 bytes - and `max_depth` then reads 15, the deepest\na client that does not know `unlimited` can be told. Lowering it refuses new sub-buckets deeper than it\nand leaves those that are there.\n",
         "required": [
           "max_depth"
         ],
@@ -6332,6 +6371,24 @@
           "max_depth": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 15
+          },
+          "unlimited": {
+            "type": "boolean",
+            "description": "True when the deployment has no limit of depth (0 was set; ADR-0047): sub-buckets may be made at any\ndepth, a path of at most 959 bytes. `max_depth` then reads 15. Absent or false otherwise.\n"
+          }
+        }
+      },
+      "SubBucketSettingsPut": {
+        "type": "object",
+        "description": "The settings of sub-buckets to keep (ADR-0039, ADR-0047). `max_depth` is 1 to 15, or 0 for no limit of\ndepth - a path of at most 959 bytes (at most 480 levels). 0 needs metadata level 14: while a member of\nan older release remains it is refused with 503.\n",
+        "required": [
+          "max_depth"
+        ],
+        "properties": {
+          "max_depth": {
+            "type": "integer",
+            "minimum": 0,
             "maximum": 15
           }
         }
@@ -8155,6 +8212,11 @@
             "minimum": 1,
             "maximum": 5497558138880,
             "description": "The size of the largest object the user may upload, in bytes, above or below the deployment's\ndefault (ADR-0046). Absent when the user has none of their own and the default holds.\n"
+          },
+          "last_sign_in_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the user last signed in to the console successfully (ADR-0047): a new session opened with\ntheir password. Failed attempts and unlocking a locked session do not count. Absent when none is\nrecorded - sign-ins are recorded from metadata level 14 (0.12.0) on.\n"
           },
           "created_at": {
             "type": "string",

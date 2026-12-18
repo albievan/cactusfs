@@ -678,3 +678,33 @@ func TestUploadSettingsActions(t *testing.T) {
 		}
 	}
 }
+
+// TestTheCatalogueOfAPIKeys (ADR-0047): listing keys is asked on a user, for
+// that user's keys, and on the users as a whole, for every key of the
+// deployment - as revoking one is. cluster-admin and auditor may list them
+// all; no role of buckets or objects may.
+func TestTheCatalogueOfAPIKeys(t *testing.T) {
+	t.Parallel()
+	i := slices.IndexFunc(iam.Catalogue(), func(a iam.CatalogueAction) bool { return a.Name == iam.ActionListKeys })
+	if i < 0 {
+		t.Fatalf("%s is not in the catalogue", iam.ActionListKeys)
+	}
+	got := iam.Catalogue()[i]
+	if !got.Read || !slices.Equal(got.Resources, []string{"arn:cactusfs:admin:::user/{name}", "arn:cactusfs:admin:::user"}) {
+		t.Errorf("%s: read %v, resources %v", got.Name, got.Read, got.Resources)
+	}
+	if !strings.Contains(got.Description, "every key") || !strings.Contains(got.Description, "of a user") {
+		t.Errorf("the description does not say both: %q", got.Description)
+	}
+	users := iam.Resource{Admin: "user"}
+	for role, want := range map[string]bool{
+		iam.RoleClusterAdmin: true, iam.RoleAuditor: true,
+		iam.RoleBucketAdmin: false, iam.RoleReadWrite: false, iam.RoleReadOnly: false,
+	} {
+		p := iam.Principal{AccessKeyID: "A", User: "u", Policies: []iam.Document{iam.BuiltInPolicies()[role]}}
+		err := iam.Decide(iam.Request{Principal: p, Action: iam.ActionListKeys, Resource: users, Now: policyNow})
+		if (err == nil) != want {
+			t.Errorf("%s lists every key: %v, want allowed %v", role, err, want)
+		}
+	}
+}

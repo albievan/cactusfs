@@ -344,6 +344,28 @@ func TestMemUploadLimitsBelowLevel13Contract(t *testing.T) {
 	})
 }
 
+func TestMemSchema14Contract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema14Contract(t,
+		func(*testing.T) porttest.Schema12 { return porttest.NewMemMetadata() },
+		func(*testing.T) porttest.SignIns { return memSchema13{porttest.NewMemIAM()} })
+}
+
+func TestMemBelowLevel14Contract(t *testing.T) {
+	t.Parallel()
+	porttest.BelowLevel14Contract(t,
+		func(*testing.T) porttest.Schema12 {
+			m := porttest.NewMemMetadata()
+			m.Level = ports.Level13
+			return m
+		},
+		func(*testing.T) porttest.SignIns {
+			m := porttest.NewMemIAM()
+			m.IAMLevel = ports.Level13
+			return memSchema13{m}
+		})
+}
+
 func TestMemSubBucketLimitContract(t *testing.T) {
 	t.Parallel()
 	porttest.SubBucketLimitContract(t, func(*testing.T) porttest.Schema3 {

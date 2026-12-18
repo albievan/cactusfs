@@ -91,3 +91,17 @@ before: the field `max_upload_bytes` is omitted when it is 0.
 holds it to its SHA-256; the writer `TestWriteSchema13Golden` (`schema13_golden_gen_test.go`)
 is kept to show how it came to be. The files of schemas 7 to 12 are unchanged
 (`TestTheGoldenFilesOfSchema12AndBeforeAreUnchanged`).
+
+## Frozen: the bytes of entry schema 14
+
+`schema14.golden.txt` is **frozen from PLAN AP.3 on**, the step in which this release
+announced entry schema 14 (`MetadataVersion = 14`, ADR-0047): a `session.put` carrying
+`signed_in_at`, a `subbucket.settings.put` without a limit of depth (`max_depth` 0) and a
+`subbucket.put` of 16 levels, and - as they are stored - the record of a user's last
+sign-in (`usersignins/<name>`) and of the settings without a limit. A `session.put`
+without a sign-in, settings of 1 to 15 and a path of 15 levels or fewer are written as
+before. `TestTheEntriesOfSchema14ArePinned` holds the code to it and
+`TestTheGoldenFileOfSchema14IsFrozen` holds it to its SHA-256; the writer
+`TestWriteSchema14Golden` (`schema14_golden_gen_test.go`) is kept to show how it came to
+be. The files of schemas 7 to 13 are unchanged
+(`TestTheGoldenFilesOfSchema13AndBeforeAreUnchanged`).

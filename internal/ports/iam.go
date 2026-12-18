@@ -28,6 +28,11 @@ import (
 // schema 13, ADR-0046) is put or replaced only from Level13: below it the
 // change wraps domain.ErrUnavailable and nothing is made or changed. A user
 // without one is put at every level.
+//
+// GetUser and ListUsers fill iam.User.LastSignInAt in the same read
+// (ADR-0047): the last sign-in SessionStore.PutSignIn recorded, zero when
+// there is none or it is older than the user's creation. Put and Replace
+// ignore it: it is the sign-in's to write, never an administrator's.
 type IAMStore interface {
 	PutUser(ctx context.Context, u iam.User, create bool, record audit.Record) error
 	// ReplaceUser replaces a user only while what is stored of them is of
@@ -126,6 +131,12 @@ type Session struct {
 // SessionStore is the replicated store of console sessions.
 type SessionStore interface {
 	PutSession(ctx context.Context, s Session, record audit.Record) error
+	// PutSignIn is PutSession for the session a successful sign-in opens:
+	// from Level14 (ADR-0047) the same entry records that the user signed
+	// in at at, as IAMStore reads it back in iam.User.LastSignInAt - never
+	// moving it back in time. Below Level14 it is PutSession and records no
+	// time.
+	PutSignIn(ctx context.Context, s Session, at time.Time, record audit.Record) error
 	// GetSession fails with domain.ErrEntityNotFound for an unknown hash.
 	GetSession(ctx context.Context, tokenHash string) (Session, error)
 	// DeleteSession ends a session. Ending one that does not exist is not

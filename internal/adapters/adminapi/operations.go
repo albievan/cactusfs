@@ -838,6 +838,13 @@ func (o *operations) ListAPIKeys(ctx context.Context, request api.ListAPIKeysReq
 	return out, nil
 }
 
+// ListAllAPIKeys implements api.StrictServerInterface. Every key of the
+// deployment is in the contract (PLAN AP.1, ADR-0047) before its use case
+// (AP.4): until then it is answered 501.
+func (o *operations) ListAllAPIKeys(context.Context, api.ListAllAPIKeysRequestObject) (api.ListAllAPIKeysResponseObject, error) {
+	return nil, notYet("every API key")
+}
+
 // CreateAPIKey implements api.StrictServerInterface.
 func (o *operations) CreateAPIKey(ctx context.Context, request api.CreateAPIKeyRequestObject) (api.CreateAPIKeyResponseObject, error) {
 	in := app.APIKeyInput{Owner: request.Name}

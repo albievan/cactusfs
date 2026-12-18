@@ -110,11 +110,12 @@ func readSubBucketSettings(tx *bbolt.Tx) (bucket.SubBucketSettings, error) {
 }
 
 // applyPutSubBucketSettings keeps the settings of sub-buckets. What it
-// refuses by - bucket.SubBucketSettings.Validate - is part of the
+// refuses by - bucket.SubBucketSettings.Validate in an entry below schema
+// 14, ValidateAllowingNoLimit from it (ADR-0047) - is part of the
 // replicated format.
-func applyPutSubBucketSettings(tx *bbolt.Tx, cmd subBucketSettingsCmd) (applyResult, error) {
+func applyPutSubBucketSettings(tx *bbolt.Tx, cmd subBucketSettingsCmd, schema byte) (applyResult, error) {
 	settings := bucket.SubBucketSettings{MaxDepth: cmd.Settings.MaxDepth}
-	if err := settings.Validate(); err != nil {
+	if err := checkSubBucketSettings(settings, schema); err != nil {
 		return applyResult{err: err}, nil
 	}
 	holder, err := tx.CreateBucketIfNotExists(subBucketSettingsBucket())
@@ -131,7 +132,9 @@ func applyPutSubBucketSettings(tx *bbolt.Tx, cmd subBucketSettingsCmd) (applyRes
 // nestable reports, as a refusal, why a sub-bucket that is not there cannot
 // be created at path: deeper than the settings in the state allow - decided
 // before its parent is looked up - or inside a parent the bucket does not
-// have. A first-level sub-bucket is decided as in schema 11.
+// have. A first-level sub-bucket is decided as in schema 11. Settings
+// without a limit of depth (schema 14, ADR-0047) bound the path by its
+// bytes only.
 func nestable(tx *bbolt.Tx, subs *bbolt.Bucket, bucketName, path string) (*applyResult, error) {
 	parent := bucket.Parent(path)
 	if parent == "" {
@@ -141,8 +144,12 @@ func nestable(tx *bbolt.Tx, subs *bbolt.Bucket, bucketName, path string) (*apply
 	if err != nil {
 		return nil, err
 	}
-	if err := bucket.ValidateSubBucketPath(path, settings.MaxDepth); err != nil {
-		return &applyResult{err: err}, nil
+	deepEnough := bucket.ValidateSubBucketPath(path, settings.MaxDepth)
+	if settings.Unlimited() {
+		deepEnough = bucket.ValidateDeepSubBucketPath(path)
+	}
+	if deepEnough != nil {
+		return &applyResult{err: deepEnough}, nil
 	}
 	if subs.Get([]byte(parent)) == nil {
 		return refusal(domain.ErrNoSuchParentSubBucket, "%s/%s", bucketName, parent), nil
@@ -159,8 +166,13 @@ func holdsSubBuckets(subs *bbolt.Bucket, name string) bool {
 }
 
 // checkSubBucketName refuses a name a sub-bucket cannot have in an entry of
-// the schema given: a path from schema 12, one segment below it.
+// the schema given: a path of at most bucket.MaxSubBucketPathBytes from
+// schema 14 (ADR-0047), a path of at most bucket.MaxSubBucketDepth levels
+// from schema 12, one segment below it.
 func checkSubBucketName(name string, schema byte) error {
+	if schema >= entrySchema14 {
+		return bucket.ValidateDeepSubBucketPath(name)
+	}
 	if schema >= entrySchema12 {
 		// The depth of the settings is the creation's to judge
 		// (nestable): a replaced sub-bucket keeps its place.
@@ -170,14 +182,16 @@ func checkSubBucketName(name string, schema byte) error {
 }
 
 // proposableSubBucketName refuses, before anything is proposed, a name no
-// schema takes: one segment is a name of every schema from 3, and a path
-// one of schema 12 (versionOf), which below level 12 is
-// domain.ErrUnavailable at the proposer.
+// schema takes: one segment is a name of every schema from 3, a path one of
+// schema 12 (versionOf), which below level 12 is domain.ErrUnavailable at
+// the proposer, and a path deeper than bucket.MaxSubBucketDepth levels one
+// of schema 14 (ADR-0047), which putSubBucket refuses as too deep below
+// level 14.
 func proposableSubBucketName(name string) error {
 	if bucket.ValidateSubBucketName(name) == nil {
 		return nil
 	}
-	return bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth)
+	return bucket.ValidateDeepSubBucketPath(name)
 }
 
 // belowLevel12 wraps domain.ErrUnavailable while a member of the metadata
@@ -198,14 +212,22 @@ func (s *Store) belowLevel12() error {
 }
 
 // checkParent refuses a parent of a page of sub-buckets that cannot be one:
-// below level 12 any but the first level (""), and from it a path no
-// sub-bucket that holds others can have.
-func checkParent(parent string, belowLevel12 func() error) error {
+// below level 12 any but the first level (""), from it a path no sub-bucket
+// that holds others can have - of 1 to 14 segments, and from level 14
+// (ADR-0047) of at most bucket.MaxSubBucketParentBytes.
+func checkParent(parent string, level func() (byte, error)) error {
 	if parent == "" {
 		return nil
 	}
-	if err := belowLevel12(); err != nil {
+	now, err := level()
+	if err != nil {
 		return err
+	}
+	if now < entrySchema12 {
+		return fmt.Errorf("%w: the cluster is at metadata level %d, sub-buckets nest from %d", domain.ErrUnavailable, now, ports.Level12)
+	}
+	if now >= entrySchema14 {
+		return bucket.ValidateSubBucketParentPath(parent)
 	}
 	if err := bucket.ValidateSubBucketPath(parent, bucket.MaxSubBucketDepth-1); err != nil {
 		return fmt.Errorf("%w: a parent of sub-buckets is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
@@ -238,7 +260,13 @@ func (s *Store) PutSubBucketSettings(ctx context.Context, settings bucket.SubBuc
 	if err := s.belowLevel12(); err != nil {
 		return fmt.Errorf("raftmeta.PutSubBucketSettings: %w", err)
 	}
-	if err := settings.Validate(); err != nil {
+	if settings.Unlimited() {
+		// No limit is of schema 14 (ADR-0047): below it nothing is kept.
+		if err := s.belowLevel14("sub-buckets without a depth limit"); err != nil {
+			return fmt.Errorf("raftmeta.PutSubBucketSettings: %w", err)
+		}
+	}
+	if err := settings.ValidateAllowingNoLimit(); err != nil {
 		return fmt.Errorf("raftmeta.PutSubBucketSettings: %w", err)
 	}
 	trail, err := auditOf(record)

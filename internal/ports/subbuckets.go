@@ -37,6 +37,17 @@ type BucketAccessReader interface {
 	// wraps domain.ErrBucketNotFound; a sub-bucket that is not there is
 	// none, not an error.
 	GetSubBucketAccess(ctx context.Context, bucketName, sub string) (BucketAccess, error)
+	// GetSubBucketChainAccess returns the policy of a bucket and, of the
+	// sub-buckets of chain - paths, each the parent of the next, outermost
+	// first, as bucket.SubBucketChain names them - those registered down
+	// to the first that is not, read together in one consistent read
+	// (ADR-0047): BucketAccess.SubBuckets holds them in chain order, and
+	// holds fewer than chain when one is missing; the paths after it are
+	// not read, since a sub-bucket is made only inside one that is. An
+	// empty chain reads no sub-bucket. A chain of more than
+	// bucket.MaxUnlimitedSubBucketDepth paths wraps
+	// domain.ErrInvalidArgument. The error wraps domain.ErrBucketNotFound.
+	GetSubBucketChainAccess(ctx context.Context, bucketName string, chain []string) (BucketAccess, error)
 }
 
 // Level11 is the first metadata level - the newest entry schema every member
@@ -55,6 +66,15 @@ const Level11 = 11
 // whose name is a path, a change of the settings and such a document are
 // refused with domain.ErrUnavailable, and the settings are not read.
 const Level12 = 12
+
+// Level14 is the first metadata level (ADR-0047) at which the deployment may
+// have no limit of depth for sub-buckets - a setting of
+// bucket.UnlimitedSubBucketDepth, and sub-buckets deeper than
+// bucket.MaxSubBucketDepth levels - and at which a console sign-in records
+// when the user signed in (SessionStore.PutSignIn). Below it a setting of 0
+// is refused with domain.ErrUnavailable, a sub-bucket deeper than 15 levels
+// with domain.ErrSubBucketTooDeep, as before, and a sign-in records no time.
+const Level14 = 14
 
 // MaxSubBucketPage is the most sub-buckets one page of ListSubBucketsPage
 // holds (ADR-0043).
@@ -106,7 +126,10 @@ type SubBucketStore interface {
 	// and one deeper than the deployment's SubBucketSettings allow
 	// domain.ErrSubBucketTooDeep - both decided where the change is
 	// applied, against the settings there. Below level 12 a path is
-	// domain.ErrUnavailable.
+	// domain.ErrUnavailable. From level 14, with no limit of depth, a path
+	// may be up to bucket.MaxSubBucketPathBytes long (ADR-0047); below it
+	// one of more than bucket.MaxSubBucketDepth levels is
+	// domain.ErrSubBucketTooDeep before anything is proposed.
 	PutSubBucket(ctx context.Context, bucketName string, s bucket.SubBucket, record audit.Record) error
 	// DeleteSubBucket removes a sub-bucket that holds nothing: no object,
 	// no version of one, no delete marker and no upload in progress under
@@ -140,13 +163,17 @@ type SubBucketStore interface {
 // (ADR-0039), replicated with the rest of the metadata (entry schema 12):
 // the same on every node, and read where a creation is applied, so that
 // every member refuses the same sub-bucket that is too deep. Below metadata
-// level 12 both calls wrap domain.ErrUnavailable.
+// level 12 both calls wrap domain.ErrUnavailable. Settings without a limit
+// of depth (bucket.UnlimitedSubBucketDepth, ADR-0047) are kept only from
+// Level14: below it they wrap domain.ErrUnavailable, decided before the
+// settings are judged.
 type SubBucketSettingsStore interface {
 	// GetSubBucketSettings returns the settings, read consistently:
 	// bucket.DefaultSubBucketSettings while none were set.
 	GetSubBucketSettings(ctx context.Context) (bucket.SubBucketSettings, error)
 	// PutSubBucketSettings keeps the settings, with the audit record in
-	// the same entry. Settings that do not validate wrap
+	// the same entry. Settings that do not validate
+	// (bucket.SubBucketSettings.ValidateAllowingNoLimit) wrap
 	// domain.ErrInvalidArgument. Lowering the depth refuses later
 	// creations deeper than it and removes nothing.
 	PutSubBucketSettings(ctx context.Context, settings bucket.SubBucketSettings, record audit.Record) error

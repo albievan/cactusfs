@@ -2787,9 +2787,10 @@ type SubBucket struct {
 	// letter or digit. The first segment of the keys that belong to it.
 	Name SubBucketNameValue `json:"name"`
 
-	// Path The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
-	// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
-	// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+	// Path The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,
+	// digits and hyphens, beginning and ending with a letter or digit, at most 959 bytes in all. A sub-bucket
+	// of the first level is a path of one segment, its name. How deep a sub-bucket may be made is the
+	// deployment's setting: 1 to 15 levels, or with no limit (from metadata level 14) as many as 959 bytes hold.
 	Path SubBucketPathValue `json:"path"`
 
 	// Policy A policy in the IAM policy language (Version, Statement with Effect, Action, Resource, Condition). The
@@ -2816,9 +2817,10 @@ type SubBucketPage struct {
 // name a sub-bucket can have.
 type SubBucketParentValue = string
 
-// SubBucketPathValue The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
-// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
-// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+// SubBucketPathValue The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,
+// digits and hyphens, beginning and ending with a letter or digit, at most 959 bytes in all. A sub-bucket
+// of the first level is a path of one segment, its name. How deep a sub-bucket may be made is the
+// deployment's setting: 1 to 15 levels, or with no limit (from metadata level 14) as many as 959 bytes hold.
 type SubBucketPathValue = string
 
 // SubBucketPolicyValidationRequest The policy of a sub-bucket to validate: the body of `putSubBucket`, with `policy` required.
@@ -2837,10 +2839,23 @@ type SubBucketPut struct {
 	Policy *PolicyDocument `json:"policy,omitempty"`
 }
 
-// SubBucketSettings The deployment's settings of sub-buckets (ADR-0039), the same on every node. `max_depth` is how many
-// levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. Lowering it refuses new
-// sub-buckets deeper than it and leaves those that are there.
+// SubBucketSettings The deployment's settings of sub-buckets (ADR-0039, ADR-0047), the same on every node. `max_depth` is how
+// many levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. `unlimited` true says that
+// 0 was set - no deployment limit, a path of at most 959 bytes - and `max_depth` then reads 15, the deepest
+// a client that does not know `unlimited` can be told. Lowering it refuses new sub-buckets deeper than it
+// and leaves those that are there.
 type SubBucketSettings struct {
+	MaxDepth int `json:"max_depth"`
+
+	// Unlimited True when the deployment has no limit of depth (0 was set; ADR-0047): sub-buckets may be made at any
+	// depth, a path of at most 959 bytes. `max_depth` then reads 15. Absent or false otherwise.
+	Unlimited *bool `json:"unlimited,omitempty"`
+}
+
+// SubBucketSettingsPut The settings of sub-buckets to keep (ADR-0039, ADR-0047). `max_depth` is 1 to 15, or 0 for no limit of
+// depth - a path of at most 959 bytes (at most 480 levels). 0 needs metadata level 14: while a member of
+// an older release remains it is refused with 503.
+type SubBucketSettingsPut struct {
 	MaxDepth int `json:"max_depth"`
 }
 
@@ -2853,9 +2868,10 @@ type SubBucketSummary struct {
 	// letter or digit. The first segment of the keys that belong to it.
 	Name SubBucketNameValue `json:"name"`
 
-	// Path The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
-	// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
-	// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+	// Path The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,
+	// digits and hyphens, beginning and ending with a letter or digit, at most 959 bytes in all. A sub-bucket
+	// of the first level is a path of one segment, its name. How deep a sub-bucket may be made is the
+	// deployment's setting: 1 to 15 levels, or with no limit (from metadata level 14) as many as 959 bytes hold.
 	Path SubBucketPathValue `json:"path"`
 }
 
@@ -3447,6 +3463,11 @@ type User struct {
 	// HasPassword Whether the user can sign in to the console.
 	HasPassword bool `json:"has_password"`
 
+	// LastSignInAt When the user last signed in to the console successfully (ADR-0047): a new session opened with
+	// their password. Failed attempts and unlocking a locked session do not count. Absent when none is
+	// recorded - sign-ins are recorded from metadata level 14 (0.12.0) on.
+	LastSignInAt *time.Time `json:"last_sign_in_at,omitempty"`
+
 	// MaxUploadBytes The size of the largest object the user may upload, in bytes, above or below the deployment's
 	// default (ADR-0046). Absent when the user has none of their own and the default holds.
 	MaxUploadBytes *int64 `json:"max_upload_bytes,omitempty"`
@@ -3545,9 +3566,10 @@ type IfMatchVersion = string
 // ObjectKey defines model for ObjectKey.
 type ObjectKey = string
 
-// SubBucketName The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
-// digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
-// path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+// SubBucketName The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,
+// digits and hyphens, beginning and ending with a letter or digit, at most 959 bytes in all. A sub-bucket
+// of the first level is a path of one segment, its name. How deep a sub-bucket may be made is the
+// deployment's setting: 1 to 15 levels, or with no limit (from metadata level 14) as many as 959 bytes hold.
 type SubBucketName = SubBucketPathValue
 
 // TagDefinitionKeyParam The key a definition of the catalogue is of: a key a tag can have (`TagKey`: letters, digits, spaces
@@ -4452,7 +4474,7 @@ type SignInJSONRequestBody = SignInRequest
 type UnlockSessionJSONRequestBody = UnlockRequest
 
 // PutSubBucketSettingsJSONRequestBody defines body for PutSubBucketSettings for application/json ContentType.
-type PutSubBucketSettingsJSONRequestBody = SubBucketSettings
+type PutSubBucketSettingsJSONRequestBody = SubBucketSettingsPut
 
 // PutUploadSettingsJSONRequestBody defines body for PutUploadSettings for application/json ContentType.
 type PutUploadSettingsJSONRequestBody = UploadSettings
@@ -4686,6 +4708,9 @@ type ServerInterface interface {
 	// UpdateGroup Change a group
 	// (PUT /groups/{name})
 	UpdateGroup(w http.ResponseWriter, r *http.Request, name EntityName, params UpdateGroupParams)
+	// ListAllAPIKeys List every API key
+	// (GET /keys)
+	ListAllAPIKeys(w http.ResponseWriter, r *http.Request)
 	// DeleteAPIKey Revoke an API key
 	// (DELETE /keys/{access_key_id})
 	DeleteAPIKey(w http.ResponseWriter, r *http.Request, accessKeyId string, params DeleteAPIKeyParams)
@@ -9207,6 +9232,27 @@ func (siw *ServerInterfaceWrapper) UpdateGroup(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ListAllAPIKeys operation middleware
+func (siw *ServerInterfaceWrapper) ListAllAPIKeys(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAllAPIKeys(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteAPIKey operation middleware
 func (siw *ServerInterfaceWrapper) DeleteAPIKey(w http.ResponseWriter, r *http.Request) {
 	var err error
@@ -12073,6 +12119,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{name}/revoke", wrapper.RevokeUser)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users/{name}/keys", wrapper.ListAPIKeys)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users/{name}/keys", wrapper.CreateAPIKey)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/keys", wrapper.ListAllAPIKeys)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/keys/{access_key_id}", wrapper.DeleteAPIKey)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/groups", wrapper.ListGroups)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/groups", wrapper.CreateGroup)
@@ -15265,6 +15312,54 @@ func (response UpdateGroupdefaultApplicationProblemPlusJSONResponse) VisitUpdate
 	return err
 }
 
+type ListAllAPIKeysRequestObject struct{}
+
+type ListAllAPIKeysResponseObject interface {
+	VisitListAllAPIKeysResponse(w http.ResponseWriter) error
+}
+
+type ListAllAPIKeys200JSONResponse []APIKey
+
+func (response ListAllAPIKeys200JSONResponse) VisitListAllAPIKeysResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllAPIKeys403ApplicationProblemPlusJSONResponse Problem
+
+func (response ListAllAPIKeys403ApplicationProblemPlusJSONResponse) VisitListAllAPIKeysResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllAPIKeysdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListAllAPIKeysdefaultApplicationProblemPlusJSONResponse) VisitListAllAPIKeysResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type DeleteAPIKeyRequestObject struct {
 	AccessKeyId string `json:"access_key_id"`
 	Params      DeleteAPIKeyParams
@@ -17890,6 +17985,9 @@ type StrictServerInterface interface {
 	// UpdateGroup Change a group
 	// (PUT /groups/{name})
 	UpdateGroup(ctx context.Context, request UpdateGroupRequestObject) (UpdateGroupResponseObject, error)
+	// ListAllAPIKeys List every API key
+	// (GET /keys)
+	ListAllAPIKeys(ctx context.Context, request ListAllAPIKeysRequestObject) (ListAllAPIKeysResponseObject, error)
 	// DeleteAPIKey Revoke an API key
 	// (DELETE /keys/{access_key_id})
 	DeleteAPIKey(ctx context.Context, request DeleteAPIKeyRequestObject) (DeleteAPIKeyResponseObject, error)
@@ -20024,6 +20122,30 @@ func (sh *strictHandler) UpdateGroup(w http.ResponseWriter, r *http.Request, nam
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateGroupResponseObject); ok {
 		if err := validResponse.VisitUpdateGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAllAPIKeys operation middleware
+func (sh *strictHandler) ListAllAPIKeys(w http.ResponseWriter, r *http.Request) {
+	var request ListAllAPIKeysRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListAllAPIKeys(ctx, request.(ListAllAPIKeysRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAllAPIKeys")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAllAPIKeysResponseObject); ok {
+		if err := validResponse.VisitListAllAPIKeysResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

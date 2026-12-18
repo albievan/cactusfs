@@ -254,6 +254,17 @@ func (s *Store) putSubBucket(ctx context.Context, op, bucketName string, sub buc
 	if err := proposableSubBucketName(sub.Name); err != nil {
 		return fmt.Errorf("raftmeta.%s: %w", op, err)
 	}
+	if depth := bucket.Depth(sub.Name); depth > bucket.MaxSubBucketDepth {
+		// Deeper than 15 levels is of schema 14 (ADR-0047): below it the
+		// path is too deep, as the release of schema 13 says.
+		level, err := s.level()
+		if err != nil {
+			return fmt.Errorf("raftmeta.%s: %w", op, err)
+		}
+		if level < entrySchema14 {
+			return fmt.Errorf("raftmeta.%s: %w: %d levels, and the cluster allows %d below metadata level %d", op, domain.ErrSubBucketTooDeep, depth, bucket.MaxSubBucketDepth, ports.Level14)
+		}
+	}
 	if len(sub.Policy) > iam.MaxPolicyBytes {
 		return fmt.Errorf("raftmeta.%s: %w: sub-bucket policy of %d bytes, at most %d", op, domain.ErrInvalidArgument, len(sub.Policy), iam.MaxPolicyBytes)
 	}
@@ -419,7 +430,7 @@ func (s *Store) ListSubBucketsPage(ctx context.Context, bucketName, parent, star
 	if err := pageLimit(limit); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.ListSubBucketsPage: %w", err)
 	}
-	if err := checkParent(parent, s.belowLevel12); err != nil {
+	if err := checkParent(parent, s.level); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.ListSubBucketsPage: %w", err)
 	}
 	var (
@@ -550,7 +561,7 @@ func (l LocalConfig) ListSubBucketsPage(_ context.Context, bucketName, parent, s
 	if err := pageLimit(limit); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.LocalConfig.ListSubBucketsPage: %w", err)
 	}
-	if err := checkParent(parent, l.store.belowLevel12); err != nil {
+	if err := checkParent(parent, l.store.level); err != nil {
 		return nil, "", fmt.Errorf("raftmeta.LocalConfig.ListSubBucketsPage: %w", err)
 	}
 	var (

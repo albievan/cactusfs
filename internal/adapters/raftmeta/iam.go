@@ -113,6 +113,10 @@ type iamCmd struct {
 	KeepPassword bool `json:"keep_password,omitempty"`
 	// At is the time of a touch or of an expiry sweep.
 	At time.Time `json:"at,omitzero"`
+	// SignedInAt, on a session.put, is when a successful sign-in opened
+	// the session (schema 14, ADR-0047): applying it records the user's
+	// last sign-in.
+	SignedInAt time.Time `json:"signed_in_at,omitzero"`
 	// Audit is the record of the change, appended in the same transaction.
 	Audit *auditRecord `json:"audit,omitempty"`
 }
@@ -435,6 +439,11 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 		if err := deleteResetsOf(tx, c.Name); err != nil {
 			return applyResult{}, err
 		}
+		// And their last sign-in (ADR-0047): a user made again of the same
+		// name has not signed in.
+		if err := forgetSignIn(tx, c.Name); err != nil {
+			return applyResult{}, err
+		}
 		// A user's keys and sessions go with the user.
 		if err := deleteWhere(tx, keysBucket(), func(raw []byte) bool {
 			var k keyRecord
@@ -549,6 +558,13 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 		s := *c.Session
 		if !exists(tx, usersBucket(), s.User) {
 			return refuse(domain.ErrEntityNotFound, "user %s", s.User)
+		}
+		// A sign-in's session records when it was made (schema 14,
+		// ADR-0047), in this transaction.
+		if !c.SignedInAt.IsZero() {
+			if err := recordSignIn(tx, s.User, c.SignedInAt); err != nil {
+				return applyResult{}, err
+			}
 		}
 		return applyResult{}, putJSON(tx, sessionsBucket(), s.TokenHash, s)
 	case cmdDeleteSession:
@@ -731,23 +747,54 @@ func (s *Store) DeleteUser(ctx context.Context, name string, record audit.Record
 	return s.proposeIAM(ctx, "DeleteUser", cmdDeleteUser, iamCmd{Name: name}, record)
 }
 
-// GetUser implements ports.IAMStore.
+// GetUser implements ports.IAMStore: the user and their last sign-in, in
+// one read.
 func (s *Store) GetUser(ctx context.Context, name string) (iam.User, error) {
-	var record userRecord
-	if err := s.getEntity(ctx, "GetUser", usersBucket(), name, "user", &record); err != nil {
-		return iam.User{}, err
+	var user iam.User
+	err := s.view(ctx, func(tx *bbolt.Tx) error {
+		var record userRecord
+		found, err := getJSON(tx, usersBucket(), name, &record)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("%w: user %s", domain.ErrEntityNotFound, name)
+		}
+		user = record.toDomain()
+		user.LastSignInAt, err = lastSignIn(tx, name, record.CreatedAt)
+		return err
+	})
+	if err != nil {
+		return iam.User{}, fmt.Errorf("raftmeta.GetUser: %w", err)
 	}
-	return record.toDomain(), nil
+	return user, nil
 }
 
-// ListUsers implements ports.IAMStore.
+// ListUsers implements ports.IAMStore: the users and their last sign-ins,
+// in one read.
 func (s *Store) ListUsers(ctx context.Context) ([]iam.User, error) {
 	var users []iam.User
-	err := listEntities(ctx, s, "ListUsers", usersBucket(), func(r userRecord) error {
-		users = append(users, r.toDomain())
-		return nil
+	err := s.view(ctx, func(tx *bbolt.Tx) error {
+		users = nil
+		return tx.Bucket(usersBucket()).ForEach(func(key, raw []byte) error {
+			var record userRecord
+			if err := json.Unmarshal(raw, &record); err != nil {
+				return fmt.Errorf("%w: stored %s %q: %w", domain.ErrIntegrity, usersBucket(), key, err)
+			}
+			user := record.toDomain()
+			at, err := lastSignIn(tx, record.Name, record.CreatedAt)
+			if err != nil {
+				return err
+			}
+			user.LastSignInAt = at
+			users = append(users, user)
+			return nil
+		})
 	})
-	return users, err
+	if err != nil {
+		return nil, fmt.Errorf("raftmeta.ListUsers: %w", err)
+	}
+	return users, nil
 }
 
 // PutGroup implements ports.IAMStore.
@@ -1142,13 +1189,17 @@ func (s *Store) LatestAuditSequence(ctx context.Context) (uint64, error) {
 	return latest, nil
 }
 
-// PutSession implements ports.SessionStore.
-func (s *Store) PutSession(ctx context.Context, session ports.Session, record audit.Record) error {
-	c := iamCmd{Session: &sessionRecord{
+// sessionToRecord is a session as it is stored and replicated.
+func sessionToRecord(session ports.Session) *sessionRecord {
+	return &sessionRecord{
 		TokenHash: session.TokenHash, User: session.User, CSRFHash: session.CSRFHash,
 		CreatedAt: session.CreatedAt.UTC(), ExpiresAt: session.ExpiresAt.UTC(),
-	}}
-	return s.proposeIAM(ctx, "PutSession", cmdPutSession, c, record)
+	}
+}
+
+// PutSession implements ports.SessionStore.
+func (s *Store) PutSession(ctx context.Context, session ports.Session, record audit.Record) error {
+	return s.proposeIAM(ctx, "PutSession", cmdPutSession, iamCmd{Session: sessionToRecord(session)}, record)
 }
 
 // GetSession implements ports.SessionStore.

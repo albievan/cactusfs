@@ -19,7 +19,7 @@ import (
 var _ ports.UploadSettingsStore = (*MemIAM)(nil)
 
 // newestIAMLevel is the level of a MemIAM whose IAMLevel is not set.
-const newestIAMLevel = ports.Level13
+const newestIAMLevel = ports.Level14
 
 // iamLevel is IAMLevel, or the newest; the caller holds mu.
 func (m *MemIAM) iamLevel() int {

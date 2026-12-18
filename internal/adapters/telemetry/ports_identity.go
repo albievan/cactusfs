@@ -247,6 +247,15 @@ func (d *sessionStore) PutSession(ctx context.Context, s ports.Session, record a
 	return err
 }
 
+// PutSignIn implements ports.SessionStore. The time is no label or
+// attribute.
+func (d *sessionStore) PutSignIn(ctx context.Context, s ports.Session, at time.Time, record audit.Record) error {
+	ctx, done := d.t.call(ctx, portSessions, "PutSignIn")
+	err := d.next.PutSignIn(ctx, s, at, record)
+	done(err)
+	return err
+}
+
 // GetSession implements ports.SessionStore.
 func (d *sessionStore) GetSession(ctx context.Context, tokenHash string) (ports.Session, error) {
 	ctx, done := d.t.call(ctx, portSessions, "GetSession")

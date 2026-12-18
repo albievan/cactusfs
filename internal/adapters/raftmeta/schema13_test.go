@@ -363,11 +363,15 @@ func TestStoreSchema13Contract(t *testing.T) {
 
 // TestEveryNodeOfAClusterHonoursTheContractOfSchema13: what schema 13
 // added, asked of a node that neither leads nor votes, in a cluster whose
-// members have all said that they apply it.
+// members have all said that they apply it - and nothing newer: they run the
+// release of schema 13.
 func TestEveryNodeOfAClusterHonoursTheContractOfSchema13(t *testing.T) {
 	t.Parallel()
 	porttest.Schema13Contract(t, func(t *testing.T) porttest.Schema13 {
 		c := newTestCluster(t)
+		for _, id := range []string{"m1", "m2", "m3", "s4"} {
+			c.schema13[id] = true
+		}
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 		c.register("m1", "m2", "m3", "s4")
 		eventually(t, "the node to see every member's version", func() bool {
@@ -437,7 +441,9 @@ func nothingOfSchema13(t *testing.T, step, id string, s *Store) {
 // and nothing of schema 13 is in the log of any node; a user without a limit
 // is made all the while. Once every member has registered schema 13 the
 // settings and the limits are kept, through a node that does not lead, and
-// the state of every node is of schema 13.
+// the state of every node is of schema 13. Each member is upgraded to the
+// release of schema 13 (asSchema13Release); the upgrade to 14 is
+// TestRollingUpgradeToSchema14.
 func TestRollingUpgradeToSchema13(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -497,7 +503,7 @@ func TestRollingUpgradeToSchema13(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema12[id] = false
+		c.schema12[id], c.schema13[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -545,12 +551,16 @@ func TestRollingUpgradeToSchema13(t *testing.T) {
 // TestAMemberThatHasNotRegisteredDoesNotTakeSchema13Back: once the state is
 // of schema 13, a member that has not registered runs this release or a
 // newer one (the release of schema 12 cannot open the state), and the
-// cluster goes on writing schema 13.
+// cluster goes on writing schema 13. Every member runs the release of schema
+// 13; for schema 14 see TestAMemberThatHasNotRegisteredDoesNotTakeSchema14Back.
 func TestAMemberThatHasNotRegisteredDoesNotTakeSchema13Back(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema13[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")

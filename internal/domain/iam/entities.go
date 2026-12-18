@@ -79,6 +79,12 @@ type User struct {
 	// deployment's default; 0 means the default (ADR-0046).
 	MaxUploadBytes int64
 	CreatedAt      time.Time
+	// LastSignInAt is when the user last signed in to the console: a new
+	// session opened with their password (ADR-0047). Zero when none is
+	// recorded - sign-ins are recorded from entry schema 14. It is not
+	// what an administrator edits: it is not part of Version, and a change
+	// of the user neither keeps nor sends it.
+	LastSignInAt time.Time
 }
 
 // Validate reports whether the user is well formed.
@@ -113,6 +119,8 @@ func (u User) Validate() error {
 // keeps the one there is. The upload limit is part of it only when it is
 // set (ADR-0046): the version of a user without one is what the releases
 // before compute, as members of both compute it where an entry is applied.
+// The last sign-in is never part of it (ADR-0047): signing in is no change an
+// administrator's edit could undo, and must not make that edit fail.
 func (u User) Version() string {
 	lists := [][]string{
 		{u.Name},

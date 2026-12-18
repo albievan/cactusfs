@@ -1,0 +1,5 @@
+entry	session.put of a sign-in	{"type":"session.put","iam":{"session":{"token_hash":"token-hash","user":"alice","csrf_hash":"csrf-token-hash","created_at":"2026-12-18T10:00:00Z","expires_at":"2026-12-18T11:00:00Z"},"signed_in_at":"2026-12-18T10:00:00Z"}}
+entry	subbucket.settings.put without a limit	{"type":"subbucket.settings.put","put_sub_bucket_settings":{"settings":{"max_depth":0}}}
+entry	subbucket.put of 16 levels	{"type":"subbucket.put","put_sub_bucket":{"bucket":"items","sub_bucket":{"name":"catalogue/2026/q4/north/east/shop-1/aisle-2/shelf-3/bin-4/box-5/tray-6/row-7/slot-8/lot-9/item-10/photos","created_at":"2026-12-18T10:00:00Z"},"create":true}}
+record	sign-in	{"at":"2026-12-18T10:00:00Z"}
+record	sub-bucket settings	{"max_depth":0}

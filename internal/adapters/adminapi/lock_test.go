@@ -298,7 +298,9 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 // included, and TestEveryOperationIsWritten and TestALockedSessionOnlyUploads
 // hold them to it, so that the list does not outlive its reason.
 func notYetWritten() map[string]string {
-	return map[string]string{}
+	// Every API key of the deployment (ADR-0047) is in the contract with
+	// PLAN AP.1 and written with AP.6.
+	return map[string]string{"listAllAPIKeys": "PLAN AP.6"}
 }
 
 func wellFormedCalls(keyID string, document map[string]any) map[string]call {
@@ -369,6 +371,7 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"deleteUser":                 {path: "/users/somebody"},
 		"revokeUser":                 {path: "/users/somebody/revoke", headers: media},
 		"listAPIKeys":                {path: "/users/somebody/keys"},
+		"listAllAPIKeys":             {path: "/keys"},
 		"createAPIKey":               {path: "/users/locksmith/keys", body: map[string]any{}},
 		"deleteAPIKey":               {path: "/keys/" + keyID},
 		"listGroups":                 {path: "/groups"},

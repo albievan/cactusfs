@@ -54,6 +54,16 @@ func (c *accessReads) GetSubBucketAccess(ctx context.Context, bucketName, sub st
 	return c.meta.GetSubBucketAccess(ctx, bucketName, sub)
 }
 
+// GetSubBucketChainAccess is one read too, of the levels of a chain
+// (ADR-0047): each is asked.
+func (c *accessReads) GetSubBucketChainAccess(ctx context.Context, bucketName string, chain []string) (ports.BucketAccess, error) {
+	c.one.Add(1)
+	c.mu <- struct{}{}
+	c.asked = append(c.asked, chain...)
+	<-c.mu
+	return c.meta.GetSubBucketChainAccess(ctx, bucketName, chain)
+}
+
 // manySubBuckets registers n sub-buckets s00001 to s<n> of the bucket
 // "site", each without a policy but those given.
 func manySubBuckets(t *testing.T, meta *porttest.MemMetadata, n int, policies map[string]string) {

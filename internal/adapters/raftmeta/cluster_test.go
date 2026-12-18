@@ -74,6 +74,8 @@ type testCluster struct {
 	schema11 map[string]bool
 	// schema12 those that run the binary of the release of entry schema 12.
 	schema12 map[string]bool
+	// schema13 those that run the binary of the release of entry schema 13.
+	schema13 map[string]bool
 }
 
 type recorder struct {
@@ -100,7 +102,7 @@ func newTestCluster(t *testing.T) *testCluster {
 		t: t, base: t.TempDir(), stores: map[string]*Store{}, members: map[string]Member{}, sockets: map[string]*heldSocket{},
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
 		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, schema10: map[string]bool{},
-		schema11: map[string]bool{}, schema12: map[string]bool{}, deaf: map[string]bool{},
+		schema11: map[string]bool{}, schema12: map[string]bool{}, schema13: map[string]bool{}, deaf: map[string]bool{},
 	}
 }
 
@@ -204,8 +206,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The release of schema 12 first, then 11, 10, 8, 7, 6, 5: a node of
-	// one that is taken back further runs the older one.
+	// The release of schema 13 first, then 12, 11, 10, 8, 7, 6, 5: a node
+	// of one that is taken back further runs the older one.
+	if c.schema13[id] {
+		asSchema13Release(store)
+	}
 	if c.schema12[id] {
 		asSchema12Release(store)
 	}
@@ -390,6 +395,21 @@ func asSchema3Release(s *Store) {
 	s.supported = entrySchema3
 	s.fsm.supported = entrySchema3
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
+}
+
+// asSchema13Release makes a store behave like the binary of the release of
+// schema 13 (0.11.0, build 451), which applies entry schema 13 and nothing
+// newer: it announces 13, writes nothing above it - settings without a limit
+// of depth are refused as unavailable, a sub-bucket deeper than 15 levels as
+// too deep, and a sign-in is proposed without its time - stops at an entry
+// of schema 14 and does not open a state of schema 14. It is an imitation by
+// its supported schema only, as asSchema12Release is: the real release has
+// no field for the time of a sign-in and would drop it from an entry that
+// claimed schema 13, which is why no binary writes one (decodeEntry refuses
+// it).
+func asSchema13Release(s *Store) {
+	s.supported = entrySchema13
+	s.fsm.supported = entrySchema13
 }
 
 // asSchema12Release makes a store behave like the binary of the release of

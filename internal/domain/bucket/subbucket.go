@@ -26,6 +26,29 @@ const (
 	DefaultSubBucketDepth = 15
 )
 
+// No limit of depth (ADR-0047, entry schema 14). A deployment whose setting
+// is UnlimitedSubBucketDepth bounds a path by its bytes only: what
+// MaxSubBucketDepth segments of 63 bytes and their slashes take, so that the
+// 64 bytes of S3's 1024-byte key that ADR-0039 keeps for an object's own
+// name stay kept. These are part of the replicated format from entry schema
+// 14, as MaxSubBucketDepth is of 12 and 13.
+const (
+	// UnlimitedSubBucketDepth is the setting of a deployment without a
+	// limit of depth.
+	UnlimitedSubBucketDepth = 0
+	// MaxSubBucketPathBytes is how long the path of a sub-bucket can be:
+	// 15 segments of 63 bytes and 14 slashes.
+	MaxSubBucketPathBytes = MaxSubBucketDepth*63 + MaxSubBucketDepth - 1
+	// MaxSubBucketParentBytes is how long the path of a sub-bucket that
+	// holds others can be: a child adds a slash and a segment of at least
+	// one byte.
+	MaxSubBucketParentBytes = MaxSubBucketPathBytes - 2
+	// MaxUnlimitedSubBucketDepth is how many levels a path of
+	// MaxSubBucketPathBytes can have: segments of one byte and their
+	// slashes.
+	MaxUnlimitedSubBucketDepth = (MaxSubBucketPathBytes + 1) / 2
+)
+
 // SubBucket is a named part of a bucket: the keys that begin with its
 // path and a slash. It is a range of keys and nothing else - S3 clients
 // address its objects as keys of the bucket - with a policy of its own
@@ -109,6 +132,56 @@ func ValidateSubBucketPath(path string, maxDepth int) error {
 	return nil
 }
 
+// ValidateDeepSubBucketPath reports whether path can name a sub-bucket in a
+// deployment without a limit of depth (ADR-0047): segments that
+// ValidateSubBucketName accepts, joined by '/', at most
+// MaxSubBucketPathBytes in all - at most MaxUnlimitedSubBucketDepth levels.
+// A path with a segment no sub-bucket can have wraps
+// domain.ErrInvalidArgument; one longer than the bound wraps
+// domain.ErrSubBucketTooDeep. Every path of MaxSubBucketDepth or fewer levels
+// that ValidateSubBucketPath accepts, it accepts too.
+//
+// It is part of the replicated format from entry schema 14, and looks at
+// bytes only.
+func ValidateDeepSubBucketPath(path string) error {
+	if err := validSegments(path); err != nil {
+		return err
+	}
+	if len(path) > MaxSubBucketPathBytes {
+		return fmt.Errorf("%w: a path of %d bytes, and a sub-bucket's is at most %d", domain.ErrSubBucketTooDeep, len(path), MaxSubBucketPathBytes)
+	}
+	return nil
+}
+
+// ValidateSubBucketParentPath reports whether parent can be the path of a
+// sub-bucket that holds others in a deployment without a limit of depth
+// (ADR-0047): segments that ValidateSubBucketName accepts, joined by '/', at
+// most MaxSubBucketParentBytes in all. The error wraps
+// domain.ErrInvalidArgument.
+func ValidateSubBucketParentPath(parent string) error {
+	if err := validSegments(parent); err != nil {
+		return err
+	}
+	if len(parent) > MaxSubBucketParentBytes {
+		return fmt.Errorf("%w: a parent of sub-buckets is a path of at most %d bytes, not %d", domain.ErrInvalidArgument, MaxSubBucketParentBytes, len(parent))
+	}
+	return nil
+}
+
+// validSegments refuses a path with a segment no sub-bucket can have.
+func validSegments(path string) error {
+	for rest := path; ; {
+		segment, after, nested := cut(rest)
+		if err := ValidateSubBucketName(segment); err != nil {
+			return fmt.Errorf("%w: a sub-bucket is a path of segments joined by '/', each named with 1 to 63 lower-case letters, digits and hyphens", domain.ErrInvalidArgument)
+		}
+		if !nested {
+			return nil
+		}
+		rest = after
+	}
+}
+
 // cut splits a path at its first '/'.
 func cut(path string) (segment, rest string, found bool) {
 	for i := 0; i < len(path); i++ {
@@ -172,9 +245,27 @@ func SubBucketChain(key string) []string {
 // (ADR-0039), replicated with the rest of the metadata.
 type SubBucketSettings struct {
 	// MaxDepth is how many levels a sub-bucket may be made at: 1 to
-	// MaxSubBucketDepth. Lowering it refuses new sub-buckets deeper than it
-	// and leaves those that are there as they are.
+	// MaxSubBucketDepth, or UnlimitedSubBucketDepth for no limit
+	// (ADR-0047, entry schema 14) - a path of at most
+	// MaxSubBucketPathBytes. Lowering it refuses new sub-buckets deeper than
+	// it and leaves those that are there as they are.
 	MaxDepth int
+}
+
+// Unlimited reports whether the settings set no limit of depth (ADR-0047).
+func (s SubBucketSettings) Unlimited() bool { return s.MaxDepth == UnlimitedSubBucketDepth }
+
+// ValidateAllowingNoLimit reports whether the settings can be kept at entry
+// schema 14 (ADR-0047): MaxDepth is UnlimitedSubBucketDepth or 1 to
+// MaxSubBucketDepth. The error wraps domain.ErrInvalidArgument.
+func (s SubBucketSettings) ValidateAllowingNoLimit() error {
+	if s.Unlimited() {
+		return nil
+	}
+	if s.Validate() != nil {
+		return fmt.Errorf("%w: the maximum depth of sub-buckets is 0 (no limit) or 1 to %d, not %d", domain.ErrInvalidArgument, MaxSubBucketDepth, s.MaxDepth)
+	}
+	return nil
 }
 
 // DefaultSubBucketSettings returns the settings of a deployment that has set
@@ -183,8 +274,10 @@ func DefaultSubBucketSettings() SubBucketSettings {
 	return SubBucketSettings{MaxDepth: DefaultSubBucketDepth}
 }
 
-// Validate reports whether the settings can be kept: MaxDepth is 1 to
-// MaxSubBucketDepth. The error wraps domain.ErrInvalidArgument.
+// Validate reports whether the settings can be kept below entry schema 14:
+// MaxDepth is 1 to MaxSubBucketDepth. The error wraps
+// domain.ErrInvalidArgument. It is the rule of schemas 12 and 13 and does
+// not change; ValidateAllowingNoLimit is that of 14.
 func (s SubBucketSettings) Validate() error {
 	if s.MaxDepth < 1 || s.MaxDepth > MaxSubBucketDepth {
 		return fmt.Errorf("%w: the maximum depth of sub-buckets is 1 to %d, not %d", domain.ErrInvalidArgument, MaxSubBucketDepth, s.MaxDepth)

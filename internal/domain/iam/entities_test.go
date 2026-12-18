@@ -74,3 +74,19 @@ func TestAUserWithoutALimitKeepsItsVersion(t *testing.T) {
 		t.Errorf("a limited user's version %s, want %s", got, want)
 	}
 }
+
+// TestAUsersVersionIgnoresTheLastSignIn (ADR-0047): signing in changes no
+// version an administrator's If-Match was read at.
+func TestAUsersVersionIgnoresTheLastSignIn(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	u := User{Name: "alice", Roles: []string{RoleReadOnly}, CreatedAt: at}
+	signedIn := u
+	signedIn.LastSignInAt = at.Add(time.Hour)
+	if u.Version() != signedIn.Version() {
+		t.Errorf("a sign-in changes the version: %s, %s", u.Version(), signedIn.Version())
+	}
+	if err := signedIn.Validate(); err != nil {
+		t.Errorf("a user who signed in is not valid: %v", err)
+	}
+}

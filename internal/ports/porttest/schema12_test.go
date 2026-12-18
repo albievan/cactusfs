@@ -30,6 +30,9 @@ func TestMemNestedSubBuckets(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	m := porttest.NewMemMetadata()
+	// The rules of schemas 12 and 13; from 14 a depth of 0 and a parent of
+	// 15 levels are no longer refused (ADR-0047, Schema14Contract).
+	m.Level = ports.Level13
 	if err := m.CreateBucket(ctx, bucket.Bucket{Name: "b"}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,9 +76,9 @@ func TestMemNestedSubBuckets(t *testing.T) {
 	if got, err := m.GetSubBucketSettings(ctx); err != nil || got.MaxDepth != 1 {
 		t.Errorf("GetSubBucketSettings = %+v, %v", got, err)
 	}
-	for _, depth := range []int{0, 16} {
-		if err := m.PutSubBucketSettings(ctx, bucket.SubBucketSettings{MaxDepth: depth}, audit.Record{}); !errors.Is(err, domain.ErrInvalidArgument) {
-			t.Errorf("a depth of %d = %v", depth, err)
+	for depth, want := range map[int]error{0: domain.ErrUnavailable, 16: domain.ErrInvalidArgument, -1: domain.ErrInvalidArgument} {
+		if err := m.PutSubBucketSettings(ctx, bucket.SubBucketSettings{MaxDepth: depth}, audit.Record{}); !errors.Is(err, want) {
+			t.Errorf("a depth of %d = %v, want %v", depth, err, want)
 		}
 	}
 

@@ -447,10 +447,13 @@ func (s *Store) entryVersion() (byte, error) {
 	// schema 11 - with the rows of the transformations - and sub-buckets
 	// are still not counted. And for a state of schema 12 and the release
 	// of schema 11 (ADR-0039), which refuses to open it as well; and for a
-	// state of schema 13 and the release of schema 12 (ADR-0046).
+	// state of schema 13 and the release of schema 12 (ADR-0046); and for a
+	// state of schema 14 and the release of schema 13 (ADR-0047).
 	floor := byte(entrySchemaVersion)
 	if err := s.fsm.view(func(tx *bbolt.Tx) error {
 		switch schema := readStateSchema(tx); {
+		case schema >= stateSchema14:
+			floor = entrySchema14
 		case schema >= stateSchema13:
 			floor = entrySchema13
 		case schema >= stateSchema12:

@@ -26,18 +26,26 @@ var _ ports.SubBucketSettingsStore = (*MemMetadata)(nil)
 // subBucketName refuses a name no sub-bucket can have at the fake's level,
 // as the real store refuses it before anything is proposed: a name of one
 // segment is one at every level; a path that no sub-bucket can have is
-// refused as bucket.ValidateSubBucketPath refuses it; and one that can is a
-// path of level 12, domain.ErrUnavailable below it. The depth of the
+// refused as bucket.ValidateDeepSubBucketPath refuses it; one that can is a
+// path of level 12, domain.ErrUnavailable below it; and one deeper than
+// bucket.MaxSubBucketDepth levels is of level 14 (ADR-0047),
+// domain.ErrSubBucketTooDeep below it. The depth of the
 // settings is the creation's to judge (nestable): a replaced sub-bucket
 // keeps its place. The caller holds mu.
 func (m *MemMetadata) subBucketName(name string) error {
 	if bucket.ValidateSubBucketName(name) == nil {
 		return nil
 	}
-	if err := bucket.ValidateSubBucketPath(name, bucket.MaxSubBucketDepth); err != nil {
+	if err := bucket.ValidateDeepSubBucketPath(name); err != nil {
 		return err
 	}
-	return m.belowLevel12()
+	if err := m.belowLevel12(); err != nil {
+		return err
+	}
+	if depth := bucket.Depth(name); depth > bucket.MaxSubBucketDepth && m.level() < ports.Level14 {
+		return fmt.Errorf("%w: %d levels, and the cluster allows %d below metadata level %d", domain.ErrSubBucketTooDeep, depth, bucket.MaxSubBucketDepth, ports.Level14)
+	}
+	return nil
 }
 
 // transformationsOfVersion2 reports whether a transformations document is
@@ -56,8 +64,13 @@ func (m *MemMetadata) nestable(bucketName, path string) error {
 	if parent == "" {
 		return nil
 	}
-	if err := bucket.ValidateSubBucketPath(path, m.subBucketSettings().MaxDepth); err != nil {
-		return err
+	settings := m.subBucketSettings()
+	deepEnough := bucket.ValidateSubBucketPath(path, settings.MaxDepth)
+	if settings.Unlimited() {
+		deepEnough = bucket.ValidateDeepSubBucketPath(path)
+	}
+	if deepEnough != nil {
+		return deepEnough
 	}
 	if _, ok := m.subs[bucketName][parent]; !ok {
 		return fmt.Errorf("%w: %s/%s", domain.ErrNoSuchParentSubBucket, bucketName, parent)
@@ -101,7 +114,10 @@ func (m *MemMetadata) PutSubBucketSettings(ctx context.Context, settings bucket.
 		if err := m.belowLevel12(); err != nil {
 			return err
 		}
-		if err := settings.Validate(); err != nil {
+		if level := m.level(); settings.Unlimited() && level < ports.Level14 {
+			return fmt.Errorf("%w: the cluster is at metadata level %d, sub-buckets without a depth limit from %d", domain.ErrUnavailable, level, ports.Level14)
+		}
+		if err := settings.ValidateAllowingNoLimit(); err != nil {
 			return err
 		}
 		m.subSettings = &settings
@@ -123,7 +139,11 @@ func (m *MemMetadata) ListSubBucketsPage(
 		if err := m.belowLevel12(); err != nil {
 			return nil, "", err
 		}
-		if err := bucket.ValidateSubBucketPath(parent, bucket.MaxSubBucketDepth-1); err != nil {
+		if m.level() >= ports.Level14 {
+			if err := bucket.ValidateSubBucketParentPath(parent); err != nil {
+				return nil, "", err
+			}
+		} else if err := bucket.ValidateSubBucketPath(parent, bucket.MaxSubBucketDepth-1); err != nil {
 			return nil, "", fmt.Errorf("%w: a parent of sub-buckets is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
 		}
 	}

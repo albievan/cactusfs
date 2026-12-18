@@ -176,16 +176,18 @@ func anyonePointer(faults *faultList, pointer string) string {
 	return aws
 }
 
-// maxSubBucketDepth is bucket.MaxSubBucketDepth, which this package cannot
-// import; a test holds the two alike.
-const maxSubBucketDepth = 15
+// maxSubBucketPathBytes is bucket.MaxSubBucketPathBytes, which this package
+// cannot import; a test holds the two alike. A path is bounded by its bytes
+// (ADR-0047): with no limit of depth a sub-bucket may be deeper than 15
+// levels, and its policy is confined like any other.
+const maxSubBucketPathBytes = 959
 
 // checkNames refuses names a bucket or a sub-bucket cannot have, as far as
 // confining a policy needs: each is then a literal of the ARNs it begins -
 // no wildcard, no empty segment - so that "arn:aws:s3:::<bucket>/<sub>/"
 // begins the keys of that sub-bucket and of those nested in it, and of no
-// other. The sub-bucket's rule is bucket.ValidateSubBucketPath's with the
-// deepest depth there can be (ADR-0039), which this package cannot import
+// other. The sub-bucket's rule is bucket.ValidateDeepSubBucketPath's, the
+// widest there can be (ADR-0039, ADR-0047), which this package cannot import
 // (the bucket package depends on it, through delivery); a test holds the
 // two alike. The bucket's is looser than bucket.ValidateName, which the
 // bucket was made by.
@@ -199,7 +201,7 @@ func checkNames(bucketName, sub string) error {
 		return fmt.Errorf("%w: %q", domain.ErrInvalidBucketName, bucketName)
 	}
 	segments := strings.Split(sub, "/")
-	valid = len(segments) <= maxSubBucketDepth
+	valid = len(sub) <= maxSubBucketPathBytes
 	for _, segment := range segments {
 		valid = valid && len(segment) >= 1 && len(segment) <= 63
 		for i := 0; valid && i < len(segment); i++ {
@@ -209,7 +211,7 @@ func checkNames(bucketName, sub string) error {
 		}
 	}
 	if !valid {
-		return fmt.Errorf("%w: a sub-bucket is a path of 1 to %d segments joined by '/', each named with 1 to 63 lower-case letters, digits and hyphens", domain.ErrInvalidArgument, maxSubBucketDepth)
+		return fmt.Errorf("%w: a sub-bucket is a path of at most %d bytes, segments joined by '/', each named with 1 to 63 lower-case letters, digits and hyphens", domain.ErrInvalidArgument, maxSubBucketPathBytes)
 	}
 	return nil
 }

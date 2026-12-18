@@ -151,3 +151,10 @@ number 0039 for this change, now at schema 12.
   create differently; the setting is read where the entry is applied.
 - **Separate parents with a policy of their own each and no chain**: a Deny on `a` would
   not hold for `a/b`, which reads as a hole.
+
+## Amended by ADR-0047
+
+ADR-0047 (proposed 2026-12-18, PLAN AP.0) amends items 1, 4, 6 and 8 and the
+Consequences at entry schema 14: a setting of 0 means no deployment limit, bounded only by
+959 bytes of path (at most 480 levels); the authorizer reads the unknown part of a chain in
+one consistent read. What is written above is unchanged as the rule of schemas 12 and 13.

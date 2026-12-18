@@ -33,11 +33,14 @@ type MemIAM struct {
 	// uploadSettings are of schema 13 (schema13.go); nil while none were
 	// set.
 	uploadSettings *object.UploadSettings
+	// signIns are the last sign-ins of users, of schema 14 (schema14.go).
+	signIns map[string]time.Time
 	// IAMLevel, when set, is the metadata level of the fake's cluster as
-	// its identities see it, in place of the newest (ports.Level13). Below
+	// its identities see it, in place of the newest (ports.Level14). Below
 	// ports.Level13 the settings of uploads and a user with an upload
-	// limit are domain.ErrUnavailable, as in the real store. Set it before
-	// the fake is used.
+	// limit are domain.ErrUnavailable, as in the real store; below
+	// ports.Level14 a sign-in records no time. Set it before the fake is
+	// used.
 	IAMLevel int
 	// Now is the time a redemption is decided at; time.Now when nil.
 	Now func() time.Time
@@ -57,6 +60,7 @@ func NewMemIAM() *MemIAM {
 	return &MemIAM{
 		users: map[string]iam.User{}, groups: map[string]iam.Group{}, roles: map[string]iam.Role{},
 		policies: map[string]iam.Policy{}, keys: map[string]iam.APIKey{}, sessions: map[string]ports.Session{},
+		signIns: map[string]time.Time{},
 	}
 }
 
@@ -175,6 +179,8 @@ func (m *MemIAM) putUser(u iam.User, create bool, version string, keepPassword b
 		if stored, ok := m.users[u.Name]; ok && (stored.PasswordHash != u.PasswordHash || stored.Email != u.Email || u.Disabled) {
 			m.dropResets(u.Name)
 		}
+		// The last sign-in is the sign-in's to write (ADR-0047).
+		u.LastSignInAt = time.Time{}
 		return put(m.users, u.Name, "user", create, u)
 	})
 }
@@ -195,6 +201,7 @@ func (m *MemIAM) DeleteUser(_ context.Context, name string, record audit.Record)
 				delete(m.sessions, hash)
 			}
 		}
+		delete(m.signIns, name)
 		delete(m.users, name)
 		return nil
 	})
@@ -208,14 +215,18 @@ func (m *MemIAM) GetUser(_ context.Context, name string) (iam.User, error) {
 	if !ok {
 		return iam.User{}, fmt.Errorf("%w: user %s", domain.ErrEntityNotFound, name)
 	}
-	return user, nil
+	return m.withSignIn(user), nil
 }
 
 // ListUsers implements ports.IAMStore.
 func (m *MemIAM) ListUsers(context.Context) ([]iam.User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return sorted(m.users), nil
+	users := sorted(m.users)
+	for i, u := range users {
+		users[i] = m.withSignIn(u)
+	}
+	return users, nil
 }
 
 // PutGroup implements ports.IAMStore.

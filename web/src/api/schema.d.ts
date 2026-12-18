@@ -434,9 +434,11 @@ export interface paths {
          *     Sub-buckets nest from metadata level 12 (ADR-0039): `{name}` is then a path of segments joined by `/`,
          *     sent percent-encoded (`a%2Fb` for the sub-bucket `b` of `a`). A nested sub-bucket is made only inside
          *     one that is there - otherwise 404 with the problem code `NoSuchParentSubBucket` - and at most as deep
-         *     as the deployment's setting (`GET /settings/sub-buckets`, 1 to 15, 15 unless set) - otherwise 400
-         *     with the problem code `SubBucketTooDeep`; both are decided when the change is committed. Below level
-         *     12 - while a member of an older release remains - a name with a `/` is refused with 503. A request on
+         *     as the deployment's setting (`GET /settings/sub-buckets`, 1 to 15, 15 unless set, or no limit from
+         *     metadata level 14 - a path of at most 959 bytes, ADR-0047) - otherwise 400 with the problem code
+         *     `SubBucketTooDeep`; both are decided when the change is committed. Below level 12 - while a member of
+         *     an older release remains - a name with a `/` is refused with 503, and below level 14 a path of more
+         *     than 15 segments with 400 `SubBucketTooDeep`. A request on
          *     a key of a nested sub-bucket is judged by the policy of every registered sub-bucket the key is in.
          *
          *     The policy is written in the language of bucket policies (ADR-0011) and confined to the sub-bucket:
@@ -1422,6 +1424,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every API key
+         * @description Every API key of the deployment, each with its owner, never with its secret in any form (PLAN Goal AP,
+         *     ADR-0047). It is decided once, as `admin:ListAPIKeys` on the users as a whole
+         *     (`arn:cactusfs:admin:::user`): there is no filtering per owner, and a caller allowed the keys of one user
+         *     only is refused - 403, written to the audit trail. `cluster-admin` and `auditor` hold it. The list is
+         *     not paged, as `listUsers` is not.
+         */
+        get: operations["listAllAPIKeys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/keys/{access_key_id}": {
         parameters: {
             query?: never;
@@ -1857,19 +1883,20 @@ export interface paths {
         };
         /**
          * How deep sub-buckets may nest
-         * @description The deployment's settings of sub-buckets (ADR-0039): how many levels a sub-bucket may be made at, 15
-         *     unless set. Needs `admin:GetSubBucketSettings` (`cluster-admin`, `auditor`); a refusal is written to the
+         * @description The deployment's settings of sub-buckets (ADR-0039, ADR-0047): how many levels a sub-bucket may be made
+         *     at, 15 unless set, or no limit (`unlimited`). Needs `admin:GetSubBucketSettings` (`cluster-admin`, `auditor`); a refusal is written to the
          *     audit trail. Needs metadata level 12: while a member of an older release remains, sub-buckets do not
          *     nest and this is answered 503.
          */
         get: operations["getSubBucketSettings"];
         /**
          * Set how deep sub-buckets may nest
-         * @description Sets how many levels a sub-bucket may be made at, 1 to 15, for the whole deployment (ADR-0039). It is
-         *     replicated: every node refuses the same create that is too deep, decided when the create is committed.
-         *     Lowering it refuses new sub-buckets deeper than it and removes none. Needs `admin:PutSubBucketSettings`
-         *     (`cluster-admin`); the change and a refusal are written to the audit trail. Needs metadata level 12:
-         *     while a member of an older release remains, it is refused with 503.
+         * @description Sets how many levels a sub-bucket may be made at, 1 to 15, or 0 for no limit (a path of at most 959
+         *     bytes), for the whole deployment (ADR-0039, ADR-0047). It is replicated: every node refuses the same
+         *     create that is too deep, decided when the create is committed. Lowering it refuses new sub-buckets
+         *     deeper than it and removes none. Needs `admin:PutSubBucketSettings` (`cluster-admin`); the change and a
+         *     refusal are written to the audit trail. Needs metadata level 12, and 14 for 0: while a member of an
+         *     older release remains, it is refused with 503.
          */
         put: operations["putSubBucketSettings"];
         post?: never;
@@ -2544,9 +2571,10 @@ export interface components {
          */
         SubBucketNameValue: string;
         /**
-         * @description The path of a sub-bucket (ADR-0039): 1 to 15 segments joined by `/`, each 1 to 63 lower-case letters,
-         *     digits and hyphens, beginning and ending with a letter or digit. A sub-bucket of the first level is a
-         *     path of one segment, its name. How deep a sub-bucket may be made is the deployment's setting.
+         * @description The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,
+         *     digits and hyphens, beginning and ending with a letter or digit, at most 959 bytes in all. A sub-bucket
+         *     of the first level is a path of one segment, its name. How deep a sub-bucket may be made is the
+         *     deployment's setting: 1 to 15 levels, or with no limit (from metadata level 14) as many as 959 bytes hold.
          */
         SubBucketPathValue: string;
         /**
@@ -2595,11 +2623,26 @@ export interface components {
             next_start_after?: string;
         };
         /**
-         * @description The deployment's settings of sub-buckets (ADR-0039), the same on every node. `max_depth` is how many
-         *     levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. Lowering it refuses new
-         *     sub-buckets deeper than it and leaves those that are there.
+         * @description The deployment's settings of sub-buckets (ADR-0039, ADR-0047), the same on every node. `max_depth` is how
+         *     many levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. `unlimited` true says that
+         *     0 was set - no deployment limit, a path of at most 959 bytes - and `max_depth` then reads 15, the deepest
+         *     a client that does not know `unlimited` can be told. Lowering it refuses new sub-buckets deeper than it
+         *     and leaves those that are there.
          */
         SubBucketSettings: {
+            max_depth: number;
+            /**
+             * @description True when the deployment has no limit of depth (0 was set; ADR-0047): sub-buckets may be made at any
+             *     depth, a path of at most 959 bytes. `max_depth` then reads 15. Absent or false otherwise.
+             */
+            unlimited?: boolean;
+        };
+        /**
+         * @description The settings of sub-buckets to keep (ADR-0039, ADR-0047). `max_depth` is 1 to 15, or 0 for no limit of
+         *     depth - a path of at most 959 bytes (at most 480 levels). 0 needs metadata level 14: while a member of
+         *     an older release remains it is refused with 503.
+         */
+        SubBucketSettingsPut: {
             max_depth: number;
         };
         /**
@@ -3545,6 +3588,13 @@ export interface components {
              *     default (ADR-0046). Absent when the user has none of their own and the default holds.
              */
             max_upload_bytes?: number;
+            /**
+             * Format: date-time
+             * @description When the user last signed in to the console successfully (ADR-0047): a new session opened with
+             *     their password. Failed attempts and unlocking a locked session do not count. Absent when none is
+             *     recorded - sign-ins are recorded from metadata level 14 (0.12.0) on.
+             */
+            last_sign_in_at?: string;
             /** Format: date-time */
             created_at: string;
         };
@@ -7346,6 +7396,36 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    listAllAPIKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every key, without its secret, sorted by owner and then by access key ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIKey"][];
+                };
+            };
+            /** @description The caller is not allowed `admin:ListAPIKeys` on the users as a whole. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     deleteAPIKey: {
         parameters: {
             query?: never;
@@ -8232,7 +8312,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SubBucketSettings"];
+                "application/json": components["schemas"]["SubBucketSettingsPut"];
             };
         };
         responses: {
@@ -8245,7 +8325,7 @@ export interface operations {
                     "application/json": components["schemas"]["SubBucketSettings"];
                 };
             };
-            /** @description A depth out of 1 to 15 (`code` is `InvalidArgument`). */
+            /** @description A depth out of 0 to 15 (`code` is `InvalidArgument`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8263,7 +8343,10 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A member of the cluster is of a release below metadata level 12, or the change could not be committed now. */
+            /**
+             * @description A member of the cluster is of a release below metadata level 12 - or below 14 for a depth of 0 - or
+             *     the change could not be committed now.
+             */
             503: {
                 headers: {
                     [name: string]: unknown;
