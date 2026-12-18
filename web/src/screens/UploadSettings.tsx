@@ -7,7 +7,7 @@ import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { firstOf, LoadFailure, olderNode, onCode, refused, Said } from '../ui/sections';
 import { formatSize, MAX_UPLOAD_LIMIT, SIZE_RULE } from '../ui/size';
-import { exactHint, SizeInput } from '../ui/SizeInput';
+import { SizeHint, SizeInput } from '../ui/SizeInput';
 import { limitBytesOf, sizeTextOf } from '../ui/userHelp';
 
 /** What is said while a member of the deployment is of a release before upload limits (503). */
@@ -137,7 +137,8 @@ function DefaultLimitForm({ saved }: { saved: number }) {
     );
   }
 
-  const hint = exactHint(value);
+  // The default as it was read, while the field still shows it: kept as it is.
+  const stored = { initial: shown, bytes: current };
   return (
     <form className="form-grid" onSubmit={save} noValidate aria-label="Settings of uploads">
       <div className="field">
@@ -149,6 +150,7 @@ function DefaultLimitForm({ saved }: { saved: number }) {
           name="default_max_upload_bytes"
           value={value}
           onChange={setValue}
+          stored={stored}
           describedBy={`${id}-hint`}
           unitLabel="Unit of the default max upload size"
           disabled={action.busy}
@@ -156,12 +158,7 @@ function DefaultLimitForm({ saved }: { saved: number }) {
       </div>
       <p id={`${id}-hint`} className="form-hint field-full">
         {`1 byte to ${formatSize(MAX_UPLOAD_LIMIT)}; ${formatSize(MAX_UPLOAD_LIMIT)} unless set. Now ${formatSize(current)} (${formatExactBytes(current)}). One upload through the console or a single S3 PUT is at most 5 GiB whatever the limit; a larger object is uploaded in parts.`}
-        {hint === '' ? null : (
-          <>
-            {' '}
-            <span className="size-exact">{hint}</span>
-          </>
-        )}
+        <SizeHint value={value} stored={stored} />
       </p>
       <div className="field-full">
         <ProblemNotice error={action.error} explain={explain} />

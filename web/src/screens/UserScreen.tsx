@@ -358,6 +358,7 @@ function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onS
             id={`${id}-limit`}
             value={limit}
             onChange={setLimit}
+            stored={savedLimit > 0 ? { initial: limitShown, bytes: savedLimit } : undefined}
             defaultBytes={defaultLimit}
             help={
               savedLimit > 0

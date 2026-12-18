@@ -4,7 +4,7 @@ import { api, unwrap, type Problem } from '../api/client';
 import { routeHref } from '../router';
 import { useLoad } from './hooks';
 import { formatSize, parseSize, sizeFieldOf, type SizeUnit } from './size';
-import { exactHint, SizeInput, type SizeText } from './SizeInput';
+import { SizeHint, SizeInput, type SizeText, type StoredSize } from './SizeInput';
 import { OWNED_NOT_STOPPED } from './transforms';
 
 // What the user forms say under their fields (PLAN AN.1): the same words on
@@ -95,6 +95,8 @@ interface MaxUploadFieldProps {
   defaultBytes: number | undefined;
   /** What is said first under the field. */
   help: string;
+  /** The user's own limit the field began from, when they have one. */
+  stored?: StoredSize;
   /** Anything beside the field, such as "Use the default". */
   children?: ReactNode;
   disabled?: boolean;
@@ -105,8 +107,16 @@ interface MaxUploadFieldProps {
  * the deployment's default as the placeholder, and under it what it means
  * and the exact bytes typed. Which limits may be set is the API's to decide.
  */
-export function MaxUploadField({ id, value, onChange, defaultBytes, help, children, disabled }: MaxUploadFieldProps) {
-  const hint = exactHint(value);
+export function MaxUploadField({
+  id,
+  value,
+  onChange,
+  defaultBytes,
+  help,
+  stored,
+  children,
+  disabled,
+}: MaxUploadFieldProps) {
   return (
     <div className="field">
       <label className="field-label" htmlFor={id}>
@@ -118,6 +128,7 @@ export function MaxUploadField({ id, value, onChange, defaultBytes, help, childr
           name="max_upload_bytes"
           value={value}
           onChange={onChange}
+          stored={stored}
           placeholder={defaultBytes === undefined ? "The deployment's default" : `Default: ${formatSize(defaultBytes)}`}
           describedBy={`${id}-help`}
           unitLabel="Unit of the max upload size"
@@ -127,12 +138,7 @@ export function MaxUploadField({ id, value, onChange, defaultBytes, help, childr
       </div>
       <div id={`${id}-help`} className="form-text">
         {help} 1 byte to 5 TiB, above or below the default; one upload through the console is at most 5 GiB.
-        {hint === '' ? null : (
-          <>
-            {' '}
-            <span className="size-exact">{hint}</span>
-          </>
-        )}
+        <SizeHint value={value} stored={stored} />
       </div>
     </div>
   );

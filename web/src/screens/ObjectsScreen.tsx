@@ -31,7 +31,7 @@ import {
   useSubBucketPages,
   type SubBucketPages,
 } from '../ui/subBucketPages';
-import { formatSize } from '../ui/size';
+import { capIsSingleUpload, formatSize, uploadCeiling } from '../ui/size';
 import { taggingOf, tagsOf, withRequired, type TagRow } from '../ui/tags';
 import { useUploadCeiling, useUploadList, useUploads } from '../uploads/context';
 import { UPLOADS_AT_ONCE } from '../uploads/engine';
@@ -307,8 +307,32 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // The files the API would refuse as larger than the session's upload limit
   // (or 5 GiB), said before anything is sent, and not sent (PLAN AM.7). The
   // API decides every upload; this only spares a request it would refuse.
-  const { ceiling } = useUploadCeiling();
+  // The limit is the one the session named when the console was loaded; when
+  // a chosen file is over it, the session is read again, so that a limit an
+  // administrator raised since holds without a reload.
+  const { limit: sessionLimit } = useUploadCeiling();
+  const [readAgain, setReadAgain] = useState<{ bytes: number | undefined } | null>(null);
+  const limit = readAgain === null ? sessionLimit : readAgain.bytes;
+  const ceiling = uploadCeiling(limit);
   const tooLarge = files.filter((file) => file.size > ceiling);
+  const anyTooLarge = tooLarge.length > 0;
+  useEffect(() => {
+    if (!anyTooLarge) {
+      return undefined;
+    }
+    const given = new AbortController();
+    unwrap(api.GET('/session', { signal: given.signal })).then(
+      (identity) => {
+        setReadAgain({ bytes: identity.max_upload_bytes });
+      },
+      () => undefined,
+    );
+    return () => {
+      given.abort();
+    };
+  }, [files, anyTooLarge]);
+  // What the last upload held back, said under the form after it is emptied.
+  const [heldBack, setHeldBack] = useState<string | null>(null);
 
   // What the uploads tell this screen. A file stored under the prefix that
   // is shown belongs in the list, so the list is read again: when the batch
@@ -420,6 +444,8 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
     }
     submittedFiles.current = files;
     const tagging = taggingOf(tagsOf(tagRows));
+    const names = tooLarge.map((file) => file.name);
+    const reason = heldBackReason(limit);
     submitted.current = uploads.start(
       bucket,
       sendable.map((file) => ({
@@ -427,7 +453,9 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
         key: several ? key + file.name : key,
         tagging: tagging === '' ? undefined : tagging,
       })),
+      names.length === 0 ? undefined : { names, reason },
     );
+    setHeldBack(names.length === 0 ? null : `Not sent: ${names.join(', ')}. ${reason}`);
     setSending(true);
   };
 
@@ -563,6 +591,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
               onChange={(event) => {
                 const chosen = Array.from(event.target.files ?? []);
                 chosenFiles.current = chosen;
+                setHeldBack(null);
                 setFiles(chosen);
                 if (chosen.length > 0) {
                   setAskRules(true);
@@ -589,7 +618,8 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             <i className="bi bi-upload" aria-hidden="true" /> <span className="btn-text">Upload</span>
           </button>
         </form>
-        {tooLarge.length === 0 ? null : <TooLargeFiles files={tooLarge} ceiling={ceiling} all={files.length} />}
+        {tooLarge.length === 0 ? null : <TooLargeFiles files={tooLarge} limit={limit} all={files.length} />}
+        {heldBack === null || tooLarge.length > 0 ? null : <p className="form-hint upload-held-back">{heldBack}</p>}
         <UploadTags
           bucket={bucket}
           rows={tagRows}
@@ -857,19 +887,36 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
 }
 
 /**
- * Says which of the chosen files are larger than the upload limit, before
- * any is sent: they are not sent (PLAN AM.7). The others are.
+ * Why files were held back (PLAN AM.7): over the caller's upload limit -
+ * which an administrator may raise - or over the 5 GiB one upload through
+ * the console may be, which nobody raises: an S3 client sends such an
+ * object in parts.
  */
-function TooLargeFiles({ files, ceiling, all }: { files: File[]; ceiling: number; all: number }) {
+function heldBackReason(limit: number | undefined): string {
+  return capIsSingleUpload(limit)
+    ? 'One upload through the console is at most 5 GiB: upload larger objects with an S3 client, which sends them in parts.'
+    : `Your upload limit is ${formatSize(limit ?? 0)}: ask an administrator for a larger one.`;
+}
+
+/**
+ * Says which of the chosen files are too large, before any is sent: they
+ * are not sent (PLAN AM.7). The others are.
+ */
+function TooLargeFiles({ files, limit, all }: { files: File[]; limit: number | undefined; all: number }) {
   const [first] = files;
-  const limit = formatSize(ceiling);
+  const what = capIsSingleUpload(limit)
+    ? 'larger than 5 GiB, the most one upload through the console can be'
+    : `larger than your upload limit of ${formatSize(limit ?? 0)}`;
   return (
     <div className="alert alert-warning notice upload-too-large" role="status">
       <i className="bi bi-exclamation-triangle-fill" aria-hidden="true" />{' '}
       {files.length === 1 && first !== undefined
-        ? `${first.name} (${formatSize(first.size)}) is larger than your upload limit of ${limit}: it will not be sent.`
-        : `${String(files.length)} files are larger than your upload limit of ${limit} and will not be sent: ${files.map((file) => file.name).join(', ')}.`}
-      {files.length < all ? ' The other files are sent as usual.' : ' Choose smaller files, or ask an administrator for a larger limit.'}
+        ? `${first.name} (${formatSize(first.size)}) is ${what}: it will not be sent.`
+        : `${String(files.length)} files are ${what} and will not be sent: ${files.map((file) => file.name).join(', ')}.`}
+      {files.length < all ? ' The other files are sent as usual. ' : ' '}
+      {capIsSingleUpload(limit)
+        ? 'Upload larger objects with an S3 client, which sends them in parts.'
+        : 'Choose smaller files, or ask an administrator for a larger limit.'}
     </div>
   );
 }

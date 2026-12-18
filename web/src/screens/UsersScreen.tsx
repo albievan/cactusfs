@@ -84,7 +84,8 @@ export function UsersScreen() {
   return (
     <>
       <h1>Users</h1>
-      <ProblemNotice error={action.error ?? users.error} 
+      <ProblemNotice
+        error={action.error ?? users.error}
         explain={action.error !== null && namedLimit ? explainLimitUnavailable : undefined}
       />
 

@@ -1674,6 +1674,8 @@ describe('object browser', () => {
           content_type: 'text/plain',
           encryption: 'SSE-S3',
         }),
+      // Read again when a file is over the limit: still 4 bytes.
+      'GET /session': () => json(200, { kind: 'user', via: 'session', user: 'alice', max_upload_bytes: 4 }),
     });
     // The session's limit: 4 bytes.
     render(
@@ -1704,6 +1706,53 @@ describe('object browser', () => {
       expect(api.callsTo('PUT', '/buckets/photos/object')).toHaveLength(1);
     });
     expect(api.callsTo('PUT', '/buckets/photos/object')[0]?.query.get('key')).toBe('hi.txt');
+    expect(api.callsTo('GET', '/session').length).toBeGreaterThan(0);
+
+    // Once the batch is over the form is emptied; what was held back is still said.
+    await waitFor(() => {
+      expect((screen.getByLabelText('Object key') as HTMLInputElement).value).toBe('');
+    });
+    expect(screen.queryByText(/will not be sent/)).toBeNull();
+    expect(
+      screen.getByText('Not sent: hello.txt. Your upload limit is 4 bytes: ask an administrator for a larger one.'),
+    ).toBeDefined();
+    // A new choice takes it away.
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [small] } });
+    expect(screen.queryByText(/^Not sent:/)).toBeNull();
+  });
+
+  it('reads the session again when a file is over its limit, and sends it when the limit was raised since (PLAN AM.7)', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
+      'GET /session': () => json(200, { kind: 'user', via: 'session', user: 'alice', max_upload_bytes: 1024 }),
+      'PUT /buckets/photos/object': (call) =>
+        json(200, {
+          bucket: 'photos',
+          key: call.query.get('key'),
+          size: call.body.length,
+          etag: '"e"',
+          last_modified: CREATED,
+          content_type: 'text/plain',
+          encryption: 'SSE-S3',
+        }),
+    });
+    render(
+      <UploadsProvider maxUploadBytes={4}>
+        <DeletionsProvider>
+          <ObjectsScreen bucket="photos" prefix="" />
+        </DeletionsProvider>
+      </UploadsProvider>,
+    );
+    await screen.findByText('There is nothing here.');
+    const large = new NodeFile(['hello'], 'hello.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [large] } });
+    await waitFor(() => {
+      expect(screen.queryByText(/is larger than your upload limit/)).toBeNull();
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Upload' }).closest('form') as HTMLFormElement);
+    await waitFor(() => {
+      expect(api.callsTo('PUT', '/buckets/photos/object')).toHaveLength(1);
+    });
   });
 
   it('expects no file over 5 GiB in one upload, whatever the limit, and says nothing of files below it', async () => {
@@ -1721,11 +1770,14 @@ describe('object browser', () => {
     const huge = new NodeFile(['x'], 'huge.iso', { type: 'application/octet-stream' });
     Object.defineProperty(huge, 'size', { value: 6 * 1024 ** 3 });
     fireEvent.change(screen.getByLabelText('File'), { target: { files: [huge] } });
-    expect(screen.getByText(/huge\.iso \(6 GiB\) is larger than your upload limit of 5 GiB/)).toBeDefined();
+    // Not the user's limit: the 5 GiB of one upload, which an S3 client goes beyond in parts.
+    const said = screen.getByText(/huge\.iso \(6 GiB\) is larger than 5 GiB, the most one upload through the console can be/);
+    expect(said.textContent).toContain('Upload larger objects with an S3 client');
+    expect(said.textContent).not.toContain('administrator');
 
     const small = new NodeFile(['hi'], 'hi.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByLabelText('File'), { target: { files: [small] } });
-    expect(screen.queryByText(/larger than your upload limit/)).toBeNull();
+    expect(screen.queryByText(/will not be sent/)).toBeNull();
   });
 
   it('shows the problem of the API when a listing is refused', async () => {

@@ -3,7 +3,7 @@ import type { NoticeInput } from '../notices/state';
 import { routeHref } from '../router';
 import { limiter } from '../ui/limiter';
 import { reasonOf } from '../ui/reason';
-import { limitOfDetail, tooLargeReason, uploadCeiling } from '../ui/size';
+import { tooLargeReasonOf } from '../ui/size';
 import {
   inFlight,
   inScope,
@@ -70,6 +70,14 @@ export interface UploadItem {
   tagging?: string;
 }
 
+/** Files of a choice that were not sent, and why. */
+export interface NotSent {
+  /** Their names. */
+  names: string[];
+  /** Why, as it is said to whoever chose them. */
+  reason: string;
+}
+
 /** What is told to whoever listens to the uploads. */
 export type UploadEvent =
   | {
@@ -92,8 +100,14 @@ export type UploadEvent =
 
 /** What the console can do with uploads. None of it changes between renders. */
 export interface UploadsActions {
-  /** Sends files off to a bucket and returns the batch they make. */
-  start: (bucket: string, items: UploadItem[]) => string;
+  /**
+   * Sends files off to a bucket and returns the batch they make. `notSent`
+   * names files of the same choice that were held back before sending -
+   * larger than the upload limit - and why: the notice of the batch says so
+   * once the batch is over, so that they are not lost from sight when the
+   * form is emptied.
+   */
+  start: (bucket: string, items: UploadItem[], notSent?: NotSent) => string;
   /** Sends again what was not stored, and only that: of a batch, of a bucket, or of all. */
   retryFailed: (scope?: UploadScope) => void;
   /** Stops a file that is waiting or being sent. It is then cancelled, not failed. */
@@ -184,15 +198,13 @@ function keptRefusal(error: unknown): boolean {
 
 /**
  * Why a file was not stored, in the words of the API - but for a file with
- * tags that a locked session was refused, and a file larger than the upload
- * limit: those are said as what they are. The limit is the one the refusal
- * names; when it names none, the one the session named (`limit`), at most
- * 5 GiB; when there is none either, the reason goes without a figure.
+ * tags that a locked session was refused, and a file too large: those are
+ * said as what they are (tooLargeReasonOf: the limit the refusal names, the
+ * 5 GiB of one console upload, or the session's limit `limit`).
  */
 function reasonFor(error: unknown, job: Job, limit: number | undefined): string {
   if (tooLarge(error)) {
-    const named = limitOfDetail(error.problem.detail);
-    return tooLargeReason(named ?? (limit === undefined ? undefined : uploadCeiling(limit)));
+    return tooLargeReasonOf({ code: error.problem.code, detail: error.problem.detail, size: job.file.size, limit });
   }
   if (
     job.tagging !== undefined &&
@@ -247,6 +259,9 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
   let state = NO_UPLOADS;
   // The upload limit the session names (setUploadLimit), or undefined.
   let uploadLimit: number | undefined;
+  // The files each batch was chosen with and that were not sent; said once,
+  // when the batch is first over.
+  const heldBack = new Map<string, NotSent>();
   const jobs = new Map<string, Job>();
   const subscribers = new Set<() => void>();
   const listeners = new Set<(event: UploadEvent) => void>();
@@ -331,6 +346,17 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
       });
     } else {
       notify({ kind: 'success', title: `Stored ${objects(totals.files)} in ${bucket}`, link });
+    }
+    const notSent = heldBack.get(batch);
+    if (notSent !== undefined) {
+      heldBack.delete(batch);
+      const count = notSent.names.length;
+      notify({
+        kind: 'error',
+        title: `${count === 1 ? '1 file was' : `${String(count)} files were`} not sent to ${bucket}: ${notSent.names.join(', ')}`,
+        detail: notSent.reason,
+        link,
+      });
     }
     tell({
       type: 'settled',
@@ -433,8 +459,11 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
     turn(() => send(id, job), job.stop.signal).catch(() => undefined);
   };
 
-  const start = (bucket: string, items: UploadItem[]): string => {
+  const start = (bucket: string, items: UploadItem[], notSent?: NotSent): string => {
     const batch = crypto.randomUUID();
+    if (notSent !== undefined && notSent.names.length > 0) {
+      heldBack.set(batch, notSent);
+    }
     const added = items.map(({ file, key, tagging }) => {
       const id = crypto.randomUUID();
       const job: Job = {
@@ -545,6 +574,7 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
         job.stop.abort();
       }
       jobs.clear();
+      heldBack.clear();
       reported.clear();
       clearTimeout(showing);
       showing = undefined;

@@ -741,6 +741,9 @@ describe("a user's upload limit (PLAN AM.7)", () => {
       expect(amount().value).toBe('1');
     });
     expect(unit().value).toBe('GiB');
+    // The hint says the bytes kept, and that the amount is rounded.
+    expect(helpOf(amount())).toContain('= 1,073,741,825 bytes (the amount is shown rounded)');
+    expect(amount().getAttribute('aria-invalid')).toBeNull();
     expect(saveButton().disabled).toBe(true);
     fireEvent.click(screen.getByLabelText('Disabled'));
     fireEvent.click(saveButton());
@@ -768,12 +771,14 @@ describe("a user's upload limit (PLAN AM.7)", () => {
     expect((screen.getByRole('button', { name: 'Use the default' }) as HTMLButtonElement).disabled).toBe(true);
 
     typeInto('Max upload size', 'lots');
+    expect(amount().getAttribute('aria-invalid')).toBe('true');
     expect(saveButton().disabled).toBe(false);
     fireEvent.click(saveButton());
     expect((await screen.findByRole('alert')).textContent).toContain(SIZE_RULE);
     expect(api.callsTo('PUT', '/users/bob')).toHaveLength(0);
 
     typeInto('Max upload size', '2');
+    expect(amount().getAttribute('aria-invalid')).toBeNull();
     fireEvent.change(unit(), { target: { value: 'TiB' } });
     fireEvent.click(saveButton());
     // Refused below level 13: said as such, and nothing was changed.

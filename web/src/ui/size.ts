@@ -138,3 +138,109 @@ export function tooLargeReason(limit: number | undefined): string {
     ? 'Not stored: the file is larger than your upload limit.'
     : `Not stored: the file is larger than your upload limit of ${formatSize(limit)}.`;
 }
+
+/**
+ * What is said of a file larger than one upload through the console may be
+ * (5 GiB, S3's single PUT), whatever the caller's limit: it is not theirs to
+ * raise, and an S3 client sends a larger object in parts.
+ */
+export const SINGLE_UPLOAD_REASON =
+  'Not stored: the file is larger than 5 GiB, the most one upload through the console can be. Upload it with an S3 client, which sends large objects in parts.';
+
+/** What is said of a 413 that is not the API's own (a proxy in front of it, say): no figure is known. */
+export const NOT_ACCEPTED_REASON = 'Not stored: the file is larger than the server accepts in one upload.';
+
+/**
+ * Whether the most the console sends in one upload is the 5 GiB of a single
+ * PUT rather than the caller's own upload limit: they have none the console
+ * knows, or one above 5 GiB.
+ */
+export function capIsSingleUpload(limit: number | undefined): boolean {
+  return limit === undefined || limit <= 0 || limit > MAX_SINGLE_UPLOAD;
+}
+
+/** What a 413 to an upload was, as far as the console reads it. */
+export interface TooLargeAnswer {
+  /** The problem's code: `EntityTooLarge` when the API refused the size. */
+  code: string | undefined;
+  detail: string | undefined;
+  /** The size of the file sent. */
+  size: number;
+  /** The upload limit the session names, or undefined. */
+  limit: number | undefined;
+}
+
+/**
+ * Why a file answered 413 was not stored (PLAN AM.7). The API's own refusal
+ * (`EntityTooLarge`) names the limit in its detail: that figure is said - as
+ * the 5 GiB of one console upload when it is that cap and not the caller's
+ * own limit. Without a figure, a file over 5 GiB is said to be over that cap,
+ * and otherwise the session's limit is named when it is below it. A 413 that
+ * is not the API's own says no figure at all.
+ */
+export function tooLargeReasonOf({ code, detail, size, limit }: TooLargeAnswer): string {
+  if (code !== 'EntityTooLarge') {
+    return NOT_ACCEPTED_REASON;
+  }
+  const named = limitOfDetail(detail);
+  if (named !== undefined) {
+    return named >= MAX_SINGLE_UPLOAD && capIsSingleUpload(limit) ? SINGLE_UPLOAD_REASON : tooLargeReason(named);
+  }
+  if (size > MAX_SINGLE_UPLOAD) {
+    return SINGLE_UPLOAD_REASON;
+  }
+  return tooLargeReason(capIsSingleUpload(limit) ? undefined : limit);
+}
+
+/** Bytes exactly, with thousands separated: "1,048,576 bytes", "1 byte". */
+function exactBytesText(bytes: number): string {
+  return `${bytes.toLocaleString('en')} ${bytes === 1 ? 'byte' : 'bytes'}`;
+}
+
+/** A size as typed: an amount, and its unit. */
+export interface SizeText {
+  text: string;
+  unit: SizeUnit;
+}
+
+/**
+ * The hint of a size field with the exact bytes (PLAN AM.7): "= 1,048,576
+ * bytes" for what is typed. While the field is as it began from a stored
+ * size that no amount of three decimals shows exactly, it is that stored
+ * size, marked as shown rounded: the amount is not what is kept.
+ */
+export function exactBytesHint(value: SizeText, stored?: { initial: SizeText; bytes: number }): string {
+  if (value.text.trim() === '') {
+    return '';
+  }
+  if (
+    stored !== undefined &&
+    stored.bytes > 0 &&
+    value.text === stored.initial.text &&
+    value.unit === stored.initial.unit &&
+    !sizeFieldOf(stored.bytes).exact
+  ) {
+    return `= ${exactBytesText(stored.bytes)} (the amount is shown rounded)`;
+  }
+  try {
+    return `= ${exactBytesText(parseSize(value.text, value.unit))}`;
+  } catch {
+    return NOT_A_SIZE;
+  }
+}
+
+/** What the hint says of an amount that is not a size. */
+export const NOT_A_SIZE = 'Not a size: digits, "." as the point and at most three after it, from 1 byte to 5 TiB.';
+
+/** Whether a size field holds something that is not a size; empty is none. */
+export function notASize(value: SizeText): boolean {
+  if (value.text.trim() === '') {
+    return false;
+  }
+  try {
+    parseSize(value.text, value.unit);
+    return false;
+  } catch {
+    return true;
+  }
+}

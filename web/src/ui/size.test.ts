@@ -1,17 +1,24 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  capIsSingleUpload,
+  exactBytesHint,
   formatSize,
   GIB,
   limitOfDetail,
   MAX_SINGLE_UPLOAD,
   MAX_UPLOAD_LIMIT,
   MIB,
+  NOT_A_SIZE,
+  NOT_ACCEPTED_REASON,
+  notASize,
   parseSize,
+  SINGLE_UPLOAD_REASON,
   SIZE_RULE,
   sizeFieldOf,
   TIB,
   tooLargeReason,
+  tooLargeReasonOf,
   uploadCeiling,
   type SizeUnit,
 } from './size';
@@ -142,5 +149,55 @@ describe('sizes of uploads', () => {
   it('says a file is over the limit, with the limit when it is known', () => {
     expect(tooLargeReason(8 * MIB)).toBe('Not stored: the file is larger than your upload limit of 8 MiB.');
     expect(tooLargeReason(undefined)).toBe('Not stored: the file is larger than your upload limit.');
+  });
+
+  it.each<[number | undefined, boolean]>([
+    [undefined, true],
+    [0, true],
+    [8 * MIB, false],
+    [MAX_SINGLE_UPLOAD, false],
+    [MAX_SINGLE_UPLOAD + 1, true],
+    [MAX_UPLOAD_LIMIT, true],
+  ])('takes a limit of %s to be capped by one console upload: %s', (limit, capped) => {
+    expect(capIsSingleUpload(limit)).toBe(capped);
+  });
+
+  it.each<[string, string | undefined, string | undefined, number, number | undefined, string]>([
+    ['the limit it names', 'EntityTooLarge', 'the upload limit is 8388608 bytes', 9 * MIB, undefined, tooLargeReason(8 * MIB)],
+    ['the limit it names over the session', 'EntityTooLarge', 'the upload limit is 8388608 bytes', 9 * MIB, 32 * MIB, tooLargeReason(8 * MIB)],
+    ['5 GiB named, no own limit below it', 'EntityTooLarge', 'the upload limit is 5368709120 bytes', 6 * GIB, TIB, SINGLE_UPLOAD_REASON],
+    ['5 GiB named as the own limit', 'EntityTooLarge', 'the upload limit is 5368709120 bytes', 6 * GIB, MAX_SINGLE_UPLOAD, tooLargeReason(MAX_SINGLE_UPLOAD)],
+    ['no figure, a file over 5 GiB', 'EntityTooLarge', undefined, 6 * GIB, undefined, SINGLE_UPLOAD_REASON],
+    ['no figure, the session limit below 5 GiB', 'EntityTooLarge', undefined, 9 * MIB, 8 * MIB, tooLargeReason(8 * MIB)],
+    ['no figure, no limit known', 'EntityTooLarge', undefined, 9 * MIB, undefined, tooLargeReason(undefined)],
+    ['not the API own 413', undefined, undefined, 9 * MIB, 8 * MIB, NOT_ACCEPTED_REASON],
+    ['another code', 'UnexpectedResponse', 'the upload limit is 8388608 bytes', 9 * MIB, 8 * MIB, NOT_ACCEPTED_REASON],
+  ])('says a 413 of %s', (_what, code, detail, size, limit, reason) => {
+    expect(tooLargeReasonOf({ code, detail, size, limit })).toBe(reason);
+  });
+
+  it('hints the exact bytes typed, and a stored size shown rounded as what is kept', () => {
+    expect(exactBytesHint({ text: '', unit: 'GiB' })).toBe('');
+    expect(exactBytesHint({ text: '1.5', unit: 'MiB' })).toBe('= 1,572,864 bytes');
+    expect(exactBytesHint({ text: 'lots', unit: 'MiB' })).toBe(NOT_A_SIZE);
+    // 1 GiB + 1 byte is shown as 1 GiB: the hint says the bytes kept, not 1,073,741,824.
+    const odd = GIB + 1;
+    const initial = { text: '1', unit: 'GiB' as const };
+    expect(exactBytesHint(initial, { initial, bytes: odd })).toBe('= 1,073,741,825 bytes (the amount is shown rounded)');
+    // Changed, it is what is typed again.
+    expect(exactBytesHint({ text: '2', unit: 'GiB' }, { initial, bytes: odd })).toBe('= 2,147,483,648 bytes');
+    // 500 bytes is shown as 0 MiB, which is not a size: the bytes kept are said.
+    const small = { text: '0', unit: 'MiB' as const };
+    expect(exactBytesHint(small, { initial: small, bytes: 500 })).toBe('= 500 bytes (the amount is shown rounded)');
+    // Shown exactly: no mark.
+    const exact = { text: '8', unit: 'MiB' as const };
+    expect(exactBytesHint(exact, { initial: exact, bytes: 8 * MIB })).toBe('= 8,388,608 bytes');
+  });
+
+  it('tells a field that is not a size from an empty one', () => {
+    expect(notASize({ text: '', unit: 'GiB' })).toBe(false);
+    expect(notASize({ text: '2', unit: 'GiB' })).toBe(false);
+    expect(notASize({ text: '0', unit: 'GiB' })).toBe(true);
+    expect(notASize({ text: '1,5', unit: 'GiB' })).toBe(true);
   });
 });

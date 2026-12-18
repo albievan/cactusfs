@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { NoticeInput } from '../notices/state';
 import { fakeApi, inProgress, json, problem, replayed, type FakeApi, type Handler } from '../test/fakeApi';
+import { NOT_ACCEPTED_REASON, SINGLE_UPLOAD_REASON } from '../ui/size';
 import {
   busyWait,
   createUploads,
@@ -489,11 +490,23 @@ describe('the sending of uploads', () => {
 
 describe('a file larger than the upload limit (PLAN AM.7)', () => {
   const MIB = 1024 ** 2;
-  /** What the API answers a file over the caller's limit: 413, the limit in bytes in `detail`. */
-  const tooLarge = (detail?: string) => () => problem(413, 'Request body too large', detail);
+  /** What the API answers a file over the caller's limit: 413 `EntityTooLarge`, the limit in bytes in `detail`. */
+  const tooLarge =
+    (detail = 'the upload limit is 8388608 bytes') =>
+    () =>
+      new Response(
+        JSON.stringify({ type: 'about:blank', title: 'Larger than the upload limit', status: 413, code: 'EntityTooLarge', detail }),
+        { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
+      );
+  /** What the API answers a body over the 5 GiB of one upload: `EntityTooLarge` without a detail. */
+  const overOneUpload = () =>
+    new Response(
+      JSON.stringify({ type: 'about:blank', title: 'Request body too large', status: 413, code: 'EntityTooLarge' }),
+      { status: 413, headers: { 'Content-Type': 'application/problem+json' } },
+    );
 
   it('is said to be larger than the limit the refusal names, and is not sent again', async () => {
-    const api = fakeApi({ 'PUT /buckets/photos/object': tooLarge('8388608') });
+    const api = fakeApi({ 'PUT /buckets/photos/object': tooLarge() });
     const { engine, notices } = uploadsOf();
 
     engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
@@ -513,7 +526,7 @@ describe('a file larger than the upload limit (PLAN AM.7)', () => {
 
   it('draws no new key when a repeat is answered with a kept 413: the file is as large as it was', async () => {
     const api = fakeApi({
-      'PUT /buckets/photos/object': inTurn(connectionFails, () => replayed(tooLarge('8388608')())),
+      'PUT /buckets/photos/object': inTurn(connectionFails, () => replayed(tooLarge()())),
     });
     const { engine } = uploadsOf();
 
@@ -528,8 +541,8 @@ describe('a file larger than the upload limit (PLAN AM.7)', () => {
     expect(engine.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit of 8 MiB.');
   });
 
-  it('names the limit of the session when the refusal names none, and no limit when there is none', async () => {
-    fakeApi({ 'PUT /buckets/photos/object': tooLarge('Request body too large') });
+  it('names the limit of the session when the refusal names none, and none when there is none', async () => {
+    fakeApi({ 'PUT /buckets/photos/object': overOneUpload });
     const notices: NoticeInput[] = [];
     const limited = createUploads((notice) => {
       notices.push(notice);
@@ -539,36 +552,37 @@ describe('a file larger than the upload limit (PLAN AM.7)', () => {
     await until(() => notices.length === 1, 'the notice of the refusal');
     expect(limited.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit of 32 MiB.');
 
-    // A limit above 5 GiB: one upload of the console is at most 5 GiB all the same.
-    const large = createUploads((notice) => {
-      notices.push(notice);
-    });
-    large.setUploadLimit(1024 ** 4);
-    large.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
-    await until(() => notices.length === 2, 'the notice of the second refusal');
-    expect(large.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit of 5 GiB.');
-
     const { engine, notices: told } = uploadsOf();
     engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
-    await until(() => told.length === 1, 'the notice of the third refusal');
+    await until(() => told.length === 1, 'the notice of the second refusal');
     expect(engine.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit.');
   });
 
-  it('is said so as well when the 413 is not problem+json - a proxy in front of the API, say', async () => {
+  it('says the 5 GiB of one console upload as that, not as the upload limit, and how to send more', async () => {
+    fakeApi({ 'PUT /buckets/photos/object': tooLarge('the upload limit is 5368709120 bytes') });
+    const { engine, notices } = uploadsOf();
+    engine.setUploadLimit(1024 ** 4);
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => notices.length === 1, 'the notice of the refusal');
+    expect(engine.getState().uploads[0]?.reason).toBe(SINGLE_UPLOAD_REASON);
+  });
+
+  it('says no figure of a 413 that is not the API own - a proxy in front of it, say', async () => {
     const api = fakeApi({
       'PUT /buckets/photos/object': () => new Response('<html>413 Request Entity Too Large</html>', { status: 413 }),
     });
     const { engine, notices } = uploadsOf();
+    engine.setUploadLimit(32 * MIB);
     engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
     await until(() => notices.length === 1, 'the notice of the refusal');
     expect(api.xhrs).toHaveLength(1);
-    expect(engine.getState().uploads[0]?.reason).toBe('Not stored: the file is larger than your upload limit.');
+    expect(engine.getState().uploads[0]?.reason).toBe(NOT_ACCEPTED_REASON);
   });
 
   it('is sent again, as a new upload, when whoever uploads asks for it: the limit may have been raised meanwhile', async () => {
     let raised = false;
     const api = fakeApi({
-      'PUT /buckets/photos/object': (call) => (raised ? stores(call) : tooLarge('8388608')()),
+      'PUT /buckets/photos/object': (call) => (raised ? stores(call) : tooLarge()()),
     });
     const { engine, notices } = uploadsOf();
     engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
@@ -582,4 +596,28 @@ describe('a file larger than the upload limit (PLAN AM.7)', () => {
     expect(keys).toHaveLength(2);
     expect(keys[1]).not.toBe(keys[0]);
   });
+
+  it('says, once the batch is over, which files of the choice were held back and why', async () => {
+    fakeApi({ 'PUT /buckets/photos/object': stores });
+    const { engine, notices, settled } = uploadsOf();
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }], {
+      names: ['big.iso', 'huge.iso'],
+      reason: 'Your upload limit is 8 MiB: ask an administrator for a larger one.',
+    });
+    await until(() => notices.length === 2, 'the notices of the batch');
+    expect(settled()).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ kind: 'success', title: 'Stored 1 object in photos' });
+    expect(notices[1]).toMatchObject({
+      kind: 'error',
+      title: '2 files were not sent to photos: big.iso, huge.iso',
+      detail: 'Your upload limit is 8 MiB: ask an administrator for a larger one.',
+    });
+
+    // Said once: a retry of the batch does not say it again.
+    engine.retryFailed();
+    engine.start('photos', [{ file: file('b.txt'), key: 'b.txt' }]);
+    await until(() => notices.length === 3, 'the notice of the next batch');
+    expect(notices[2]).toMatchObject({ kind: 'success', title: 'Stored 1 object in photos' });
+  });
 });
+
