@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -27,6 +28,8 @@ import (
 type limitFixture struct {
 	*fixture
 	limits *porttest.MemIAM
+	// auditor writes to the trail of limits.
+	auditor *app.Auditor
 }
 
 // The limits of the tests: the default, and ann's above it. Both lie
@@ -54,8 +57,51 @@ func newLimitFixture(t *testing.T) *limitFixture {
 	if err := limits.PutUploadSettings(ctx, object.UploadSettings{DefaultMaxBytes: limitDefault}, audit.Record{}); err != nil {
 		t.Fatal(err)
 	}
-	f.objects = f.objectServiceWith(t, func(cfg *app.ObjectServiceConfig) { cfg.UploadLimits, cfg.Authz = limits, allowEverything{} })
-	return &limitFixture{fixture: f, limits: limits}
+	auditor := app.NewAuditor(limits, f.clock, slog.New(slog.NewJSONHandler(f.logs, nil)))
+	f.objects = f.objectServiceWith(t, func(cfg *app.ObjectServiceConfig) {
+		cfg.UploadLimits, cfg.Authz, cfg.Auditor = limits, allowEverything{}, auditor
+	})
+	return &limitFixture{fixture: f, limits: limits, auditor: auditor}
+}
+
+// withAuthorizer gives the fixture's object service the authorizer of a
+// node, over the fixture's trail: a principal without a policy is refused,
+// and the refusal audited.
+func (f *limitFixture) withAuthorizer(t *testing.T) {
+	t.Helper()
+	logger := slog.New(slog.NewJSONHandler(f.logs, nil))
+	authz := app.NewAuthorizer(logger, f.clock, f.auditor)
+	f.objects = f.objectServiceWith(t, func(cfg *app.ObjectServiceConfig) {
+		cfg.UploadLimits, cfg.Authz, cfg.Auditor = f.limits, authz, f.auditor
+	})
+}
+
+// denied returns the denials of action in the trail, everything queued
+// written first.
+func (f *limitFixture) denied(t *testing.T, action iam.Action) []audit.Record {
+	t.Helper()
+	f.auditor.Flush(t.Context())
+	records, err := f.limits.ListAudit(t.Context(), 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []audit.Record
+	for _, r := range records {
+		if r.Action == string(action) && r.Outcome == audit.Denied {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// deniedAsNotCurrent fails the test unless the trail holds exactly one
+// denial of action for a user who is gone or was made again.
+func (f *limitFixture) deniedAsNotCurrent(t *testing.T, action iam.Action, user string) {
+	t.Helper()
+	records := f.denied(t, action)
+	if len(records) != 1 || records[0].Details["reason"] != "UserNotCurrent" || records[0].Actor != "user/"+user {
+		t.Errorf("the denials of %s in the trail: %+v; want one of user/%s, UserNotCurrent", action, records, user)
+	}
 }
 
 // allowEverything is an authorizer that allows every request, of whoever:
@@ -211,12 +257,47 @@ func TestUploadLimitOnEveryPath(t *testing.T) {
 			if !errors.Is(err, domain.ErrAccessDenied) {
 				t.Errorf("a put of a user who is gone = %v, want %v", err, domain.ErrAccessDenied)
 			}
+			// A denial: audited as one.
+			f.deniedAsNotCurrent(t, iam.ActionPutObject, "gone")
 			return err
 		}},
 		{name: "a user of another time of creation", key: "k", limit: -1, run: func(t *testing.T, f *limitFixture) error {
 			_, err := f.putAs(limitedReborn, "k", []byte("x"), true)
 			if !errors.Is(err, domain.ErrAccessDenied) {
 				t.Errorf("a put of another ann = %v, want %v", err, domain.ErrAccessDenied)
+			}
+			f.deniedAsNotCurrent(t, iam.ActionPutObject, "ann")
+			return err
+		}},
+		{name: "a part of a user who is gone", key: "k", limit: -1, run: func(t *testing.T, f *limitFixture) error {
+			u := f.uploadAs(t, limitedBen, "k")
+			_, err := f.partAs(limitedGone, u, 1, []byte("x"), true)
+			if !errors.Is(err, domain.ErrAccessDenied) {
+				t.Errorf("a part of a user who is gone = %v, want %v", err, domain.ErrAccessDenied)
+			}
+			f.deniedAsNotCurrent(t, iam.ActionPutObject, "gone")
+			return err
+		}},
+		{name: "authorized first: a put over the limit by whom may not", key: "k", limit: -1, run: func(t *testing.T, f *limitFixture) error {
+			f.withAuthorizer(t)
+			_, err := f.objects.Put(t.Context(), limitedBen, app.PutInput{Bucket: "b", Key: "k", Body: unreadBody{t}, Size: limitDefault + 1})
+			if !errors.Is(err, domain.ErrAccessDenied) {
+				t.Errorf("a put over the limit by ben without a policy = %v, want %v before the size", err, domain.ErrAccessDenied)
+			}
+			if records := f.denied(t, iam.ActionPutObject); len(records) != 1 || records[0].Actor != "user/ben" {
+				t.Errorf("the denials of s3:PutObject: %+v; want ben's", records)
+			}
+			return err
+		}},
+		{name: "authorized first: a part over the limit by whom may not", key: "k", limit: -1, run: func(t *testing.T, f *limitFixture) error {
+			u := f.uploadAs(t, limitedBen, "k")
+			f.withAuthorizer(t)
+			_, err := f.objects.UploadPart(t.Context(), limitedBen, app.UploadPartInput{Bucket: "b", Key: "k", UploadID: u.ID, Number: 1, Body: unreadBody{t}, Size: limitDefault + 1})
+			if !errors.Is(err, domain.ErrAccessDenied) {
+				t.Errorf("a part over the limit by ben without a policy = %v, want %v before the size", err, domain.ErrAccessDenied)
+			}
+			if records := f.denied(t, iam.ActionPutObject); len(records) != 1 || records[0].Actor != "user/ben" {
+				t.Errorf("the denials of s3:PutObject: %+v; want ben's", records)
 			}
 			return err
 		}},

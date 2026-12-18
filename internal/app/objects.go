@@ -292,22 +292,26 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 	if in.Size > object.MaxSize {
 		return object.Version{}, fmt.Errorf("%w: %d bytes declared", domain.ErrEntityTooLarge, in.Size)
 	}
-	// The limit in force when the request begins, as the authorization;
-	// a declared size over it is refused before a byte is read.
-	limit, err := s.uploadLimit(ctx, principal)
+	if err := s.admit(ctx, principal, resource, in.UserMetadata, in.Lock); err != nil {
+		return object.Version{}, err
+	}
+	tags, err := s.admitTags(ctx, principal, resource, tags)
+	if err != nil {
+		return object.Version{}, err
+	}
+	// The limit in force when the request begins, as the authorization,
+	// asked once everything the request is authorized by was: a declared
+	// size over it is refused before a byte is read or the quota asked.
+	action := iam.ActionPutObject
+	if in.Replica != nil {
+		action = iam.ActionReplicateObject
+	}
+	limit, err := s.uploadLimitOf(ctx, iam.Request{Principal: principal, Action: action, Resource: resource})
 	if err != nil {
 		return object.Version{}, err
 	}
 	if in.Size > limit {
 		return object.Version{}, &object.TooLargeError{Size: in.Size, Limit: limit}
-	}
-	if err := s.admit(ctx, principal, resource, in.UserMetadata, in.Lock); err != nil {
-		return object.Version{}, err
-	}
-
-	tags, err = s.admitTags(ctx, principal, resource, tags)
-	if err != nil {
-		return object.Version{}, err
 	}
 	// Nothing is written that the quota cannot take.
 	if err := s.admitQuota(ctx, in.Bucket, in.Size, s.replacedVersion(in.Bucket, in.Key)); err != nil {
@@ -560,6 +564,22 @@ func (s *ObjectService) uploadLimit(ctx context.Context, principal iam.Principal
 		return 0, fmt.Errorf("%w: the user is no longer who signed the request", domain.ErrAccessDenied)
 	}
 	return limit.Bytes(), nil
+}
+
+// reasonUserNotCurrent is why an upload is refused to a principal whose user
+// is gone, or was made again since the request was authenticated: its upload
+// limit is not the principal's to be held to.
+const reasonUserNotCurrent = "UserNotCurrent"
+
+// uploadLimitOf is uploadLimit for the request req is: a refusal of access
+// - the user gone, or made again - is an authorization denial, and is
+// audited as one, with the request's action and resource (§3).
+func (s *ObjectService) uploadLimitOf(ctx context.Context, req iam.Request) (int64, error) {
+	limit, err := s.uploadLimit(ctx, req.Principal)
+	if errors.Is(err, domain.ErrAccessDenied) && s.auditor != nil {
+		s.auditor.Denied(ctx, req, reasonUserNotCurrent)
+	}
+	return limit, err
 }
 
 // random returns n bytes from the service's source of randomness.

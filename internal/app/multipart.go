@@ -217,15 +217,6 @@ func (s *ObjectService) uploadPart(ctx context.Context, principal iam.Principal,
 	if in.Size > object.MaxSize {
 		return object.Part{}, fmt.Errorf("%w: %d bytes declared", domain.ErrEntityTooLarge, in.Size)
 	}
-	// The limit in force when the request begins (ADR-0046): a part
-	// declared over it is refused before a byte is read.
-	limit, err := s.uploadLimit(ctx, principal)
-	if err != nil {
-		return object.Part{}, err
-	}
-	if in.Size > limit {
-		return object.Part{}, &object.TooLargeError{Size: in.Size, Limit: limit}
-	}
 	upload, err := s.uploads.GetUpload(ctx, in.Bucket, in.Key, in.UploadID)
 	if err != nil {
 		return object.Part{}, err
@@ -235,6 +226,21 @@ func (s *ObjectService) uploadPart(ctx context.Context, principal iam.Principal,
 	}
 	if err := s.admitPart(ctx, principal, resource, upload, in); err != nil {
 		return object.Part{}, err
+	}
+	// The limit in force when the request begins (ADR-0046), asked once the
+	// request is authorized: a part declared over it is refused before a
+	// byte is read or the quota asked.
+	action := iam.ActionPutObject
+	if upload.ReplicaFrom != "" {
+		// The action the part was authorized by (authorizeUploadOf).
+		action = iam.ActionReplicateObject
+	}
+	limit, err := s.uploadLimitOf(ctx, iam.Request{Principal: principal, Action: action, Resource: resource})
+	if err != nil {
+		return object.Part{}, err
+	}
+	if in.Size > limit {
+		return object.Part{}, &object.TooLargeError{Size: in.Size, Limit: limit}
 	}
 	bound, err := s.partRoom(ctx, in, limit)
 	if err != nil {
@@ -472,7 +478,11 @@ func (s *ObjectService) completeUpload(ctx context.Context, principal iam.Princi
 	}
 	// The object is judged by the upload limit of now (ADR-0046), against
 	// the exact total of the parts it is made of (sealParts).
-	limit, err := s.uploadLimit(ctx, principal)
+	action := iam.ActionPutObject
+	if in.Replica != nil {
+		action = iam.ActionReplicateObject
+	}
+	limit, err := s.uploadLimitOf(ctx, iam.Request{Principal: principal, Action: action, Resource: resource})
 	if err != nil {
 		return object.Version{}, err
 	}
