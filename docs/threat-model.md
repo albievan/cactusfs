@@ -45,7 +45,7 @@ sub-buckets without a limit at entry schema 11 (ADR-0043) are built (PLAN Goal A
 their depth a setting (ADR-0039) and transformations into a sub-bucket of their target
 (ADR-0045), at entry schema 12, are built (PLAN Goals AC and AK, 2026-12-15) and in no
 published release yet. Upload size limits, a user's own or the deployment's default, at
-entry schema 13 (ADR-0046), are built (PLAN Goal AM, 2026-12-18; this tree is 0.10.1) and
+entry schema 13 (ADR-0046), are built (PLAN Goal AM, 2026-12-18; this tree is 0.11.0) and
 in no published release yet.
 
 ## 1. Assets

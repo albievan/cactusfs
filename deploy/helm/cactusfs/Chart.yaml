@@ -12,7 +12,7 @@ version: 0.1.0
 # The release of CactusFS this chart deploys: what internal/buildinfo/VERSION
 # names (scripts/helm-lint.sh and a test of that package hold the two
 # together). A deployment names the build as well: image.tag=<version>-<build>.
-appVersion: "0.10.1"
+appVersion: "0.11.0"
 kubeVersion: ">=1.27.0-0"
 annotations:
   # The licence of the chart and of CactusFS: the dedication to the public

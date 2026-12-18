@@ -5,7 +5,7 @@ web console. Data security comes first: encryption at rest that cannot be switch
 TLS on every listener, checksums verified on every read, self-healing, role-based access
 control and a hash-chained audit trail.
 
-> **Status: pre-release; this tree is version 0.10.1, not yet released.** The one published
+> **Status: pre-release; this tree is version 0.11.0, not yet released.** The one published
 > release is 0.7.0: its image `ghcr.io/albievan/cactusfs:0.7.0` and
 > chart `ghcr.io/albievan/charts/cactusfs:0.7.0` are published and signed; 0.7.0 has no
 > GitHub Release with binaries (that last step failed), so build the binary from source.

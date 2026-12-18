@@ -34,7 +34,7 @@ AK; "Sub-buckets and tag rules", section 6, and "Name transformations", section 
 published release has them yet. Upload size limits - a user's own, or the deployment's
 default under Settings › Uploads - at entry schema 13 (ADR-0046) are implemented (PLAN
 Goal AM; "Upload limits", section 5); no published release has them yet. This tree is
-0.10.1 (`internal/buildinfo/VERSION`, from 2026-12-16; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+0.11.0 (`internal/buildinfo/VERSION`, from 2026-12-18; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no
