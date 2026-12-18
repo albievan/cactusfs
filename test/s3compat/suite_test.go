@@ -1856,3 +1856,84 @@ func TestQuotaExceededIsNotRetried(t *testing.T) {
 		t.Errorf("HeadObject of the refused object: %v; want NotFound", err)
 	}
 }
+
+// uploadLimitDefault is the built-in default upload limit of a deployment
+// that has set none: 5 TiB (object.MaxMultipartSize).
+const uploadLimitDefault = 5 << 40
+
+// setUploadDefault sets the deployment's default upload limit (ADR-0046).
+// It takes its own context: it also runs in a clean-up, after the test's
+// context has ended.
+func setUploadDefault(ctx context.Context, limit int64) error {
+	body := []byte(`{"default_max_upload_bytes":` + strconv.FormatInt(limit, 10) + `}`)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "https://"+target.adminAddr+"/api/v1/settings/uploads", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+target.accessKey+":"+target.secretKey)
+	req.Header.Set("Content-Type", "application/json")
+	c := &http.Client{
+		Timeout:   time.Minute,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: target.pool, MinVersion: tls.VersionTLS13}},
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	answer, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("PUT /settings/uploads %d = %d %s", limit, resp.StatusCode, answer)
+	}
+	return nil
+}
+
+// TestUploadOverTheLimitIsEntityTooLarge (PLAN AM.9, ADR-0046): with the
+// deployment's default lowered, root - who has no user record and is held
+// to the default - is refused a PutObject, the completion of a multipart
+// upload and a CopyObject over it with S3's EntityTooLarge, which an SDK
+// does not retry, and nothing is stored; an object at the limit is taken.
+// The default is set back to 5 TiB at the end. Not parallel, as no test of
+// the suite is: while the default is lowered nothing else uploads.
+func TestUploadOverTheLimitIsEntityTooLarge(t *testing.T) {
+	name := newBucket(t)
+	c := client()
+	const limit = minPart + 1000
+	// Sent under the built-in default: a source over the limit, and the
+	// parts of an upload whose total is over it.
+	put(t, name, "source", randomBytes(t, limit+1))
+	id, parts := sendParts(t, name, "parts", &s3.CreateMultipartUploadInput{}, randomBytes(t, minPart), randomBytes(t, 2000))
+	t.Cleanup(func() {
+		_, _ = c.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{Bucket: aws.String(name), Key: aws.String("parts"), UploadId: aws.String(id)})
+	})
+	t.Cleanup(func() {
+		if err := setUploadDefault(context.Background(), uploadLimitDefault); err != nil {
+			t.Errorf("the default set back to 5 TiB: %v", err)
+		}
+	})
+	if err := setUploadDefault(t.Context(), limit); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := c.PutObject(t.Context(), &s3.PutObjectInput{Bucket: aws.String(name), Key: aws.String("over"), Body: bytes.NewReader(randomBytes(t, limit+1))})
+	if errorCode(err) != "EntityTooLarge" {
+		t.Errorf("PutObject of %d bytes under a limit of %d: %v; want EntityTooLarge", limit+1, limit, err)
+	}
+	put(t, name, "at-the-limit", randomBytes(t, limit))
+	_, err = c.CompleteMultipartUpload(t.Context(), &s3.CompleteMultipartUploadInput{
+		Bucket: aws.String(name), Key: aws.String("parts"), UploadId: aws.String(id),
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	})
+	if errorCode(err) != "EntityTooLarge" {
+		t.Errorf("CompleteMultipartUpload of %d bytes under a limit of %d: %v; want EntityTooLarge", minPart+2000, limit, err)
+	}
+	_, err = c.CopyObject(t.Context(), &s3.CopyObjectInput{Bucket: aws.String(name), Key: aws.String("copy"), CopySource: aws.String(name + "/source")})
+	if errorCode(err) != "EntityTooLarge" {
+		t.Errorf("CopyObject of %d bytes under a limit of %d: %v; want EntityTooLarge", limit+1, limit, err)
+	}
+	for _, key := range []string{"over", "parts", "copy"} {
+		if _, err := c.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: aws.String(name), Key: aws.String(key)}); errorCode(err) != "NotFound" {
+			t.Errorf("HeadObject of the refused %s: %v; want NotFound", key, err)
+		}
+	}
+}

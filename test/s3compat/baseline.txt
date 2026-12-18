@@ -73,3 +73,4 @@ github.com/albievan/cactusfs/test/s3compat TestMultipartUploadWithTags
 github.com/albievan/cactusfs/test/s3compat TestQuotaExceededIsNotRetried
 github.com/albievan/cactusfs/test/s3compat TestBucketNotificationConfiguration
 github.com/albievan/cactusfs/test/s3compat TestBucketReplicationConfiguration
+github.com/albievan/cactusfs/test/s3compat TestUploadOverTheLimitIsEntityTooLarge
