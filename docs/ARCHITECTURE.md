@@ -31,8 +31,10 @@ section 5); no published release has them yet. Nested sub-buckets with their dep
 setting (ADR-0039) and transformations into a sub-bucket of their target, chosen in the
 console from a tree (ADR-0045), at entry schema 12, are implemented (PLAN Goals AC and
 AK; "Sub-buckets and tag rules", section 6, and "Name transformations", section 5); no
-published release has them yet. This tree is 0.10.1
-(`internal/buildinfo/VERSION`, from 2026-12-16; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+published release has them yet. Upload size limits - a user's own, or the deployment's
+default under Settings › Uploads - at entry schema 13 (ADR-0046) are implemented (PLAN
+Goal AM; "Upload limits", section 5); no published release has them yet. This tree is
+0.10.1 (`internal/buildinfo/VERSION`, from 2026-12-16; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no
@@ -592,6 +594,9 @@ What a cluster does when things fail:
   fsync on a write quorum → commit the object version through Raft → acknowledge. The
   Raft commit is the only visibility switch. A commit whose outcome is unknown keeps its
   shards; shards that end up unreferenced are garbage-collected after a grace period.
+  The size of the object is bounded by its writer's upload limit (ADR-0046, "Upload
+  limits" below) before any of it: admitted with the authorization, capped while it is
+  written, judged again when a multipart upload is completed.
 - **Consistency.** Reads and listings are strongly consistent (read-after-write).
 - **Integrity.** Every shard block carries a SHA-256 checksum, bound to its position,
   that is verified on every read, and every segment is authenticated by AES-GCM. A read
@@ -628,7 +633,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 12 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 13 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -644,6 +649,7 @@ The entry schema is at 12 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 10 | bulk deletions that survive their node: `activity.create/claim/progress/cancel/end`, the buckets `activities` and `activitykeys`; a deletion of level 10 resumes from its cursor after its node stops | 0041 |
 | 11 | sub-buckets without a limit (`subbucket.put` uncounted in a state of 11); the bucket configuration `transformations`; outbox rows and the replicated cursor of the internal consumer `t:<bucket>`, and its `outbox.ack`; `put_object.if_absent`, a put that commits only when its key holds no live object | 0043 (with 0044) |
 | 12 | nested sub-buckets: a `subbucket.put` whose name is a path, judged by depth and parent where it is applied; `subbucket.settings.put` and the bucket `subbucketsettings` (the deployment's depth, 1 to 15, 15 while unset); a `transformations` document of version 2 (a rule into a target sub-bucket) | 0039 (with 0045) |
+| 13 | upload size limits: `upload.settings.put` and the bucket `uploadsettings` (the deployment's default, 5 TiB while unset); an `iam.user.put` whose user carries `max_upload_bytes` | 0046 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -684,6 +690,30 @@ The entries are pinned (`testdata/schema12.golden.txt`, `TestTheGoldenFileOfSche
 the goldens of 8, 10 and 11 unchanged); the rise is tested in process
 (`TestRollingUpgradeToSchema12`, `TestADocumentOfVersion2NeedsSchema12`), and with the
 binaries of `9db867e` by PLAN AK.8.
+
+Schema 13 (ADR-0046, `internal/adapters/raftmeta/schema13.go`) has one command of its
+own, `upload.settings.put`, kept with its audit record at `uploadsettings/settings`, and
+one field, `max_upload_bytes` on a user's record, omitted when 0 so that a user without a
+limit encodes byte for byte as before and `iam.User.Version()` (the If-Match of a user)
+is unchanged for them. `versionOf` is 13 for that command and for an `iam.user.put`
+whose user has a limit (`ofSchema13`); one that claims an older schema stops the state
+machine (`decodeEntry`), and where it is applied a limit outside 1 byte to 5 TiB, or a
+setting `object.UploadSettings.Validate` refuses, is refused. Below level 13
+`GetUploadSettings`, `PutUploadSettings` and a `PutUser`/`ReplaceUser` that gives a user a
+limit answer `ErrUnavailable` (503) before anything is proposed - a creation that names a
+limit creates nothing - while `UploadLimitOf`, the read for enforcement, never fails for
+the level: below 13 no limit can have been set and the built-in default holds. As at 11
+and 12, from level 13 every put, completion and `subbucket.put` is written as 13
+(`writtenAt`), so **the first ordinary write after every member runs 13 makes the state
+13**, whether or not a limit was ever set; the release of schema 12 refuses to open it.
+One-way: take a snapshot of the metadata before upgrading the last member if one may be
+needed. The entries are pinned (`testdata/schema13.golden.txt`; the goldens of 7 to 12
+unchanged, `TestTheGoldenFilesOfSchema12AndBeforeAreUnchanged`); the rise is tested in
+process (`TestRollingUpgradeToSchema13`,
+`TestAMemberThatHasNotRegisteredDoesNotTakeSchema13Back`, `Schema13Contract`,
+`UploadLimitsBelowLevel13Contract`) and with the binaries of both releases of schema 12,
+`ca18e29` (0.10.0) and `3ddece9` (0.10.1) (`TestRollingUpgradeFromSchema12ToSchema13`,
+`make test-rolling`).
 
 Upgrades from schema 2, 3 and 4 are tested against fixtures written by the binaries of
 those schemas (`test/integration/testdata`), and rolling upgrades from 3 to 4 and from
@@ -835,6 +865,47 @@ four at a time.
 - **The console** shows a bucket's quota in the grid of buckets - a bar of what counts
   against it, "not set", or "not counted yet" - and an editor in GB (10^9 bytes) for
   whoever may read it; the server decides every change.
+
+### Upload limits **(implemented, ADR-0046; PLAN Goal AM)**
+
+- **What is limited** is the size of one object: a single PUT's body, a multipart
+  upload's total - never a rate or a total (that is a quota's). The effective limit is
+  the user's own (`iam.User.MaxUploadBytes`, 1 byte to 5 TiB) when set, above or below
+  the default, and otherwise the deployment's default (`object.UploadSettings`,
+  `/api/v1/settings/uploads`, Settings › Uploads; 5 TiB, `object.MaxMultipartSize`,
+  while unset). S3's maxima stay on top: 5 GiB a single PUT or part, 5 TiB an object.
+  An API key acts as its owner; root, services and nodes have no user record and are
+  held to the default.
+- **Where it is decided**: in `app.ObjectService` only, never in a handler, the state
+  machine or the console. `put` and `uploadPart` read the limit of the caller
+  (`ports.UploadSettingsStore.UploadLimitOf`) after every authorization of the request
+  (`admit`, `admitTags`; `authorizeUploadOf`, `admitPart`) - so a caller who may not
+  write learns nothing of it - and before the quota is asked or a byte is read. A
+  principal whose user is gone, or was made again since it signed in, is refused access
+  and audited as a denial (reason `UserNotCurrent`). A declared size over the limit
+  (Content-Length, the decoded length of an aws-chunked body, a copy's source) is
+  refused there; `write` takes a `streamCap` and cuts a body of no declared size at it,
+  committing nothing and leaving the data to the collector. While a limit below 5 TiB
+  applies, a part is also judged by the running total of its upload
+  (`UploadStore.PartsSize`, less a part it replaces, plus itself) and capped at what is
+  left. `CompleteMultipartUpload` reads the limit of then and `sealParts` refuses an
+  exact total over it, the upload kept for the client to abort. Copies, parts copied,
+  the console's upload, a transformation's copy (the rule owner's limit; skip reason
+  `too_large`) and a replica write (the replication user's limit) go through the same
+  `put` and `uploadPart`.
+- **What is answered**: `object.TooLargeError{Size, Limit}`, which unwraps to
+  `domain.ErrEntityTooLarge`: S3 400 `EntityTooLarge` with `ProposedSize` and
+  `MaxSizeAllowed`, the admin API 413 `EntityTooLarge` with the limit in `detail`.
+  The inbound adapters drain a refused body within 8 MiB and 5 s, as for a quota; one
+  declared longer is not read and the connection is closed, which a client behind some
+  proxies sees as a reset (README "Upload limits"; threat model, open question 87).
+  Each refusal is counted by the adapter that answered it,
+  `cactusfs_upload_limit_refusals_total{api}`, and is not audited: it is neither an
+  authentication failure nor an authorization denial.
+- **Who may change it**: a user's limit with the rest of the user (`admin:PutUser`); the
+  default with `admin:PutUploadSettings`, read with `admin:GetUploadSettings`, both on
+  `arn:cactusfs:admin:::upload-settings` (`cluster-admin`; `auditor` reads). Each change
+  is an audited admin mutation. Below metadata level 13 neither can be set (503).
 
 ### Replication between sites **(implemented, ADR-0026; PLAN 8C)**
 
@@ -1169,8 +1240,8 @@ four at a time.
   write with `IfAbsent`, under a fresh data ID each attempt. The outcome is `copied`,
   `already` (the key holds an object) or `skipped` with a fixed reason (`no_match`,
   `owner_gone`, `access_denied`, `no_target_bucket`, `no_target_sub_bucket`,
-  `sub_bucket_too_deep`, `quota`, `sse_c`,
-  `transform_output`, `replica`, `source_gone`, `rejected`); anything else is an error,
+  `sub_bucket_too_deep`, `quota`, `too_large` (over the owner's upload limit,
+  ADR-0046), `sse_c`, `transform_output`, `replica`, `source_gone`, `rejected`); anything else is an error,
   tried again. A transformation's output and a replica are never an input. Copies go
   through the governor as background work.
 - **Delivery.** In a state of 11 every put or completion of a version that is not a
@@ -1363,7 +1434,9 @@ four at a time.
   while the deprecated list answers the first 10; since PLAN AC.6 also with `parent`,
   `{name}` a percent-encoded path such as `a%2Fb`, 400 `SubBucketTooDeep` and 404
   `NoSuchParentSubBucket`, and the depth at `/settings/sub-buckets`, 503 below metadata
-  level 12) are served (PLAN C.6): the use cases authorize and audit, the
+  level 12) are served (PLAN C.6); so is the default upload limit at
+  `/settings/uploads` (`app.UploadSettingsService`, 503 below metadata level 13), and a
+  user's `max_upload_bytes` on `/users` (ADR-0046, "Upload limits" in section 5): the use cases authorize and audit, the
   handlers translate. A node without the use case of sub-buckets answers their paths
   `501`. The paths of tags (ADR-0018) are served (PLAN D.4): a bucket's tags
   (`/buckets/{bucket}/tags`), an object's (`/buckets/{bucket}/object/tags`, `key` and

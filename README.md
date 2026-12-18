@@ -249,8 +249,8 @@ Said plainly, so that nobody finds out by trying:
   the metadata store in the clear
   ([threat model](docs/threat-model.md)).
 - **No rotation of the local KMS key**, and no revocation list for node certificates.
-- **A rolling upgrade is tested with the binaries themselves for five steps only**: from
-  entry schema 3 to 4, from 4 to 5, from 8 to 10, from 10 to 11 and from 11 to 12 (`make test-rolling`). Older states are tested by
+- **A rolling upgrade is tested with the binaries themselves for six steps only**: from
+  entry schema 3 to 4, from 4 to 5, from 8 to 10, from 10 to 11, from 11 to 12 and from 12 to 13 (`make test-rolling`). Older states are tested by
   opening fixtures that the older binaries wrote.
 - **What `deploy/deploy.sh` does not do**
   ([Deploying with deploy/deploy.sh](#deploying-with-deploydeploysh)):
@@ -924,7 +924,8 @@ Which write that is depends on the release you come from:
 | From a release of | The way back ends with |
 |---|---|
 | entry schema 3 | the first upload, the first flushed count of downloads or the first bucket created |
-| entry schema 11 (this tree raises it to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) by the nodes of this release, while a node of the release before ignores a rule's `target_sub_bucket` and saves the rule into the target bucket itself (200): set such rules only once `GET /api/v1/settings/sub-buckets` answers 200 - until then the console offers no sub-bucket (unless that read is refused 403, when it cannot tell), and after a save says if an older node kept a rule without its sub-bucket |
+| entry schema 12 (this tree raises it to 13) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 13 each is written in schema 13 ([ADR-0046](docs/adr/0046-upload-size-limits.md)), as at 11 and 12 - whether or not an upload limit was ever set. Level 13 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, the default upload limit cannot be read or set and no user can be given a limit (503 from the nodes of this release; a creation that names a limit creates nothing), and every upload is held to S3's maxima alone, as before ([Upload limits](#upload-limits)) |
+| entry schema 11 (a release of Goal AK raises it to 12; this tree to 13) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) by the nodes of this release, while a node of the release before ignores a rule's `target_sub_bucket` and saves the rule into the target bucket itself (200): set such rules only once `GET /api/v1/settings/sub-buckets` answers 200 - until then the console offers no sub-bucket (unless that read is refused 403, when it cannot tell), and after a save says if an older node kept a rule without its sub-bucket |
 | entry schema 10 (a release of Goal AJ raises it to 11; this tree to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
 | entry schema 4 (a release of milestone 8 raises it to 5) | **within seconds of the last node's upgrade**: the node that leads begins by itself to count what each bucket you already have holds ([Quotas](#quotas)), and that count is a write of schema 5 - as is the first bucket created, a quota set and a target defined. A deployment without a bucket keeps its way back until its first bucket. A node that runs alone has no other node to wait for: it writes schema 5 from its first start on this release, and its first count of a bucket ends the way back |
 
@@ -1434,13 +1435,14 @@ What the API has, under `/api/v1` (the contract is
 | `/buckets/{bucket}/transformations`, `/transformations/test`, `/transformations/status`, `/transformations/runs` | a bucket's name transformations: read, set and remove; try a name; how copying stands, from the node that leads; Run now over the objects already there (`202`, an activity) ([Transformations](#transformations)) |
 | `/buckets/{bucket}/tags`, `/buckets/{bucket}/object/tags`, `/buckets/{bucket}/tag-rules`, `/tag-definitions`, `/tag-definitions/{key}`; `X-CactusFS-Tagging` on an upload | tags of buckets and objects, a bucket's tag rules and the catalogue of tags (ADR-0018); tags are sent and answered as lists of `{key, value}`, and an upload's tags as a query string in `X-CactusFS-Tagging`. A bucket made here keeps its tags in lower case from the start (its rule `lowercase`); one made with S3's `CreateBucket` has no rules |
 | `/search` | buckets by name and objects by key |
-| `/users`, `/users/{name}`, `/users/{name}/keys`, `/keys/{access_key_id}` | users and their API keys |
+| `/users`, `/users/{name}`, `/users/{name}/keys`, `/keys/{access_key_id}` | users and their API keys; a user's own upload limit, `max_upload_bytes` (absent: the default; `0` on a change removes it; [Upload limits](#upload-limits)) |
 | `/groups`, `/roles`, `/policies` (and `/{name}` of each) | groups, roles, policies |
 | `/policy-catalogue` | what a policy can say on this node: every action a policy can grant, with its group, what it allows, the resources it is asked on and where it may be used; the condition keys and their operators; the resource kinds, the limits and the principals of a bucket policy (`admin:GetPolicyCatalogue`: `cluster-admin`, `bucket-admin`, `auditor`) |
 | `/policy-validation`, `/buckets/{bucket}/policy/validation`, `/buckets/{bucket}/subbuckets/{name}/policy/validation` | check a named policy or a new key's inline policy, a bucket's policy, a sub-bucket's policy, without storing it: every fault with where it is, and what each statement covers and whether it opens the bucket to anyone. Allowed to whoever may save that document there ([below](#the-policy-builder-and-who-may-do-this)) |
 | `/access/explain` | "Who may do this?": what the authorizer would decide for a user, an API key or anyone, an action and a resource, and by which statements (`admin:ExplainAccess`, which, of the built-in roles, only `cluster-admin` holds); every answer is in the audit trail |
 | `/cluster`, `/cluster/maintenance` | nodes, drives and erasure sets; healing, scrubbing and collection |
 | `/settings` | the settings of every node |
+| `/settings/uploads` | the deployment's default upload limit, `default_max_upload_bytes`, 1 byte to 5 TiB (5 TiB unless set): read (`admin:GetUploadSettings`: `cluster-admin`, `auditor`) and set (`admin:PutUploadSettings`: `cluster-admin`); `503` until every node is at metadata level 13 ([Upload limits](#upload-limits)) |
 | `/settings/sub-buckets` | how deep sub-buckets may be made in the whole deployment, 1 to 15 (15 unless set): read (`admin:GetSubBucketSettings`: `cluster-admin`, `auditor`) and set (`admin:PutSubBucketSettings`: `cluster-admin`); `503` until every node is at metadata level 12 ([Nested sub-buckets](#nested-sub-buckets)) |
 | `/audit` | the audit trail |
 | `/targets`, `/targets/{name}`, `/targets/{name}/status` | define, read, list and delete the targets things are sent to (webhooks and NATS servers; other deployments, of kind `s3`, for replication); a secret and the path of an endpoint are written and never read back, a webhook's signing key is shown once; how delivery to each stands, from the node that leads ([Notifications](#notifications), [Replication between sites](#replication-between-sites)) |
@@ -1655,7 +1657,7 @@ known (a leader of an older release) - with how many wait, were copied, were cop
 before, failed and were tried again, and were not copied and why (the owner's access
 gone, access denied, no target bucket, no target sub-bucket, an item's sub-bucket too
 deep for the deployment's depth, the quota full, SSE-C, replaced before it was
-copied, refused by the target, or given up after a day of failures), counted since the
+copied, refused by the target, over the owner's upload limit (`too_large`), or given up after a day of failures), counted since the
 node that leads came to lead. A refusal that will not heal by itself is counted and
 passed; anything else is tried again, and one object that keeps failing for 24 hours is
 given up so that it does not hold up the rest.
@@ -2054,6 +2056,51 @@ bytes, on what it stores.
   in the audit trail; [threat model](docs/threat-model.md), open question 45). No metric
   names a bucket. The alerts `CactusFSBucketQuotaFull`, `CactusFSBucketQuotasUnknown` and
   `CactusFSBucketUsageDrift` are in [`deploy/observability`](deploy/observability/README.md).
+
+### Upload limits
+
+How large one object may be is bounded per user
+([ADR-0046](docs/adr/0046-upload-size-limits.md)): a user's own **max upload size**
+when it is set - above or below the default - and the deployment's **default**
+otherwise. Nothing changes until you set one: the default is 5 TiB, S3's largest
+object, until it is set.
+
+- **The default** is under **Settings › Uploads** (`GET`/`PUT /api/v1/settings/uploads`,
+  `{"default_max_upload_bytes": <bytes>}`), 1 byte to 5 TiB. Reading it needs
+  `admin:GetUploadSettings` (`cluster-admin`, `auditor`), changing it
+  `admin:PutUploadSettings` (`cluster-admin`).
+- **A user's own** is set when the user is made or changed - **Users › create** and the
+  user's page, section Limits, or `max_upload_bytes` on `POST /api/v1/users` and
+  `PUT /api/v1/users/{name}` (`admin:PutUser`): absent on a creation is the default; on a change absent keeps it and
+  `0` removes it ("Use the default"). `GET /api/v1/session` says the caller's own
+  effective limit (`max_upload_bytes`). The console takes and shows MiB, GiB and TiB.
+- **What it bounds** is one object: a single PUT's body, or a multipart upload's total.
+  S3's own maxima stay on top (5 GiB a single PUT or part, 5 TiB an object). It is not a
+  total - that is a bucket's [quota](#quotas). An API key is held to its owner's limit;
+  root and the service principals, which are no user, to the default.
+- **Every way of storing bytes counts**: PutObject (its `Content-Length`, or the decoded
+  length of a streamed body; one of no declared length is cut at the limit), UploadPart
+  (the part, and while a limit below 5 TiB applies the running total of the upload),
+  CompleteMultipartUpload (the exact total, under the limit of the time it is completed;
+  the upload is kept for you to abort), CopyObject and UploadPartCopy, the console's
+  upload, a [transformation](#transformations)'s copy (its owner's limit; not copied,
+  `too_large`) and a [replica](#replication-between-sites) (the replication user's limit
+  at the receiving site). Nothing over the limit is stored.
+- **The answer** is `400 EntityTooLarge` in S3 (with `ProposedSize` and
+  `MaxSizeAllowed`) and `413 EntityTooLarge` in the management API, "the upload limit is
+  N bytes"; the console names a file over the limit before it sends it and does not try
+  it again. Each refusal is counted in `cactusfs_upload_limit_refusals_total{api}`.
+- **Behind a proxy, a large refused upload may look like a dropped connection.** A node
+  reads at most 8 MiB of a body it refuses before storing it, so that the client hears
+  the answer; one declared larger is not read and the connection is closed after the
+  answer. Some proxies - Docker Desktop's published ports among them - pass the close on
+  before the answer, so the client sees a reset (which SDKs retry) instead of
+  `EntityTooLarge`. It is so for a quota or a refusal of access alike, and predates
+  upload limits; a client that sends `Expect: 100-continue` is answered before it sends
+  ([threat model](docs/threat-model.md), open question 87).
+- **Before metadata level 13** (a node of an older release in the cluster) the default
+  and a user's limit can be neither read nor set (`503`), and uploads are bounded by S3's
+  maxima alone.
 
 ### Notifications
 
