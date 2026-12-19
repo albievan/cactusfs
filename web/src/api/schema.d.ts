@@ -698,6 +698,17 @@ export interface paths {
          *     member of an older release remains, it is refused with 503. A sub-bucket removed later is skipped
          *     with `no_target_sub_bucket` and never created again; items deeper than a depth lowered later are
          *     skipped with `sub_bucket_too_deep`.
+         *
+         *     **Sub-buckets around the item** (PLAN Goal AQ). A rule with `target_prefix` `q` or `target_suffix`
+         *     `s` - each a path of one or more sub-bucket names - copies as
+         *     `[<p>/][<q>/]<item>[/<s>]/<uuid>.<extension>`; a part that is left out is not there. Every level of
+         *     `q`, the item and every level of `s` are sub-buckets created when they are missing, outermost first,
+         *     as the rules' owner; `p` never is. The whole path of sub-buckets, with an item of the pattern's
+         *     length, is at most 959 bytes (400 `InvalidArgument` otherwise), and its deepest level must be within
+         *     the deployment's depth (400 `SubBucketTooDeep`; with no limit, the bytes alone). The levels need not
+         *     be there when the rule is saved. Such a rule needs metadata level 14: while a member of an older
+         *     release remains, it is refused with 503. A level too deep for a depth lowered later is skipped with
+         *     `sub_bucket_too_deep`, the levels above it kept.
          */
         put: operations["putBucketTransformations"];
         post?: never;
@@ -2578,8 +2589,9 @@ export interface components {
          */
         SubBucketPathValue: string;
         /**
-         * @description The path of a sub-bucket that can hold sub-buckets (ADR-0039): 1 to 14 segments joined by `/`, each a
-         *     name a sub-bucket can have.
+         * @description The path of a sub-bucket that can hold sub-buckets (ADR-0039, ADR-0047): segments joined by `/`, each a
+         *     name a sub-bucket can have, at most 957 bytes. Below metadata level 14, or while the deployment's maximum
+         *     depth is set, a parent is at most 14 segments.
          */
         SubBucketParentValue: string;
         /**
@@ -2737,7 +2749,9 @@ export interface components {
          *     `pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an
          *     extension), into the sub-bucket of the item, created when it is missing. With `target_sub_bucket` the
          *     copy goes under it, `<target_sub_bucket>/<item>/<uuid>.<extension>`, and the item's sub-bucket is
-         *     nested in it (ADR-0045).
+         *     nested in it (ADR-0045). With `target_prefix` and `target_suffix` (PLAN Goal AQ) the copy goes to
+         *     `[<target_sub_bucket>/][<target_prefix>/]<item>[/<target_suffix>]/<uuid>.<extension>`, each part that
+         *     is left out not there.
          */
         TransformRule: {
             id?: components["schemas"]["TransformRuleID"];
@@ -2756,6 +2770,21 @@ export interface components {
              *     is saved. Needs metadata level 12.
              */
             target_sub_bucket?: string;
+            /**
+             * @description Sub-buckets between `target_sub_bucket` (or the bucket itself) and the item (PLAN Goal AQ): one or
+             *     more names a sub-bucket can have, joined by `/`. Each level is created when it is missing, as the
+             *     rules' owner; it need not be there when the rule is saved. Left out, or sent empty, there is none.
+             *     With the item and `target_suffix` the path of sub-buckets is at most 959 bytes. Needs metadata
+             *     level 14.
+             */
+            target_prefix?: string;
+            /**
+             * @description Sub-buckets below the item, which the copies go into (PLAN Goal AQ): one or more names a sub-bucket
+             *     can have, joined by `/`. Each level is created when it is missing, as the rules' owner. Left out, or
+             *     sent empty, there is none. With `target_sub_bucket`, `target_prefix` and the item the path of
+             *     sub-buckets is at most 959 bytes. Needs metadata level 14.
+             */
+            target_suffix?: string;
         };
         /**
          * @description Who set the rules, as they authenticated; the copies are made as them. Nothing secret: an API key is
@@ -2797,6 +2826,10 @@ export interface components {
             target_bucket: string;
             /** @description The rule's target sub-bucket (ADR-0045); absent when the copies go into the bucket itself. */
             target_sub_bucket?: string;
+            /** @description The rule's target prefix (PLAN Goal AQ); absent when it has none. */
+            target_prefix?: string;
+            /** @description The rule's target suffix (PLAN Goal AQ); absent when it has none. */
+            target_suffix?: string;
             /** @description Whether the rule would copy an object of this name. */
             matched: boolean;
             /** @description When it matched, the item - the sub-bucket the copy goes to. */
@@ -2807,7 +2840,9 @@ export interface components {
             extension?: string;
             /**
              * @description When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the
-             *     UUID a write is given. It begins with `target_sub_bucket` and a slash when the rule has one.
+             *     UUID a write is given. It begins with `target_sub_bucket` and a slash when the rule has one, and
+             *     has `target_prefix` before the item and `target_suffix` after it when the rule has them:
+             *     `[<target_sub_bucket>/][<target_prefix>/]<item>[/<target_suffix>]/<uuid>[.<extension>]`.
              */
             target_key?: string;
             /**
@@ -2833,7 +2868,8 @@ export interface components {
              *     a new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,
              *     and is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target
              *     sub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's
-             *     sub-bucket would be deeper than the deployment allows now; `too_large` - the object is larger than
+             *     sub-bucket, or a level of the rule's target prefix or suffix, would be deeper than the deployment
+             *     allows now; `too_large` - the object is larger than
              *     the upload limit of the rules' owner (ADR-0046). More reasons may be added; a client shows one it
              *     does not know as it is.
              */
@@ -5878,8 +5914,10 @@ export interface operations {
             };
             /**
              * @description The rules cannot be kept, a rule's `id` is not one of the bucket's, a target bucket is not there, or a
-             *     target sub-bucket is not there (`code` is `InvalidArgument`); `detail` says why. The items of a target
-             *     sub-bucket would be deeper than the deployment allows (`code` is `SubBucketTooDeep`).
+             *     target sub-bucket is not there, or a target prefix or suffix is not a path of sub-bucket names or
+             *     makes a path longer than 959 bytes (`code` is `InvalidArgument`); `detail` says why. The items of a
+             *     target sub-bucket, or the deepest level around them, would be deeper than the deployment allows
+             *     (`code` is `SubBucketTooDeep`).
              */
             400: {
                 headers: {
@@ -5891,8 +5929,9 @@ export interface operations {
             };
             /**
              * @description A member of the cluster is of a release below metadata level 11 and could not apply the rules, or
-             *     below metadata level 12 and a rule has a target sub-bucket, or the metadata cannot be changed now
-             *     (`code` is `ServiceUnavailable`). Nothing was changed.
+             *     below metadata level 12 and a rule has a target sub-bucket, or below metadata level 14 and a rule has
+             *     a target prefix or suffix, or the metadata cannot be changed now (`code` is `ServiceUnavailable`).
+             *     Nothing was changed.
              */
             503: {
                 headers: {

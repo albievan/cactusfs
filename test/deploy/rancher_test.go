@@ -400,7 +400,7 @@ func TestRancherInstall(t *testing.T) {
 				r.trace = false
 				state := r.stateOf(e.targetID)
 				res.want(t, 0, "engine: "+rancherIdentity(e.tool), "ready: cactusfs runs cactusfs:0.7.0-412-",
-					"S3: https://127.0.0.1:9000", "admin API and console: https://127.0.0.1:9001", "the CA to trust: "+state+"/config/s3-ca.pem",
+					"S3: https://<any address of this machine>:9000 (on this machine: https://localhost:9000)", "admin API and console: https://127.0.0.1:9001", "the CA to trust: "+state+"/config/s3-ca.pem",
 					"the console user admin with the password admin (ADR-0014)")
 				noSecretAnywhere(t, res, state)
 				engineCallsAre(t, res, e)
@@ -441,7 +441,7 @@ func TestRancherInstall(t *testing.T) {
 					[]string{"--security-opt", "no-new-privileges"},
 					[]string{"--restart", policy},
 					[]string{"--pull", "never"},
-					[]string{"--publish", "127.0.0.1:9000:9000"},
+					[]string{"--publish", "0.0.0.0:9000:9000"},
 					[]string{"--publish", "127.0.0.1:9001:9001"},
 					[]string{"--mount", "type=volume,source=cactusfs-secrets,target=/var/lib/cactusfs/secrets,readonly"},
 					[]string{"--mount", "type=volume,source=cactusfs-config,target=/var/lib/cactusfs/config,readonly"},

@@ -107,7 +107,6 @@ secrets_settings() {
 	_s_source=$(setting IMAGE_SOURCE)
 	_s_image=$(setting IMAGE)
 	_s_rel=$(setting RELEASE_DIR)
-	_s_hosts=$(setting TLS_HOSTS)
 	_s_validity=$(setting TLS_VALIDITY)
 	_s_context=$(docker_context)
 	_s_ce_host=
@@ -149,7 +148,40 @@ secrets_settings() {
 # verify it, and that names cannot be added to it later (PLAN 10.14).
 tls_hosts_warn() {
 	[ -z "$(setting TLS_HOSTS)" ] && [ -z "$(setting TLS_CERT_FILE)" ] || return 0
-	warn "S3 is published $1 and TLS_HOSTS is empty: the development certificate holds only localhost and the loopback addresses, so a client that reaches S3 by an address or a name of the machine cannot verify it - and names cannot be added to it later (cactusfs dev-init keeps no CA key; only a certificate of your own, TLS_CERT_FILE with TLS_KEY_FILE and TLS_CA_FILE, replaces it). For a new deployment, set TLS_HOSTS to the names and addresses clients use before its first install"
+	_tw_known=$(tls_hosts_auto)
+	_tw_holds="localhost and the loopback addresses"
+	[ -z "$_tw_known" ] || _tw_holds="localhost, the loopback addresses and $_tw_known"
+	warn "S3 is published $1 and TLS_HOSTS is empty: the development certificate holds only $_tw_holds, so a client that reaches S3 by another address or name of the machine cannot verify it - and names cannot be added to it later (cactusfs dev-init keeps no CA key; only a certificate of your own, TLS_CERT_FILE with TLS_KEY_FILE and TLS_CA_FILE, replaces it). For a new deployment, set TLS_HOSTS to the names and addresses clients use before its first install"
+}
+
+# tls_hosts_auto: the host the script reaches the deployment on, when it
+# knows one that a client on the LAN can use as well, for the development
+# certificate (ADR-0048): on CE_HOST, the HostName ssh -G gives
+# (_ce_hostname, deploy/lib/ce.sh) when it is a DNS name or an IP address.
+# Empty otherwise: the addresses of this machine or of a cluster's nodes
+# are the operator's to name in TLS_HOSTS.
+tls_hosts_auto() {
+	[ "$TARGET" = ce ] && [ -n "${_ce_hostname:-}" ] || return 0
+	case $_ce_hostname in
+	-* | *. | .* | *..* | *[!A-Za-z0-9.:-]* | localhost | 127.* | ::1) return 0 ;;
+	esac
+	printf '%s' "$_ce_hostname"
+}
+
+# tls_hosts_known: the extra names of the development certificate, for
+# dev-init's --hosts - TLS_HOSTS, and tls_hosts_auto's host when TLS_HOSTS
+# does not hold it already - separated by commas; empty for none.
+tls_hosts_known() {
+	_tk_list=$(setting TLS_HOSTS)
+	_tk_auto=$(tls_hosts_auto)
+	case ,$_tk_list, in
+	*",$_tk_auto,"*) _tk_auto= ;;
+	esac
+	if [ -n "$_tk_list" ] && [ -n "$_tk_auto" ]; then
+		printf '%s,%s' "$_tk_list" "$_tk_auto"
+	else
+		printf '%s' "$_tk_list$_tk_auto"
+	fi
 }
 
 # unit_place <unit>: where the target keeps a unit, for the messages - its
@@ -1127,7 +1159,8 @@ devinit_check() {
 # 10.4) - with the passphrase and the binary copied in as a tar
 # stream and its directory copied out as one; no path of this machine is
 # mounted. Given --nodes (the deployment's name, the standalone node's),
-# --hosts (TLS_HOSTS) and --validity (TLS_VALIDITY). What it prints is
+# --hosts (TLS_HOSTS, with CE_HOST's host: tls_hosts_known) and --validity
+# (TLS_VALIDITY). What it prints is
 # printed with only printable characters.
 devinit_run() {
 	_dr_to=$1
@@ -1160,7 +1193,8 @@ devinit_run() {
 	fi
 	rm -f "$_dr_in/kms-passphrase"
 	set -- "$@" dev-init --dir /tmp/out --nodes "$_s_nodes" --validity "$_s_validity" --kms-passphrase-file /tmp/kms-passphrase
-	[ -z "$_s_hosts" ] || set -- "$@" --hosts "$_s_hosts"
+	_dr_hosts=$(tls_hosts_known)
+	[ -z "$_dr_hosts" ] || set -- "$@" --hosts "$_dr_hosts"
 	local_engine run create --name "$_dr_ctr" --label "$LABEL_NAME=$_s_name" --label "$LABEL_TARGET=$TARGET" \
 		--platform "linux/$_dr_arch" --user 65532:65532 --pull never --network none --cap-drop ALL --security-opt no-new-privileges "$@" </dev/null ||
 		fail "making the container $_dr_ctr failed (the engine's message is above)"

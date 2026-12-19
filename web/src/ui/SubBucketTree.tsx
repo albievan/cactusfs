@@ -15,10 +15,15 @@ import {
   childPath,
   depthOf,
   MAX_SUB_BUCKET_DEPTH,
+  MAX_SUB_BUCKET_PARENT_BYTES,
   pathOf,
+  readLevelFolders,
   readSubBucketPage,
+  FOLDER_PAGE_SIZE,
   SUB_BUCKET_PAGE_SIZE,
+  unregisteredFolders,
   useDebounced,
+  type LevelFolders,
 } from './subBucketPages';
 
 /** A sub-bucket shown in the tree: the last segment of its path, and the path. */
@@ -48,6 +53,14 @@ interface Level {
 }
 
 type Levels = Record<string, Level>;
+
+/** The folders of each level read for folders (`offerFolders`), by the path of the level. */
+type Folders = Record<string, LevelFolders>;
+
+/** A child as the tree shows it: a sub-bucket, or a folder that is not one yet. */
+interface ShownChild extends Child {
+  folder: boolean;
+}
 
 /** A level that is being read, for the first time or again with `asked`. */
 function loadingLevel(previous: Level | undefined, asked: string): Level {
@@ -95,12 +108,16 @@ function isLeaf(level: Level | undefined): boolean {
 }
 
 /**
- * Whether the sub-buckets inside a node can be listed at all: `parent` is a
- * path of at most 14 segments in the contract, so a node at the deepest
- * level a sub-bucket can have (15) has none, and is not read.
+ * Whether the sub-buckets inside a node can be listed at all. With a limit
+ * of depth a sub-bucket has at most 15 levels, so a node at level 15 has
+ * none, and is not read. With no limit (ADR-0047, `maxDepth` Infinity) a
+ * node is read while its path leaves room for one more level: at most
+ * MAX_SUB_BUCKET_PARENT_BYTES, the `maxLength` of `parent` in the contract.
  */
-function canOpen(path: string): boolean {
-  return depthOf(path) < MAX_SUB_BUCKET_DEPTH;
+function canOpen(path: string, maxDepth: number): boolean {
+  return maxDepth === Number.POSITIVE_INFINITY
+    ? path.length <= MAX_SUB_BUCKET_PARENT_BYTES
+    : depthOf(path) < MAX_SUB_BUCKET_DEPTH;
 }
 
 /** The path a node is in: `a` for `a/b`, the bucket ("") for `a`. */
@@ -138,8 +155,13 @@ export function tooDeepWords(path: string, maxDepth: number): string {
   return `${path} cannot be chosen: what is made inside it would be at level ${String(depthOf(path) + 1)}, deeper than the ${String(maxDepth)} levels this deployment allows.`;
 }
 
+/** Why a node deeper than a target can be cannot be chosen, in words (ADR-0045, ADR-0047). */
+export function targetTooDeepWords(path: string, deepest: number): string {
+  return `${path} cannot be chosen: it is at level ${String(depthOf(path))}, and a transformation's target is at most ${String(deepest)} levels deep.`;
+}
+
 /** What is said of a level, in the tree and to assistive technology, or null for nothing. */
-function noteOf(where: string, level: Level): string | null {
+function noteOf(where: string, level: Level, shown = shownOf(level).length): string | null {
   switch (level.state) {
     case 'loading':
       return 'Loading…';
@@ -148,7 +170,7 @@ function noteOf(where: string, level: Level): string | null {
     case 'failed':
       return `The sub-buckets of ${where} could not be read.`;
     default:
-      return level.asked !== '' && shownOf(level).length === 0
+      return level.asked !== '' && shown === 0
         ? `No sub-bucket of ${where} you may see begins with ${level.asked}.`
         : null;
   }
@@ -167,6 +189,10 @@ class TreeReads {
   private readonly pageSize: number;
   private readonly setLevels: Dispatch<SetStateAction<Levels>>;
   private readonly setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  /** Where the folders of a level go once read; undefined when the tree offers no folders. */
+  private readonly setFolders: Dispatch<SetStateAction<Folders>> | undefined;
+  /** The levels whose folders were read or are being read: each is read once, again only after it failed. */
+  private readonly foldersAsked = new Set<string>();
   /** The saved path still to be shown opened; "" once it is, or once the walk stopped. */
   private revealing: string;
 
@@ -176,12 +202,14 @@ class TreeReads {
     setLevels: Dispatch<SetStateAction<Levels>>,
     setExpanded: Dispatch<SetStateAction<ReadonlySet<string>>>,
     revealing: string,
+    setFolders?: Dispatch<SetStateAction<Folders>>,
   ) {
     this.bucket = bucket;
     this.pageSize = pageSize;
     this.setLevels = setLevels;
     this.setExpanded = setExpanded;
     this.revealing = revealing;
+    this.setFolders = setFolders;
   }
 
   /** Begins the walk down the saved path: the bucket's level, marked as being read already. */
@@ -197,6 +225,8 @@ class TreeReads {
       controller.abort();
     }
     this.slots.clear();
+    // What was given up is asked again if the tree is shown again.
+    this.foldersAsked.clear();
   }
 
   /** Whether a read of the level is in flight. */
@@ -264,7 +294,38 @@ class TreeReads {
     });
   }
 
+  /**
+   * Reads the folders of a level once, with its first read: the first page
+   * of its listing (`readLevelFolders`). A level whose folders cannot be
+   * read - a caller who may not list the bucket, among others - shows its
+   * sub-buckets alone, and its folders are asked again when it is read again.
+   */
+  private fetchFolders(path: string): void {
+    const setFolders = this.setFolders;
+    if (setFolders === undefined || this.foldersAsked.has(path)) {
+      return;
+    }
+    this.foldersAsked.add(path);
+    const key = `f:${path}`;
+    const controller = this.take(key);
+    readLevelFolders(this.bucket, path, controller.signal).then(
+      (found) => {
+        this.done(key, controller);
+        if (!controller.signal.aborted) {
+          setFolders((previous) => ({ ...previous, [path]: found }));
+        }
+      },
+      () => {
+        this.done(key, controller);
+        if (!controller.signal.aborted) {
+          this.foldersAsked.delete(path);
+        }
+      },
+    );
+  }
+
   private fetch(path: string, asked: string): void {
+    this.fetchFolders(path);
     const controller = this.take(path);
     readSubBucketPage(this.bucket, { parent: path, prefix: asked, limit: this.pageSize }, controller.signal).then(
       (page) => {
@@ -344,7 +405,9 @@ class TreeReads {
   }
 
   private open(path: string): void {
-    if (!canOpen(path)) {
+    // A saved path is a target of at most 14 levels, which every bound opens:
+    // only the bytes a parent may have are minded here.
+    if (!canOpen(path, Number.POSITIVE_INFINITY)) {
       this.revealing = '';
       return;
     }
@@ -358,37 +421,65 @@ interface SubBucketTreeProps {
   bucket: string;
   /** The path chosen; "" for the bucket itself. */
   value: string;
-  /** Called with the path a person chooses; "" for the bucket itself. */
-  onChange: (path: string) => void;
+  /**
+   * Called with the path a person chooses; "" for the bucket itself. With
+   * `offerFolders` - and only with it - `folder` is given too: true when the
+   * path is a folder, not a sub-bucket yet, which the caller makes one
+   * before it relies on it.
+   */
+  onChange: (path: string, folder?: boolean) => void;
   /** The name of the tree, for assistive technology. */
   label: string;
   /**
    * The deployment's maximum depth of sub-buckets (`GET /settings/sub-buckets`),
-   * read by the caller once; undefined when it could not be read - the tree
-   * then goes by what the contract allows (15), and the API decides.
+   * read by the caller once: Infinity when it has no limit (ADR-0047), and
+   * the tree then opens as deep as a path's bytes allow; undefined when it
+   * could not be read - the tree then goes by what the contract allows (15),
+   * and the API decides.
    */
   maxDepth?: number;
-  /** What the breadcrumb under the tree ends with: `<item>/<GUID>.<ext>`; none for nothing. */
-  tail?: string;
+  /**
+   * The deepest level a node may be chosen at, whatever the deployment
+   * allows: a transformation's target is at most 14 levels deep
+   * (MAX_TARGET_SUB_BUCKET_DEPTH). Undefined for no such bound.
+   */
+  deepestChoice?: number;
+  /**
+   * What the breadcrumb under the tree ends with: `<item>/<GUID>.<ext>`, or
+   * steps of their own - `north`, `<item>`, `photos`, `<GUID>.<ext>`; none
+   * for nothing.
+   */
+  tail?: string | readonly string[];
   /** The name of the breadcrumb. */
   crumbsLabel?: string;
   /** While true, nothing is chosen; the tree can still be opened. */
   disabled?: boolean;
   /** How many sub-buckets a page asks for. */
   pageSize?: number;
+  /**
+   * Whether the folders of the bucket and of each opened sub-bucket that are
+   * not sub-buckets are offered too (Albie, 2026-12-18): read from the first
+   * page of the level's listing, marked "folder", choosable within the same
+   * bounds of depth, and never opened. Off by default: the tree then reads
+   * only sub-buckets.
+   */
+  offerFolders?: boolean;
 }
 
 /**
  * A tree of a bucket's sub-buckets (ADR-0045 item 8; Albie's screenshot of
  * 2026-12-15): the bucket at the root and its sub-buckets as folders, never
- * an object - it reads only `listSubBucketPages`. Every node is closed at
+ * an object - it reads only `listSubBucketPages`, and with `offerFolders`
+ * the first page of each level's listing for its folders (common prefixes),
+ * shown marked "folder", chosen and never opened. Every node is closed at
  * first; opening or choosing one reads the sub-buckets inside it, 100 a page,
  * and a level with more pages offers "Load more" and a filter. A node whose
  * read came back empty loses its toggle. A WAI-ARIA tree with one tab stop:
  * the arrows, Home and End move, Right opens, Left closes, Enter and Space
  * choose, a typed name goes to it and `*` opens a node's siblings. A node at
  * the deployment's depth is shown and cannot be chosen, since what is made
- * inside it would be too deep. With a saved `value` the tree opens along its
+ * inside it would be too deep, as is one deeper than `deepestChoice`. With no
+ * limit of depth (ADR-0047) nodes open as deep as the bytes of a path allow. With a saved `value` the tree opens along its
  * path, finding each sub-bucket on it by name where it is beyond the first
  * page. Another bucket starts a fresh tree. Who may see which is the API's to
  * say.
@@ -403,10 +494,12 @@ function TreeOfBucket({
   onChange,
   label,
   maxDepth: setting,
+  deepestChoice,
   tail,
   crumbsLabel = 'The place chosen',
   disabled = false,
   pageSize = SUB_BUCKET_PAGE_SIZE,
+  offerFolders = false,
 }: SubBucketTreeProps) {
   const baseId = useId();
   const maxDepth = setting ?? MAX_SUB_BUCKET_DEPTH;
@@ -418,7 +511,10 @@ function TreeOfBucket({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() =>
     initialPath === '' ? new Set() : new Set(['']),
   );
-  const [reads] = useState(() => new TreeReads(bucket, pageSize, setLevels, setExpanded, initialPath));
+  const [folders, setFolders] = useState<Folders>({});
+  const [reads] = useState(
+    () => new TreeReads(bucket, pageSize, setLevels, setExpanded, initialPath, offerFolders ? setFolders : undefined),
+  );
   const [focused, setFocused] = useState(nodeRow(initialPath));
   const [why, setWhy] = useState<string | null>(null);
   const treeRef = useRef<HTMLUListElement>(null);
@@ -435,8 +531,44 @@ function TreeOfBucket({
   const whereOf = (path: string) => (path === '' ? `bucket ${bucket}` : path);
   const nameOf = (path: string) => (path === '' ? bucket : (path.split('/').pop() ?? path));
 
+  /**
+   * The children a level shows: its sub-buckets, and - with `offerFolders`,
+   * once its sub-buckets were read - its folders that are not among them,
+   * each once, in name order.
+   */
+  const childrenShown = (path: string): ShownChild[] => {
+    const level = levels[path];
+    if (level === undefined) {
+      return [];
+    }
+    const listed = shownOf(level).map((child) => ({ ...child, folder: false }));
+    const found = folders[path];
+    if (!offerFolders || found === undefined || level.state !== 'ready') {
+      return listed;
+    }
+    const names = new Set(listed.map((child) => child.name));
+    const extra = unregisteredFolders(found.names, level.items, level.next !== undefined, level.asked)
+      .filter((name) => !names.has(name))
+      .map((name) => ({ name, path: childPath(path, name), folder: true }));
+    return [...listed, ...extra].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  };
+
+  /**
+   * What is said of a level whose folders were read from a listing that went
+   * on beyond its first page, as the Sub-buckets section says it; null when
+   * the tree offers no folders or the listing was read whole.
+   */
+  const foldersCutOf = (path: string): string | null =>
+    offerFolders && levels[path]?.state === 'ready' && folders[path]?.truncated === true
+      ? `Only the first ${String(FOLDER_PAGE_SIZE)} keys and folders of ${whereOf(path)} were read: there may be more folders, not shown here.`
+      : null;
+
+  /** Whether a node is a folder the tree offers, not a sub-bucket: it is chosen and never opened. */
+  const isFolder = (path: string): boolean =>
+    offerFolders && path !== '' && childrenShown(parentOf(path)).some((child) => child.path === path && child.folder);
+
   const expand = (path: string) => {
-    if (!canOpen(path)) {
+    if (isFolder(path) || !canOpen(path, maxDepth)) {
       return;
     }
     setExpanded((previous) => new Set(previous).add(path));
@@ -460,19 +592,32 @@ function TreeOfBucket({
     });
   };
 
-  const choosable = (path: string) => depthOf(path) < maxDepth;
+  const choosable = (path: string) =>
+    depthOf(path) < maxDepth && (deepestChoice === undefined || depthOf(path) <= deepestChoice);
+  // Why a node cannot be chosen: the deployment's depth first, then the bound of a target.
+  const whyNot = (path: string) =>
+    depthOf(path) >= maxDepth || deepestChoice === undefined
+      ? tooDeepWords(path, maxDepth)
+      : targetTooDeepWords(path, deepestChoice);
 
   const choose = (path: string) => {
     if (!choosable(path)) {
-      setWhy(tooDeepWords(path, maxDepth));
+      setWhy(whyNot(path));
       return;
     }
     setWhy(null);
     reads.stopRevealing();
+    const folder = isFolder(path);
     if (!disabled) {
-      onChange(path);
+      if (offerFolders) {
+        onChange(path, folder);
+      } else {
+        onChange(path);
+      }
     }
-    expand(path);
+    if (!folder) {
+      expand(path);
+    }
   };
 
   const moveTo = (row: string | undefined) => {
@@ -505,7 +650,8 @@ function TreeOfBucket({
     });
   };
 
-  const isLeafNode = (path: string) => !canOpen(path) || isLeaf(levels[path]);
+  const isLeafNode = (path: string) =>
+    isFolder(path) || !canOpen(path, maxDepth) || (isLeaf(levels[path]) && childrenShown(path).length === 0);
 
   /** The rows shown, in order: what the arrows move through. */
   const rowsOf = (path: string): string[] => {
@@ -514,7 +660,7 @@ function TreeOfBucket({
     if (!expanded.has(path) || level === undefined || isLeafNode(path)) {
       return rows;
     }
-    for (const child of shownOf(level)) {
+    for (const child of childrenShown(path)) {
       rows.push(...rowsOf(child.path));
     }
     if (level.next !== undefined && level.moreError === null) {
@@ -592,7 +738,7 @@ function TreeOfBucket({
         if (isNode && !isLeafNode(path)) {
           if (!expanded.has(path) || level === undefined || level.state === 'failed') {
             expand(path);
-          } else if (shownOf(level).length > 0 || level.next !== undefined) {
+          } else if (childrenShown(path).length > 0 || level.next !== undefined) {
             moveTo(rows[at + 1]);
           }
         }
@@ -643,14 +789,33 @@ function TreeOfBucket({
     const leaf = isLeafNode(path);
     const chosen = value === path;
     const canChoose = choosable(path);
+    const folder = isFolder(path);
     const row = nodeRow(path);
     const reasonId = `${baseId}-why-${path}`;
     const noteId = `${baseId}-note-${path}`;
-    const note = open && !leaf && level !== undefined ? noteOf(whereOf(path), level) : null;
-    const describedBy = [canChoose ? null : reasonId, note === null ? null : noteId].filter((id) => id !== null).join(' ');
-    const shown = open && !leaf && level !== undefined ? shownOf(level) : [];
+    const folderId = `${baseId}-folder-${path}`;
+    const shown = open && !leaf && level !== undefined ? childrenShown(path) : [];
+    const note = open && !leaf && level !== undefined ? noteOf(whereOf(path), level, shown.length) : null;
+    const cut = open && !leaf ? foldersCutOf(path) : null;
+    const cutId = `${baseId}-cut-${path}`;
+    const describedBy = [
+      folder ? folderId : null,
+      canChoose ? null : reasonId,
+      note === null ? null : noteId,
+      cut === null ? null : cutId,
+    ]
+      .filter((id) => id !== null)
+      .join(' ');
     const more = open && !leaf && level !== undefined && level.next !== undefined && level.moreError === null;
     const icon = path === '' ? 'bi-bucket' : open && !leaf ? 'bi-folder2-open' : 'bi-folder';
+    const title =
+      path === ''
+        ? `Bucket ${bucket} itself`
+        : !canChoose
+          ? whyNot(path)
+          : folder
+            ? `${path}: a folder, not a sub-bucket yet`
+            : path;
     return (
       <li
         key={row}
@@ -666,7 +831,7 @@ function TreeOfBucket({
       >
         <div
           className="sbt-row"
-          title={path === '' ? `Bucket ${bucket} itself` : canChoose ? path : tooDeepWords(path, maxDepth)}
+          title={title}
           onClick={() => {
             moveTo(row);
             choose(path);
@@ -693,13 +858,23 @@ function TreeOfBucket({
           )}
           <i className={`bi ${icon} sbt-icon`} aria-hidden="true" />
           <span className="sbt-name">{nameOf(path)}</span>
+          {folder ? (
+            <>
+              <span className="sbt-folder-badge" aria-hidden="true">
+                folder
+              </span>
+              <span id={folderId} className="visually-hidden">
+                A folder, not a sub-bucket yet.
+              </span>
+            </>
+          ) : null}
           {canChoose ? null : (
             <>
               <span className="sbt-note-inline" aria-hidden="true">
                 too deep to choose
               </span>
               <span id={reasonId} className="visually-hidden">
-                {tooDeepWords(path, maxDepth)}
+                {whyNot(path)}
               </span>
             </>
           )}
@@ -711,6 +886,11 @@ function TreeOfBucket({
               <span className="spinner-border spinner-border-sm me-1" aria-hidden="true" />
             ) : null}
             {note}
+          </div>
+        )}
+        {cut === null ? null : (
+          <div id={cutId} className="sbt-note" aria-hidden="true">
+            {cut}
           </div>
         )}
         {shown.length === 0 && !more ? null : (
@@ -795,7 +975,7 @@ function TreeOfBucket({
       )}
       {/* Said as it changes: what is known of the level the keyboard is in. */}
       <div className="visually-hidden" role="status" aria-label="Sub-buckets of the place in the tree">
-        {contextLevel === undefined ? null : noteOf(whereOf(context), contextLevel)}
+        {contextLevel === undefined ? null : noteOf(whereOf(context), contextLevel, childrenShown(context).length)}
       </div>
       <div className="notice-region" role="status">
         {why === null ? null : <p className="form-hint sbt-why">{why}</p>}
@@ -850,14 +1030,17 @@ interface PathCrumbsProps {
   bucket: string;
   /** The path of sub-buckets; "" for the bucket itself. */
   path: string;
-  /** What follows the path; none for nothing. */
-  tail?: string;
+  /** What follows the path: one step, or a step each; none for nothing. */
+  tail?: string | readonly string[];
   label: string;
   /** Called with the path of a step chosen; without it the steps are text. */
   onPick?: (path: string) => void;
 }
 
-/** A path as a breadcrumb: `bucket › a › b › <item>/<GUID>.<ext>`. */
+/**
+ * A path as a breadcrumb: `bucket › a › b › <item>/<GUID>.<ext>`, or with a
+ * tail of steps `bucket › a › north › <item> › photos › <GUID>.<ext>`.
+ */
 export function PathCrumbs({ bucket, path, tail, label, onPick }: PathCrumbsProps) {
   const chain = chainOf(path);
   const steps: { key: string; text: string; path?: string }[] = chain.map((one) => ({
@@ -865,9 +1048,12 @@ export function PathCrumbs({ bucket, path, tail, label, onPick }: PathCrumbsProp
     text: one === '' ? bucket : (one.split('/').pop() ?? one),
     path: one,
   }));
-  if (tail !== undefined && tail !== '') {
-    steps.push({ key: 't', text: tail });
-  }
+  const tails = tail === undefined ? [] : typeof tail === 'string' ? [tail] : tail;
+  tails.forEach((text, index) => {
+    if (text !== '') {
+      steps.push({ key: `t:${String(index)}`, text });
+    }
+  });
   return (
     <nav className="sbt-crumbs" aria-label={label}>
       <ol>

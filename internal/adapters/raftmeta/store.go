@@ -712,10 +712,18 @@ func (s *Store) propose(ctx context.Context, e entry) (applyResult, error) {
 // schema 3 a put and a completion are proposed without it and succeed, as
 // they did before it was recorded (ADR-0016: nothing is refused that worked
 // before). So is who created a bucket, below schema 4 (ADR-0019), and who
-// deleted, below schema 5 (ADR-0023) - and nothing else of schema 5.
+// deleted, below schema 5 (ADR-0023) - and nothing else of schema 5. So is
+// the time of a sign-in, below schema 14 (ADR-0047): the session is opened
+// and no time is recorded, as below level 14 - also when the leader refused
+// the entry for its schema after this node had seen level 14.
 // Everything else that needs a newer schema is refused instead. The caller's
 // entry is not changed.
 func heldTo(e entry, level byte) entry {
+	if level < entrySchema14 && e.IAM != nil && !e.IAM.SignedInAt.IsZero() {
+		c := *e.IAM
+		c.SignedInAt = time.Time{}
+		e.IAM = &c
+	}
 	if level < entrySchema5 && e.DeleteVersion != nil && e.DeleteVersion.By != "" {
 		d := *e.DeleteVersion
 		d.By = ""

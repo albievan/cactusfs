@@ -408,7 +408,7 @@ func TestDockerInstall(t *testing.T) {
 				r.trace = true
 				res := dockerRun(r, e, imageEnv+"CACTUSFS_LOG_LEVEL=debug\n", "--install")
 				r.trace = false
-				res.want(t, 0, "ready: cactusfs runs "+nodeImage, "S3: https://127.0.0.1:9000",
+				res.want(t, 0, "ready: cactusfs runs "+nodeImage, "S3: https://<any address of this machine>:9000 (on this machine: https://localhost:9000)",
 					"admin API and console: https://127.0.0.1:9001", "the CA to trust: "+r.stateOf(e.targetID)+"/config/s3-ca.pem")
 				noSecretAnywhere(t, res, r.stateOf(e.targetID))
 				if e.tool == "podman" && len(callsOf(res, "docker")) != 0 {
@@ -470,7 +470,7 @@ func TestDockerInstall(t *testing.T) {
 					[]string{"--cap-drop", "ALL"},
 					[]string{"--security-opt", "no-new-privileges"},
 					[]string{"--pull", "never"},
-					[]string{"--publish", "127.0.0.1:9000:9000"},
+					[]string{"--publish", "0.0.0.0:9000:9000"},
 					[]string{"--publish", "127.0.0.1:9001:9001"},
 					[]string{"--mount", "type=volume,source=cactusfs-secrets,target=/var/lib/cactusfs/secrets,readonly"},
 					[]string{"--mount", "type=volume,source=cactusfs-config,target=/var/lib/cactusfs/config,readonly"},
@@ -637,7 +637,7 @@ func TestDockerRefused(t *testing.T) {
 		without   string
 		want      string
 	}{
-		{name: "the S3 port answers", change: func(s *engineState) { s.inUse = []string{"http://127.0.0.1:9000/"} }, want: "port 9000 on 127.0.0.1 is in use"},
+		{name: "the S3 port answers", change: func(s *engineState) { s.inUse = []string{"http://127.0.0.1:9000/"} }, want: "port 9000 on 0.0.0.0 is in use"},
 		{name: "the admin port answers", env: "ADMIN_PORT=19001\n", change: func(s *engineState) { s.inUse = []string{"http://127.0.0.1:19001/"} }, want: "port 19001 on 127.0.0.1 is in use"},
 		{name: "another container publishes the port", change: func(s *engineState) { s.others = "web|0.0.0.0:9000->80/tcp\n" }, want: "port 9000 is published by the container web"},
 		// Docker groups consecutive ports into a range: the port inside one
@@ -689,11 +689,13 @@ func TestDockerPortsOfOthers(t *testing.T) {
 		name, env, others string
 		refused           bool
 	}{
+		// BIND is 0.0.0.0 by default since ADR-0048: the cases that tell the
+		// bind address from another address name the loopback.
 		{name: "udp", others: "web|0.0.0.0:9000->9000/udp"},
 		{name: "sctp", others: "web|0.0.0.0:9000->9000/sctp"},
-		{name: "another address", others: "web|192.0.2.10:9000->80/tcp"},
-		{name: "a range on another address", others: "web|192.0.2.10:8999-9001->80-82/tcp"},
-		{name: "the bind address", others: "web|127.0.0.1:9000->80/tcp", refused: true},
+		{name: "another address", env: "BIND=127.0.0.1\n", others: "web|192.0.2.10:9000->80/tcp"},
+		{name: "a range on another address", env: "BIND=127.0.0.1\n", others: "web|192.0.2.10:8999-9001->80-82/tcp"},
+		{name: "the bind address", env: "BIND=127.0.0.1\n", others: "web|127.0.0.1:9000->80/tcp", refused: true},
 		{name: "every address", others: "web|0.0.0.0:9000->80/tcp", refused: true},
 		{name: "every IPv6 address", others: "web|[::]:9000->80/tcp", refused: true},
 		{name: "no address", others: "web|9000->80/tcp", refused: true},
@@ -934,7 +936,7 @@ func TestDockerStatus(t *testing.T) {
 				}, 0, []string{"cactusfs is not installed on", "its volumes are kept: cactusfs-config cactusfs-data1"}},
 				{"ready", func() engineState { return installedState(t, e, state, nodeImage) }, 0, []string{
 					"node: cactusfs, running, image " + nodeImage + ", version 0.7.0-1", "volumes: cactusfs-config cactusfs-data1",
-					"S3: https://127.0.0.1:9000", "admin API and console: https://127.0.0.1:9001", "/readyz: 200",
+					"S3: https://<any address of this machine>:9000 (on this machine: https://localhost:9000)", "admin API and console: https://127.0.0.1:9001", "/readyz: 200",
 					"the CA to trust: ", "/cactusfs-deploy/" + e.targetID + "/cactusfs/config/s3-ca.pem",
 				}},
 				{"not ready", func() engineState {

@@ -110,8 +110,8 @@ func checkUserLimit(limit int64) error {
 	return object.ValidateUploadLimit("the maximum upload size of a user", limit)
 }
 
-// belowLevel13 wraps domain.ErrUnavailable while a member of the metadata
-// group does not know entry schema 13.
+// belowLevel13 is a ports.BelowLevelError, which wraps domain.ErrUnavailable,
+// while a member of the metadata group does not know entry schema 13.
 func (s *Store) belowLevel13() error {
 	var level byte
 	err := s.use(func() (err error) {
@@ -122,7 +122,7 @@ func (s *Store) belowLevel13() error {
 		return err
 	}
 	if level < entrySchema13 {
-		return fmt.Errorf("%w: the cluster is at metadata level %d, upload limits are kept from %d", domain.ErrUnavailable, level, ports.Level13)
+		return &ports.BelowLevelError{At: int(level), Needs: ports.Level13, What: "upload limits are kept"}
 	}
 	return nil
 }

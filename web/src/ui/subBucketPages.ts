@@ -1,15 +1,59 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
-import { api, unwrap, type SubBucketPage, type SubBucketSettings, type SubBucketSummary } from '../api/client';
+import { api, ApiError, unwrap, type SubBucketPage, type SubBucketSettings, type SubBucketSummary } from '../api/client';
 import { useLoad } from './hooks';
 import { refused } from './sections';
 
 /**
- * The most levels a sub-bucket can have (ADR-0039, `bucket.MaxSubBucketDepth`):
- * the ceiling of the deployment's setting, and what the console goes by when
- * the setting cannot be read - the API then decides.
+ * The deepest a set depth of sub-buckets can be (ADR-0039,
+ * `bucket.MaxSubBucketDepth`): the ceiling of a depth set as a number, and
+ * what the console goes by when the setting cannot be read - the API then
+ * decides. With no limit (ADR-0047) sub-buckets go deeper, as far as
+ * MAX_SUB_BUCKET_PATH_BYTES holds.
  */
 export const MAX_SUB_BUCKET_DEPTH = 15;
+
+/**
+ * The most bytes the path of a sub-bucket can have (ADR-0047,
+ * `bucket.MaxSubBucketPathBytes`): 15 x 63 + 14, the bound of a deployment
+ * with no limit of depth. Names are of ASCII letters, digits and hyphens, so
+ * a path has as many bytes as characters.
+ */
+export const MAX_SUB_BUCKET_PATH_BYTES = 959;
+
+/**
+ * The most bytes the path of a sub-bucket that holds sub-buckets can have
+ * (ADR-0047, `bucket.MaxSubBucketParentBytes`, the `maxLength` of
+ * `SubBucketParentValue`): room is left for `/` and a name of one character.
+ */
+export const MAX_SUB_BUCKET_PARENT_BYTES = MAX_SUB_BUCKET_PATH_BYTES - 2;
+
+/**
+ * The deepest a transformation's target sub-bucket can be (ADR-0045,
+ * `target_sub_bucket` of the contract): 14 levels, whatever the deployment's
+ * depth. Their document is replicated, and is not deepened by a deployment
+ * without a limit (ADR-0047).
+ */
+export const MAX_TARGET_SUB_BUCKET_DEPTH = 14;
+
+/**
+ * How many levels a sub-bucket may be made at, as the console goes by it:
+ * the setting's `max_depth`, or Infinity when it says `unlimited` (ADR-0047;
+ * `max_depth` then reads 15) - a path then has only its bytes as its bound.
+ */
+export function depthLimitOf(settings: SubBucketSettings): number {
+  return settings.unlimited === true ? Number.POSITIVE_INFINITY : settings.max_depth;
+}
+
+/**
+ * Whether sub-buckets can be made inside `parent` under a limit of depth
+ * (`depthLimitOf`): its depth is below the limit, and its path leaves room
+ * for one more level (MAX_SUB_BUCKET_PARENT_BYTES). The API decides; this
+ * only chooses what is offered.
+ */
+export function canHoldSubBuckets(parent: string, limit: number): boolean {
+  return depthOf(parent) < limit && parent.length <= MAX_SUB_BUCKET_PARENT_BYTES;
+}
 
 /** How many levels a path of sub-buckets has: `a/b/c` is 3, the bucket itself ("") 0. */
 export function depthOf(path: string): number {
@@ -88,12 +132,12 @@ export async function readSubBucketPage(bucket: string, ask: SubBucketPageAsk, s
 }
 
 /**
- * What a path a sub-bucket can hold sub-buckets at is: 1 to 14 segments.
- * It must be the `pattern` of `SubBucketParentValue` in
- * `api/openapi/admin.yaml`, character for character - subBucketPages.test.ts
- * reads the contract and compares.
+ * What a path a sub-bucket can hold sub-buckets at is: segments joined by
+ * `/`, at most MAX_SUB_BUCKET_PARENT_BYTES in all (ADR-0047). It must be the
+ * `pattern` of `SubBucketParentValue` in `api/openapi/admin.yaml`, character
+ * for character - subBucketPages.test.ts reads the contract and compares.
  */
-export const SUB_BUCKET_PARENT_PATTERN = '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,13}$';
+export const SUB_BUCKET_PARENT_PATTERN = '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$';
 
 const PARENT_PATH = new RegExp(SUB_BUCKET_PARENT_PATTERN);
 
@@ -101,9 +145,10 @@ const PARENT_PATH = new RegExp(SUB_BUCKET_PARENT_PATTERN);
  * The sub-bucket whose sub-buckets are those of a level of the object
  * browser: "" at the top of the bucket, `a/b` under the prefix `a/b/`.
  * Undefined for a prefix no sub-bucket can be - one not ending in a slash,
- * with an empty segment or a name no sub-bucket can have, or 15 levels
- * deep: nothing is asked of the API for it. Whether `a/b` is a sub-bucket
- * is the API's to say (404 `NoSuchSubBucket` when it is not).
+ * with an empty segment or a name no sub-bucket can have, or longer than
+ * MAX_SUB_BUCKET_PARENT_BYTES: nothing is asked of the API for it. Whether
+ * `a/b` is a sub-bucket is the API's to say (404 `NoSuchSubBucket` when it
+ * is not), as is how deep one can be on this deployment.
  */
 export function parentOfPrefix(prefix: string): string | undefined {
   if (prefix === '') {
@@ -113,7 +158,150 @@ export function parentOfPrefix(prefix: string): string | undefined {
     return undefined;
   }
   const path = prefix.slice(0, -1);
-  return PARENT_PATH.test(path) ? path : undefined;
+  // The length first: the pattern is never tried on a longer prefix.
+  return path.length <= MAX_SUB_BUCKET_PARENT_BYTES && PARENT_PATH.test(path) ? path : undefined;
+}
+
+/**
+ * The most bytes the name of one sub-bucket can have (`maxLength` of
+ * `SubBucketNameValue` in the contract): one segment of a path.
+ */
+export const MAX_SUB_BUCKET_NAME_BYTES = 63;
+
+/**
+ * Whether `path` is a path of one or more sub-bucket names joined by `/`, as
+ * the console checks one: what `parentOfPrefix` accepts of `path/`, every
+ * name at most MAX_SUB_BUCKET_NAME_BYTES. "" is not one. A transformation's
+ * `target_prefix` and `target_suffix` (PLAN Goal AQ) are checked so while
+ * they are typed; the API judges again, and decides the bound of their
+ * whole path and the depth.
+ */
+export function isSubBucketPath(path: string): boolean {
+  return (
+    path !== '' &&
+    parentOfPrefix(`${path}/`) === path &&
+    path.split('/').every((name) => name.length <= MAX_SUB_BUCKET_NAME_BYTES)
+  );
+}
+
+/**
+ * The sub-bucket name a folder of a level is, when it can be one: the
+ * listing's common prefix `<parent>/<name>/` (or `<name>/` at the top), whose
+ * path is one `parentOfPrefix` accepts - the console's check of a path of
+ * sub-buckets - and whose last segment has at most 63 bytes. Undefined for a
+ * prefix of another level and for a folder no sub-bucket can be named after
+ * (upper case, a dot, an underscore, too long). The API judges again when
+ * the folder is made a sub-bucket.
+ */
+export function folderNameOf(commonPrefix: string, parent: string): string | undefined {
+  const above = parent === '' ? '' : `${parent}/`;
+  if (!commonPrefix.startsWith(above)) {
+    return undefined;
+  }
+  const path = parentOfPrefix(commonPrefix);
+  if (path === undefined || path === '') {
+    return undefined;
+  }
+  const name = path.slice(above.length);
+  return name !== '' && !name.includes('/') && name.length <= MAX_SUB_BUCKET_NAME_BYTES ? name : undefined;
+}
+
+/** The folders of one level of a bucket, as the first page of its listing has them. */
+export interface LevelFolders {
+  /** The names of the folders that can be sub-buckets, in the order the listing gave them (name order). */
+  names: string[];
+  /** Whether the listing went on beyond the page read: there may be more folders. */
+  truncated: boolean;
+}
+
+/**
+ * How many keys and folders the one page of a level's listing asks for: the
+ * most the contract answers. Only that page is read for folders.
+ */
+export const FOLDER_PAGE_SIZE = 1000;
+
+/**
+ * Reads the folders of a level of a bucket - "" for the top, a sub-bucket's
+ * path for those inside it - from the first page of
+ * `GET /buckets/{bucket}/objects` with the delimiter `/`: its common
+ * prefixes whose names could be sub-buckets (`folderNameOf`). A folder is
+ * made by uploads; whether it is a sub-bucket is for the caller to compare
+ * with the sub-buckets listed. Who may list the bucket is the API's to say.
+ */
+export async function readLevelFolders(bucket: string, parent: string, signal?: AbortSignal): Promise<LevelFolders> {
+  const prefix = parent === '' ? '' : `${parent}/`;
+  const page = await unwrap(
+    api.GET('/buckets/{bucket}/objects', {
+      params: {
+        path: { bucket },
+        query: { ...(prefix === '' ? {} : { prefix }), delimiter: '/', limit: FOLDER_PAGE_SIZE },
+      },
+      signal,
+    }),
+  );
+  const names: string[] = [];
+  for (const common of page.common_prefixes) {
+    const name = folderNameOf(common, parent);
+    if (name !== undefined && !names.includes(name)) {
+      names.push(name);
+    }
+  }
+  return { names, truncated: page.truncated };
+}
+
+/**
+ * The folders of a level that are not sub-buckets: those not among the
+ * sub-buckets read, beginning with `filter`. Sub-buckets are read a page at
+ * a time in name order, so while more follow (`more`) a folder named after
+ * the last one read may be a sub-bucket not read yet: it is left out until
+ * they are.
+ */
+export function unregisteredFolders(
+  folders: readonly string[],
+  registered: readonly { name: string }[],
+  more: boolean,
+  filter = '',
+): string[] {
+  const known = new Set(registered.map((one) => one.name));
+  const last = registered.at(-1)?.name;
+  return folders.filter(
+    (name) => !known.has(name) && name.startsWith(filter) && (!more || (last !== undefined && name < last)),
+  );
+}
+
+/**
+ * Makes a folder a sub-bucket, with no policy of its own, through the call
+ * the form "Create a sub-bucket" makes: `PUT
+ * /buckets/{bucket}/subbuckets/{name}` with `If-None-Match: *`, create
+ * only. Its objects stay where they are. One that is a sub-bucket already
+ * (`SubBucketExists`, 412 - or 409 from a node that answers so) counts as
+ * made: it is never replaced. Any other refusal is thrown, for the caller to
+ * say.
+ */
+export async function makeFolderSubBucket(bucket: string, path: string): Promise<void> {
+  try {
+    await unwrap(
+      api.PUT('/buckets/{bucket}/subbuckets/{name}', {
+        params: { path: { bucket, name: path }, header: { 'If-None-Match': '*' } },
+        body: {},
+        bodySerializer: () => '{}',
+      }),
+    );
+  } catch (error) {
+    if (isSubBucketThere(error)) {
+      return;
+    }
+    throw error;
+  }
+}
+
+/** Whether a creation was refused because the sub-bucket is there already. */
+function isSubBucketThere(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.problem.status === 412 || error.problem.status === 409) &&
+    error.problem.code === 'SubBucketExists'
+  );
 }
 
 /**
@@ -142,9 +330,10 @@ export type SubBucketDepthState = 'loading' | 'read' | 'refused' | 'unavailable'
 /** What the console knows of how deep sub-buckets may nest. */
 export interface SubBucketDepth {
   /**
-   * The deployment's maximum depth (`GET /settings/sub-buckets`), or
-   * undefined while it is read and when it could not be: the API then
-   * decides, and the console offers what the contract allows.
+   * The deployment's maximum depth (`GET /settings/sub-buckets`, read by
+   * `depthLimitOf`): Infinity when it has no limit (ADR-0047), undefined
+   * while it is read and when it could not be - the API then decides, and
+   * the console offers what the contract allows.
    */
   maxDepth: number | undefined;
   /** True until the setting was answered. */
@@ -173,7 +362,7 @@ export function useSubBucketDepth(): SubBucketDepth {
           ? 'refused'
           : 'unavailable';
   return {
-    maxDepth: loaded.data?.max_depth,
+    maxDepth: loaded.data === undefined ? undefined : depthLimitOf(loaded.data),
     loading: loaded.loading,
     state,
     error: loaded.error,

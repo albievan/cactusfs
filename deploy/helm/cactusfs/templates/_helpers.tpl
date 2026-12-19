@@ -117,6 +117,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $policy := dig $key "externalTrafficPolicy" "" $root.Values.AsMap | toString -}}
 {{- if not (has $policy (list "" "Local" "Cluster")) -}}{{- fail (printf "%s.externalTrafficPolicy is Local or Cluster, or empty, not %q" $key $policy) -}}{{- end -}}
 {{- end -}}
+{{- /* The S3 Service has a fixed nodePort by default (ADR-0048): an admin
+     Service published on the same one could never be created. */ -}}
+{{- $s3Port := include "cactusfs.nodePort" (dict "root" $root "key" "service") -}}
+{{- if and $s3Port (eq $s3Port (include "cactusfs.nodePort" (dict "root" $root "key" "adminService"))) -}}{{- fail (printf "service.nodePort and adminService.nodePort are the same port, %s: a NodePort belongs to one Service" $s3Port) -}}{{- end -}}
 {{- if and .Values.localVolumes.enabled (or (not .Values.localVolumes.basePath) (not .Values.localVolumes.nodeName)) -}}{{- fail "localVolumes: basePath and nodeName are required" -}}{{- end -}}
 {{- if lt (int .Values.drives.count) 1 -}}{{- fail "drives.count is at least 1" -}}{{- end -}}
 {{- if include "cactusfs.upgradeFromConsole" . -}}
@@ -177,6 +181,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "cactusfs.trafficPolicy" -}}
 {{- if has (toString (dig .key "type" "" .root.Values.AsMap)) (list "NodePort" "LoadBalancer") -}}
 {{- dig .key "externalTrafficPolicy" "" .root.Values.AsMap -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The nodePort a Service (key: service or adminService) is rendered with:
+     its value, only for a type that is reached from outside the cluster;
+     empty otherwise. */}}
+{{- define "cactusfs.nodePort" -}}
+{{- if has (toString (dig .key "type" "" .root.Values.AsMap)) (list "NodePort" "LoadBalancer") -}}
+{{- with dig .key "nodePort" nil .root.Values.AsMap -}}{{- int64 . -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 

@@ -539,7 +539,8 @@ compose_override() {
 	else
 		set -- dev-init --dir /var/lib/cactusfs/config --nodes node1,node2,node3,node4 \
 			--kms-passphrase-file /run/secrets/kms-passphrase --validity "$_s_validity"
-		[ -z "$_s_hosts" ] || set -- "$@" --hosts "$_s_hosts"
+		_co_hosts=$(tls_hosts_known)
+		[ -z "$_co_hosts" ] || set -- "$@" --hosts "$_co_hosts"
 		for _co_w in "$@"; do
 			echo "      - $(yaml_q "$_co_w")"
 		done
@@ -605,6 +606,9 @@ compose_env() {
 		CACTUSFS_BUILD) _ce_value=0 ;;
 		CACTUSFS_COMMIT) _ce_value= ;;
 		CACTUSFS_PORT_BASE_1 | CACTUSFS_PORT_BASE_2 | CACTUSFS_PORT_BASE_3 | CACTUSFS_PORT_BASE_4) _ce_value=$_cp_base ;;
+		# The init service's names of the S3 certificate: the override gives
+		# them to dev-init as --hosts (tls_hosts_known), which wins.
+		CACTUSFS_TLS_HOSTS) _ce_value= ;;
 		*)
 			if ! _ce_value=$(lookup "$PASSED" "$_ce_var"); then
 				_ce_value=

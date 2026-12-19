@@ -194,8 +194,8 @@ func proposableSubBucketName(name string) error {
 	return bucket.ValidateDeepSubBucketPath(name)
 }
 
-// belowLevel12 wraps domain.ErrUnavailable while a member of the metadata
-// group does not know entry schema 12.
+// belowLevel12 is a ports.BelowLevelError, which wraps domain.ErrUnavailable,
+// while a member of the metadata group does not know entry schema 12.
 func (s *Store) belowLevel12() error {
 	var level byte
 	err := s.use(func() (err error) {
@@ -206,7 +206,7 @@ func (s *Store) belowLevel12() error {
 		return err
 	}
 	if level < entrySchema12 {
-		return fmt.Errorf("%w: the cluster is at metadata level %d, sub-buckets nest from %d", domain.ErrUnavailable, level, ports.Level12)
+		return &ports.BelowLevelError{At: int(level), Needs: ports.Level12, What: "sub-buckets nest"}
 	}
 	return nil
 }

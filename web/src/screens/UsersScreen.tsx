@@ -1,241 +1,203 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useState } from 'react';
 
 import { api, unwrap, type User } from '../api/client';
-import { routeHref } from '../router';
+import { navigate, routeHref } from '../router';
 import { formatTime, joinNames } from '../ui/format';
-import { FormSection } from '../ui/FormSection';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
-import { NamePicker } from '../ui/NamePicker';
 import { ProblemNotice } from '../ui/ProblemNotice';
-import { SecretInput } from '../ui/SecretInput';
+import { formatSize } from '../ui/size';
 import { ownedNotStopped, RULES_NOT_STOPPED_ON_REVOKE, RULES_NOT_STOPPED_ON_SAVE } from '../ui/transforms';
-import { parseSize } from '../ui/size';
-import {
-  defaultLimitWords,
-  explainLimitUnavailable,
-  GROUPS_HELP,
-  LIMITS_LEAD,
-  MaxUploadField,
-  NO_SIZE,
-  NoGroups,
-  ROLES_HELP,
-  useDefaultUploadLimit,
-} from '../ui/userHelp';
+import { useDefaultUploadLimit } from '../ui/userHelp';
 import { atVersion, ifMatch } from '../ui/version';
+import { AllApiKeys } from './AllApiKeys';
 
 function loadUsers() {
   return unwrap(api.GET('/users'));
 }
 
-/** The users: list them and create one. A user is changed on its own screen. */
-export function UsersScreen() {
-  const id = useId();
-  const users = useLoad(loadUsers);
-  const action = useAction();
-  const [name, setName] = useState('');
-  const [password, setPassword] = useState('');
-  const [email, setEmail] = useState('');
-  const [roles, setRoles] = useState<string[]>([]);
-  const [groups, setGroups] = useState<string[]>([]);
-  const [limit, setLimit] = useState(NO_SIZE);
-  const defaultLimit = useDefaultUploadLimit();
-  // Whether the last create named a limit: only then is a 503 said to be of the level.
-  const [namedLimit, setNamedLimit] = useState(false);
+/** The tabs of the Users screen (PLAN AP.7): the users, and every API key. */
+export type UsersTab = 'users' | 'keys';
 
-  const create = (event: FormEvent) => {
-    event.preventDefault();
-    // Empty, the deployment's default holds: nothing is sent. Otherwise the
-    // bytes typed, or - when they are not a size - the rule, before anything is sent.
-    let maxUploadBytes: number | undefined;
-    if (limit.text.trim() !== '') {
-      try {
-        maxUploadBytes = parseSize(limit.text, limit.unit);
-      } catch (error) {
-        action.fail(error);
-        return;
-      }
-    }
-    setNamedLimit(maxUploadBytes !== undefined);
-    void action.run(async () => {
-      await unwrap(
-        api.POST('/users', {
-          body: {
-            name,
-            roles,
-            groups,
-            // Without a password the user cannot sign in to the console.
-            password: password === '' ? undefined : password,
-            email: email.trim() === '' ? undefined : email.trim(),
-            max_upload_bytes: maxUploadBytes,
-          },
-        }),
-      );
-      setName('');
-      setPassword('');
-      setEmail('');
-      setRoles([]);
-      setGroups([]);
-      setLimit(NO_SIZE);
-      users.reload();
-    });
-  };
+/** The address of the page that makes a user (PLAN AP.7): a query, so that no user's name is shadowed. */
+export const NEW_USER_HREF = '#/users?new';
 
+/** What the Last sign-in column says of a user with none recorded (ADR-0047). */
+export const NO_SIGN_IN_RECORDED = 'Not recorded (recorded from 0.12.0)';
+
+interface UsersScreenProps {
+  /** The tab shown: `#/users` or `#/users?tab=keys`. */
+  tab?: UsersTab;
+  /** The user just made on the new-user page, said above the list and marked in it; none for nobody. */
+  created?: string;
+}
+
+/**
+ * The users (PLAN AP.7): two tabs, Users and API keys. The Users tab is the
+ * list of users with an "Add user" button above it, which opens the page
+ * that makes one; a user is changed on its own screen. The API keys tab
+ * lists every key of the deployment.
+ */
+export function UsersScreen({ tab = 'users', created }: UsersScreenProps) {
   return (
     <>
       <h1>Users</h1>
-      <ProblemNotice
-        error={action.error ?? users.error}
-        explain={action.error !== null && namedLimit ? explainLimitUnavailable : undefined}
-      />
+      <UsersTabs current={tab} />
+      {tab === 'keys' ? <AllApiKeys /> : <UserList created={created} />}
+    </>
+  );
+}
 
-      <section className="card card-body panel" aria-labelledby="create-user">
-        <h2 id="create-user">Create a user</h2>
-        <form className="user-form" onSubmit={create}>
-          <FormSection title="Account" lead="The name the user signs in with and is known by.">
-            <div className="form-section-pair">
-              <div className="field">
-                <label className="field-label" htmlFor={`${id}-name`}>
-                  User name
-                </label>
-                <input
-                  id={`${id}-name`}
-                  className="form-control"
-                  name="name"
-                  required
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  autoComplete="off"
-                  aria-describedby={`${id}-name-help`}
-                  value={name}
-                  onChange={(event) => {
-                    setName(event.target.value);
-                  }}
-                />
-                <div id={`${id}-name-help`} className="form-text">
-                  Up to 64 letters, digits and + = , . @ _ -, starting with a letter or digit. It cannot be changed later.
-                </div>
-              </div>
-            </div>
-          </FormSection>
-          <FormSection title="Access" lead="What the user may do, through their roles and the groups they are in.">
-            <div className="form-section-pair form-section-pickers">
-              <NamePicker label="Roles" kind="roles" selected={roles} onChange={setRoles} help={ROLES_HELP} />
-              <NamePicker
-                label="Groups"
-                kind="groups"
-                selected={groups}
-                onChange={setGroups}
-                help={GROUPS_HELP}
-                none={<NoGroups />}
-              />
-            </div>
-          </FormSection>
-          <FormSection title="Sign-in" lead="How the user signs in to the console. Both are optional.">
-            <div className="form-section-pair">
-              <div className="field">
-                <label className="field-label" htmlFor={`${id}-password`}>
-                  Password
-                </label>
-                <SecretInput
-                  id={`${id}-password`}
-                  name="password"
-                  value={password}
-                  onChange={setPassword}
-                  describedBy={`${id}-password-help`}
-                />
-                <div id={`${id}-password-help`} className="form-text">
-                  At least 12 characters. Without one the user cannot sign in to the console; API keys still work.
-                </div>
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor={`${id}-email`}>
-                  Email
-                </label>
-                <input
-                  id={`${id}-email`}
-                  className="form-control"
-                  name="email"
-                  type="email"
-                  autoComplete="off"
-                  maxLength={254}
-                  aria-describedby={`${id}-email-help`}
-                  value={email}
-                  onChange={(event) => {
-                    setEmail(event.target.value);
-                  }}
-                />
-                <div id={`${id}-email-help`} className="form-text">
-                  Where a link to reset the password is sent. Leave empty for none.
-                </div>
-              </div>
-            </div>
-          </FormSection>
-          <FormSection title="Limits" lead={LIMITS_LEAD}>
-            <div className="form-section-pair">
-              <MaxUploadField
-                id={`${id}-limit`}
-                value={limit}
-                onChange={setLimit}
-                defaultBytes={defaultLimit}
-                help={`Optional. Leave empty for ${defaultLimitWords(defaultLimit)}.`}
-              />
-            </div>
-          </FormSection>
-          <div className="form-save">
-            <div className="form-actions d-flex flex-wrap gap-2">
-              <button type="submit" className="btn btn-primary" disabled={action.busy} title="Create this user">
-                <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Create user</span>
-              </button>
-            </div>
-          </div>
-        </form>
-      </section>
+/** The tabs over the Users screen, as links: each is a place of its own, and the back button goes between them. */
+function UsersTabs({ current }: { current: UsersTab }) {
+  const tabs: { tab: UsersTab; label: string; href: string; icon: string }[] = [
+    { tab: 'users', label: 'Users', href: routeHref(['users']), icon: 'bi-people' },
+    { tab: 'keys', label: 'API keys', href: routeHref(['users'], { tab: 'keys' }), icon: 'bi-key' },
+  ];
+  return (
+    <nav className="users-tabs mb-3" aria-label="Users pages">
+      <ul className="nav nav-tabs">
+        {tabs.map((one) => (
+          <li className="nav-item" key={one.tab}>
+            <a
+              className={one.tab === current ? 'nav-link active' : 'nav-link'}
+              href={one.href}
+              aria-current={one.tab === current ? 'page' : undefined}
+            >
+              <i className={`bi ${one.icon}`} aria-hidden="true" /> {one.label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+/** The last sign-in of a user: the local date and time, the UTC time in its title; "-" when none is recorded. */
+function LastSignIn({ at }: { at: string | undefined }) {
+  const time = at === undefined ? undefined : new Date(at);
+  if (at === undefined || time === undefined || Number.isNaN(time.getTime())) {
+    return <span title={NO_SIGN_IN_RECORDED}>-</span>;
+  }
+  const utc = `${time.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+  return (
+    <time dateTime={at} title={utc}>
+      {formatTime(at)}
+    </time>
+  );
+}
+
+/** A user's max upload: their own limit, or the deployment's default - with its figure where it can be read. */
+function maxUploadOf(user: User, defaultBytes: number | undefined): string {
+  if (user.max_upload_bytes !== undefined && user.max_upload_bytes > 0) {
+    return formatSize(user.max_upload_bytes);
+  }
+  return defaultBytes === undefined ? 'Default' : `Default (${formatSize(defaultBytes)})`;
+}
+
+/** The list of users, with "Add user" above it, and what was just made said above both. */
+function UserList({ created }: { created: string | undefined }) {
+  const users = useLoad(loadUsers);
+  // The deployment's default, for the users without a limit of their own; a
+  // caller who may not read it (403) is shown "Default" without a figure.
+  const defaultLimit = useDefaultUploadLimit();
+
+  return (
+    <>
+      {created === undefined ? null : (
+        <div className="alert alert-success notice d-flex align-items-start gap-2" role="status">
+          <p className="notice-title flex-grow-1 mb-0">
+            Created user <strong>{created}</strong>.
+          </p>
+          <button
+            type="button"
+            className="btn-close"
+            aria-label="Dismiss"
+            title="Dismiss this message"
+            onClick={() => {
+              navigate(routeHref(['users']));
+            }}
+          />
+        </div>
+      )}
+      <ProblemNotice error={users.error} />
+      <div className="d-flex flex-wrap gap-2 mb-3">
+        <a className="btn btn-primary" href={NEW_USER_HREF} title="Create a user: account, access, sign-in and limits">
+          <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Add user</span>
+        </a>
+      </div>
 
       <section className="card card-body panel" aria-labelledby="user-list">
         <h2 id="user-list">All users</h2>
         {users.loading ? <Loading /> : null}
         {users.data !== undefined && users.data.length === 0 ? <p>There are no users yet.</p> : null}
         {users.data !== undefined && users.data.length > 0 ? (
-          <table className="table table-hover align-middle grid">
-            <thead>
-              <tr>
-                <th scope="col">Actions</th>
-                <th scope="col">Name</th>
-                <th scope="col">Roles</th>
-                <th scope="col">Groups</th>
-                <th scope="col">Status</th>
-                <th scope="col">Console password</th>
-                <th scope="col">Email</th>
-                <th scope="col">Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.data.map((user) => (
-                <tr key={user.name}>
-                  <td data-label="Actions" className="row-actions-cell">
-                    <UserRowActions user={user} onChanged={users.reload} />
-                  </td>
-                  <td data-label="Name">
-                    <a
-                      className="btn btn-link-row"
-                      href={routeHref(['users', user.name])}
-                      title="Open this user: roles, groups, password and API keys"
-                    >
-                      <i className="bi bi-person" aria-hidden="true" />
-                      {user.name}
-                    </a>
-                  </td>
-                  <td data-label="Roles">{joinNames(user.roles) || '-'}</td>
-                  <td data-label="Groups">{joinNames(user.groups) || '-'}</td>
-                  <td data-label="Status">{user.disabled ? 'Disabled' : 'Enabled'}</td>
-                  <td data-label="Console password">{user.has_password ? 'Set' : 'Not set'}</td>
-                  <td data-label="Email" className="text-break">{user.email ?? '-'}</td>
-                  <td data-label="Created">{formatTime(user.created_at)}</td>
+          // Ten columns: the short ones are not broken inside a word, and the
+          // grid scrolls sideways inside its panel where the panel is narrower.
+          <div className="table-responsive">
+            <table className="table table-hover align-middle grid">
+              <thead>
+                <tr>
+                  <th scope="col">Actions</th>
+                  <th scope="col">Name</th>
+                  <th scope="col">Roles</th>
+                  <th scope="col">Groups</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Console password</th>
+                  <th scope="col">Email</th>
+                  <th scope="col">Max upload</th>
+                  <th scope="col">Last sign-in</th>
+                  <th scope="col">Created</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {users.data.map((user) => (
+                  <tr
+                    key={user.name}
+                    className={user.name === created ? 'grid-chosen' : undefined}
+                    aria-current={user.name === created ? 'true' : undefined}
+                  >
+                    <td data-label="Actions" className="row-actions-cell">
+                      <UserRowActions user={user} onChanged={users.reload} />
+                    </td>
+                    <td data-label="Name" className="text-nowrap">
+                      <a
+                        className="btn btn-link-row"
+                        href={routeHref(['users', user.name])}
+                        title="Open this user: roles, groups, password and API keys"
+                      >
+                        <i className="bi bi-person" aria-hidden="true" />
+                        {user.name}
+                      </a>
+                      {user.name === created ? <span className="badge text-bg-success ms-1">New</span> : null}
+                    </td>
+                    <td data-label="Roles" className="grid-words">
+                      {joinNames(user.roles) || '-'}
+                    </td>
+                    <td data-label="Groups" className="grid-words">
+                      {joinNames(user.groups) || '-'}
+                    </td>
+                    <td data-label="Status" className="text-nowrap">
+                      {user.disabled ? 'Disabled' : 'Enabled'}
+                    </td>
+                    <td data-label="Console password" className="text-nowrap">
+                      {user.has_password ? 'Set' : 'Not set'}
+                    </td>
+                    <td data-label="Email" className="text-break">{user.email ?? '-'}</td>
+                    <td data-label="Max upload" className="text-nowrap">
+                      {maxUploadOf(user, defaultLimit)}
+                    </td>
+                    <td data-label="Last sign-in" className="text-nowrap">
+                      <LastSignIn at={user.last_sign_in_at} />
+                    </td>
+                    <td data-label="Created" className="text-nowrap">
+                      {formatTime(user.created_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : null}
       </section>
     </>

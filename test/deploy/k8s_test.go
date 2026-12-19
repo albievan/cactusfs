@@ -350,8 +350,29 @@ func TestK8sValues(t *testing.T) {
 			want: []string{
 				"drives: {count: 2, size: '100Gi'}\n",
 				"spread: {whenUnsatisfiable: DoNotSchedule}\n",
-				"  clientsFrom:\n    - ipBlock: {cidr: '0.0.0.0/1'}\n    - ipBlock: {cidr: '128.0.0.0/1'}\n    - ipBlock: {cidr: '::/1'}\n    - ipBlock: {cidr: '8000::/1'}\n  adminFrom: []\n",
+				// Every pod of the cluster too (ADR-0048).
+				"  clientsFrom:\n    - ipBlock: {cidr: '0.0.0.0/1'}\n    - ipBlock: {cidr: '128.0.0.0/1'}\n    - ipBlock: {cidr: '::/1'}\n    - ipBlock: {cidr: '8000::/1'}\n    - namespaceSelector: {}\n  adminFrom: []\n",
 			},
+		},
+		{
+			// S3 on the LAN by default (ADR-0048): a NodePort open to every
+			// address and every pod; the admin port closed.
+			name: "the defaults", env: "", nodes: "1",
+			want: []string{
+				"service:\n  type: NodePort\n  nodePort: null\n  externalTrafficPolicy: Local\n",
+				"adminService:\n  type: ClusterIP\n  nodePort: null\nspread:",
+				"  clientsFrom:\n    - ipBlock: {cidr: '0.0.0.0/1'}\n    - ipBlock: {cidr: '128.0.0.0/1'}\n    - ipBlock: {cidr: '::/1'}\n    - ipBlock: {cidr: '8000::/1'}\n    - namespaceSelector: {}\n  adminFrom: []\n",
+			},
+			notWant: []string{"S3 admits no client"},
+		},
+		{
+			// A LoadBalancer left to the default is open to any as well.
+			name: "a load balancer by default", env: "K8S_SERVICE_TYPE=LoadBalancer\n", nodes: "1",
+			want: []string{
+				"service:\n  type: LoadBalancer\n  nodePort: null\n  externalTrafficPolicy: Local\n",
+				"  clientsFrom:\n    - ipBlock: {cidr: '0.0.0.0/1'}\n",
+			},
+			notWant: []string{"S3 admits no client"},
 		},
 		{
 			name: "cluster", env: "DEPLOY_MODE=cluster\nALLOW_SHARED_LOCAL_KMS=yes\nK8S_S3_ALLOW_FROM=192.0.2.0/24\n", nodes: "3",
@@ -386,9 +407,41 @@ func TestK8sValues(t *testing.T) {
 			code: 2, want: []string{"K8S_STORAGE=hostpath puts every volume on one machine"},
 		},
 		{
-			name: "S3 inside the cluster", env: "K8S_SERVICE_TYPE=ClusterIP\n", nodes: "1",
+			// The opt-out of ADR-0048: a ClusterIP that nobody is admitted to.
+			name: "S3 inside the cluster", env: "K8S_SERVICE_TYPE=ClusterIP\nK8S_S3_ALLOW_FROM=none\n", nodes: "1",
 			want:    []string{"service:\n  type: ClusterIP\n  nodePort: null\nadminService:", "  clientsFrom: []\n"},
 			notWant: []string{"externalTrafficPolicy"},
+		},
+		{
+			// A ClusterIP without K8S_S3_ALLOW_FROM keeps the meaning it had
+			// before ADR-0048, nobody: an install that kept S3 inside the
+			// cluster is not opened by an upgrade of the script, and the run
+			// says so.
+			name: "S3 on a ClusterIP", env: "K8S_SERVICE_TYPE=ClusterIP\n", nodes: "1",
+			want: []string{
+				"service:\n  type: ClusterIP\n  nodePort: null\nadminService:", "  clientsFrom: []\n  adminFrom: []\n",
+				"K8S_SERVICE_TYPE=ClusterIP without K8S_S3_ALLOW_FROM: S3 admits no client from outside the deployment, as before ADR-0048",
+			},
+			notWant: []string{"externalTrafficPolicy", "namespaceSelector", "0.0.0.0/1"},
+		},
+		{
+			// An empty value is not set: the same as above.
+			name: "S3 on a ClusterIP, the setting empty", env: "K8S_SERVICE_TYPE=ClusterIP\nK8S_S3_ALLOW_FROM=\n", nodes: "1",
+			want:    []string{"  clientsFrom: []\n  adminFrom: []\n", "S3 admits no client from outside the deployment"},
+			notWant: []string{"namespaceSelector", "0.0.0.0/1"},
+		},
+		{
+			// Said, any opens a ClusterIP to every pod and machine of the
+			// cluster, and nothing is said about it.
+			name: "S3 on a ClusterIP open to any", env: "K8S_SERVICE_TYPE=ClusterIP\nK8S_S3_ALLOW_FROM=any\n", nodes: "1",
+			want:    []string{"service:\n  type: ClusterIP\n  nodePort: null\nadminService:", "    - ipBlock: {cidr: '0.0.0.0/1'}\n", "    - namespaceSelector: {}\n  adminFrom: []\n"},
+			notWant: []string{"externalTrafficPolicy", "S3 admits no client"},
+		},
+		{
+			// Ranges said on a ClusterIP are kept as they are.
+			name: "S3 on a ClusterIP to its ranges", env: "K8S_SERVICE_TYPE=ClusterIP\nK8S_S3_ALLOW_FROM=10.42.0.0/16\n", nodes: "1",
+			want:    []string{"  clientsFrom:\n    - ipBlock: {cidr: '10.42.0.0/16'}\n  adminFrom: []\n"},
+			notWant: []string{"S3 admits no client", "namespaceSelector"},
 		},
 		{
 			name: "admin published", env: "K8S_SERVICE_TYPE=LoadBalancer\nK8S_S3_ALLOW_FROM=198.51.100.7,2001:db8::1\nK8S_NODE_PORT=30900\nK8S_ADMIN_SERVICE_TYPE=NodePort\nK8S_ADMIN_NODE_PORT=30901\nK8S_ADMIN_ALLOW_FROM=192.0.2.0/28\n", nodes: "1",
@@ -489,8 +542,12 @@ func TestK8sValues(t *testing.T) {
 func TestK8sRefused(t *testing.T) {
 	digest := "@sha256:" + strings.Repeat("ab", 32)
 	cases := []struct{ name, env, want string }{
-		{"node port without allow-from", "K8S_SERVICE_TYPE=NodePort", "K8S_S3_ALLOW_FROM must say who may reach it"},
-		{"balancer without allow-from", "K8S_SERVICE_TYPE=LoadBalancer", "K8S_SERVICE_TYPE=LoadBalancer publishes S3"},
+		// K8S_S3_ALLOW_FROM's default is any (ADR-0048): nobody is said
+		// with none, which a published Service refuses.
+		{"node port to nobody", "K8S_SERVICE_TYPE=NodePort\nK8S_S3_ALLOW_FROM=none", "K8S_S3_ALLOW_FROM must say who may reach it"},
+		{"balancer to nobody", "K8S_SERVICE_TYPE=LoadBalancer\nK8S_S3_ALLOW_FROM=none", "K8S_SERVICE_TYPE=LoadBalancer publishes S3"},
+		{"none for the admin port", "K8S_ADMIN_ALLOW_FROM=none", "K8S_ADMIN_ALLOW_FROM=none: may hold 'any', or IP addresses and CIDRs separated by commas only"},
+		{"none for egress", "K8S_EGRESS_TO=none\nK8S_EGRESS_PORTS=587", "K8S_EGRESS_TO=none: may hold 'any'"},
 		{"node port on a ClusterIP", "K8S_SERVICE_TYPE=ClusterIP\nK8S_NODE_PORT=30900", "K8S_NODE_PORT goes with K8S_SERVICE_TYPE=NodePort or LoadBalancer"},
 		{"admin published to nobody named", "K8S_S3_ALLOW_FROM=any\nK8S_ADMIN_SERVICE_TYPE=NodePort", "K8S_ADMIN_ALLOW_FROM must say who may reach them"},
 		{"admin node port on a ClusterIP", "K8S_S3_ALLOW_FROM=any\nK8S_ADMIN_NODE_PORT=30901", "K8S_ADMIN_NODE_PORT goes with"},

@@ -1323,3 +1323,285 @@ describe('the sub-buckets inside a sub-bucket (ADR-0039)', () => {
     expectSentAsAChange(api.callsTo('DELETE', '/buckets/photos/subbuckets/reports%2Fq1')[0]);
   });
 });
+
+describe('the sub-buckets inside a sub-bucket with no limit of depth (ADR-0047, PLAN AP.8)', () => {
+  /** The chain l1/l2/…/l19 of bucket photos, one sub-bucket a level; nothing inside l19 until one is made. */
+  const CHAIN = Array.from({ length: 19 }, (_, index) => `l${String(index + 1)}`);
+  const pathAt = (depth: number) => CHAIN.slice(0, depth).join('/');
+
+  /** The sub-bucket a request's path names, its `/` sent as %2F. */
+  function answerFor(call: Call): Response {
+    const path = decodeURIComponent(call.path.slice('/buckets/photos/subbuckets/'.length));
+    return json(200, { ...sub(path.split('/').pop() ?? path), path });
+  }
+
+  /** A deployment whose setting is `settings`, with the chain above. */
+  function deep(settings: object) {
+    return signedIn({
+      'GET /settings/sub-buckets': () => json(200, settings),
+      'GET /buckets/photos/subbucket-pages': (call) => {
+        const parent = call.query.get('parent');
+        const depth = parent === null ? 0 : parent.split('/').length;
+        const name = CHAIN[depth];
+        if (name === undefined) {
+          return subBucketPage([]);
+        }
+        return subBucketPage([depth === 0 ? sub(name) : { ...sub(name), path: pathAt(depth + 1) }]);
+      },
+      'GET /buckets/photos/subbuckets/*': answerFor,
+      'PUT /buckets/photos/subbuckets/*': answerFor,
+    });
+  }
+
+  /** Opens the sub-buckets of the chain down to `depth`, one level after the other, and unfolds those inside the last. */
+  async function openDownTo(depth: number) {
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: `Open sub-bucket ${pathAt(1)}` }));
+    for (let level = 1; level < depth; level += 1) {
+      const region = within(await screen.findByRole('region', { name: `Sub-bucket ${pathAt(level)}` }));
+      fireEvent.click(region.getByRole('button', { name: `Sub-buckets inside ${pathAt(level)}` }));
+      const list = within(await screen.findByRole('region', { name: `Sub-buckets inside ${pathAt(level)}` }));
+      fireEvent.click(await list.findByRole('button', { name: `Open sub-bucket ${pathAt(level + 1)}` }));
+    }
+    const region = within(await screen.findByRole('region', { name: `Sub-bucket ${pathAt(depth)}` }));
+    fireEvent.click(region.getByRole('button', { name: `Sub-buckets inside ${pathAt(depth)}` }));
+    const list = await screen.findByRole('region', { name: `Sub-buckets inside ${pathAt(depth)}` });
+    return within(list.closest('.nested-sub-buckets') as HTMLElement);
+  }
+
+  it('makes a sub-bucket at level 20 inside one at level 19', async () => {
+    const api = deep({ max_depth: 15, unlimited: true });
+    const inside = await openDownTo(19);
+
+    const create = within(
+      (await inside.findByRole('heading', { name: `Create a sub-bucket inside ${pathAt(19)}` })).closest('section') as HTMLElement,
+    );
+    expect(inside.queryByText(/the deepest this deployment allows/)).toBeNull();
+    fireEvent.change(create.getByLabelText(NEW_SUB_NAME), { target: { value: 'l20' } });
+    fireEvent.click(create.getByRole('button', { name: 'Create sub-bucket' }));
+
+    expect(await create.findByText(`Sub-bucket ${pathAt(19)}/l20 created.`)).toBeDefined();
+    const put = api.callsTo('PUT', `/buckets/photos/subbuckets/${encodeURIComponent(`${pathAt(19)}/l20`)}`);
+    expect(put).toHaveLength(1);
+    expectSentAsAChange(put[0]);
+    // The sub-buckets inside the one at level 19 are read with its whole path (ADR-0047).
+    expect(
+      api.callsTo('GET', '/buckets/photos/subbucket-pages').some((call) => call.query.get('parent') === pathAt(19)),
+    ).toBe(true);
+  });
+
+  it('still offers nothing inside a sub-bucket at a set depth of 15', async () => {
+    deep({ max_depth: 15 });
+    const inside = await openDownTo(15);
+    expect(
+      await inside.findByText(
+        `Sub-bucket ${pathAt(15)} is at level 15, the deepest this deployment allows (Settings › Sub-buckets): nothing can be made inside it.`,
+      ),
+    ).toBeDefined();
+    expect(inside.queryByRole('heading', { name: /^Create a sub-bucket/ })).toBeNull();
+  });
+});
+
+describe('folders that are not sub-buckets (Albie, 2026-12-18)', () => {
+  /** One page of a level's listing, as `GET /buckets/{bucket}/objects` answers it. */
+  function listing(commonPrefixes: string[], truncated = false): Response {
+    return json(200, { objects: [], common_prefixes: commonPrefixes, truncated, access_included: false });
+  }
+
+  /**
+   * Bucket photos, whose uploads made the folders reports/ (a sub-bucket),
+   * inventory/ and tenant-logos/, and Uploads/ and a.b/, which no sub-bucket
+   * can be named; inside reports, q1/ (a sub-bucket) and drafts/. Making one
+   * a sub-bucket lists it among the sub-buckets.
+   */
+  function withFolders(more: Record<string, Handler> = {}) {
+    const registered = new Map<string, string[]>([
+      ['', ['reports']],
+      ['reports', ['q1']],
+    ]);
+    const made = (path: string) => {
+      const slash = path.lastIndexOf('/');
+      const parent = slash < 0 ? '' : path.slice(0, slash);
+      registered.set(parent, [...(registered.get(parent) ?? []), path.slice(slash + 1)].sort());
+    };
+    const api = signedIn({
+      'GET /settings/sub-buckets': () => json(200, { max_depth: 15 }),
+      'GET /buckets/photos/subbucket-pages': (call) => {
+        const parent = call.query.get('parent') ?? '';
+        const prefix = call.query.get('prefix') ?? '';
+        return subBucketPage(
+          (registered.get(parent) ?? [])
+            .filter((name) => name.startsWith(prefix))
+            .map((name) => (parent === '' ? sub(name) : { ...sub(name), path: `${parent}/${name}` })),
+        );
+      },
+      'GET /buckets/photos/subbuckets/reports': () => json(200, sub('reports')),
+      'GET /buckets/photos/objects': (call) =>
+        call.query.get('prefix') === 'reports/'
+          ? listing(['reports/drafts/', 'reports/q1/'])
+          : listing(['Uploads/', 'a.b/', 'inventory/', 'reports/', 'tenant-logos/']),
+      'PUT /buckets/photos/subbuckets/inventory': () => {
+        made('inventory');
+        return json(200, sub('inventory'));
+      },
+      'PUT /buckets/photos/subbuckets/reports%2Fdrafts': () => {
+        made('reports/drafts');
+        return json(200, { ...sub('drafts'), path: 'reports/drafts' });
+      },
+      ...more,
+    });
+    return { api, made };
+  }
+
+  async function folders(name = 'Folders that are not sub-buckets') {
+    return within(await screen.findByRole('region', { name }));
+  }
+
+  function folderNames(region: ReturnType<typeof within>): string[] {
+    const items: HTMLElement[] = region.queryAllByRole('listitem');
+    return items.map((item) => item.textContent.replace('Make it a sub-bucket', '').trim());
+  }
+
+  it('lists the folders of the bucket whose names a sub-bucket can have, though none is a sub-bucket', async () => {
+    const { api } = withFolders({ 'GET /buckets/photos/subbucket-pages': () => subBucketPage([]) });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    // Albie's bucket: no sub-bucket registered, the folders made by uploads shown below.
+    await screen.findByText('There are no sub-buckets you may see.');
+    const region = await folders();
+    expect(folderNames(region)).toEqual(['inventory/', 'reports/', 'tenant-logos/']);
+    expect(region.getByText(/A folder is made by uploads and has no policy of its own/)).toBeDefined();
+    // The first page of the bucket's top level, by the delimiter.
+    const [read] = api.callsTo('GET', '/buckets/photos/objects');
+    expect(read?.query.get('delimiter')).toBe('/');
+    expect(read?.query.has('prefix')).toBe(false);
+    expect(read?.query.get('limit')).toBe('1000');
+    expectEveryButtonHasATitle();
+  });
+
+  it('does not list a folder that is a sub-bucket again, nor one no sub-bucket can be named', async () => {
+    withFolders();
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    expect(await screen.findByRole('button', { name: 'Open sub-bucket reports' })).toBeDefined();
+    const region = await folders();
+    expect(folderNames(region)).toEqual(['inventory/', 'tenant-logos/']);
+    expect(region.queryByText(/Uploads/)).toBeNull();
+    expect(region.queryByText(/a\.b/)).toBeNull();
+    expect(region.queryByRole('button', { name: 'Make it a sub-bucket: reports' })).toBeNull();
+  });
+
+  it('makes a folder a sub-bucket with no policy, create only, and then lists it among the sub-buckets', async () => {
+    const { api } = withFolders();
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    const region = await folders();
+    fireEvent.click(region.getByRole('button', { name: 'Make it a sub-bucket: inventory' }));
+
+    expect(await screen.findByRole('button', { name: 'Open sub-bucket inventory' })).toBeDefined();
+    const [put] = api.callsTo('PUT', '/buckets/photos/subbuckets/inventory');
+    expectSentAsAChange(put);
+    expect(put?.headers.get('If-None-Match')).toBe('*');
+    expect(put?.body).toBe('{}');
+    expect(await region.findByText('inventory is a sub-bucket now: its objects are where they were.')).toBeDefined();
+    await waitFor(() => {
+      expect(folderNames(region)).toEqual(['tenant-logos/']);
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('counts a folder that is a sub-bucket already (412 or 409 SubBucketExists) as made', async () => {
+    const { made } = withFolders({
+      'PUT /buckets/photos/subbuckets/tenant-logos': () => {
+        made('tenant-logos');
+        return refusal(409, 'SubBucketExists', 'Sub-bucket exists');
+      },
+      'PUT /buckets/photos/subbuckets/inventory': () => {
+        made('inventory');
+        return refusal(412, 'SubBucketExists', 'Sub-bucket exists');
+      },
+    });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    const region = await folders();
+    fireEvent.click(region.getByRole('button', { name: 'Make it a sub-bucket: tenant-logos' }));
+    expect(await screen.findByRole('button', { name: 'Open sub-bucket tenant-logos' })).toBeDefined();
+    fireEvent.click(region.getByRole('button', { name: 'Make it a sub-bucket: inventory' }));
+    expect(await screen.findByRole('button', { name: 'Open sub-bucket inventory' })).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says why a folder was not made a sub-bucket (403), and keeps offering it', async () => {
+    withFolders({ 'PUT /buckets/photos/subbuckets/inventory': () => refusal(403, 'AccessDenied', 'Access denied') });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    const region = await folders();
+    fireEvent.click(region.getByRole('button', { name: 'Make it a sub-bucket: inventory' }));
+    expect((await region.findByRole('alert')).textContent).toContain(
+      'You may not create sub-buckets in bucket photos: inventory stays a folder.',
+    );
+    expect(folderNames(region)).toEqual(['inventory/', 'tenant-logos/']);
+    expect(screen.queryByRole('button', { name: 'Open sub-bucket inventory' })).toBeNull();
+  });
+
+  it('shows the folders beginning with the filter, as it does the sub-buckets', async () => {
+    withFolders();
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    expect(folderNames(await folders())).toEqual(['inventory/', 'tenant-logos/']);
+    typeInto('Names beginning with', 'ten');
+    await waitFor(
+      () => {
+        expect(screen.queryByRole('button', { name: 'Make it a sub-bucket: inventory' })).toBeNull();
+      },
+      { timeout: SUB_BUCKET_FILTER_DELAY_MS * 8 },
+    );
+    expect(screen.getByRole('button', { name: 'Make it a sub-bucket: tenant-logos' })).toBeDefined();
+    typeInto('Names beginning with', 'zz');
+    await waitFor(
+      () => {
+        expect(screen.queryByRole('region', { name: 'Folders that are not sub-buckets' })).toBeNull();
+      },
+      { timeout: SUB_BUCKET_FILTER_DELAY_MS * 8 },
+    );
+  });
+
+  it('says that there may be more folders when the first page of the listing is not the last', async () => {
+    withFolders({ 'GET /buckets/photos/objects': () => listing(['inventory/'], true) });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    const region = await folders();
+    expect(folderNames(region)).toEqual(['inventory/']);
+    expect(region.getByText(/there may be more folders/)).toBeDefined();
+  });
+
+  it('shows no folders to a caller who may not list the bucket (403), and says nothing of it', async () => {
+    const { api } = withFolders({ 'GET /buckets/photos/objects': () => refusal(403, 'AccessDenied', 'Access denied') });
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    expect(await screen.findByRole('button', { name: 'Open sub-bucket reports' })).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/objects')).toHaveLength(1);
+    });
+    expect(screen.queryByRole('region', { name: 'Folders that are not sub-buckets' })).toBeNull();
+    expect(screen.queryByText(/could not be read/)).toBeNull();
+  });
+
+  it('lists the folders inside a sub-bucket, and makes one a sub-bucket inside it by its whole path', async () => {
+    const { api } = withFolders();
+    render(<SubBucketsSection bucket="photos" />);
+    unfold('Sub-buckets');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open sub-bucket reports' }));
+    const panel = within(await screen.findByRole('region', { name: 'Sub-bucket reports' }));
+    fireEvent.click(panel.getByRole('button', { name: 'Sub-buckets inside reports' }));
+
+    const region = await folders('Folders inside reports that are not sub-buckets');
+    expect(folderNames(region)).toEqual(['drafts/']);
+    expect(api.callsTo('GET', '/buckets/photos/objects').some((call) => call.query.get('prefix') === 'reports/')).toBe(true);
+    fireEvent.click(region.getByRole('button', { name: 'Make it a sub-bucket: reports/drafts' }));
+
+    expect(await panel.findByRole('button', { name: 'Open sub-bucket reports/drafts' })).toBeDefined();
+    expect(api.callsTo('PUT', '/buckets/photos/subbuckets/reports%2Fdrafts')[0]?.headers.get('If-None-Match')).toBe('*');
+  });
+});

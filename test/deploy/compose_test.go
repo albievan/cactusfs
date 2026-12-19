@@ -733,7 +733,7 @@ func TestComposeRefused(t *testing.T) {
 		change func(s *clusterState)
 		want   string
 	}{
-		{"BIND", "BIND=0.0.0.0\n", nil, "BIND=0.0.0.0: cannot be set in cluster mode"},
+		{"BIND", "BIND=127.0.0.1\n", nil, "BIND=127.0.0.1: cannot be set in cluster mode"},
 		{"ADMIN_BIND", "ADMIN_BIND=0.0.0.0\n", nil, "ADMIN_BIND=0.0.0.0: cannot be set in cluster mode"},
 		{"DRIVES", "DRIVES=2\n", nil, "DRIVES=2: cannot be set in cluster mode"},
 		{"S3_PORT not of hundreds", "S3_PORT=9050\nADMIN_PORT=9051\n", nil, "S3_PORT=9050: must end in 00 in cluster mode"},

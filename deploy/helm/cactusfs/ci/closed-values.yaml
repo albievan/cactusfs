@@ -1,0 +1,14 @@
+# One node with S3 closed: the opt-out of ADR-0048. A ClusterIP Service
+# without a nodePort, and a NetworkPolicy that admits nobody to S3 - the
+# operator then names its clients in clientsFrom (a namespaceSelector, a
+# podSelector, an ipBlock), as exposed-values.yaml does.
+pools:
+  - {name: node, replicas: 1, roles: ""}
+drives: {count: 4, size: 10Gi}
+secrets: {root: cactusfs-root, tls: cactusfs-tls}
+kms:
+  type: local
+  local: {keyFileSecret: cactusfs-kms, passphraseSecret: cactusfs-kms-passphrase}
+service: {type: ClusterIP, nodePort: null}
+networkPolicy:
+  clientsFrom: []

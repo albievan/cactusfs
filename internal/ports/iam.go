@@ -134,8 +134,9 @@ type SessionStore interface {
 	// PutSignIn is PutSession for the session a successful sign-in opens:
 	// from Level14 (ADR-0047) the same entry records that the user signed
 	// in at at, as IAMStore reads it back in iam.User.LastSignInAt - never
-	// moving it back in time. Below Level14 it is PutSession and records no
-	// time.
+	// moving it back in time, and never later than the store's own time of
+	// the change (a caller's clock that runs ahead is held to it). Below
+	// Level14 it is PutSession and records no time.
 	PutSignIn(ctx context.Context, s Session, at time.Time, record audit.Record) error
 	// GetSession fails with domain.ErrEntityNotFound for an unknown hash.
 	GetSession(ctx context.Context, tokenHash string) (Session, error)

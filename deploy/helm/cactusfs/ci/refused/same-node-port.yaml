@@ -1,0 +1,5 @@
+# expect: service.nodePort and adminService.nodePort are the same port
+# Laid over ci/cluster-values.yaml; the chart must refuse to render.
+adminService: {type: NodePort, nodePort: 30900}
+networkPolicy:
+  adminFrom: [{ipBlock: {cidr: 192.0.2.0/28}}]

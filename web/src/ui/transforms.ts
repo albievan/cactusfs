@@ -70,12 +70,33 @@ function whereOf(prefix: string): string {
 }
 
 /**
+ * The sub-buckets around the item (PLAN Goal AQ), as the sentence says them:
+ * "north before the item and photos after it are made when missing", or ""
+ * for a rule with neither.
+ */
+function aroundOf(before: string, after: string): string {
+  const parts: string[] = [];
+  if (before !== '') {
+    parts.push(`${before} before the item`);
+  }
+  if (after !== '') {
+    parts.push(`${after} after ${before === '' ? 'the item' : 'it'}`);
+  }
+  if (parts.length === 0) {
+    return '';
+  }
+  const many = before.includes('/') || after.includes('/') || parts.length > 1;
+  return `${parts.join(' and ')} ${many ? 'are' : 'is'} made when missing`;
+}
+
+/**
  * A rule in one plain sentence, with an example name made from its pattern:
  * "Files like 0231231.jpg in this bucket are copied to
  * catalogue/023123/<GUID>.jpg - the first 6 digits name the sub-bucket (made
  * when missing), the last digit is kept as metadata." With a target
  * sub-bucket the copy is under it: catalogue/a/b/023123/<GUID>.jpg
- * (ADR-0045). It words what the rule says and decides nothing: whether a
+ * (ADR-0045); with sub-buckets before and after the item (PLAN Goal AQ)
+ * they are around it: catalogue/a/north/023123/photos/<GUID>.jpg. It words what the rule says and decides nothing: whether a
  * rule may be kept is the API's.
  */
 export function transformSentenceOf(rule: TransformRule): string {
@@ -91,12 +112,18 @@ export function transformSentenceOf(rule: TransformRule): string {
   }
   const target = rule.target_bucket === '' ? 'a target bucket not chosen yet' : rule.target_bucket;
   const under = rule.target_sub_bucket === undefined || rule.target_sub_bucket === '' ? '' : `${rule.target_sub_bucket}/`;
-  const copy = `${target}/${under}${example.item}/${GUID_PLACEHOLDER}${example.extension === '' ? '' : `.${example.extension}`}`;
+  const before = rule.target_prefix ?? '';
+  const after = rule.target_suffix ?? '';
+  const copy = `${target}/${under}${before === '' ? '' : `${before}/`}${example.item}${after === '' ? '' : `/${after}`}/${GUID_PLACEHOLDER}${example.extension === '' ? '' : `.${example.extension}`}`;
   const item =
     pattern.item_class === 'digits'
       ? `the first ${itemLength === 1 ? 'digit names' : `${String(itemLength)} digits name`} the sub-bucket (made when missing)`
       : `the first ${itemLength === 1 ? 'letter or digit, lower-cased, names' : `${String(itemLength)} letters and digits, lower-cased, name`} the sub-bucket (made when missing)`;
   const clauses = [item];
+  const around = aroundOf(before, after);
+  if (around !== '') {
+    clauses.push(around);
+  }
   if (sequenceLength === 1) {
     clauses.push('the last digit is kept as metadata');
   } else if (sequenceLength > 1) {

@@ -518,7 +518,7 @@ func TestTransformationsDocument(t *testing.T) {
 		"something follows":                 {string(doc) + "{}", domain.ErrInvalidArgument},
 		"version 2 of rules of version 1":   {strings.Replace(string(doc), `"version":1`, `"version":2`, 1), domain.ErrInvalidArgument},
 		"version 1 of a target sub-bucket":  {strings.Replace(string(doc), `"target_bucket":"items"`, `"target_bucket":"items","target_sub_bucket":"a"`, 1), domain.ErrInvalidArgument},
-		"a version this code does not know": {strings.Replace(string(doc), `"version":1`, `"version":3`, 1), domain.ErrUnsupportedFormat},
+		"a version this code does not know": {strings.Replace(string(doc), `"version":1`, `"version":4`, 1), domain.ErrUnsupportedFormat},
 		"no rules":                          {`{"version":1,"owner":{"user":"a","via":"console"},"set_at":"2026-12-14T00:00:00Z","rules":[]}`, domain.ErrInvalidArgument},
 	} {
 		if _, err := bucket.ParseTransformations([]byte(tt.text)); !errors.Is(err, tt.want) {
@@ -584,8 +584,8 @@ func TestTransformationsDocumentVersions(t *testing.T) {
 	if version, err := bucket.TransformationsDocumentVersion(nil); err != nil || version != 0 {
 		t.Errorf("TransformationsDocumentVersion of none = %d, %v", version, err)
 	}
-	if _, err := bucket.TransformationsDocumentVersion([]byte(`{"version":3}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
-		t.Errorf("TransformationsDocumentVersion of version 3 = %v", err)
+	if _, err := bucket.TransformationsDocumentVersion([]byte(`{"version":4}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
+		t.Errorf("TransformationsDocumentVersion of version 4 = %v", err)
 	}
 }
 

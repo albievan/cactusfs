@@ -67,7 +67,7 @@ BUILD_HOST=
 ALLOW_DIRTY=no
 ENGINE_CONTEXT=
 DRIVES=4
-BIND=127.0.0.1
+BIND=0.0.0.0
 ADMIN_BIND=127.0.0.1
 S3_PORT=9000
 ADMIN_PORT=9001
@@ -99,7 +99,7 @@ K8S_DRIVE_SIZE=100Gi
 K8S_META_SIZE=10Gi
 K8S_SERVICE_TYPE=NodePort
 K8S_NODE_PORT=
-K8S_S3_ALLOW_FROM=
+K8S_S3_ALLOW_FROM=any
 K8S_ADMIN_SERVICE_TYPE=ClusterIP
 K8S_ADMIN_NODE_PORT=
 K8S_ADMIN_ALLOW_FROM=
@@ -400,6 +400,42 @@ env_resolve() {
 	done <<EOF
 $(env_defaults)
 EOF
+	env_s3_allow_default
+}
+
+# env_s3_allow_default: K8S_S3_ALLOW_FROM's default, any (ADR-0048), is for
+# a Service published outside the cluster, the LAN case. On a ClusterIP a
+# K8S_S3_ALLOW_FROM that is not said keeps the meaning it had before
+# ADR-0048, nobody (none), so that an install that kept S3 inside the
+# cluster is not opened to every address and pod by the next --install of
+# a newer script. k8s_validate says so in the run's output.
+env_s3_allow_default() {
+	[ "$(lookup "$SOURCES" K8S_S3_ALLOW_FROM)" = default ] || return 0
+	[ "$(setting K8S_SERVICE_TYPE)" = ClusterIP ] || return 0
+	env_override K8S_S3_ALLOW_FROM none "default on a ClusterIP"
+}
+
+# env_override <key> <value> <source>: replaces a resolved setting and where
+# it came from.
+env_override() {
+	SETTINGS="$(env_replace "$SETTINGS" "$1" "$2")
+"
+	SOURCES="$(env_replace "$SOURCES" "$1" "$3")
+"
+}
+
+# env_replace <store> <key> <value>: the store with the key's line holding
+# the value instead.
+env_replace() {
+	while IFS= read -r _er_line; do
+		[ -n "$_er_line" ] || continue
+		case $_er_line in
+		"$2="*) printf '%s=%s\n' "$2" "$3" ;;
+		*) printf '%s\n' "$_er_line" ;;
+		esac
+	done <<EOF
+$1
+EOF
 }
 
 # --- validation ---------------------------------------------------------------
@@ -600,10 +636,15 @@ together() {
 }
 
 # allow_from <key>: empty, "any", or addresses and ranges (CIDRs) separated
-# by commas.
+# by commas; for K8S_S3_ALLOW_FROM also "none".
 allow_from() {
 	case $(setting "$1") in
 	'' | any) ;;
+	none)
+		# K8S_S3_ALLOW_FROM only: its default is any (ADR-0048), and an
+		# empty value is not set, so "nobody" is said with none.
+		[ "$1" = K8S_S3_ALLOW_FROM ] || bad "$1" "may hold 'any', or IP addresses and CIDRs separated by commas only"
+		;;
 	*) chars "$1" '0123456789abcdefABCDEF.:/,' "'any', or IP addresses and CIDRs separated by commas" ;;
 	esac
 }

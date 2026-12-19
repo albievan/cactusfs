@@ -1937,3 +1937,128 @@ func TestUploadOverTheLimitIsEntityTooLarge(t *testing.T) {
 		}
 	}
 }
+
+// subBucketAdmin makes one call to the management API as root and returns
+// the status and the body of the answer. It takes its own context: it also
+// runs in a clean-up, after the test's context has ended.
+func subBucketAdmin(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+target.adminAddr+"/api/v1"+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+target.accessKey+":"+target.secretKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	c := &http.Client{
+		Timeout:   time.Minute,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: target.pool, MinVersion: tls.VersionTLS13}},
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	answer, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, answer, err
+}
+
+// setSubBucketDepth sets how deep sub-buckets may nest: 0 for no limit
+// (ADR-0047). It waits out a 503 while the server's metadata level is below
+// the one the setting needs.
+func setSubBucketDepth(ctx context.Context, depth int) error {
+	body := []byte(`{"max_depth":` + strconv.Itoa(depth) + `}`)
+	for {
+		status, answer, err := subBucketAdmin(ctx, http.MethodPut, "/settings/sub-buckets", body)
+		switch {
+		case err != nil:
+			return err
+		case status == http.StatusOK:
+			return nil
+		case status != http.StatusServiceUnavailable:
+			return fmt.Errorf("PUT /settings/sub-buckets %d = %d %s", depth, status, answer)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("PUT /settings/sub-buckets %d: still 503 %s: %w", depth, answer, ctx.Err())
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// subBucketPath is the management API's path of a sub-bucket of a bucket:
+// a nested one's segments joined by an encoded slash (ADR-0039).
+func subBucketPath(bucket, path string) string {
+	return "/buckets/" + bucket + "/subbuckets/" + strings.ReplaceAll(path, "/", "%2F")
+}
+
+// TestKeyUnderATwentyLevelSubBucket (PLAN AP.9, ADR-0047): with no limit of
+// depth, a bucket holds a sub-bucket 20 levels deep, and a key under it is
+// an ordinary key to an S3 client: written, read back, its metadata read,
+// listed under its prefix, and its sub-bucket listed as a common prefix of
+// the level above. The depth is set back to 15, the default, at the end.
+func TestKeyUnderATwentyLevelSubBucket(t *testing.T) {
+	name := newBucket(t)
+	c := client()
+	t.Cleanup(func() {
+		if err := setSubBucketDepth(context.Background(), 15); err != nil {
+			t.Errorf("the depth set back to 15: %v", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := setSubBucketDepth(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	segments := make([]string, 20)
+	for i := range segments {
+		segments[i] = fmt.Sprintf("level-%02d", i+1)
+	}
+	path := func(depth int) string { return strings.Join(segments[:depth], "/") }
+	// Removed deepest first, before the bucket is.
+	t.Cleanup(func() {
+		for depth := len(segments); depth >= 1; depth-- {
+			_, _, _ = subBucketAdmin(context.Background(), http.MethodDelete, subBucketPath(name, path(depth)), nil)
+		}
+	})
+	for depth := 1; depth <= len(segments); depth++ {
+		status, answer, err := subBucketAdmin(t.Context(), http.MethodPut, subBucketPath(name, path(depth)), []byte(`{}`))
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("PUT the sub-bucket at level %d = %d %s (%v)", depth, status, answer, err)
+		}
+	}
+
+	key := path(20) + "/object.txt"
+	data := randomBytes(t, 3000)
+	put(t, name, key, data)
+	if got, _ := get(t, name, key); !bytes.Equal(got, data) {
+		t.Errorf("GetObject of %s: the content differs", key)
+	}
+	head, err := c.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: aws.String(name), Key: aws.String(key)})
+	if err != nil {
+		t.Errorf("HeadObject of %s: %v", key, err)
+	} else if aws.ToInt64(head.ContentLength) != int64(len(data)) {
+		t.Errorf("HeadObject of %s: a length of %d, want %d", key, aws.ToInt64(head.ContentLength), len(data))
+	}
+	listed, err := c.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: aws.String(name), Prefix: aws.String(path(20) + "/")})
+	if err != nil {
+		t.Fatalf("ListObjectsV2 under level 20: %v", err)
+	}
+	if len(listed.Contents) != 1 || aws.ToString(listed.Contents[0].Key) != key {
+		t.Errorf("ListObjectsV2 under level 20 = %d keys, want %s alone", len(listed.Contents), key)
+	}
+	above, err := c.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{
+		Bucket: aws.String(name), Prefix: aws.String(path(19) + "/"), Delimiter: aws.String("/"),
+	})
+	if err != nil {
+		t.Fatalf("ListObjectsV2 under level 19 with a delimiter: %v", err)
+	}
+	if len(above.Contents) != 0 || len(above.CommonPrefixes) != 1 || aws.ToString(above.CommonPrefixes[0].Prefix) != path(20)+"/" {
+		t.Errorf("ListObjectsV2 under level 19 with a delimiter = %d keys and %d prefixes, want the prefix %s/ alone",
+			len(above.Contents), len(above.CommonPrefixes), path(20))
+	}
+}

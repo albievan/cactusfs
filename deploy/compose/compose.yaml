@@ -41,8 +41,13 @@
 # objects stay readable as long as two of the three voters (node1 to node3)
 # are among the survivors; writes wait for a node to return.
 #
-# S3 is served over TLS on https://localhost:9000 (node 1) to :9030 (node 4).
-# The CA to trust is /var/lib/cactusfs/config/s3-ca.pem in the config volume:
+# S3 is served over TLS on https://localhost:9000 (node 1) to :9030 (node 4),
+# published on every address of this machine, so that other machines of the
+# LAN reach it at https://<this machine>:9000 (ADR-0048). They verify it only
+# by a name or address the certificate holds: set CACTUSFS_TLS_HOSTS (in .env
+# or the shell) to this machine's LAN addresses and names before the first
+# `up`. The CA to trust is /var/lib/cactusfs/config/s3-ca.pem in the config
+# volume:
 #   docker compose -f deploy/compose/compose.yaml cp node1:/var/lib/cactusfs/config/s3-ca.pem .
 # Root credentials: export CACTUSFS_ROOT_ACCESS_KEY and CACTUSFS_ROOT_SECRET_KEY
 # before the first `up` (scripts/compose-secrets.sh writes them into their
@@ -119,6 +124,12 @@ services:
       - node1,node2,node3,node4
       - --kms-passphrase-file
       - /run/secrets/kms-passphrase
+    # The names and addresses of this machine that clients on the LAN use to
+    # reach S3 (192.0.2.10,nas.example.test): dev-init puts them in the S3
+    # certificate beside localhost and the node names. Read at the first `up`
+    # only: a complete config volume is left alone.
+    environment:
+      CACTUSFS_TLS_HOSTS: ${CACTUSFS_TLS_HOSTS:-}
     secrets: [kms-passphrase]
     restart: "no"
     read_only: true

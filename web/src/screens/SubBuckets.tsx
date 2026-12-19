@@ -27,10 +27,16 @@ import {
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused } from '../ui/sections';
 import {
+  canHoldSubBuckets,
   childPath,
   depthOf,
+  FOLDER_PAGE_SIZE,
+  makeFolderSubBucket,
+  MAX_SUB_BUCKET_PATH_BYTES,
   pathOf,
+  readLevelFolders,
   SUB_BUCKET_PAGE_SIZE,
+  unregisteredFolders,
   useDebounced,
   useSubBucketDepth,
   useSubBucketPages,
@@ -266,6 +272,7 @@ function SubBucketsBody({ bucket }: { bucket: string }) {
         <LoadMoreSubBuckets pages={list} />
       </div>
       <ProblemNotice error={removal.error} explain={explainDeletion} />
+      <FoldersNotSubBuckets bucket={bucket} pages={list} filter={asked} />
       {open === null ? null : (
         <SubBucketPanel
           key={open}
@@ -665,7 +672,12 @@ function NestedSubBucketsBody({ bucket, parent, tools, onOpen }: NestedSubBucket
     onCode('SubBucketNotEmpty', notEmptyWords(deleting)),
     onCode('NoSuchSubBucket', `Sub-bucket ${deleting} is not there any more.`),
   );
-  const full = depth.maxDepth !== undefined && depthOf(parent) >= depth.maxDepth;
+  // With no limit (ADR-0047, maxDepth Infinity) only the bytes of the path bound it.
+  const full = depth.maxDepth !== undefined && !canHoldSubBuckets(parent, depth.maxDepth);
+  const fullWords =
+    depth.maxDepth !== undefined && depthOf(parent) >= depth.maxDepth
+      ? `Sub-bucket ${parent} is at level ${String(depthOf(parent))}, the deepest this deployment allows (Settings › Sub-buckets): nothing can be made inside it.`
+      : `The path of sub-bucket ${parent} has ${String(parent.length)} bytes: a sub-bucket inside it would pass the ${String(MAX_SUB_BUCKET_PATH_BYTES)} bytes a path may have, so nothing can be made inside it.`;
   return (
     <>
       <label className="field sub-bucket-filter">
@@ -701,13 +713,163 @@ function NestedSubBucketsBody({ bucket, parent, tools, onOpen }: NestedSubBucket
       </div>
       <ProblemNotice error={removal.error} explain={explainDeletion} />
       {depth.loading ? null : full ? (
-        <p className="bucket-facts-note">
-          {`Sub-bucket ${parent} is at level ${String(depthOf(parent))}, the deepest this deployment allows (Settings › Sub-buckets): nothing can be made inside it.`}
-        </p>
+        <p className="bucket-facts-note">{fullWords}</p>
       ) : (
-        <CreateSubBucket bucket={bucket} parent={parent} shown={list.items} tools={tools} onCreated={list.reload} />
+        <>
+          <FoldersNotSubBuckets bucket={bucket} parent={parent} pages={list} filter={asked} />
+          <CreateSubBucket bucket={bucket} parent={parent} shown={list.items} tools={tools} onCreated={list.reload} />
+        </>
       )}
     </>
+  );
+}
+
+/** What is said of what a folder is, and what making it a sub-bucket does. */
+export const FOLDER_WORDS =
+  'A folder is made by uploads and has no policy of its own; making it a sub-bucket keeps its objects where they are and lets it have one.';
+
+interface FoldersNotSubBucketsProps {
+  bucket: string;
+  /** The sub-bucket whose folders are shown; "" (the default) for the top of the bucket. */
+  parent?: string;
+  /** The sub-buckets of the level as far as they were read: a folder among them is not offered. */
+  pages: SubBucketPages;
+  /** The beginning of the names the sub-buckets were asked for: the folders shown begin with it too. */
+  filter: string;
+}
+
+/**
+ * The folders of a level that are not sub-buckets (Albie, 2026-12-18): the
+ * common prefixes of the first page of the level's listing whose names a
+ * sub-bucket could have, less those the sub-buckets read already are. Each
+ * is made a sub-bucket, with no policy, by the call the form "Create a
+ * sub-bucket" makes, create only; its objects stay where they are. Shown
+ * once the sub-buckets were read. Whether the caller may list the bucket,
+ * and create there, is the API's to say: a caller who may not list it is
+ * shown no folders.
+ */
+function FoldersNotSubBuckets({ bucket, parent = '', pages, filter }: FoldersNotSubBucketsProps) {
+  const headingId = useId();
+  const load = useCallback((signal: AbortSignal) => readLevelFolders(bucket, parent, signal), [bucket, parent]);
+  const folders = useLoad(load);
+  const action = useAction();
+  const changed = useSubBucketsChanged();
+  // The folder the last making was of: what its error is said of.
+  const [making, setMaking] = useState('');
+  const [made, setMade] = useState('');
+  const where = parent === '' ? `bucket ${bucket}` : parent;
+
+  if (pages.items === undefined) {
+    return null;
+  }
+  if (folders.data === undefined) {
+    if (folders.loading || refused(folders.error)) {
+      return null;
+    }
+    return (
+      <p className="bucket-facts-note">
+        The folders of {where} could not be read.{' '}
+        <button
+          type="button"
+          className="btn btn-link btn-sm p-0 align-baseline"
+          title={`Read the folders of ${where} again`}
+          onClick={folders.reload}
+        >
+          Read the folders again
+        </button>
+      </p>
+    );
+  }
+
+  const registered = pages.items;
+  const offered = unregisteredFolders(folders.data.names, registered, pages.more, filter);
+  // Folders after the last sub-bucket read, left out until the sub-buckets that follow are read.
+  const known = new Set(registered.map((one) => one.name));
+  const last = registered.at(-1)?.name;
+  const held =
+    pages.more && folders.data.names.some((name) => !known.has(name) && name.startsWith(filter) && !offered.includes(name));
+  const truncated = folders.data.truncated;
+  if (offered.length === 0 && !held && !truncated && made === '' && action.error === null) {
+    return null;
+  }
+
+  const make = (name: string) => {
+    const path = childPath(parent, name);
+    setMaking(path);
+    setMade('');
+    void action.run(async () => {
+      await makeFolderSubBucket(bucket, path);
+      setMade(`${path} is a sub-bucket now: its objects are where they were.`);
+      pages.reload();
+      changed();
+    });
+  };
+  const place = parent === '' ? `bucket ${bucket}` : `sub-bucket ${parent}`;
+  const explain = firstOf(
+    SUB_BUCKETS_ON_AN_OLDER_NODE,
+    (problem) =>
+      problem.status === 403 ? `You may not create sub-buckets in ${place}: ${making} stays a folder.` : undefined,
+    onCode('InvalidArgument', `${making} is not a name a sub-bucket can have: ${SUB_BUCKET_NAME_RULE}`),
+    onCode(
+      'TooManySubBuckets',
+      `Bucket ${bucket} has ${String(MOST_SUB_BUCKETS_BEFORE_LEVEL_11)} sub-buckets already, the most a bucket may have while a node of an older release remains: ${making} stays a folder.`,
+    ),
+    onCode(
+      'SubBucketTooDeep',
+      `${making} would be deeper than this deployment allows sub-buckets to nest (Settings › Sub-buckets): it stays a folder.`,
+    ),
+    onCode('NoSuchParentSubBucket', `Sub-bucket ${parent} is not there any more: ${making} stays a folder.`),
+  );
+
+  return (
+    <section className="bucket-subsection" aria-labelledby={headingId}>
+      <h4 id={headingId}>
+        {parent === '' ? 'Folders that are not sub-buckets' : `Folders inside ${parent} that are not sub-buckets`}
+      </h4>
+      <p className="form-hint">{FOLDER_WORDS}</p>
+      {offered.length === 0 ? null : (
+        <ul className="sub-bucket-folders" aria-label={`Folders of ${where} that are not sub-buckets`}>
+          {offered.map((name) => {
+            const path = childPath(parent, name);
+            return (
+              <li key={name} className="sub-bucket-folder">
+                <span className="sub-bucket-folder-name">
+                  <i className="bi bi-folder" aria-hidden="true" /> {name}/
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline-primary btn-sm"
+                  aria-label={`Make it a sub-bucket: ${path}`}
+                  title={`Register ${path}/ as a sub-bucket with no policy; its objects stay where they are`}
+                  disabled={action.busy}
+                  onClick={() => {
+                    make(name);
+                  }}
+                >
+                  <i className="bi bi-folder-plus" aria-hidden="true" />{' '}
+                  <span className="btn-text">Make it a sub-bucket</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {held && last !== undefined ? (
+        <p className="bucket-facts-note">
+          Folders named after {last} are offered once the sub-buckets that follow are loaded.
+        </p>
+      ) : null}
+      {truncated ? (
+        <p className="bucket-facts-note">
+          Only the first {String(FOLDER_PAGE_SIZE)} keys and folders of {where} were read: there may be more folders,
+          not shown here. One of them is made a sub-bucket by its name, below.
+        </p>
+      ) : null}
+      <ProblemNotice error={action.error} explain={explain} />
+      <p className="form-hint" role="status">
+        {made}
+      </p>
+    </section>
   );
 }
 

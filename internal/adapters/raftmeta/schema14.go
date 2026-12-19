@@ -24,6 +24,8 @@ import (
 //   - session.put may carry signed_in_at: the time a successful sign-in
 //     opened the session. Applying it records the time under the user's
 //     name in the same transaction as the session and its audit record,
+//     held to the time of the entry (no later than the leader's stamp, so
+//     that a gateway whose clock runs ahead cannot keep it in the future),
 //     never moving it back in time. A member of schema 13 would drop the
 //     field and its replica would part from the others, so such an entry is
 //     of schema 14 (versionOf), and one that claims an older schema stops
@@ -39,6 +41,13 @@ import (
 //     against the settings in the state - with no limit, by its bytes only.
 //     In an entry below 14 such a path is refused as too deep, as the
 //     release of schema 13 refuses it.
+//   - bucket.config.put may set a transformations document of version 3
+//     (bucket.TransformationsVersion3, PLAN Goal AQ): a rule with a target
+//     prefix or a target suffix, sub-buckets around the item. The release
+//     of schema 13 does not read such a document, so the entry is of
+//     schema 14 (versionOf), it is proposed only at level 14 (belowLevel14
+//     in SetBucketConfig, ErrUnavailable), and checkTransformations refuses
+//     it in an entry or a state below 14 on every member alike.
 //
 // The first entry of schema 14 a state applies marks the state as schema 14:
 // the release of schema 13 refuses to open it. No record of an older schema
@@ -58,16 +67,25 @@ type signInRecord struct {
 
 // ofSchema14 reports whether an entry says what only schema 14 can: a
 // session.put with the time of a sign-in, settings of sub-buckets without a
-// limit of depth, or a sub-bucket deeper than bucket.MaxSubBucketDepth
-// levels.
+// limit of depth, a sub-bucket deeper than bucket.MaxSubBucketDepth
+// levels, or a transformations document of version 3.
 func ofSchema14(e entry) bool {
 	switch {
 	case e.IAM != nil && !e.IAM.SignedInAt.IsZero(),
 		e.PutSubBucketSettings != nil && e.PutSubBucketSettings.Settings.MaxDepth == bucket.UnlimitedSubBucketDepth,
-		e.PutSubBucket != nil && bucket.Depth(e.PutSubBucket.SubBucket.Name) > bucket.MaxSubBucketDepth:
+		e.PutSubBucket != nil && bucket.Depth(e.PutSubBucket.SubBucket.Name) > bucket.MaxSubBucketDepth,
+		e.SetBucketConfig != nil && e.SetBucketConfig.Kind == bucket.ConfigTransformations && transformationsOfVersion3(e.SetBucketConfig.Document):
 		return true
 	}
 	return false
+}
+
+// transformationsOfVersion3 reports whether a transformations document is
+// one of version 3 (PLAN Goal AQ). A document that is not read is none: it
+// is refused where it is applied, at any schema.
+func transformationsOfVersion3(document []byte) bool {
+	version, err := bucket.TransformationsDocumentVersion(document)
+	return err == nil && version == bucket.TransformationsVersion3
 }
 
 // recordSignIn keeps the time a user signed in at, unless the time kept is
@@ -144,28 +162,28 @@ func (s *Store) level() (byte, error) {
 	return level, err
 }
 
-// belowLevel14 wraps domain.ErrUnavailable while a member of the metadata
-// group does not know entry schema 14; what wraps it is said in words.
+// belowLevel14 is a ports.BelowLevelError, which wraps domain.ErrUnavailable,
+// while a member of the metadata group does not know entry schema 14; what
+// needs the level is said in words.
 func (s *Store) belowLevel14(what string) error {
 	level, err := s.level()
 	if err != nil {
 		return err
 	}
 	if level < entrySchema14 {
-		return fmt.Errorf("%w: the cluster is at metadata level %d, %s from %d", domain.ErrUnavailable, level, what, ports.Level14)
+		return &ports.BelowLevelError{At: int(level), Needs: ports.Level14, What: what}
 	}
 	return nil
 }
 
 // PutSignIn implements ports.SessionStore: from level 14 the session and the
-// time of the sign-in in one entry; below it the session alone.
+// time of the sign-in in one entry; below it the session alone. Which of the
+// two is written is decided where the entry is written for the level
+// (heldTo), at every attempt of propose: a leader that refuses schema 14
+// gets the session alone.
 func (s *Store) PutSignIn(ctx context.Context, session ports.Session, at time.Time, record audit.Record) error {
 	c := iamCmd{Session: sessionToRecord(session)}
-	level, err := s.level()
-	if err != nil {
-		return fmt.Errorf("raftmeta.PutSignIn: %w", err)
-	}
-	if level >= entrySchema14 && !at.IsZero() {
+	if !at.IsZero() {
 		c.SignedInAt = at.UTC()
 	}
 	return s.proposeIAM(ctx, "PutSignIn", cmdPutSession, c, record)
@@ -181,32 +199,52 @@ func (s *Store) GetSubBucketChainAccess(ctx context.Context, bucketName string, 
 		return ports.BucketAccess{}, fmt.Errorf("raftmeta.GetSubBucketChainAccess: %w", err)
 	}
 	var access ports.BucketAccess
-	err := s.view(ctx, func(tx *bbolt.Tx) error {
-		access = ports.BucketAccess{}
-		b, err := readBucket(tx, bucketName)
-		if err != nil {
-			return err
-		}
-		if b == nil {
-			return fmt.Errorf("%w: %s", domain.ErrBucketNotFound, bucketName)
-		}
-		if document := b.Config[bucket.ConfigPolicy]; len(document) > 0 {
-			access.Policy = append([]byte(nil), document...)
-		}
-		for _, path := range chain {
-			found, err := readSubBucket(tx, bucketName, path)
-			if err != nil {
-				return err
-			}
-			if found == nil {
-				return nil
-			}
-			access.SubBuckets = append(access.SubBuckets, *found)
-		}
-		return nil
+	err := s.view(ctx, func(tx *bbolt.Tx) (err error) {
+		access, err = readChainAccess(tx, bucketName, chain)
+		return err
 	})
 	if err != nil {
 		return ports.BucketAccess{}, fmt.Errorf("raftmeta.GetSubBucketChainAccess: %w", err)
+	}
+	return access, nil
+}
+
+// readChainAccess reads the policy of a bucket and the registered
+// sub-buckets of a chain, outermost first, down to the first that is not.
+// The bucket's record is decoded once and its sub-buckets opened once,
+// whatever the length of the chain: each level is one Get and the decode of
+// its own record. The error wraps domain.ErrBucketNotFound.
+func readChainAccess(tx *bbolt.Tx, bucketName string, chain []string) (ports.BucketAccess, error) {
+	var access ports.BucketAccess
+	b, err := readBucket(tx, bucketName)
+	if err != nil {
+		return ports.BucketAccess{}, err
+	}
+	if b == nil {
+		return ports.BucketAccess{}, fmt.Errorf("%w: %s", domain.ErrBucketNotFound, bucketName)
+	}
+	if document := b.Config[bucket.ConfigPolicy]; len(document) > 0 {
+		access.Policy = append([]byte(nil), document...)
+	}
+	if len(chain) == 0 {
+		return access, nil
+	}
+	subs, err := lazyNested(tx, subBucketsBucket(), bucketName, false)
+	if err != nil || subs == nil {
+		return access, err
+	}
+	for _, path := range chain {
+		raw := subs.Get([]byte(path))
+		if raw == nil {
+			break
+		}
+		var record subBucketRecord
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return ports.BucketAccess{}, fmt.Errorf("%w: stored sub-bucket: %w", domain.ErrIntegrity, err)
+		}
+		// The policy was decoded into memory of its own, not the
+		// transaction's: it is the caller's without another copy.
+		access.SubBuckets = append(access.SubBuckets, bucket.SubBucket{Name: record.Name, CreatedAt: record.CreatedAt, Policy: record.Policy})
 	}
 	return access, nil
 }

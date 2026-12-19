@@ -110,18 +110,27 @@ s3:
   domain: ""
   region: us-east-1
 
-# The Service of the S3 API, named after the release. ClusterIP by default:
-# how it is published is the operator's choice.
+# The Service of the S3 API, named after the release. A NodePort by default
+# (ADR-0048): S3 - TLS and SigV4, never plaintext - is reached from every
+# machine of the LAN at https://<any node's address>:30900, and inside the
+# cluster at https://<release>.<namespace>.svc.<clusterDomain>:9000 as
+# before. Its certificate (secrets.tls) must name the addresses and names
+# clients use. To keep S3 inside the cluster: type ClusterIP, nodePort null,
+# and networkPolicy.clientsFrom naming only the clients in the cluster.
 service:
-  type: ClusterIP
+  type: NodePort
   port: 9000
-  # Only with type NodePort or LoadBalancer.
-  nodePort: null
+  # Only with type NodePort or LoadBalancer. A NodePort belongs to one
+  # Service of the whole cluster: a second release in the same cluster names
+  # another (30000 to 32767), or null for one the cluster picks.
+  nodePort: 30900
   # Only with type NodePort or LoadBalancer: Local keeps the client's
   # address - the pods, the NetworkPolicy and the audit trail see the client,
   # not a machine of the cluster - and only machines that run a ready gateway
   # pod take traffic; Cluster spreads over every machine and hides the
-  # client. Empty: not rendered, the cluster's default (Cluster).
+  # client. Empty: not rendered, the cluster's default (Cluster). Set Local
+  # when networkPolicy.clientsFrom names client ranges (ipBlocks): with
+  # Cluster those clients arrive with a machine's address and are refused.
   externalTrafficPolicy: ""
   annotations: {}
 
@@ -210,10 +219,27 @@ podLabels: {}
 networkPolicy:
   enabled: true
   # Who may reach the S3 port: a list of NetworkPolicy peers (podSelector,
-  # namespaceSelector, ipBlock). Empty: nobody - name your clients, your
-  # ingress controller's namespace, or a network.
-  clientsFrom: []
-  # Who may reach the admin port, in the same form. Empty: nobody.
+  # namespaceSelector, ipBlock). By default every address and every pod of
+  # the cluster (ADR-0048): S3 authenticates every request (SigV4) over TLS,
+  # and admits no anonymous one unless a bucket policy grants it. Every
+  # address is written as its halves - a policy controller that keeps address
+  # blocks in kernel sets cannot hold a block of length 0 - and pods by
+  # namespaceSelector {}, since some controllers do not match pod addresses
+  # against ipBlocks. With externalTrafficPolicy Cluster a client reached
+  # through a NodePort is seen with a node's address, which these ranges
+  # hold too. Narrow it to your networks (ipBlock 192.0.2.0/24) and the
+  # namespaces of your clients; empty ([]) admits nobody. A range of client
+  # addresses needs service.externalTrafficPolicy: Local - with Cluster a
+  # client through a NodePort or LoadBalancer is seen with a node's address
+  # after source NAT, which a client range does not hold: it is refused.
+  clientsFrom:
+    - ipBlock: {cidr: 0.0.0.0/1}
+    - ipBlock: {cidr: 128.0.0.0/1}
+    - ipBlock: {cidr: "::/1"}
+    - ipBlock: {cidr: "8000::/1"}
+    - namespaceSelector: {}
+  # Who may reach the admin port, in the same form. Empty: nobody - it stays
+  # closed whatever clientsFrom says (ADR-0014: the console user admin/admin).
   adminFrom: []
   # Where the pods may ask for names.
   dns:

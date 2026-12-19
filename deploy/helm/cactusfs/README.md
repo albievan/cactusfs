@@ -170,15 +170,22 @@ repository ("Settings"); `extraEnv` passes one.
 
 ## Who may reach it
 
-Both Services are `ClusterIP` unless you say otherwise (`service.type`,
-`adminService.type`, with `nodePort`, `externalTrafficPolicy` and `annotations` for
-each); how they are published is yours to choose. The NetworkPolicy then decides who
-gets through, and by default nobody does:
+S3 is reachable from the LAN by default
+([ADR-0048](../../../docs/adr/0048-s3-reachable-on-the-lan.md)): the S3 Service is a
+`NodePort` on `30900` (`service.type`, `service.nodePort`), and
+`networkPolicy.clientsFrom` admits every address and every pod of the cluster to port
+9000. A machine of the LAN reaches it at `https://<any node's address>:30900`, a pod at
+`https://<release>.<namespace>.svc.cluster.local:9000` as before - over TLS, with every
+request signed (SigV4), and no anonymous request unless a bucket policy grants it. The
+admin Service stays a `ClusterIP` that nobody is admitted to (`adminService.type`,
+`networkPolicy.adminFrom`). Each Service has `type`, `nodePort`,
+`externalTrafficPolicy` and `annotations`; how they are published is yours to choose,
+and the NetworkPolicy decides who gets through:
 
 | Value | Opens |
 |---|---|
-| `networkPolicy.clientsFrom` | Port 9000 (S3) to the peers listed: `podSelector`, `namespaceSelector`, `ipBlock`. Empty: nobody |
-| `networkPolicy.adminFrom` | Port 9001 (admin API, console) to the peers listed, apart from S3. Empty: nobody |
+| `networkPolicy.clientsFrom` | Port 9000 (S3) to the peers listed: `podSelector`, `namespaceSelector`, `ipBlock`. Default: every address (`0.0.0.0/1`, `128.0.0.0/1`, `::/1`, `8000::/1`) and every pod (`namespaceSelector: {}`). Empty (`[]`): nobody |
+| `networkPolicy.adminFrom` | Port 9001 (admin API, console) to the peers listed, apart from S3. Empty, the default: nobody |
 | `networkPolicy.dns` | Where the pods may ask for names (port 53) |
 | `networkPolicy.egressTo` | What else the pods may reach, as rules of peers and TCP ports, each rendered as one egress rule: Vault, a collector of traces (`otlpEndpoint`), the release source, the webhooks and NATS servers of notification targets (below), and the mail relay of Settings > Email (its port, 587 or 465; for a provider whose addresses change, such as Gmail, every address on that port only). A rule adds to the default deny and takes nothing from it; the chart refuses a rule without peers or without ports - either would open every address or every port - a port outside 1 to 65535 or given by name, an `ipBlock` that is not an address range, and any field but `to` and `ports` |
 
@@ -198,8 +205,44 @@ things to know:
   `ipBlock` of `clientsFrom` or `adminFrom` means clients; only machines that run a
   ready gateway pod then take traffic. With `Cluster`, the cluster's default, a machine
   forwards with source NAT and the pods may see a machine's address instead
-  ([docs/load-balancing.md](../../../docs/load-balancing.md)). `deploy/deploy.sh`
+  ([docs/load-balancing.md](../../../docs/load-balancing.md)) - which the default
+  `clientsFrom` admits too, so S3 answers on every machine. **Narrowing
+  `clientsFrom` (or `adminFrom`) to the ranges of your clients needs
+  `externalTrafficPolicy: Local`** on the Service that publishes the port: with
+  `Cluster` the source NAT makes a client look like a machine of the cluster, which a
+  client range does not hold, so the client is refused. `deploy/deploy.sh`
   sets `Local` on every Service it publishes.
+
+**Clients on the LAN verify the certificate.** The certificate of `secrets.tls` must
+name what LAN clients use: the addresses (or a DNS name) of the machines they reach the
+NodePort on, beside `<release>.<namespace>.svc.cluster.local` for clients in the
+cluster. A client trusts its CA (`--ca-bundle` for the aws CLI); nothing turns
+verification off. `kubectl get nodes -o wide` lists the machines' addresses.
+
+**Keeping S3 closed.** `service.type=ClusterIP`, `service.nodePort=null` and
+`networkPolicy.clientsFrom=[]` (or the peers of your clients only - with
+`service.externalTrafficPolicy: Local` for client ranges on a published Service) take S3 off the LAN,
+as the chart had it before ADR-0048 (`ci/closed-values.yaml`). An upgrade of a release
+installed before then takes the new defaults unless its values say otherwise.
+
+**Another release in the same cluster.** A NodePort belongs to one Service of the whole
+cluster: a second release names another `service.nodePort` (30000 to 32767), or `null`
+for one the cluster picks.
+
+**A product that installs this chart in its own namespace.** It keeps reaching S3 at
+`https://<release>.<namespace>.svc.cluster.local:9000`, and machines of the LAN reach
+the same S3 at `https://<node address>:30900` with no value set. It puts the node
+addresses (or a name of the LAN) in its `secrets.tls` certificate, and gives LAN clients
+its CA. To take S3 off the LAN it sets the three values of "Keeping S3 closed" and
+admits its own namespace:
+
+```yaml
+service: {type: ClusterIP, nodePort: null}
+networkPolicy:
+  clientsFrom:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: <its namespace>}
+```
 
 **Notification targets** ([ADR-0025](../../../docs/adr/0025-bucket-notifications.md)).
 The node that leads connects to every webhook and NATS server that is defined as a

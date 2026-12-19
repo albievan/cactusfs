@@ -716,7 +716,7 @@ type setting struct {
 }
 
 var (
-	settingLine = regexp.MustCompile(`^deploy: setting ([A-Z][A-Z0-9_]*)=(.*) \((flag|file|default)\)$`)
+	settingLine = regexp.MustCompile(`^deploy: setting ([A-Z][A-Z0-9_]*)=(.*) \((flag|file|default|default on a ClusterIP)\)$`)
 	nodeLine    = regexp.MustCompile(`^deploy: node setting (CACTUSFS_[A-Z0-9_]+=.*)$`)
 )
 

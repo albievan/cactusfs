@@ -28,13 +28,15 @@ import (
 )
 
 // Entry schema 14 (PLAN AP.3, ADR-0047): the last sign-in of a user, and
-// sub-buckets without a limit of depth.
+// sub-buckets without a limit of depth; and (PLAN Goal AQ) transformations
+// with sub-buckets around their item, a document of version 3.
 
 const schema14File = "schema14.golden.txt"
 
 // schema14Names are the entries the golden file pins, in its order.
 var schema14Names = []string{
 	"session.put of a sign-in", "subbucket.settings.put without a limit", "subbucket.put of 16 levels",
+	"bucket.config.put of transformations of version 3",
 }
 
 // schema14At is the time of the golden file's entries.
@@ -59,22 +61,39 @@ func subPutIn(bucketName, path string) entry {
 	return entry{Type: cmdPutSubBucket, PutSubBucket: &subBucketCmd{Bucket: bucketName, Create: true, SubBucket: subBucketRecord{Name: path, CreatedAt: schema14At}}}
 }
 
+// transformDocAround is the canonical document of the sample
+// transformations, copying into target with a target prefix and a target
+// suffix around the item: a document of version 3 (PLAN Goal AQ).
+func transformDocAround(t testing.TB, target, prefix, suffix string) []byte {
+	t.Helper()
+	around := porttest.SampleTransformations(target)
+	around.Version, around.Rules[0].TargetPrefix, around.Rules[0].TargetSuffix = bucket.TransformationsVersion3, prefix, suffix
+	document, err := around.Document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return document
+}
+
 // schema14Entries are the entries the golden file pins, by name.
-func schema14Entries() map[string]entry {
+func schema14Entries(t testing.TB) map[string]entry {
+	t.Helper()
 	return map[string]entry{
 		"session.put of a sign-in":               signInPut("alice", "token-hash", schema14At),
 		"subbucket.settings.put without a limit": settingsPut(bucket.UnlimitedSubBucketDepth),
 		"subbucket.put of 16 levels":             subPutIn("items", sixteenLevels),
+		"bucket.config.put of transformations of version 3": configEntry("items", bucket.ConfigTransformations,
+			transformDocAround(t, "items", "north/aisle-2", "photos")),
 	}
 }
 
 // schema14Lines is what the golden file holds: each entry as it is written,
-// then the sign-in, the settings and the sub-bucket they made, as they are
-// stored.
+// then the sign-in, the settings and the transformations they made, as they
+// are stored.
 func schema14Lines(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	entries := schema14Entries()
+	entries := schema14Entries(t)
 	for _, name := range schema14Names {
 		data, err := encodeEntry(entries[name], entrySchema14)
 		if err != nil {
@@ -91,6 +110,9 @@ func schema14Lines(t *testing.T) string {
 			t.Fatalf("level %d: %v", i, r.err)
 		}
 	}
+	// The entries of schema 14 are stamped from schema14At on: the time of
+	// the sign-in is held to the time of its entry.
+	m.at = schema14At.Add(-time.Second)
 	for _, name := range schema14Names {
 		if r := m.as(entrySchema14, entries[name]); r.err != nil {
 			t.Fatalf("%s: %v", name, r.err)
@@ -99,6 +121,11 @@ func schema14Lines(t *testing.T) string {
 	if err := m.f.view(func(tx *bbolt.Tx) error {
 		fmt.Fprintf(&b, "record\tsign-in\t%s\n", tx.Bucket(userSignInsBucket()).Get([]byte("alice")))
 		fmt.Fprintf(&b, "record\tsub-bucket settings\t%s\n", tx.Bucket(subBucketSettingsBucket()).Get(subBucketSettingsKey()))
+		items, err := readBucket(tx, "items")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "record\ttransformations of version 3\t%s\n", items.Config[bucket.ConfigTransformations])
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -108,10 +135,11 @@ func schema14Lines(t *testing.T) string {
 
 // TestTheEntriesOfSchema14ArePinned: the bytes of every entry schema 14
 // added, and of the stored sign-in and settings, are those of the golden
-// file; each entry needs schema 14 and is written as 14 at level 13 - where
-// it is refused - and at 14; the release of schema 13 cannot read one, and
-// this binary reads no time of a sign-in in an entry that claims an older
-// schema; and what schema 13 said is written as before.
+// file; each entry needs schema 14 and is written as 14 at 14; at level 13
+// the settings and the deep path are written as 14 - and refused there - and
+// the sign-in as its session alone; the release of schema 13 cannot read
+// one, and this binary reads no time of a sign-in in an entry that claims an
+// older schema; and what schema 13 said is written as before.
 func TestTheEntriesOfSchema14ArePinned(t *testing.T) {
 	t.Parallel()
 	raw, err := fs.ReadFile(os.DirFS("testdata"), schema14File)
@@ -121,12 +149,20 @@ func TestTheEntriesOfSchema14ArePinned(t *testing.T) {
 	if got := schema14Lines(t); got != string(raw) {
 		t.Errorf("the entries of schema 14 are written as\n%s\nthe golden file says\n%s", got, raw)
 	}
-	for name, e := range schema14Entries() {
+	for name, e := range schema14Entries(t) {
 		if got := versionOf(e); got != entrySchema14 {
 			t.Errorf("versionOf(%s) = %d, want %d", name, got, entrySchema14)
 		}
 		for _, level := range []byte{entrySchema13, entrySchema14} {
-			if _, schema := written(e, level); schema != entrySchema14 {
+			held, schema := written(e, level)
+			if e.IAM != nil && level < entrySchema14 {
+				// The sign-in is written as its session alone (heldTo).
+				if !held.IAM.SignedInAt.IsZero() || schema >= entrySchema14 || !reflect.DeepEqual(held.IAM.Session, e.IAM.Session) {
+					t.Errorf("%s is written at level %d as schema %d with %+v", name, level, schema, *held.IAM)
+				}
+				continue
+			}
+			if schema != entrySchema14 {
 				t.Errorf("%s is written as schema %d at level %d", name, schema, level)
 			}
 		}
@@ -208,8 +244,10 @@ func TestTheGoldenFilesOfSchema13AndBeforeAreUnchanged(t *testing.T) {
 }
 
 // schema14Frozen is the SHA-256 of testdata/schema14.golden.txt as it stood
-// when schema 14 was announced (PLAN AP.3).
-const schema14Frozen = "a6284986d75ca7c32a32b3629e1c01036ccccbc76c39c22fd1490a1157e29cc4"
+// when schema 14 was announced (PLAN AP.3), with the document of version 3
+// that PLAN Goal AQ added to schema 14 before any release of it (regenerated
+// by TestWriteSchema14Golden; the sum of AP.3 was a6284986…29cc4).
+const schema14Frozen = "b78c76a364966e5a284d2d7df845babd9138d728ad742b03914b612df44f63ba"
 
 // TestTheGoldenFileOfSchema14IsFrozen: the file that pins the entries and
 // the stored records of schema 14 is the bytes it was when schema 14 was
@@ -350,6 +388,9 @@ func lastSignInOf(t *testing.T, f *fsm, user string) time.Time {
 func TestASignInIsRecordedWhereItIsApplied(t *testing.T) {
 	t.Parallel()
 	m := newMachine11(t)
+	// The leader's time is a day after every sign-in of this test, which
+	// is held to it only in TestASignInIsHeldToTheTimeOfItsEntry.
+	m.at = schema14At.Add(24 * time.Hour)
 	alice := iam.User{Name: "alice", CreatedAt: schema14At.Add(-time.Hour)}
 	m.ok11(userPut(alice, true))
 	plain := entry{Type: cmdPutSession, IAM: &iamCmd{Session: &sessionRecord{TokenHash: "lease", User: "alice", ExpiresAt: schema14At}}}
@@ -434,12 +475,89 @@ func TestASignInIsRecordedWhereItIsApplied(t *testing.T) {
 	}
 }
 
+// TestASignInIsHeldToTheTimeOfItsEntry: the time of a sign-in is the
+// gateway's clock, held to the leader's time of its entry - which never goes
+// back - so that a gateway whose clock runs ahead cannot keep it in the
+// future, where later sign-ins would not move it. A clock behind the
+// leader's is kept as it is; an entry without a time keeps the time it says.
+func TestASignInIsHeldToTheTimeOfItsEntry(t *testing.T) {
+	t.Parallel()
+	m := newMachine11(t)
+	m.ok11(userPut(iam.User{Name: "alice", CreatedAt: schema14At.Add(-time.Hour)}, true))
+	tests := []struct {
+		name    string
+		leader  time.Time // the stamp the leader gives the entry
+		gateway time.Time // the gateway's clock: SignedInAt
+		want    time.Time
+	}{
+		{"a gateway behind the leader", schema14At.Add(time.Minute), schema14At, schema14At},
+		{"a gateway a year ahead", schema14At.Add(time.Hour), schema14At.Add(365 * 24 * time.Hour), schema14At.Add(time.Hour)},
+		{"a later sign-in after the one ahead", schema14At.Add(2 * time.Hour), schema14At.Add(2*time.Hour - time.Second), schema14At.Add(2*time.Hour - time.Second)},
+		// The leader's clock jumps back: the state's time does not, and
+		// the gateway ahead is held to that.
+		{"a leader whose clock went back", schema14At, schema14At.Add(365 * 24 * time.Hour), schema14At.Add(2 * time.Hour)},
+	}
+	for i, tt := range tests {
+		m.at = tt.leader.Add(-time.Second)
+		if r := m.as(entrySchema14, signInPut("alice", fmt.Sprintf("h%d", i), tt.gateway)); r.err != nil {
+			t.Fatalf("%s: %v", tt.name, r.err)
+		}
+		if at := lastSignInOf(t, m.f, "alice"); !at.Equal(tt.want) {
+			t.Errorf("%s: alice signed in at %v, want %v", tt.name, at, tt.want)
+		}
+	}
+	// An entry of schema 14 without a time: the time it says.
+	m.ok11(userPut(iam.User{Name: "bob", CreatedAt: schema14At}, true))
+	data, err := encodeEntry(signInPut("bob", "bob", schema14At.Add(365*24*time.Hour)), entrySchema14)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.index++
+	if r := result(t, m.f.Apply(&raft.Log{Index: m.index, Type: raft.LogCommand, Data: data})); r.err != nil || r.fatal {
+		t.Fatalf("a sign-in without a time = %v", r.err)
+	}
+	if at := lastSignInOf(t, m.f, "bob"); !at.Equal(schema14At.Add(365 * 24 * time.Hour)) {
+		t.Errorf("a sign-in without a time recorded %v", at)
+	}
+}
+
+// TestASignInIsHeldToItsSessionBelowLevel14: below level 14 a sign-in is
+// written as its session alone, whichever level PutSignIn saw - also on the
+// attempt propose makes after the leader refused schema 14 - and the
+// caller's entry is not changed; at 14 it is written whole, in schema 14.
+func TestASignInIsHeldToItsSessionBelowLevel14(t *testing.T) {
+	t.Parallel()
+	e := signInPut("alice", "h", schema14At)
+	before := fmt.Sprintf("%+v", *e.IAM)
+	for level := byte(entrySchemaVersion); level <= entrySchema14; level++ {
+		held := heldTo(e, level)
+		schema := writtenAt(held, versionOf(held), level)
+		if level < entrySchema14 {
+			if !held.IAM.SignedInAt.IsZero() || schema > level || !reflect.DeepEqual(held.IAM.Session, e.IAM.Session) {
+				t.Errorf("at level %d the sign-in is written as schema %d with %+v", level, schema, *held.IAM)
+			}
+		} else if !held.IAM.SignedInAt.Equal(schema14At) || schema != entrySchema14 {
+			t.Errorf("at level 14 the sign-in is written as schema %d with %+v", schema, *held.IAM)
+		}
+		if after := fmt.Sprintf("%+v", *e.IAM); after != before {
+			t.Fatalf("heldTo changed the caller's entry:\n%s\n%s", before, after)
+		}
+	}
+	// What propose does after a refusal of schema 14: the next attempt is
+	// below it, and a session without a time is of no newer schema.
+	held := heldTo(e, entrySchema13)
+	if version := writtenAt(held, versionOf(held), entrySchema13); version > entrySchema13 {
+		t.Errorf("after a refusal of 14 the sign-in needs schema %d", version)
+	}
+}
+
 // TestSnapshotCarriesTheSignIns: a snapshot holds the last sign-ins and the
 // settings without a limit, and a state restored from it reads them alike.
 func TestSnapshotCarriesTheSignIns(t *testing.T) {
 	t.Parallel()
 	source := newMachine11(t)
 	source.ok11(userPut(iam.User{Name: "alice", CreatedAt: schema14At.Add(-time.Hour)}, true))
+	source.at = schema14At.Add(-time.Second) // the sign-in's entry is stamped schema14At
 	if r := source.as(entrySchema14, signInPut("alice", "h", schema14At)); r.err != nil {
 		t.Fatal(r.err)
 	}

@@ -2813,8 +2813,9 @@ type SubBucketPage struct {
 	NextStartAfter *string `json:"next_start_after,omitempty"`
 }
 
-// SubBucketParentValue The path of a sub-bucket that can hold sub-buckets (ADR-0039): 1 to 14 segments joined by `/`, each a
-// name a sub-bucket can have.
+// SubBucketParentValue The path of a sub-bucket that can hold sub-buckets (ADR-0039, ADR-0047): segments joined by `/`, each a
+// name a sub-bucket can have, at most 957 bytes. Below metadata level 14, or while the deployment's maximum
+// depth is set, a parent is at most 14 segments.
 type SubBucketParentValue = string
 
 // SubBucketPathValue The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,
@@ -3143,7 +3144,9 @@ type TransformOwner struct {
 // `pattern` is copied into `target_bucket` as `<item>/<uuid>.<extension>` (`<item>/<uuid>` without an
 // extension), into the sub-bucket of the item, created when it is missing. With `target_sub_bucket` the
 // copy goes under it, `<target_sub_bucket>/<item>/<uuid>.<extension>`, and the item's sub-bucket is
-// nested in it (ADR-0045).
+// nested in it (ADR-0045). With `target_prefix` and `target_suffix` (PLAN Goal AQ) the copy goes to
+// `[<target_sub_bucket>/][<target_prefix>/]<item>[/<target_suffix>]/<uuid>.<extension>`, each part that
+// is left out not there.
 type TransformRule struct {
 	// Enabled Whether the rule is carried out. A rule that is not copies nothing.
 	Enabled bool `json:"enabled"`
@@ -3171,10 +3174,23 @@ type TransformRule struct {
 	// TargetBucket The bucket the copies go to; it may be the bucket itself.
 	TargetBucket string `json:"target_bucket"`
 
+	// TargetPrefix Sub-buckets between `target_sub_bucket` (or the bucket itself) and the item (PLAN Goal AQ): one or
+	// more names a sub-bucket can have, joined by `/`. Each level is created when it is missing, as the
+	// rules' owner; it need not be there when the rule is saved. Left out, or sent empty, there is none.
+	// With the item and `target_suffix` the path of sub-buckets is at most 959 bytes. Needs metadata
+	// level 14.
+	TargetPrefix *string `json:"target_prefix,omitempty"`
+
 	// TargetSubBucket The path of the sub-bucket of `target_bucket` the copies go into (ADR-0045): 1 to 14 segments joined by
 	// `/`, each a name a sub-bucket can have. Left out, the bucket itself. It must be there when the rule
 	// is saved. Needs metadata level 12.
 	TargetSubBucket *string `json:"target_sub_bucket,omitempty"`
+
+	// TargetSuffix Sub-buckets below the item, which the copies go into (PLAN Goal AQ): one or more names a sub-bucket
+	// can have, joined by `/`. Each level is created when it is missing, as the rules' owner. Left out, or
+	// sent empty, there is none. With `target_sub_bucket`, `target_prefix` and the item the path of
+	// sub-buckets is at most 959 bytes. Needs metadata level 14.
+	TargetSuffix *string `json:"target_suffix,omitempty"`
 }
 
 // TransformRuleID The ID of a name transformation's rule: 32 lower-case hex characters, given by the server when the rule
@@ -3210,7 +3226,8 @@ type TransformSkip struct {
 	// a new object whose copy kept failing for a reason that may heal, 10 times in a row and for 24 hours,
 	// and is not tried again (a run over the bucket may copy it); `no_target_sub_bucket` - the rule's target
 	// sub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's
-	// sub-bucket would be deeper than the deployment allows now; `too_large` - the object is larger than
+	// sub-bucket, or a level of the rule's target prefix or suffix, would be deeper than the deployment
+	// allows now; `too_large` - the object is larger than
 	// the upload limit of the rules' owner (ADR-0046). More reasons may be added; a client shows one it
 	// does not know as it is.
 	Reason string `json:"reason"`
@@ -3288,11 +3305,19 @@ type TransformTest struct {
 	TargetBucket string  `json:"target_bucket"`
 
 	// TargetKey When it matched, the shape of the copy's key, with `00000000-0000-8000-8000-000000000000` for the
-	// UUID a write is given. It begins with `target_sub_bucket` and a slash when the rule has one.
+	// UUID a write is given. It begins with `target_sub_bucket` and a slash when the rule has one, and
+	// has `target_prefix` before the item and `target_suffix` after it when the rule has them:
+	// `[<target_sub_bucket>/][<target_prefix>/]<item>[/<target_suffix>]/<uuid>[.<extension>]`.
 	TargetKey *string `json:"target_key,omitempty"`
+
+	// TargetPrefix The rule's target prefix (PLAN Goal AQ); absent when it has none.
+	TargetPrefix *string `json:"target_prefix,omitempty"`
 
 	// TargetSubBucket The rule's target sub-bucket (ADR-0045); absent when the copies go into the bucket itself.
 	TargetSubBucket *string `json:"target_sub_bucket,omitempty"`
+
+	// TargetSuffix The rule's target suffix (PLAN Goal AQ); absent when it has none.
+	TargetSuffix *string `json:"target_suffix,omitempty"`
 }
 
 // TransformTestRequest defines model for TransformTestRequest.

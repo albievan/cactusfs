@@ -77,7 +77,7 @@ k8s_published() {
 k8s_ranges_valid() {
 	_k_list=$(setting "$1")
 	case $_k_list in
-	'' | any) return 0 ;;
+	'' | any | none) return 0 ;;
 	,* | *, | *,,*) bad "$1" "has an empty entry: write ranges separated by single commas, or 'any'" ;;
 	esac
 	_k_bad=$(printf '%s\n' "$_k_list" | tr ',' '\n' | awk '
@@ -176,17 +176,25 @@ k8s_helm_image() {
 }
 
 # k8s_validate: the settings of a Kubernetes target, before anything is
-# asked of the cluster. Reaching it (ADR-0033 section 8): a Service that is
-# published outside the cluster needs the ranges that may reach it; the
-# admin Service stays a ClusterIP, closed, unless both its type and its
-# ranges are said.
+# asked of the cluster. Reaching it (ADR-0033 section 8, ADR-0048): S3 is a
+# NodePort open to any address by default; a Service that is published
+# outside the cluster needs the ranges that may reach it, and none is
+# refused there; on a ClusterIP, a K8S_S3_ALLOW_FROM not said is none
+# (env_s3_allow_default), and the run says so; the admin Service stays a
+# ClusterIP, closed, unless both its type and its ranges are said.
 k8s_validate() {
 	_k_s3=$(setting K8S_SERVICE_TYPE)
 	if k8s_published "$_k_s3"; then
-		[ -n "$(setting K8S_S3_ALLOW_FROM)" ] ||
-			refuse "K8S_SERVICE_TYPE=$_k_s3 publishes S3 outside the cluster: K8S_S3_ALLOW_FROM must say who may reach it - address ranges separated by commas, such as 192.0.2.0/24, or 'any' (ADR-0033 section 8)"
+		case $(setting K8S_S3_ALLOW_FROM) in
+		'' | none)
+			refuse "K8S_SERVICE_TYPE=$_k_s3 publishes S3 outside the cluster: K8S_S3_ALLOW_FROM must say who may reach it - address ranges separated by commas, such as 192.0.2.0/24, or 'any', the default (ADR-0033 section 8, ADR-0048); to keep S3 inside the cluster, say K8S_SERVICE_TYPE=ClusterIP"
+			;;
+		esac
 	else
 		[ -z "$(setting K8S_NODE_PORT)" ] || refuse "K8S_NODE_PORT goes with K8S_SERVICE_TYPE=NodePort or LoadBalancer, not $_k_s3"
+		if [ "$(lookup "$SOURCES" K8S_S3_ALLOW_FROM)" = "default on a ClusterIP" ]; then
+			say "K8S_SERVICE_TYPE=ClusterIP without K8S_S3_ALLOW_FROM: S3 admits no client from outside the deployment, as before ADR-0048 - set K8S_S3_ALLOW_FROM=any for every pod and machine of the cluster, or the ranges that may reach it"
+		fi
 	fi
 	_k_admin=$(setting K8S_ADMIN_SERVICE_TYPE)
 	if k8s_published "$_k_admin"; then
@@ -229,16 +237,20 @@ k8s_q() {
 # of ipBlocks at the indentation of a value under networkPolicy. "any" is
 # every address, written as halves (a policy controller that keeps blocks in
 # kernel sets cannot hold one of length 0: docs/load-balancing.md); a lone
-# address is a block of one.
+# address is a block of one; none (K8S_S3_ALLOW_FROM's) is nobody. With
+# "pods" as the second argument, "any" is every pod of the cluster too
+# (namespaceSelector {}), as the chart's default for S3 is (ADR-0048): a
+# policy controller need not match pod addresses against ipBlocks.
 k8s_peers() {
 	_k_list=$(setting "$1")
 	case $_k_list in
-	'') printf ' []\n' ;;
+	'' | none) printf ' []\n' ;;
 	any)
 		printf '\n'
 		for _k_cidr in 0.0.0.0/1 128.0.0.0/1 ::/1 8000::/1; do
 			printf '    - ipBlock: {cidr: %s}\n' "$(k8s_q "$_k_cidr")"
 		done
+		[ "${2:-}" != pods ] || printf '    - namespaceSelector: {}\n'
 		;;
 	*)
 		printf '\n'
@@ -375,7 +387,7 @@ k8s_values() {
 		k8s_values_settings
 		printf 'networkPolicy:\n'
 		printf '  clientsFrom:'
-		k8s_peers K8S_S3_ALLOW_FROM
+		k8s_peers K8S_S3_ALLOW_FROM pods
 		printf '  adminFrom:'
 		k8s_peers K8S_ADMIN_ALLOW_FROM
 		# Where else the pods may go: Vault, and what K8S_EGRESS_TO and

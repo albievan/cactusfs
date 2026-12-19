@@ -98,9 +98,13 @@ is kept to show how it came to be. The files of schemas 7 to 12 are unchanged
 announced entry schema 14 (`MetadataVersion = 14`, ADR-0047): a `session.put` carrying
 `signed_in_at`, a `subbucket.settings.put` without a limit of depth (`max_depth` 0) and a
 `subbucket.put` of 16 levels, and - as they are stored - the record of a user's last
-sign-in (`usersignins/<name>`) and of the settings without a limit. A `session.put`
-without a sign-in, settings of 1 to 15 and a path of 15 levels or fewer are written as
-before. `TestTheEntriesOfSchema14ArePinned` holds the code to it and
+sign-in (`usersignins/<name>`) and of the settings without a limit. PLAN Goal AQ added,
+before schema 14 was released, a `bucket.config.put` of a transformations document of
+version 3 (a rule with `target_prefix` and `target_suffix`) and the document as it is
+stored; the file was written again by its writer then, and its SHA-256 moved with it -
+once, within the unreleased schema. A `session.put` without a sign-in, settings of 1 to
+15, a path of 15 levels or fewer and transformations documents of versions 1 and 2 are
+written as before. `TestTheEntriesOfSchema14ArePinned` holds the code to it and
 `TestTheGoldenFileOfSchema14IsFrozen` holds it to its SHA-256; the writer
 `TestWriteSchema14Golden` (`schema14_golden_gen_test.go`) is kept to show how it came to
 be. The files of schemas 7 to 13 are unchanged

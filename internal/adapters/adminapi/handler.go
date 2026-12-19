@@ -1036,10 +1036,17 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 			p.detail = mailTestDetail(mailTest.Failure)
 		}
 		if errors.Is(err, domain.ErrTooManyBuckets) {
-			// One of the two failures of this kind a caller is told about, in
+			// One of the failures of this kind a caller is told about, in
 			// words of this adapter: it tells nothing of what is inside,
 			// and without it the caller would wait for what does not pass.
 			p.detail = detailTooManyBuckets
+		}
+		var below *ports.BelowLevelError
+		if errors.As(err, &below) {
+			// A rolling upgrade under way, not a fault: the levels are no
+			// secret (GET /settings says the cluster's), and the console
+			// says from them what waits for the upgrade (ADR-0047).
+			p.detail = below.Detail()
 		}
 	case p.status == http.StatusUnauthorized:
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cactusfs"`)

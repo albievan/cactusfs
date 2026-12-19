@@ -70,7 +70,8 @@ func applySetBucketConfig(tx *bbolt.Tx, cmd bucketConfigCmd, now applied) (apply
 	if cmd.Kind == bucket.ConfigTransformations {
 		// The document the state machine appends the rows of the
 		// transformations by (schema 11, ADR-0044): taken in its canonical
-		// form only, and of version 2 only from schema 12 (ADR-0045); its
+		// form only, of version 2 only from schema 12 (ADR-0045) and of
+		// version 3 only from schema 14 (PLAN Goal AQ); its
 		// cursor is made with the first and goes with the last.
 		if refused := checkTransformations(tx, b, cmd.Document, now); refused != nil {
 			return *refused, nil
@@ -157,6 +158,15 @@ func (s *Store) SetBucketConfig(ctx context.Context, name, kind string, document
 			_, err = bucket.ParseTransformations(document)
 		}
 		if err != nil {
+			return fmt.Errorf("raftmeta.SetBucketConfig: %w", err)
+		}
+	}
+	if kind == bucket.ConfigTransformations && transformationsOfVersion3(document) {
+		// Sub-buckets around a transformation's item are of schema 14
+		// (PLAN Goal AQ): below it nothing is proposed, and the caller is
+		// told the level in words. (propose would refuse it as well, for
+		// its schema.)
+		if err := s.belowLevel14("sub-buckets around a transformation's item"); err != nil {
 			return fmt.Errorf("raftmeta.SetBucketConfig: %w", err)
 		}
 	}

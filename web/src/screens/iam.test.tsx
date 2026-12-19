@@ -7,6 +7,7 @@ import { SIZE_RULE } from '../ui/size';
 import { LIMIT_BELOW_LEVEL_13 } from '../ui/userHelp';
 import { ApiKeys } from './ApiKeys';
 import { GroupsScreen } from './GroupsScreen';
+import { NewUserScreen } from './NewUserScreen';
 import { PoliciesScreen } from './PoliciesScreen';
 import { RoleScreen } from './RoleScreen';
 import { RolesScreen } from './RolesScreen';
@@ -25,6 +26,12 @@ function user(overrides: object = {}) {
     created_at: CREATED,
     ...overrides,
   };
+}
+
+/** Shows the page that makes a user (PLAN AP.7, `#/users?new`), its form once it is there. */
+async function renderNewUser() {
+  render(<NewUserScreen />);
+  await screen.findByRole('heading', { name: 'Create a user', level: 1 });
 }
 
 function typeInto(label: string, value: string) {
@@ -158,13 +165,12 @@ describe('users', () => {
 
   it('creates a user with roles, groups and a password', async () => {
     const api = fakeApi({
-      'GET /users': () => json(200, []),
       'GET /roles': () => json(200, ROLE_LIST),
       'GET /groups': () => json(200, GROUP_LIST),
       'POST /users': () => json(201, user()),
     });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    // The form is on a page of its own (PLAN AP.7).
+    await renderNewUser();
 
     typeInto('User name', 'bob');
     typeInto('Password', 'a long enough password');
@@ -176,8 +182,9 @@ describe('users', () => {
     pick('Groups', 'ops');
     fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
 
+    // Made: back to the list, which says so (PLAN AP.7).
     await waitFor(() => {
-      expect(api.callsTo('GET', '/users')).toHaveLength(2);
+      expect(window.location.hash).toBe('#/users?created=bob');
     });
     expect(body(api.callsTo('POST', '/users')[0])).toEqual({
       name: 'bob',
@@ -189,17 +196,18 @@ describe('users', () => {
 
   it('leaves the password out when none is typed, and leaves judging it to the API', async () => {
     const api = fakeApi({
-      'GET /users': () => json(200, []),
       'POST /users': () => problem(400, 'Invalid request', 'name does not match the pattern.'),
     });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    await renderNewUser();
 
     typeInto('User name', '!bob');
     fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
 
     expect((await screen.findByRole('alert')).textContent).toContain('name does not match the pattern.');
     expect(body(api.callsTo('POST', '/users')[0])).toEqual({ name: '!bob', roles: [], groups: [] });
+    // Refused: the form stays, with what was typed.
+    expect(window.location.hash).toBe('');
+    expect((screen.getByLabelText('User name') as HTMLInputElement).value).toBe('!bob');
   });
 
   it('changes roles, groups, status and password of a user', async () => {
@@ -542,12 +550,10 @@ describe('the user page in sections (PLAN AN.1)', () => {
 describe('the create-user form in sections (PLAN AN.1)', () => {
   it('has Account, Access and Sign-in, with help under the fields and no groups said as none yet', async () => {
     fakeApi({
-      'GET /users': () => json(200, []),
       'GET /roles': () => json(200, ROLE_LIST),
       'GET /groups': () => json(200, []),
     });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    await renderNewUser();
 
     for (const name of ['Account', 'Access', 'Sign-in']) {
       expect(screen.getByRole('region', { name })).toBeDefined();
@@ -559,9 +565,8 @@ describe('the create-user form in sections (PLAN AN.1)', () => {
   });
 
   it('shows and hides the password typed', async () => {
-    fakeApi({ 'GET /users': () => json(200, []) });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    fakeApi();
+    await renderNewUser();
 
     const field = screen.getByLabelText('Password') as HTMLInputElement;
     expect(field.type).toBe('password');
@@ -585,12 +590,10 @@ describe("a user's upload limit (PLAN AM.7)", () => {
 
   it('is optional on the create form: empty sends none, and the default is the placeholder', async () => {
     const api = fakeApi({
-      'GET /users': () => json(200, []),
       'GET /settings/uploads': () => json(200, { default_max_upload_bytes: 5 * 1024 ** 4 }),
       'POST /users': () => json(201, user()),
     });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    await renderNewUser();
 
     expect(within(screen.getByRole('region', { name: 'Limits' })).getByLabelText('Max upload size')).toBeDefined();
     await waitFor(() => {
@@ -607,11 +610,9 @@ describe("a user's upload limit (PLAN AM.7)", () => {
 
   it('sends a limit typed on the create form in bytes, and says the exact bytes under it', async () => {
     const api = fakeApi({
-      'GET /users': () => json(200, []),
       'POST /users': () => json(201, user({ max_upload_bytes: 512 * MIB })),
     });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    await renderNewUser();
 
     // The default could not be read: it is named without a figure.
     expect(amount().placeholder).toBe("The deployment's default");
@@ -630,16 +631,15 @@ describe("a user's upload limit (PLAN AM.7)", () => {
       groups: [],
       max_upload_bytes: 512 * MIB,
     });
-    // Made: the field is emptied with the others.
+    // Made: back to the list, which says so (PLAN AP.7) - the form is left, not emptied.
     await waitFor(() => {
-      expect(amount().value).toBe('');
+      expect(window.location.hash).toBe('#/users?created=bob');
     });
   });
 
   it('sends no create whose limit is not a size, and says the rule', async () => {
-    const api = fakeApi({ 'GET /users': () => json(200, []) });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    const api = fakeApi();
+    await renderNewUser();
 
     typeInto('User name', 'bob');
     for (const [typed, chosen] of [
@@ -659,11 +659,9 @@ describe("a user's upload limit (PLAN AM.7)", () => {
 
   it('says a create with a limit refused with 503 is of a deployment below level 13', async () => {
     fakeApi({
-      'GET /users': () => json(200, []),
       'POST /users': () => refusal(503, 'Unavailable', 'Service unavailable'),
     });
-    render(<UsersScreen />);
-    await screen.findByText('There are no users yet.');
+    await renderNewUser();
     typeInto('User name', 'bob');
     typeInto('Max upload size', '8');
     fireEvent.click(screen.getByRole('button', { name: 'Create user' }));

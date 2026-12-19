@@ -13,6 +13,7 @@ import { RoleScreen } from './RoleScreen';
 import { RolesScreen } from './RolesScreen';
 import { SearchScreen } from './SearchScreen';
 import { MailSettingsCard } from './MailSettings';
+import { NewUserScreen } from './NewUserScreen';
 import { SettingsScreen } from './SettingsScreen';
 import { SubBucketSettingsCard } from './SubBucketSettings';
 import { TagsScreen } from './TagsScreen';
@@ -53,8 +54,17 @@ export function Screens({ passwordSession = false }: ScreensProps) {
       // The key makes a fresh search, back on its first page, for every query.
       return <SearchScreen key={query} query={query} />;
     }
-    case 'users':
-      return item === undefined ? <UsersScreen /> : <UserScreen key={item} name={item} />;
+    case 'users': {
+      if (item !== undefined) {
+        return <UserScreen key={item} name={item} />;
+      }
+      // Queries, not segments (PLAN AP.7): `new` and `keys` are names a user can have.
+      if (route.query.has('new')) {
+        return <NewUserScreen />;
+      }
+      const created = route.query.get('created') ?? undefined;
+      return <UsersScreen tab={route.query.get('tab') === 'keys' ? 'keys' : 'users'} created={created} />;
+    }
     case 'groups':
       return <GroupsScreen />;
     case 'roles':

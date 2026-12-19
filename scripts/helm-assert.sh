@@ -271,7 +271,7 @@ check_service() {
 	[ -s "$D" ] || return 0 # its absence is reported above
 	service_type=$(q "$V" ".$2.type")
 	service_port=$(q "$V" ".$2.port")
-	want "$R" "type $service_type, as $2.type says (ClusterIP unless the values say otherwise)" "$D" '.spec.type' "$service_type"
+	want "$R" "type $service_type, as $2.type says (the chart's defaults: NodePort for S3, ClusterIP for the admin port)" "$D" '.spec.type' "$service_type"
 	want "$R" "not headless" "$D" '.spec.clusterIP' "null"
 	want "$R" "selects the pods with the gateway role" "$D" ".spec.selector | $LABELS" "$SELECTOR,cactusfs.io/gateway=true"
 	want "$R" "the port $3 and no other" "$D" '[.spec.ports[] | [.name, .port, .targetPort] | join("/")] | join(",")' "$3/$service_port/$3"
@@ -279,6 +279,15 @@ check_service() {
 	want "$R" "no externalIPs" "$D" '.spec | has("externalIPs")' "false"
 	if [ "$service_type" = ClusterIP ]; then
 		want "$R" "no nodePort on a ClusterIP Service" "$D" '[.spec.ports[] | select(has("nodePort"))] | length' "0"
+	else
+		# The nodePort $2.nodePort names (ADR-0048: 30900 for S3 by
+		# default), or none for the cluster to pick.
+		service_node_port=$(q "$V" "(.$2.nodePort // \"\")")
+		if [ -n "$service_node_port" ]; then
+			want "$R" "the nodePort $service_node_port, as $2.nodePort says" "$D" '.spec.ports[0].nodePort' "$service_node_port"
+		else
+			want "$R" "no nodePort unless $2.nodePort gives one" "$D" '[.spec.ports[] | select(has("nodePort"))] | length' "0"
+		fi
 	fi
 	# externalTrafficPolicy (PLAN 10.9): what $2.externalTrafficPolicy says,
 	# for a NodePort or LoadBalancer Service only; never rendered otherwise,

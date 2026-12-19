@@ -17,8 +17,18 @@ import (
 // chain of sub-buckets, by MemMetadata. Settings without a limit of depth
 // and sub-buckets deeper than 15 levels are in schema12.go, beside the
 // rules of 12 they widen. Below ports.Level14 a sign-in records no time,
-// settings without a limit are domain.ErrUnavailable and a sub-bucket
-// deeper than 15 levels domain.ErrSubBucketTooDeep.
+// settings without a limit and a transformations document of version 3
+// (PLAN Goal AQ, refused in SetBucketConfig beside version 2) are
+// domain.ErrUnavailable, and a sub-bucket deeper than 15 levels
+// domain.ErrSubBucketTooDeep.
+
+// transformationsOfVersion3 reports whether a transformations document is
+// one of version 3 (PLAN Goal AQ): one with a rule that has a target prefix
+// or a target suffix, which is entry schema 14's.
+func transformationsOfVersion3(document []byte) bool {
+	version, err := bucket.TransformationsDocumentVersion(document)
+	return err == nil && version == bucket.TransformationsVersion3
+}
 
 // withSignIn returns u with the last sign-in kept of it, when it is not
 // older than u; the caller holds mu.

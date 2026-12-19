@@ -101,9 +101,10 @@ func (s *TransformService) current(ctx context.Context, bucketName string) (buck
 // it wraps domain.ErrSubBucketTooDeep (ADR-0045). Each is asked only once
 // the one before it passed, the authorization first, so that whoever may not
 // write learns nothing of what is there. Below metadata level 11 the store
-// refuses with domain.ErrUnavailable, and below 12 so does a rule into a
-// sub-bucket. The change is audited, naming each target as
-// "<bucket>/<path>".
+// refuses with domain.ErrUnavailable, below 12 so does a rule into a
+// sub-bucket, and below 14 a rule with a target prefix or suffix (PLAN Goal
+// AQ), whose deepest level is the one judged against the deployment's
+// depth. The change is audited, naming each target as "<bucket>/<path>".
 func (s *TransformService) Put(ctx context.Context, principal iam.Principal, bucketName string, rules []bucket.TransformRule) (bucket.Transformations, error) {
 	if err := s.cfg.Authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutBucketTransformation, bucketName)); err != nil {
 		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
@@ -174,9 +175,14 @@ func (s *TransformService) ownerOf(ctx context.Context, principal iam.Principal)
 }
 
 // transformTarget is where the copies of a rule go: a bucket, and the path
-// of a sub-bucket of it or "" for the bucket itself.
+// of a sub-bucket of it or "" for the bucket itself. depth is how many
+// levels deep the deepest sub-bucket a copy goes into is, among the rules
+// into the target: 1 for an item's sub-bucket in the bucket itself, more
+// under a target sub-bucket, a target prefix or a target suffix (PLAN Goal
+// AQ).
 type transformTarget struct {
 	bucket, path string
+	depth        int
 }
 
 // String names the target as audit records name it: "<bucket>" or
@@ -189,28 +195,36 @@ func (t transformTarget) String() string {
 }
 
 // transformTargets returns the targets of rules, each once, in order of
-// bucket and path.
+// bucket and path, each with the deepest level its rules make.
 func transformTargets(rules []bucket.TransformRule) []transformTarget {
 	targets := make([]transformTarget, 0, len(rules))
 	for _, rule := range rules {
-		targets = append(targets, transformTarget{bucket: rule.TargetBucket, path: rule.TargetSubBucket})
+		// Every item of a rule is as deep as any other: the pattern fixes
+		// its length, and it is one segment.
+		depth := bucket.Depth(rule.TargetSubBucketPath("item"))
+		targets = append(targets, transformTarget{bucket: rule.TargetBucket, path: rule.TargetSubBucket, depth: depth})
 	}
 	slices.SortFunc(targets, func(a, b transformTarget) int {
 		if c := strings.Compare(a.bucket, b.bucket); c != 0 {
 			return c
 		}
-		return strings.Compare(a.path, b.path)
+		if c := strings.Compare(a.path, b.path); c != 0 {
+			return c
+		}
+		return b.depth - a.depth // the deepest first, which Compact keeps
 	})
-	return slices.Compact(targets)
+	return slices.CompactFunc(targets, func(a, b transformTarget) bool { return a.bucket == b.bucket && a.path == b.path })
 }
 
 // admitTarget asks whether the owner of rules may write into a target -
 // first, so that whoever may not learns nothing of it - and then whether
 // its bucket exists. For a target sub-bucket it then asks whether that is
 // there - never making it - and whether the item's sub-bucket below it is
-// within the deployment's depth (ADR-0045). The settings are read before
-// the sub-bucket is looked up: below metadata level 12 a rule into a
-// sub-bucket is domain.ErrUnavailable, whatever the path.
+// within the deployment's depth (ADR-0045) - and with a target prefix or
+// suffix, the deepest of the sub-buckets around the item (PLAN Goal AQ),
+// whose levels are made with the copies and need not be there. The settings
+// are read before the sub-bucket is looked up: below metadata level 12 a
+// rule into a sub-bucket is domain.ErrUnavailable, whatever the path.
 func (s *TransformService) admitTarget(ctx context.Context, principal iam.Principal, target transformTarget) error {
 	resource := iam.Resource{Bucket: target.bucket, Key: "*"}
 	if target.path != "" {
@@ -225,7 +239,7 @@ func (s *TransformService) admitTarget(ctx context.Context, principal iam.Princi
 		}
 		return err
 	}
-	if target.path == "" {
+	if target.path == "" && target.depth <= 1 {
 		return nil
 	}
 	if s.cfg.SubBuckets == nil || s.cfg.SubBucketSettings == nil {
@@ -235,17 +249,19 @@ func (s *TransformService) admitTarget(ctx context.Context, principal iam.Princi
 	if err != nil {
 		return err
 	}
-	switch _, err := s.cfg.SubBuckets.GetSubBucket(ctx, target.bucket, target.path); {
-	case errors.Is(err, domain.ErrSubBucketNotFound), errors.Is(err, domain.ErrBucketNotFound):
-		return fmt.Errorf("%w: there is no target sub-bucket %q in %q", domain.ErrInvalidArgument, target.path, target.bucket)
-	case err != nil:
-		return err
+	if target.path != "" {
+		switch _, err := s.cfg.SubBuckets.GetSubBucket(ctx, target.bucket, target.path); {
+		case errors.Is(err, domain.ErrSubBucketNotFound), errors.Is(err, domain.ErrBucketNotFound):
+			return fmt.Errorf("%w: there is no target sub-bucket %q in %q", domain.ErrInvalidArgument, target.path, target.bucket)
+		case err != nil:
+			return err
+		}
 	}
-	// Without a limit of depth (ADR-0047) an item's sub-bucket is bounded
-	// by its bytes alone, where it is made.
-	if depth := bucket.Depth(target.path) + 1; !settings.Unlimited() && depth > settings.MaxDepth {
+	// Without a limit of depth (ADR-0047) an item's sub-bucket, and those
+	// around it, are bounded by their bytes alone (TransformRule.Validate).
+	if !settings.Unlimited() && target.depth > settings.MaxDepth {
 		return fmt.Errorf("%w: the sub-buckets of items in %q would be %d levels deep, and this deployment allows %d",
-			domain.ErrSubBucketTooDeep, target.String(), depth, settings.MaxDepth)
+			domain.ErrSubBucketTooDeep, target.String(), target.depth, settings.MaxDepth)
 	}
 	return nil
 }
@@ -404,11 +420,14 @@ const (
 
 // TransformTest is what one enabled rule makes of a name that is tried.
 type TransformTest struct {
-	// RuleID, Label, TargetBucket and TargetSubBucket are the rule's.
+	// RuleID, Label, TargetBucket, TargetSubBucket, TargetPrefix and
+	// TargetSuffix are the rule's.
 	RuleID          string
 	Label           string
 	TargetBucket    string
 	TargetSubBucket string
+	TargetPrefix    string
+	TargetSuffix    string
 	// Matched says that the rule would copy an object of the name.
 	Matched bool
 	// Item, Sequence and Extension are the parts of the name, when it
@@ -427,9 +446,11 @@ type TransformTest struct {
 // Test says what each enabled rule of a bucket makes of a key - or a bare
 // file name, which is a key without a slash - reading nothing but the
 // rules: no object, and nothing is written. A rule into a sub-bucket
-// reports its path, and a key under it (ADR-0045). The caller must hold
-// s3:GetBucketTransformation on the bucket. The error wraps
-// domain.ErrInvalidObjectKey for a name that cannot be a key.
+// reports its path, and a key under it (ADR-0045); a rule with a target
+// prefix or suffix reports them, and a key with them around the item (PLAN
+// Goal AQ). The caller must hold s3:GetBucketTransformation on the bucket.
+// The error wraps domain.ErrInvalidObjectKey for a name that cannot be a
+// key.
 func (s *TransformService) Test(ctx context.Context, principal iam.Principal, bucketName, name string) ([]TransformTest, error) {
 	current, err := s.Get(ctx, principal, bucketName)
 	if err != nil {
@@ -443,7 +464,10 @@ func (s *TransformService) Test(ctx context.Context, principal iam.Principal, bu
 		if !rule.Enabled {
 			continue
 		}
-		test := TransformTest{RuleID: rule.ID, Label: rule.Label, TargetBucket: rule.TargetBucket, TargetSubBucket: rule.TargetSubBucket}
+		test := TransformTest{
+			RuleID: rule.ID, Label: rule.Label, TargetBucket: rule.TargetBucket, TargetSubBucket: rule.TargetSubBucket,
+			TargetPrefix: rule.TargetPrefix, TargetSuffix: rule.TargetSuffix,
+		}
 		item, seq, ext, ok := rule.MatchKey(name)
 		switch {
 		case ok:
@@ -503,8 +527,9 @@ const (
 	// longer there: it is never made again (ADR-0045).
 	ReasonNoTargetSubBucket TransformReason = "no_target_sub_bucket"
 	// ReasonSubBucketTooDeep is an item whose sub-bucket under the rule's
-	// target sub-bucket would be deeper than the deployment now allows;
-	// an item's sub-bucket that is there already is used as it is.
+	// target sub-bucket, or one of the levels of its target prefix or
+	// suffix, would be deeper than the deployment now allows; a sub-bucket
+	// that is there already is used as it is.
 	ReasonSubBucketTooDeep TransformReason = "sub_bucket_too_deep"
 	// ReasonQuota is a target whose quota has no room for the copy.
 	ReasonQuota TransformReason = "quota"
@@ -677,7 +702,7 @@ func (e *TransformExecutor) apply(ctx context.Context, in TransformApply) (Trans
 	case current.Replication == object.ReplicationReplica:
 		return skipped(ReasonReplica)
 	}
-	if reason, err := e.subBucket(ctx, principal, rule.TargetBucket, rule.TargetSubBucketPath(item)); err != nil || reason != "" {
+	if reason, err := e.subBuckets(ctx, principal, rule, item); err != nil || reason != "" {
 		if err != nil {
 			return TransformResult{}, err
 		}
@@ -737,16 +762,22 @@ func lineageFree(source map[string]string) map[string]string {
 	return metadata
 }
 
-// subBucket makes sure the target has the sub-bucket of an item, path - the
-// item, or "<target sub-bucket>/<item>" (ADR-0045): it asks first whether it
-// is there - Albie's "check if the sub bucket exists before you create it" -
-// and uses it as it is, however deep; when it is not, it creates it as the
-// owner; one made in between is there all the same. The rule's target
-// sub-bucket is never made: one that is gone is ReasonNoTargetSubBucket, and
-// an item's sub-bucket deeper than the deployment now allows
-// ReasonSubBucketTooDeep. The reason is why it cannot be.
-func (e *TransformExecutor) subBucket(ctx context.Context, principal iam.Principal, target, path string) (TransformReason, error) {
-	_, err := e.cfg.Lookup.GetSubBucket(ctx, target, path)
+// subBuckets makes sure the target has the sub-buckets a copy of an item
+// goes into (bucket.TransformRule.TargetSubBuckets): the item's - the item,
+// or "<target sub-bucket>/<item>" (ADR-0045) - and with a target prefix or
+// suffix every level of them around it (PLAN Goal AQ). It asks first whether
+// the deepest is there - Albie's "check if the sub bucket exists before you
+// create it" - and uses it as it is, however deep. When it is not, it looks
+// up the rule's target sub-bucket, then each level outermost first down to
+// the first that is missing, and creates that one and every one below it as
+// the owner; one made in between is there all the same. The rule's target
+// sub-bucket is never made: one that is gone is ReasonNoTargetSubBucket. A
+// level deeper than the deployment now allows is ReasonSubBucketTooDeep, and
+// the levels above it, made by then, stay for the next copy. The reason is
+// why it cannot be.
+func (e *TransformExecutor) subBuckets(ctx context.Context, principal iam.Principal, rule bucket.TransformRule, item string) (TransformReason, error) {
+	target, levels := rule.TargetBucket, rule.TargetSubBuckets(item)
+	_, err := e.cfg.Lookup.GetSubBucket(ctx, target, levels[len(levels)-1])
 	switch {
 	case err == nil:
 		return "", nil
@@ -755,12 +786,12 @@ func (e *TransformExecutor) subBucket(ctx context.Context, principal iam.Princip
 	case !errors.Is(err, domain.ErrSubBucketNotFound):
 		return "", err
 	}
-	if parent := bucket.Parent(path); parent != "" {
-		// The rule's target sub-bucket is looked up before the item's is
-		// made: one that is gone is told without a creation that would be
-		// refused - and audited, when the owner's right was in its own
-		// policy - at every write.
-		_, err := e.cfg.Lookup.GetSubBucket(ctx, target, parent)
+	if rule.TargetSubBucket != "" {
+		// The rule's target sub-bucket is looked up before anything below
+		// it is made: one that is gone is told without a creation that
+		// would be refused - and audited, when the owner's right was in its
+		// own policy - at every write.
+		_, err := e.cfg.Lookup.GetSubBucket(ctx, target, rule.TargetSubBucket)
 		switch {
 		case errors.Is(err, domain.ErrSubBucketNotFound):
 			return ReasonNoTargetSubBucket, nil
@@ -770,17 +801,36 @@ func (e *TransformExecutor) subBucket(ctx context.Context, principal iam.Princip
 			return "", err
 		}
 	}
-	_, err = e.cfg.SubBuckets.Create(ctx, principal, target, path, nil)
-	switch {
-	case err == nil, errors.Is(err, domain.ErrSubBucketExists):
-		return "", nil
-	case errors.Is(err, domain.ErrNoSuchParentSubBucket):
-		return ReasonNoTargetSubBucket, nil
-	case errors.Is(err, domain.ErrSubBucketTooDeep):
-		return ReasonSubBucketTooDeep, nil
+	// The levels above the deepest that are there are used as they are: a
+	// sub-bucket's parent is there whenever it is, so the first missing one
+	// and every one below it are made.
+	first := 0
+	for ; first < len(levels)-1; first++ {
+		_, err := e.cfg.Lookup.GetSubBucket(ctx, target, levels[first])
+		if errors.Is(err, domain.ErrSubBucketNotFound) {
+			break
+		}
+		switch {
+		case errors.Is(err, domain.ErrBucketNotFound):
+			return ReasonNoTargetBucket, nil
+		case err != nil:
+			return "", err
+		}
 	}
-	result, err := e.refused(err, ReasonNoTargetBucket)
-	return result.Reason, err
+	for _, path := range levels[first:] {
+		_, err := e.cfg.SubBuckets.Create(ctx, principal, target, path, nil)
+		switch {
+		case err == nil, errors.Is(err, domain.ErrSubBucketExists):
+			continue
+		case errors.Is(err, domain.ErrNoSuchParentSubBucket):
+			return ReasonNoTargetSubBucket, nil
+		case errors.Is(err, domain.ErrSubBucketTooDeep):
+			return ReasonSubBucketTooDeep, nil
+		}
+		result, err := e.refused(err, ReasonNoTargetBucket)
+		return result.Reason, err
+	}
+	return "", nil
 }
 
 // refused tells a refusal that will not heal by itself - skipped, with its

@@ -544,7 +544,8 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
 	// What only the fourteenth schema says (ADR-0047): a binary of the
-	// thirteenth would drop the time of a sign-in, and refuse the depth.
+	// thirteenth would drop the time of a sign-in, and refuse the depth
+	// and a transformations document of version 3 (PLAN Goal AQ).
 	if ofSchema14(e) {
 		return entrySchema14
 	}

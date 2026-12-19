@@ -1,6 +1,7 @@
 package porttest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -30,6 +31,20 @@ type SignIns interface {
 // levels is the path of n levels made of one-byte segments: "a/a/.../a".
 func levels(n int) string {
 	return strings.TrimSuffix(strings.Repeat("a/", n), "/")
+}
+
+// sampleTransformationsAround returns SampleTransformations whose rule
+// copies into target with a target prefix and a target suffix (PLAN Goal
+// AQ): a document of version 3.
+func sampleTransformationsAround(t *testing.T, target, prefix, suffix string) []byte {
+	t.Helper()
+	around := SampleTransformations(target)
+	around.Version, around.Rules[0].TargetPrefix, around.Rules[0].TargetSuffix = bucket.TransformationsVersion3, prefix, suffix
+	document, err := around.Document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return document
 }
 
 // chainOf is every path of levels(n), outermost first.
@@ -203,14 +218,41 @@ func Schema14Contract(t *testing.T, openMeta func(t *testing.T) Schema12, openIA
 			t.Errorf("GetUser after a sign-in = %+v, %v", got, err)
 		}
 	})
+
+	t.Run("a rule with sub-buckets around its item is kept", func(t *testing.T) {
+		t.Parallel()
+		s := withBucket(t)
+		if err := s.CreateBucket(ctx, bucket.Bucket{Name: "photos", CreatedAt: contractTime}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CreateBucket(ctx, bucket.Bucket{Name: "items", CreatedAt: contractTime}); err != nil {
+			t.Fatal(err)
+		}
+		document := sampleTransformationsAround(t, "items", "north/aisle-2", "photos")
+		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, document); err != nil {
+			t.Fatalf("a document of version 3 = %v", err)
+		}
+		if got, err := s.GetBucketConfig(ctx, "photos", bucket.ConfigTransformations); err != nil || !bytes.Equal(got, document) {
+			t.Errorf("GetBucketConfig = %s, %v", got, err)
+		}
+		// And back to version 1.
+		back := mustDocument(t, "items")
+		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, back); err != nil {
+			t.Fatalf("a document of version 1 after one of 3 = %v", err)
+		}
+		if got, err := s.GetBucketConfig(ctx, "photos", bucket.ConfigTransformations); err != nil || !bytes.Equal(got, back) {
+			t.Errorf("GetBucketConfig = %s, %v", got, err)
+		}
+	})
 }
 
 // BelowLevel14Contract is what a store answers while a member of its
 // cluster does not know entry schema 14 (ADR-0047): settings without a limit
 // of depth are domain.ErrUnavailable, definitely, and change nothing; a
 // sub-bucket deeper than 15 levels is domain.ErrSubBucketTooDeep, and is not
-// made; a page's parent is at most 14 levels; and a sign-in opens its
-// session and records no time. openMeta and openIAM return a new, empty
+// made; a page's parent is at most 14 levels; a transformations document of
+// version 3 (PLAN Goal AQ) is domain.ErrUnavailable, definitely, and changes
+// nothing; and a sign-in opens its session and records no time. openMeta and openIAM return a new, empty
 // store of a cluster at metadata level 13.
 func BelowLevel14Contract(t *testing.T, openMeta func(t *testing.T) Schema12, openIAM func(t *testing.T) SignIns) {
 	t.Helper()
@@ -247,6 +289,36 @@ func BelowLevel14Contract(t *testing.T, openMeta func(t *testing.T) Schema12, op
 		}
 		if access, err := s.GetSubBucketChainAccess(ctx, "b", chainOf(16)); err != nil || len(access.SubBuckets) != 15 {
 			t.Errorf("the chain below level 14 = %d sub-buckets, %v", len(access.SubBuckets), err)
+		}
+		if level := levelOf(t, s); level != ports.Level13 {
+			t.Errorf("after the refusals the store is at metadata level %d", level)
+		}
+	})
+	t.Run("no rule with sub-buckets around its item below level 14", func(t *testing.T) {
+		t.Parallel()
+		s := openMeta(t)
+		if level := levelOf(t, s); level != ports.Level13 {
+			t.Fatalf("the store is at metadata level %d, want %d", level, ports.Level13)
+		}
+		for _, name := range []string{"photos", "items"} {
+			if err := s.CreateBucket(ctx, bucket.Bucket{Name: name, CreatedAt: contractTime}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := mustDocument(t, "items")
+		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, before); err != nil {
+			t.Fatalf("a document of version 1 at level 13 = %v", err)
+		}
+		for _, document := range [][]byte{
+			sampleTransformationsAround(t, "items", "north", ""),
+			sampleTransformationsAround(t, "items", "", "photos"),
+		} {
+			if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, document); !definitelyUnavailable(err) {
+				t.Errorf("a document of version 3 below level 14 = %v, want a definite %v", err, domain.ErrUnavailable)
+			}
+		}
+		if got, err := s.GetBucketConfig(ctx, "photos", bucket.ConfigTransformations); err != nil || !bytes.Equal(got, before) {
+			t.Errorf("after the refusals: %s, %v", got, err)
 		}
 		if level := levelOf(t, s); level != ports.Level13 {
 			t.Errorf("after the refusals the store is at metadata level %d", level)

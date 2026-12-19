@@ -368,6 +368,17 @@ func applyIAM(tx *bbolt.Tx, kind string, c iamCmd, now applied) (applyResult, er
 	switch kind {
 	case cmdPutMailSettings, cmdDeleteMailSettings, cmdIssueReset, cmdRedeemReset:
 		result, err = applyMailAndResets(tx, kind, c, now)
+	case cmdPutSession:
+		// The time of a sign-in is the proposing gateway's clock; it is
+		// held to the leader's time of the entry, which never goes back
+		// (ADR-0047). A gateway whose clock runs ahead cannot keep the
+		// time in the future, where no later sign-in would move it. An
+		// entry without a time - one no cluster writes at schema 14 -
+		// keeps the time it says.
+		if !now.at.IsZero() && c.SignedInAt.After(now.at) {
+			c.SignedInAt = now.at
+		}
+		result, err = applyIAMChange(tx, kind, c)
 	default:
 		result, err = applyIAMChange(tx, kind, c)
 	}

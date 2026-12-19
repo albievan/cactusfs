@@ -365,11 +365,14 @@ func TestEnvironmentFilesAreIgnored(t *testing.T) {
 
 // composeOnly are the variables of deploy/compose/compose.yaml that are no
 // setting of a node: they are read by the container engine, for the image it
-// builds and runs and for the ports it publishes on this machine.
+// builds and runs and for the ports it publishes on this machine - and
+// CACTUSFS_TLS_HOSTS by the init service's dev-init (envTLSHosts), for the
+// names of the S3 certificate (Goal AR).
 func composeOnly() []string {
 	return []string{
 		"CACTUSFS_IMAGE", "CACTUSFS_BUILD", "CACTUSFS_COMMIT",
 		"CACTUSFS_PORT_BASE_1", "CACTUSFS_PORT_BASE_2", "CACTUSFS_PORT_BASE_3", "CACTUSFS_PORT_BASE_4",
+		envTLSHosts,
 	}
 }
 

@@ -113,9 +113,10 @@ func transformationsOf(tx *bbolt.Tx, b *bucketRecord) []byte {
 // document cannot become the bucket's: one that bucket.ParseTransformations
 // does not read, or does not write back byte for byte, or of a bucket whose
 // name a row of the outbox cannot carry, or of version 2 (a rule into a
-// sub-bucket, ADR-0045) in an entry or a state below schema 12. No document
-// removes them and is always allowed. All of it is part of the replicated
-// format.
+// sub-bucket, ADR-0045) in an entry or a state below schema 12, or of
+// version 3 (a rule with a target prefix or suffix, PLAN Goal AQ) in an
+// entry or a state below schema 14. No document removes them and is always
+// allowed. All of it is part of the replicated format.
 func checkTransformations(tx *bbolt.Tx, b *bucketRecord, document []byte, now applied) *applyResult {
 	if len(document) == 0 {
 		return nil
@@ -137,6 +138,12 @@ func checkTransformations(tx *bbolt.Tx, b *bucketRecord, document []byte, now ap
 		// state before it is applied; the state is asked as well, so that
 		// the rule reads as it is said.)
 		return refusal(domain.ErrInvalidArgument, "a %s document of version %d needs metadata entry schema %d", bucket.ConfigTransformations, parsed.Version, entrySchema12)
+	}
+	if parsed.Version == bucket.TransformationsVersion3 && (now.schema < entrySchema14 || readStateSchema(tx) < stateSchema14) {
+		// And a document of version 3 - a rule with a target prefix or
+		// suffix - is entry schema 14's (PLAN Goal AQ): a member of 13
+		// does not read it, so below 14 every member refuses it alike.
+		return refusal(domain.ErrInvalidArgument, "a %s document of version %d needs metadata entry schema %d", bucket.ConfigTransformations, parsed.Version, entrySchema14)
 	}
 	return nil
 }

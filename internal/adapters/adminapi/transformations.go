@@ -42,7 +42,7 @@ func bucketTransformationsOf(t bucket.Transformations) api.BucketTransformations
 		id := r.ID
 		out.Rules = append(out.Rules, api.TransformRule{
 			Id: &id, Label: stringOrNil(r.Label), Enabled: r.Enabled, Prefix: stringOrNil(r.Prefix), TargetBucket: r.TargetBucket,
-			TargetSubBucket: stringOrNil(r.TargetSubBucket),
+			TargetSubBucket: stringOrNil(r.TargetSubBucket), TargetPrefix: stringOrNil(r.TargetPrefix), TargetSuffix: stringOrNil(r.TargetSuffix),
 			Pattern: api.NamePattern{
 				ItemLength: r.Pattern.ItemLength, ItemClass: api.NamePatternItemClass(r.Pattern.ItemClass),
 				SequenceLength: r.Pattern.SequenceLength, Extension: api.NamePatternExtension(r.Pattern.Extension),
@@ -63,13 +63,15 @@ func bucketTransformationsOf(t bucket.Transformations) api.BucketTransformations
 }
 
 // transformRulesOf maps the rules of a request to the domain's, in their
-// order. Whether they can be kept is the use case's to judge.
+// order. Whether they can be kept is the use case's to judge. A target
+// prefix or suffix sent empty is none, as if it were left out (PLAN Goal
+// AQ: "if the prefix or suffix is empty then ignore").
 func transformRulesOf(body api.BucketTransformationsPut) []bucket.TransformRule {
 	rules := make([]bucket.TransformRule, 0, len(body.Rules))
 	for _, r := range body.Rules {
 		rules = append(rules, bucket.TransformRule{
 			ID: optional(r.Id), Label: optional(r.Label), Enabled: r.Enabled, Prefix: optional(r.Prefix), TargetBucket: r.TargetBucket,
-			TargetSubBucket: optional(r.TargetSubBucket),
+			TargetSubBucket: optional(r.TargetSubBucket), TargetPrefix: optional(r.TargetPrefix), TargetSuffix: optional(r.TargetSuffix),
 			Pattern: bucket.NamePattern{
 				ItemLength: r.Pattern.ItemLength, ItemClass: bucket.ItemClass(r.Pattern.ItemClass),
 				SequenceLength: r.Pattern.SequenceLength, Extension: bucket.ExtensionRule(r.Pattern.Extension),
@@ -149,6 +151,7 @@ func (o *operations) TestBucketTransformations(ctx context.Context, request api.
 		result := api.TransformTest{
 			RuleId: test.RuleID, Label: stringOrNil(test.Label), TargetBucket: test.TargetBucket, Matched: test.Matched,
 			Reason: stringOrNil(test.Reason), TargetSubBucket: stringOrNil(test.TargetSubBucket),
+			TargetPrefix: stringOrNil(test.TargetPrefix), TargetSuffix: stringOrNil(test.TargetSuffix),
 		}
 		if test.Matched {
 			// Present when it matched, empty or not: an empty sequence or

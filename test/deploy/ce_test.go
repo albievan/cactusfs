@@ -245,8 +245,17 @@ func TestCEInstall(t *testing.T) {
 			"host key of "+ceHost+": accepted by known_hosts",
 			"pinned the host keys of "+ceHost+" (server.example.test) in "+state+"/ssh-known-hosts",
 			"ssh -N -L 9001:127.0.0.1:9001 -- "+ceHost, "then https://localhost:9001",
-			"S3: https://127.0.0.1:9000 on server.example.test only",
+			// S3 on every address of the server by default (ADR-0048),
+			// the admin port on its loopback.
+			"S3: https://server.example.test:9000\n",
 			"anywhere but the server server.example.test")
+		// The server's HostName is a name of the development certificate,
+		// as LAN clients reach the server by it (ADR-0048).
+		if !slices.ContainsFunc(res.calls, func(c call) bool {
+			return slices.Contains(c.Args, "dev-init") && containsAll(c.Args, []string{"--hosts", "server.example.test"})
+		}) {
+			t.Error("dev-init was not given --hosts server.example.test")
+		}
 		noSecretAnywhere(t, res, state)
 		modesAre(t, state)
 		if got := fileOf(t, filepath.Join(state, "ssh-known-hosts")); got != pinLines {
@@ -323,7 +332,7 @@ func TestCEInstall(t *testing.T) {
 			t.Errorf("%d ports probed on the server, want 2", probed)
 		}
 		run := runOf(t, res)
-		holds(t, run, []string{"--publish", "127.0.0.1:9000:9000"}, []string{"--publish", "127.0.0.1:9001:9001"},
+		holds(t, run, []string{"--publish", "0.0.0.0:9000:9000"}, []string{"--publish", "127.0.0.1:9001:9001"},
 			[]string{"--restart", "unless-stopped"})
 		if got := fileOf(t, filepath.Join(state, "target")); got != "docker over ssh://"+ceHost+"\nengine-id="+engineID+"\nkms=local\n" {
 			t.Errorf("target = %q", got)
@@ -549,7 +558,13 @@ func TestCEPorts(t *testing.T) {
 			want      string
 		}{
 			{
+				// BIND's default is every address since ADR-0048.
 				"S3 in use", "",
+				rule{Tool: "ssh", Contains: []string{"curl", "http://port.invalid:9000/"}, Exit: 52},
+				"port 9000 on 0.0.0.0 of " + ceHost + " is in use",
+			},
+			{
+				"S3 in use on the loopback", "BIND=127.0.0.1\n",
 				rule{Tool: "ssh", Contains: []string{"curl", "http://port.invalid:9000/"}, Exit: 52},
 				"port 9000 on 127.0.0.1 of " + ceHost + " is in use",
 			},
@@ -941,7 +956,7 @@ func TestCEInstallDockerRefused(t *testing.T) {
 		{"k0s running", "debian", group, []rule{processes("k0scontroller\nkubelite\n")}, 2, "(process k0scontroller process kubelite)"},
 		{"podman-docker", "debian", group, []rule{podmanPackage}, 2, "the package podman-docker is installed, which Docker CE conflicts with"},
 		{"podman shim", "rocky", group, []rule{podmanShim}, 2, "docker there is not Docker: it says 'podman version 4.3.1' (podman-docker)"},
-		{"port in use", "debian", group, []rule{{Tool: "ssh", Contains: []string{"curl", "http://port.invalid:9000/"}}}, 2, "port 9000 on 127.0.0.1 of " + ceHost + " is in use"},
+		{"port in use", "debian", group, []rule{{Tool: "ssh", Contains: []string{"curl", "http://port.invalid:9000/"}}}, 2, "port 9000 on 0.0.0.0 of " + ceHost + " is in use"},
 		{"no curl", "rhel", group, []rule{{Tool: "ssh", Contains: []string{"curl", "http://port.invalid:9000/"}, Exit: 127}}, 2, "curl is needed on " + ceHost},
 		{
 			"k3s forced", "ubuntu", group + "CE_INSTALL_DOCKER_FORCE=yes\n",

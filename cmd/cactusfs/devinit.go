@@ -9,6 +9,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/albievan/cactusfs/internal/adapters/fsutil"
@@ -31,6 +33,18 @@ const (
 	devPrivateMode = 0o600
 
 	defaultDevValidity = 365 * 24 * time.Hour
+
+	// envTLSHosts names the extra names and addresses of dev-init's S3
+	// certificate when --hosts is not given: a compose file, which cannot
+	// add a flag only when a variable is set, hands them over this way.
+	envTLSHosts = "CACTUSFS_TLS_HOSTS"
+	// maxDNSName and maxDNSLabel are the longest DNS name and label, in
+	// characters (RFC 1035).
+	maxDNSName  = 253
+	maxDNSLabel = 63
+	// minWildcardLabels is the fewest labels of a wildcard name, "*"
+	// included: "*.example.test", never "*.test".
+	minWildcardLabels = 3
 )
 
 const devInitUsage = `Usage: cactusfs dev-init --dir <directory> --nodes <id>[,<id>...] [flags]
@@ -46,6 +60,12 @@ later. A directory that is complete is left alone, so the command can run
 before every start. A production cluster brings certificates from its own
 PKI and its keys from Vault.
 
+The S3 certificate names localhost, the loopback addresses and the node IDs,
+and every name or address of --hosts - or, when --hosts is not given, of
+$` + envTLSHosts + ` (names and addresses separated by commas). A client
+on another machine verifies the listener only by a name or an address
+listed here: give the host's LAN addresses and names before the first run.
+
 `
 
 // runDevInit implements "cactusfs dev-init".
@@ -59,8 +79,8 @@ func runDevInit(args []string, stdout, stderr io.Writer, getenv func(string) str
 	dir := fs.String("dir", "", "`directory` to write into; created when missing")
 	var nodes, hosts stringList
 	fs.Var(&nodes, "nodes", "node `IDs` to issue certificates for, separated by commas")
-	fs.Var(&hosts, "hosts", "extra DNS `names` or IP addresses clients use to reach the S3 API; "+
-		"localhost, the loopback addresses and the node IDs are always included")
+	fs.Var(&hosts, "hosts", "extra DNS `names` or IP addresses clients use to reach the S3 API, separated by commas "+
+		"(default $"+envTLSHosts+"); localhost, the loopback addresses and the node IDs are always included")
 	validity := fs.Duration("validity", defaultDevValidity, "how long the certificates are valid")
 	passphraseFile := fs.String("kms-passphrase-file", "", "`path` of a file holding the KMS passphrase, instead of $"+envKMSPhrase)
 	if err := fs.Parse(args); err != nil {
@@ -68,6 +88,14 @@ func runDevInit(args []string, stdout, stderr io.Writer, getenv func(string) str
 			return exitOK
 		}
 		return exitUsage
+	}
+
+	// The variable stands in for --hosts when the flag is not given; the
+	// flag wins, as a server's flags do over their variables.
+	hostsGiven := false
+	fs.Visit(func(f *flag.Flag) { hostsGiven = hostsGiven || f.Name == "hosts" })
+	if !hostsGiven {
+		_ = hosts.Set(getenv(envTLSHosts)) // Set never fails
 	}
 
 	cfg := serverConfig{KMSPassphraseFile: *passphraseFile, secrets: secrets{kmsPassphrase: getenv(envKMSPhrase)}}
@@ -80,6 +108,11 @@ func runDevInit(args []string, stdout, stderr io.Writer, getenv func(string) str
 		}
 		if *validity <= 0 {
 			return errors.New("--validity must be positive")
+		}
+		for _, host := range hosts {
+			if err := validateTLSHost(host); err != nil {
+				return err
+			}
 		}
 		return cfg.validateSecrets()
 	}()
@@ -172,11 +205,18 @@ func devInit(dir string, nodes, hosts []string, passphrase []byte, validity time
 		names = append(names, id)
 	}
 	for _, host := range hosts {
+		if err := validateTLSHost(host); err != nil {
+			return false, err
+		}
 		if ip := net.ParseIP(host); ip != nil {
-			ips = append(ips, ip)
+			if !slices.ContainsFunc(ips, ip.Equal) {
+				ips = append(ips, ip)
+			}
 			continue
 		}
-		names = append(names, host)
+		if name := strings.ToLower(host); !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	s3CA, err := nodetls.NewNamedAuthority(rand.Reader, now, validity, "CactusFS S3 CA (development)")
 	if err != nil {
@@ -207,4 +247,47 @@ func devInit(dir string, nodes, hosts []string, passphrase []byte, validity time
 		return false, err
 	}
 	return true, nil
+}
+
+// validateTLSHost refuses an extra name of the S3 certificate that is
+// neither an IP address nor a DNS name - labels of letters, digits and
+// hyphens separated by dots, the first of which may be the wildcard "*" -
+// rather than issue a certificate for a name no client could ask for. A
+// wildcard covers names under at least two labels ("*.example.test"): one
+// over a single label ("*.com", "*.lan") would stand for every name of a
+// top-level domain, which no CA issues and no client should trust.
+func validateTLSHost(host string) error {
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	if len(host) > maxDNSName {
+		return fmt.Errorf("--hosts: %q is not a DNS name or an IP address", host)
+	}
+	labels := strings.Split(host, ".")
+	for i, label := range labels {
+		if i == 0 && label == "*" && len(labels) > 1 {
+			continue
+		}
+		if !dnsLabel(label) {
+			return fmt.Errorf("--hosts: %q is not a DNS name or an IP address", host)
+		}
+	}
+	if labels[0] == "*" && len(labels) < minWildcardLabels {
+		return fmt.Errorf("--hosts: %q is a wildcard over a single label: name at least two after \"*.\", such as *.s3.example.test", host)
+	}
+	return nil
+}
+
+// dnsLabel reports whether s is one label of a DNS name: 1 to 63 letters,
+// digits and hyphens, neither the first nor the last a hyphen.
+func dnsLabel(s string) bool {
+	if s == "" || len(s) > maxDNSLabel || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
 }

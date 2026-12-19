@@ -530,7 +530,7 @@ func TestValidation(t *testing.T) {
 		{"pass a password", "TOOL_ENV_PASS=REGISTRY_PASSWORD", "REGISTRY_PASSWORD looks like a secret"},
 		{"pass a variable of the script", "TOOL_ENV_PASS=SETTINGS", "SETTINGS is a variable or setting of the script itself"},
 		{"pass a setting", "TOOL_ENV_PASS=DEPLOY_NAME", "DEPLOY_NAME is a variable or setting"},
-		{"bind in cluster mode", "DEPLOY_MODE=cluster\nALLOW_SHARED_LOCAL_KMS=yes\nBIND=0.0.0.0", "BIND=0.0.0.0: cannot be set in cluster mode"},
+		{"bind in cluster mode", "DEPLOY_MODE=cluster\nALLOW_SHARED_LOCAL_KMS=yes\nBIND=127.0.0.1", "BIND=127.0.0.1: cannot be set in cluster mode"},
 		{"key file without passphrase", "KMS_KEY_FILE=/etc/hosts", "KMS_KEY_FILE needs KMS_PASSPHRASE_FILE"},
 		{"mode", "DEPLOY_MODE=ha", "DEPLOY_MODE=ha"},
 		{"ssh option as host", "K3S_SSH=-oProxyCommand=touch", "K3S_SSH=-oProxyCommand=touch: must be user@host"},
@@ -575,8 +575,28 @@ func TestValidation(t *testing.T) {
 		res.want(t, statusDone)
 		res.setting(t, "KMS_KEY_FILE", kms, "file")
 		r.withEnv("KMS=vault\nVAULT_ADDR=https://vault.example.test:8200\nVAULT_KEY=k\nVAULT_TOKEN_FILE="+pass+"\nKMS_KEY_FILE="+kms+"\nKMS_PASSPHRASE_FILE="+pass+"\n", statusDD...).want(t, 2, "KMS_KEY_FILE is the key file of KMS=local")
-		// BIND stays at its default in cluster mode.
-		r.withEnv("KMS=local\nDEPLOY_MODE=cluster\nALLOW_SHARED_LOCAL_KMS=yes\nBIND=127.0.0.1\n", statusDD...).want(t, statusDone)
+		// K8S_S3_ALLOW_FROM's default, any, is for a published S3 Service:
+		// on a ClusterIP, not said, it stays none, as an empty value meant
+		// before ADR-0048, so an upgrade of the script opens nothing.
+		k3s := []string{"--docker", "k3s", "--status", "--dry-run"}
+		res = r.withEnv("KMS=local\n", k3s...)
+		res.want(t, statusDone)
+		res.setting(t, "K8S_S3_ALLOW_FROM", "any", "default")
+		res = r.withEnv("KMS=local\nK8S_SERVICE_TYPE=ClusterIP\n", k3s...)
+		res.want(t, statusDone)
+		res.setting(t, "K8S_S3_ALLOW_FROM", "none", "default on a ClusterIP")
+		res = r.withEnv("KMS=local\nK8S_SERVICE_TYPE=ClusterIP\nK8S_S3_ALLOW_FROM=\n", k3s...)
+		res.want(t, statusDone)
+		res.setting(t, "K8S_S3_ALLOW_FROM", "none", "default on a ClusterIP")
+		res = r.withEnv("KMS=local\nK8S_SERVICE_TYPE=ClusterIP\nK8S_S3_ALLOW_FROM=any\n", k3s...)
+		res.want(t, statusDone)
+		res.setting(t, "K8S_S3_ALLOW_FROM", "any", "file")
+		res = r.withEnv("KMS=local\nK8S_SERVICE_TYPE=LoadBalancer\n", k3s...)
+		res.want(t, statusDone)
+		res.setting(t, "K8S_S3_ALLOW_FROM", "any", "default")
+		// BIND stays at its default in cluster mode: every address, as
+		// compose.yaml publishes S3 (ADR-0048).
+		r.withEnv("KMS=local\nDEPLOY_MODE=cluster\nALLOW_SHARED_LOCAL_KMS=yes\nBIND=0.0.0.0\n", statusDD...).want(t, statusDone)
 		// A target that the file names wrongly is refused (the flag of the
 		// other cases would win over it).
 		r.withEnv("KMS=local\nDEPLOY_TARGET=swarm\n", "--status", "--dry-run").want(t, 2, "DEPLOY_TARGET=swarm: must be one of")
@@ -1104,12 +1124,12 @@ func TestActions(t *testing.T) {
 		// Rancher Desktop's engine and cluster are TestRancher*'s (PLAN 10.6);
 		// its Kubernetes takes the Kubernetes path, whose refusals come
 		// before its engine or cluster is asked anything.
-		{"rancher kubernetes, S3 published to nobody named", "RANCHER_KUBERNETES=yes\n", []string{"--docker", "rancher", "--install"}, 2, "K8S_S3_ALLOW_FROM must say who may reach it"},
+		{"rancher kubernetes, S3 published to nobody", "RANCHER_KUBERNETES=yes\nK8S_S3_ALLOW_FROM=none\n", []string{"--docker", "rancher", "--install"}, 2, "K8S_S3_ALLOW_FROM must say who may reach it"},
 		{"take image on status", "", []string{"--docker", "k3s", "--status", "--take-image"}, 2, "--take-image goes with --install"},
 		{"take image on docker", "", []string{"--docker", "dd", "--install", "--take-image"}, 2, "--take-image is for a Kubernetes target"},
 		{"take image, another name", "", []string{"--docker", "k3s", "--install", "--take-image=other"}, 2, "--take-image=other is not the name of the deployment, cactusfs"},
 		{"take image, no name", "", []string{"--docker", "k3s", "--install", "--take-image="}, 2, "--take-image needs the deployment's name"},
-		{"k3s install, S3 published to nobody named", "", []string{"--docker", "k3s", "--install"}, 2, "K8S_S3_ALLOW_FROM must say who may reach it"},
+		{"k3s install, S3 published to nobody", "K8S_S3_ALLOW_FROM=none\n", []string{"--docker", "k3s", "--install"}, 2, "K8S_S3_ALLOW_FROM must say who may reach it"},
 		{"k3s purge without a record", "", []string{"--docker", "k3s", "--uninstall", "--purge", "--purge-confirm", "cactusfs"}, 2, "holds no record of cactusfs (its target, its namespace's name and marker)"},
 		{"k3s purge, adopted", "", []string{"--docker", "k3s", "--uninstall", "--purge", "--purge-confirm", "cactusfs", "--adopt"}, 2, "--adopt is not for a purge on Kubernetes"},
 		{"purge confirm without its name", "", []string{"--docker", "dd", "--uninstall", "--purge", "--purge-confirm", "--dry-run"}, 2, "--purge-confirm needs the deployment's name, not '--dry-run'"},

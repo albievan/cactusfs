@@ -2392,6 +2392,12 @@ textarea[readonly] {
   border-bottom: 0;
 }
 
+/* A column of names joined by commas - roles, groups: it wraps between the
+   names, never inside one. */
+.grid td.grid-words {
+  overflow-wrap: normal;
+}
+
 /* A column of counts: the figures stand under one another. */
 .grid .grid-number {
   font-variant-numeric: tabular-nums;
@@ -4720,6 +4726,32 @@ details[open] > summary .node-card-mark {
   margin-bottom: 0.5rem;
 }
 
+/* The folders of a level that are not sub-buckets (Albie, 2026-12-18): a
+   name and a button a row, made sub-buckets one at a time. */
+.sub-bucket-folders {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+}
+
+.sub-bucket-folder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.sub-bucket-folder-name {
+  overflow-wrap: anywhere;
+}
+
+.sub-bucket-folder-name .bi {
+  color: var(--saguaro);
+}
+
 /* The sub-buckets inside a sub-bucket, in its details (ADR-0039): folded
    under a heading of their own, as the sections of a bucket are. */
 .nested-sub-buckets {
@@ -4855,6 +4887,22 @@ details[open] > summary .node-card-mark {
   font-size: 0.8rem;
   font-style: italic;
   color: var(--muted);
+}
+
+/* A folder of the target bucket that is not a sub-bucket yet: chosen, it is made one when the rule is saved. */
+.sbt-folder-badge {
+  margin-left: 0.35rem;
+  padding: 0 0.35rem;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  color: var(--muted);
+}
+
+.sbt-chosen > .sbt-row .sbt-folder-badge {
+  color: var(--sand);
+  border-color: var(--sand);
 }
 
 .sbt-more .sbt-name {

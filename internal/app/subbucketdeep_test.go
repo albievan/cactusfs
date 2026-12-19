@@ -158,8 +158,8 @@ func TestADeepChainKnownInPartIsReadFromItsFirstUnknownLevel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := authz.Authorize(scope, getIn(bobMayAll, 40)); !errors.Is(err, domain.ErrUnavailable) && !errors.Is(err, domain.ErrAccessDenied) {
-		t.Errorf("level 40 after the Deny moved to level 10 = %v, want refused", err)
+	if err := authz.Authorize(scope, getIn(bobMayAll, 40)); !errors.Is(err, domain.ErrUnavailable) {
+		t.Errorf("level 40 after the Deny moved to level 10 = %v, want %v", err, domain.ErrUnavailable)
 	}
 }
 

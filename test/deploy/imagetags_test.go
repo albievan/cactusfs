@@ -714,7 +714,9 @@ func TestTLSHostsWarning(t *testing.T) {
 			{"an address of the machine", "BIND=192.0.2.10\n", true, "S3 is published on 192.0.2.10:9000 (BIND)"},
 			{"every address, with TLS_HOSTS", "BIND=0.0.0.0\nTLS_HOSTS=s3.example.test\n", false, ""},
 			{"every address, with a certificate of one's own", "BIND=0.0.0.0\nTLS_CERT_FILE=~/own.crt\nTLS_KEY_FILE=~/own.key\n", false, ""},
-			{"the loopback", "", false, ""},
+			// BIND's default is every address since ADR-0048.
+			{"the default, every address", "", true, "S3 is published on 0.0.0.0:9000 (BIND)"},
+			{"the loopback", "BIND=127.0.0.1\n", false, ""},
 			{"another loopback address", "BIND=127.0.0.2\n", false, ""},
 		} {
 			t.Run("docker "+c.name, func(t *testing.T) {

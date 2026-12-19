@@ -5,9 +5,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,4 +179,128 @@ func runDevInitNoPassphrase(dir string) (int, string, string) {
 func run2(t *testing.T, stdout, stderr *bytes.Buffer, env func(string) string, args ...string) int {
 	t.Helper()
 	return run(t.Context(), args, stdout, stderr, env)
+}
+
+// TestDevInitHosts: the S3 certificate names what --hosts lists, or what
+// CACTUSFS_TLS_HOSTS lists when the flag is not given (Goal AR, ADR-0048), so
+// that a client on another machine of the LAN can verify it; the flag wins
+// over the variable, a name is there once, and what is neither a DNS name nor
+// an IP address is refused before anything is written.
+func TestDevInitHosts(t *testing.T) {
+	t.Parallel()
+	always := []string{"localhost", "a"}
+	alwaysIPs := []string{"127.0.0.1", "::1"}
+	tests := []struct {
+		name     string
+		env      string
+		args     []string
+		code     int
+		dnsNames []string
+		ips      []string
+		stderr   string
+	}{
+		{name: "neither", code: exitOK, dnsNames: always, ips: alwaysIPs},
+		{
+			name: "the variable", env: "s3.lan.example.test, 192.0.2.10,2001:db8::10", code: exitOK,
+			dnsNames: append(slices.Clone(always), "s3.lan.example.test"), ips: append(slices.Clone(alwaysIPs), "192.0.2.10", "2001:db8::10"),
+		},
+		{
+			name: "the flag", args: []string{"--hosts", "nas.example.test,198.51.100.4"}, code: exitOK,
+			dnsNames: append(slices.Clone(always), "nas.example.test"), ips: append(slices.Clone(alwaysIPs), "198.51.100.4"),
+		},
+		{
+			name: "the flag wins over the variable", env: "192.0.2.10", args: []string{"--hosts", "198.51.100.4"}, code: exitOK,
+			dnsNames: always, ips: append(slices.Clone(alwaysIPs), "198.51.100.4"),
+		},
+		{
+			name: "each name once", env: "S3.example.test,s3.example.test,localhost,127.0.0.1,192.0.2.10,192.0.2.10", code: exitOK,
+			dnsNames: append(slices.Clone(always), "s3.example.test"), ips: append(slices.Clone(alwaysIPs), "192.0.2.10"),
+		},
+		{
+			name: "a wildcard", env: "*.s3.example.test", code: exitOK,
+			dnsNames: append(slices.Clone(always), "*.s3.example.test"), ips: alwaysIPs,
+		},
+		{
+			name: "a wildcard over two labels", env: "*.example.test", code: exitOK,
+			dnsNames: append(slices.Clone(always), "*.example.test"), ips: alwaysIPs,
+		},
+		{name: "a space in a name", env: "s3 example", code: exitUsage, stderr: `"s3 example" is not a DNS name`},
+		{name: "a URL", args: []string{"--hosts", "https://s3.example.test"}, code: exitUsage, stderr: "is not a DNS name"},
+		{name: "a label too long", env: strings.Repeat("a", 64) + ".example.test", code: exitUsage, stderr: "is not a DNS name"},
+		{name: "a hyphen first", env: "-s3.example.test", code: exitUsage, stderr: "is not a DNS name"},
+		{name: "an empty label", env: "s3..example.test", code: exitUsage, stderr: "is not a DNS name"},
+		{name: "a wildcard alone", env: "*", code: exitUsage, stderr: "is not a DNS name"},
+		{name: "a wildcard over a top-level domain", env: "*.com", code: exitUsage, stderr: "is a wildcard over a single label"},
+		{name: "a wildcard over a single label", args: []string{"--hosts", "s3.example.test,*.lan"}, code: exitUsage, stderr: "is a wildcard over a single label"},
+		{name: "a wildcard over nothing", env: "*.", code: exitUsage, stderr: "is not a DNS name"},
+		{name: "a wildcard inside", env: "s3.*.example.test", code: exitUsage, stderr: "is not a DNS name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "config")
+			env := envMap(map[string]string{envKMSPhrase: nodePassphrase, envTLSHosts: tt.env})
+			var stdout, stderr bytes.Buffer
+			code := runDevInit(append([]string{"--dir", dir, "--nodes", "a"}, tt.args...), &stdout, &stderr, env)
+			if code != tt.code {
+				t.Fatalf("exit %d, want %d: %q", code, tt.code, stderr.String())
+			}
+			if tt.code != exitOK {
+				if !strings.Contains(stderr.String(), tt.stderr) {
+					t.Errorf("stderr %q, want it to say %q", stderr.String(), tt.stderr)
+				}
+				if _, err := os.Stat(dir); err == nil {
+					t.Errorf("a refused run made %s", dir)
+				}
+				return
+			}
+			block, _ := pem.Decode(readTestFile(t, dir, devS3CertFile))
+			if block == nil {
+				t.Fatal("s3.pem holds no certificate")
+			}
+			leaf, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(leaf.DNSNames, tt.dnsNames) {
+				t.Errorf("DNS names %v, want %v", leaf.DNSNames, tt.dnsNames)
+			}
+			var ips []string
+			for _, ip := range leaf.IPAddresses {
+				ips = append(ips, ip.String())
+			}
+			if !slices.Equal(ips, tt.ips) {
+				t.Errorf("IP addresses %v, want %v", ips, tt.ips)
+			}
+		})
+	}
+}
+
+// FuzzValidateTLSHost: whatever is accepted as an extra name is an IP
+// address or a name of at most 253 characters whose labels are DNS labels,
+// the first of which may be the wildcard over at least two more.
+func FuzzValidateTLSHost(f *testing.F) {
+	for _, seed := range []string{"s3.example.test", "192.0.2.1", "::1", "*.example.test", "*", "*.com", "*.", "a..b", "-a", "a b", strings.Repeat("a", 64)} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, host string) {
+		if validateTLSHost(host) != nil {
+			return
+		}
+		if net.ParseIP(host) != nil {
+			return
+		}
+		if len(host) > maxDNSName {
+			t.Fatalf("accepted %d characters", len(host))
+		}
+		labels := strings.Split(host, ".")
+		if labels[0] == "*" && len(labels) < 3 {
+			t.Fatalf("accepted %q, a wildcard over fewer than two labels", host)
+		}
+		for i, label := range labels {
+			if (i > 0 || label != "*") && !dnsLabel(label) {
+				t.Fatalf("accepted %q, whose label %q is no DNS label", host, label)
+			}
+		}
+	})
 }

@@ -903,6 +903,10 @@ func (m *MemMetadata) SetBucketConfig(_ context.Context, name, kind string, docu
 		// A rule into a sub-bucket (ADR-0045), as the real store refuses
 		// an entry of schema 12 below its level.
 		return fmt.Errorf("%w: the cluster is at metadata level %d, a rule into a sub-bucket needs %d", domain.ErrUnavailable, m.level(), ports.Level12)
+	case transformations && m.level() < ports.Level14 && transformationsOfVersion3(document):
+		// A rule with a target prefix or suffix (PLAN Goal AQ), as the
+		// real store refuses an entry of schema 14 below its level.
+		return &ports.BelowLevelError{At: m.level(), Needs: ports.Level14, What: "sub-buckets around a transformation's item"}
 	case !ok:
 		return fmt.Errorf("%w: %s", domain.ErrBucketNotFound, name)
 	case !bucket.ValidConfigKind(kind) && kind != bucket.ConfigTagRules && !delivered && !transformations:

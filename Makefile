@@ -69,6 +69,9 @@ endif
 # from 0.10.1, build 432, each of MetadataVersion 12:
 #   make test-rolling ROLLING_FROM_COMMIT=ca18e29 ROLLING_TEST=TestRollingUpgradeFromSchema12ToSchema13
 #   make test-rolling ROLLING_FROM_COMMIT=3ddece9 ROLLING_TEST=TestRollingUpgradeFromSchema12ToSchema13
+# The upgrade to entry schema 14 (ADR-0047) is from 0.11.0, build 451, whose
+# MetadataVersion is 13:
+#   make test-rolling ROLLING_FROM_COMMIT=a9f2c31 ROLLING_TEST=TestRollingUpgradeFromSchema13ToSchema14
 ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 

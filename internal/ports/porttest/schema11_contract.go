@@ -464,7 +464,7 @@ func Schema11Contract(t *testing.T, open func(t *testing.T) Schema11) {
 		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, spaced); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("a document not in its canonical form = %v, want %v", err, domain.ErrInvalidArgument)
 		}
-		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, []byte(`{"version":3}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
+		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, []byte(`{"version":4}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
 			t.Errorf("a document of a version not known = %v, want %v", err, domain.ErrUnsupportedFormat)
 		}
 		// A rule into a sub-bucket is a document of version 2 (ADR-0045),
