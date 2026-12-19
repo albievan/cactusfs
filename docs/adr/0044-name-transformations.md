@@ -8,7 +8,8 @@
   (PLAN AJ.0); what was decided while it was built is written in below. Amended by
   ADR-0045 (accepted 2026-12-15, PLAN Goal AK): a rule may copy into a sub-bucket of its
   target, the item one level down, as a document of version 2 at entry schema 12 (see the
-  end of this record).
+  end of this record). Amended by ADR-0049 (proposed 2026-12-18, PLAN Goal AS): items 2,
+  3, 8, 10 and 11 (see the end of this record).
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0011 (bucket configuration),
   ADR-0017 and ADR-0043 (sub-buckets, without a limit), ADR-0023 (the delivery outbox),
@@ -215,3 +216,23 @@ would be deeper than the deployment's setting the skip `sub_bucket_too_deep`. A 
 with a target sub-bucket is a document of version 2, accepted only at metadata level 12
 (503 below it); a rule set without one is version 1, byte for byte as before. The
 console chooses `p` from a tree of the target's sub-buckets.
+
+## Amended by ADR-0049 (proposed 2026-12-18)
+
+ADR-0049 (PLAN Goal AS), proposed and not yet in force for stored rules, amends:
+
+- **Item 2.** A rule may describe the file name with a name builder (`name`) instead of a
+  pattern: ordered parts of a fixed length or "the rest", each with a class and a role
+  (item, sub-bucket, sequence, ignored, literal). Matching stays one linear pass, never a
+  regular expression; a pattern is one shape of the builder, held to the same answers by a
+  property test, and a rule with one keeps its bytes.
+- **Item 3.** A rule may name its copies by a target template (`target_template`), which
+  may number them (`{n}`) instead of a UUID; the template must keep two copies apart. The
+  key of a rule without one is unchanged.
+- **Items 8, 10 and 11.** The directories of a template are sub-buckets made when missing,
+  as the item is; a numbered copy whose key is taken by an object without the rule's
+  lineage is skipped as `target_taken`; numbers are claimed through Raft (entry schema
+  15), new objects in commit order and existing ones in key order at their first Run now.
+
+What is written above is unchanged for a rule without `name`, `target_template` or
+`exclude_nested`.

@@ -1,0 +1,176 @@
+# ADR-0049: A name and target builder, numbered copies and a source tree (entry schema 15)
+
+- **Status:** proposed (2026-12-18, PLAN AS.0), before any code of entry schema 15. The
+  domain of items 1 and 2 is built (PLAN AS.1, AS.2: `internal/domain/bucket/namebuilder.go`,
+  `template.go`, `portable.go`), not yet used by `TransformRule`; what was decided while it
+  was built is written in below. Albie answered open question 96 on 2026-12-18 ("yes to
+  stable numbers", item 5); open questions 97 to 101 and 104 keep the defaults below until
+  he answers them.
+- **Deciders:** Albie (the goal, PLAN Goal AS), Claude (the design).
+- **Builds on:** ADR-0006 (the single authorizer), ADR-0023 (the delivery outbox),
+  ADR-0039 (nested sub-buckets), ADR-0043 (sub-buckets without a limit), ADR-0044 (name
+  transformations), ADR-0045 (a target sub-bucket), ADR-0047 (entry schema 14, a target
+  prefix and suffix).
+- **Amends:** ADR-0044 items 2, 3, 8, 10 and 11; ADR-0045 item 2; ADR-0047 item 10.
+
+## Context
+
+Albie (2026-12-18): "1. i want to be able to say the last 3 characthers for the obeject
+is must be either a sub-bucket or a squunce that can be ignored etc. 2. the first x
+characters can be a sub-bucket or the item identifier etc 3. i want tobe bale to select
+the root level bucket and then select any sub-buckets beloning tho the root bucket etc.
+4. i want to be able to say sub-bucket is the item identifier and any object in the
+bucket or sub bucket will be a squency from 1 to number of objects then i want to copy
+using that as the name to a shared drive either an nfs or smb shared drive and filder
+etc. or if you can think of a way to be able to do what i tried to describe in an easier
+way like a object name and target builder - maybe is some sore of python code to define
+the transision etc."
+
+What the rules of ADR-0044 to ADR-0047 do today:
+
+- A rule's scope is a free-text `prefix` matched with `HasPrefix`, which already takes
+  the keys of nested sub-buckets; nothing can leave them out.
+- The pattern is fixed: an item of N characters, a sequence of M digits, an extension.
+  Nothing can say "the last 3 characters", ignore a part, or take a sub-bucket from the
+  name.
+- The copy's name is always `<uuid>.<ext>`; nothing can number copies or name them after
+  the item.
+- The item is always in the file name; it cannot be the sub-bucket the object is in.
+
+Need 4's shared drive is ADR-0050.
+
+## Decision
+
+1. **The name builder** (`bucket.NameBuilder`, built in AS.1). A rule may have `name`
+   instead of `pattern`: 1 to 12 ordered parts (`MaxNameParts`), each a fixed number of
+   characters or "the rest" (at most one part), with a class and a role:
+   - classes `digits`, `alnum`, `any` - `any` (every character but a control character
+     and `/`) only for a part that is ignored;
+   - roles `item` (exactly once when the item comes from the name, never when it comes
+     from the folder), `sub` (at most 8, `MaxSubParts`: `{sub1}` to `{sub8}`), `seq` (at
+     most once, digits, 1 to 9), `ignore`, and `literal` (fixed text of 1 to 16 ASCII
+     letters, digits, `_` and `-`, matched as it is written);
+   - an item or a sub-bucket is 1 to 63 characters and its letters are lower-cased; an
+     ignored part is at most 255 (`MaxRestLength`), and so is the shortest stem the parts
+     need;
+   - the extension rule of a pattern (`required`, `optional`, `none`), split at the last
+     dot as before;
+   - `item_from`: `name` (empty means it) or `folder` (item 4).
+
+   Lengths count characters: a name that is not UTF-8 is not matched, and every class
+   but `any` is ASCII, so a non-ASCII character can only be in an ignored part. "The
+   first N" is a fixed part before the rest and "the last N" a fixed part after it.
+   Matching is one linear pass, never a regular expression: the rest's length is the
+   stem's less the fixed parts', then each part is cut and checked in order.
+   `Match(fileName)` returns `NameMatch{Item, Seq, Subs, Ext, Parts}`; `Parts` - the text
+   each part took, as written - is an addition to the plan, for the console's preview and
+   for the property that the parts joined are the stem (`FuzzNameBuilder`).
+   A legacy pattern is the builder `[{N, class, item}, {M, digits, seq}]` (no sequence
+   part when M is 0) with its extension rule (`NamePattern.Builder`);
+   `TestPatternAndItsBuilderAgree` holds the two to the same answers over every valid
+   pattern (3 780) and generated and mutated names. A rule with a `pattern` keeps it:
+   `pattern` gets the tag `omitzero`, so old documents keep their bytes.
+2. **The target template** (`bucket.ParseTargetTemplate`, built in AS.2): `target_template`,
+   such as `{sub1}/{item}/{item}_{n:4}.{ext}`, below the target bucket and
+   `target_sub_bucket`. The grammar is closed:
+   - segments joined by `/`: the last is the file name, the others directories -
+     sub-buckets made when missing, as AQ's levels; `target_sub_bucket` is still never
+     made;
+   - placeholders `{item}`, `{seq}` (only with a sequence part), `{sub1}`..`{sub8}` (only
+     as many as the sub parts), `{n}`, `{n:W}` (zero-padded to W, 1 to 9), `{uuid}`, and
+     `.{ext}` - only at the end of the file name, its dot dropped with it when the name has
+     no extension;
+   - the text of a directory is `[a-z0-9-]` and cannot begin or end with `-`; that of the
+     file name `[A-Za-z0-9._-]`, not beginning or ending with a dot.
+
+   Every bound is checked once, statically, from the builder's lengths (`{n}` counts as
+   20 digits, a uint64's): a directory at most 63 bytes, the directories at most 959
+   (`MaxSubBucketPathBytes`), the file name at most 255, the key at most 1024
+   (`MaxKeyBytes`; the rule adds `target_sub_bucket` in AS.3). So every directory a
+   template renders is a sub-bucket name and its file name is portable
+   (`bucket.ValidatePortableName`) whatever the match: `FuzzTargetTemplate`.
+   Decided while it was built, stricter than the plan:
+   - **Uniqueness.** The file name holds `{uuid}`, or `{n}` with `{item}` in the
+     template, and the one that makes it unique - and one `{item}` - is **alone between
+     separators** (`/`, `_`, `.`, the ends, with literal text beside it allowed). No
+     placeholder value holds a separator, so the item and the number can be read back
+     from the key: `{item}{n}` with items `a1`/`a` and numbers `1`/`11` would both make
+     `a11`, and `{item}-{n}` is ambiguous for a folder's item, which may hold `-`.
+     `TestNumberedNamesAreUnique`.
+   - **Windows' reserved names.** A file name whose base (before its first dot) could
+     render `CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9` or `LPT0`-`LPT9` in any case is
+     refused (`com{n}`, or `{item}.{n}` for a folder's item); the check runs over the
+     template's tokens and those 24 names.
+
+   `DefaultTargetTemplate(prefix, suffix)` is the legacy layout
+   `[<prefix>/]{item}[/<suffix>]/{uuid}.{ext}`; `TestDefaultTemplateIsTheLegacyKey`
+   proves that it renders `TargetKey` for every valid legacy rule. A template cannot be
+   combined with `target_prefix` or `target_suffix` (it covers them).
+3. **The scope.** `exclude_nested` (`omitempty`): no `/` may follow the prefix, so a rule
+   on `photos/` leaves out `photos/2026/x.jpg`. The console picks the prefix from a tree
+   of the source bucket (`SubBucketTree`), the root meaning the whole bucket. One scope
+   per rule (open question 98).
+4. **The item from the folder.** `item_from: folder` takes the first sub-bucket below the
+   scope (`photos/<item>/...`) as the item, not lower-cased; a key with no such segment,
+   or one that is not a sub-bucket name, does not match (open question 97).
+5. **Numbering** (Albie, 2026-12-18: stable numbers, open question 96 answered). `{n}` is
+   a number per (rule, item), claimed through Raft: a claim is keyed by (rule, source
+   key, data ID); the same write always gets the same number, a new write of the key the
+   next. Numbers are never reused: a deletion leaves a gap, and an overwrite takes a new
+   number. New objects are numbered in outbox (commit) order: the executor is split into
+   Prepare, claim and Finish, and a wave claims in row order in one entry; existing
+   objects in key order at their first Run now. A bounded sweep (at most 1000 rows an
+   entry) removes the rows of removed rules. The claim's apply checks only its shape (at
+   most 100 claims), not the rules. "1 to the number of objects" cannot be kept dense
+   without renaming files already exported.
+6. **A taken name.** `{n}` names can be predicted. A numbered copy whose key is taken
+   counts `already` only when the object there carries the rule's ID and the source's
+   version in its lineage; otherwise it is skipped as `target_taken` (open question 100).
+7. **Document version 4 and entry schema 15.** A rule with `name`, `target_template` or
+   `exclude_nested` makes a transformations document of version 4, accepted only at
+   metadata level 15 (503 `BelowLevelError` below it); without them documents stay at
+   versions 1 to 3, byte for byte. `raftmeta/schema15.go`: `ofSchema15` (a version-4
+   document, `transform.numbers.claim`, `transform.numbers.sweep`), `belowLevel15`,
+   `checkTransformations` refusing version 4 below 15, the bbolt buckets
+   `transformcounters` and `transformnumbers`, a frozen golden. One-way: a cluster that
+   reaches 15 cannot go back to 14; copy the metadata first.
+8. **The contract.** A new resource `/buckets/{bucket}/transformation-rules` (GET, PUT,
+   DELETE, `POST .../test` with a draft rule) carries rules of every version; the old
+   `/transformations` keeps its schema - `pattern` stays required there - and answers 409
+   for a set of version 4. The console's live preview asks the server with a draft rule,
+   so no matching lives in the frontend (open question 99).
+9. **What is unchanged:** the single authorizer, the owner as principal, `if_absent`, the
+   write path, and the reasons of ADR-0044.
+10. **No new event, flag or port of the server** beyond `ports.TransformNumbers`.
+
+## Consequences
+
+- One more Raft entry per wave of numbered copies, and one per page of Run now.
+- Number rows grow with source keys (one a key a numbered rule) until a rule is removed
+  and swept.
+- `{n}` names can be predicted; the lineage check (item 6) keeps a name taken in advance
+  from being counted as done.
+- Two numbered rules with the same template into the same target can make the same key;
+  the second is skipped as `target_taken`, never overwritten.
+- `ParseTransformations` and the template grammar run inside the state machine's check,
+  so they become part of the replicated format: a later change of the grammar needs a
+  document version 5.
+- `MaxConfigBytes` (64 KiB) holds fewer rules once they carry builder parts.
+- A cluster with a version-4 rule cannot go back to 14.
+
+## Alternatives considered
+
+- **Regular expressions.** Hard to build in a form, and a pattern with back-tracking is a
+  way to spend the leader's time (ADR-0044 item 2).
+- **Starlark** (`go.starlark.net`, BSD-3-Clause, pseudo-versions only). It has no memory
+  bound (`Thread` offers `SetMaxExecutionSteps`, `Cancel` and `OnMaxSteps` only), so one
+  step can allocate without limit on the leader; a script stored in a replicated
+  document must evaluate alike on every release during a rolling upgrade. Later, if the
+  builder cannot express a real need (open question 101).
+- **Numbering at run time by key order.** Not stable while objects arrive, and the outbox
+  has no snapshot to number against.
+- **Dense renumbering.** Renames files already copied or exported.
+- **Numbers assigned in the put's apply.** Couples every put to the evaluation of rules.
+- **`pattern` made optional in `/api/v1`.** Leaving it out of a response is an `oasdiff`
+  ERR; a flagged breaking change needs `/api/v2` and a change of the gate.
+- **A list of scopes per rule.** More of the document for what several rules already do.
