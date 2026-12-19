@@ -109,3 +109,20 @@ written as before. `TestTheEntriesOfSchema14ArePinned` holds the code to it and
 `TestWriteSchema14Golden` (`schema14_golden_gen_test.go`) is kept to show how it came to
 be. The files of schemas 7 to 13 are unchanged
 (`TestTheGoldenFilesOfSchema13AndBeforeAreUnchanged`).
+
+## Frozen: the bytes of entry schema 15
+
+`schema15.golden.txt` is **frozen from PLAN AS.5 on**, the step in which this release
+announced entry schema 15 (`MetadataVersion = 15`, ADR-0049): a `bucket.config.put` of a
+transformations document of version 4 (a rule with a name builder taking the item from
+the folder, `exclude_nested` and a numbered `target_template`), the commands
+`transform.numbers.claim` and `transform.numbers.sweep`, and - as they are stored - the
+document, the counters (`transformcounters/<bucket>\x00<rule>\x00<item>`, 8 bytes
+big-endian) and the numbers (`transformnumbers/<bucket>\x00<rule>\x00<key>`, JSON with
+the data ID, the item and the number) the entries left; the sweep, of a limit of 1, has
+removed the counter of the rule it does not keep and left its number. Documents of
+versions 1 to 3 are written as before. `TestTheEntriesOfSchema15ArePinned` holds the code
+to it and `TestTheGoldenFileOfSchema15IsFrozen` holds it to its SHA-256 (`401d537f…9b04`);
+the writer `TestWriteSchema15Golden` (`schema15_golden_gen_test.go`) is kept to show how
+it came to be. The files of schemas 7 to 14 are unchanged
+(`TestTheGoldenFilesOfSchema14AndBeforeAreUnchanged`).

@@ -625,11 +625,15 @@ func TestAStateOfSchema14IsOpenedOnlyByABinaryOfSchema14(t *testing.T) {
 // policy of the bucket and every registered level of a chain together -
 // one read transaction, after one barrier - and stops at the first level
 // that is missing; through a node that neither leads nor votes it sees what
-// was committed through another just before.
+// was committed through another just before. Every member runs the release
+// of schema 14.
 func TestTheChainIsReadInOneConsistentRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
+	for _, id := range []string{"m1", "m2", "m3", "s4"} {
+		c.schema14[id] = true
+	}
 	c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 	c.register("m1", "m2", "m3", "s4")
 	for _, id := range []string{"m1", "s4"} {
@@ -681,11 +685,15 @@ func TestStoreSchema14Contract(t *testing.T) {
 
 // TestEveryNodeOfAClusterHonoursTheContractOfSchema14: what schema 14
 // added, asked of a node that neither leads nor votes, in a cluster whose
-// members have all said that they apply it.
+// members have all said that they apply it - and nothing newer: they run the
+// release of schema 14.
 func TestEveryNodeOfAClusterHonoursTheContractOfSchema14(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T) *Store {
 		c := newTestCluster(t)
+		for _, id := range []string{"m1", "m2", "m3", "s4"} {
+			c.schema14[id] = true
+		}
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 		c.register("m1", "m2", "m3", "s4")
 		eventually(t, "the node to see every member's version", func() bool {
@@ -761,7 +769,8 @@ func nothingOfSchema14(t *testing.T, step, id string, s *Store) {
 // its session and records no time; and nothing of schema 14 is in the log of
 // any node. Once every member has registered schema 14 all three are
 // written, through a node that does not lead, and the state of every node
-// is of schema 14.
+// is of schema 14. Each member is upgraded to the release of schema 14
+// (asSchema14Release); the upgrade to 15 is TestRollingUpgradeToSchema15.
 func TestRollingUpgradeToSchema14(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -823,7 +832,7 @@ func TestRollingUpgradeToSchema14(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema13[id] = false
+		c.schema13[id], c.schema14[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -869,12 +878,16 @@ func TestRollingUpgradeToSchema14(t *testing.T) {
 // TestAMemberThatHasNotRegisteredDoesNotTakeSchema14Back: once the state is
 // of schema 14, a member that has not registered runs this release or a
 // newer one (the release of schema 13 cannot open the state), and the
-// cluster goes on writing schema 14.
+// cluster goes on writing schema 14. Every member runs the release of schema
+// 14; for schema 15 see TestAMemberThatHasNotRegisteredDoesNotTakeSchema15Back.
 func TestAMemberThatHasNotRegisteredDoesNotTakeSchema14Back(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema14[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")

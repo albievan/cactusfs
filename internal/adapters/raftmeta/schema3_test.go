@@ -315,8 +315,8 @@ func TestVersionOf(t *testing.T) {
 			}
 		})
 	}
-	if MetadataVersion != entrySchema14 {
-		t.Errorf("MetadataVersion = %d: a node must announce that it applies schema %d", MetadataVersion, entrySchema14)
+	if MetadataVersion != entrySchema15 {
+		t.Errorf("MetadataVersion = %d: a node must announce that it applies schema %d", MetadataVersion, entrySchema15)
 	}
 }
 

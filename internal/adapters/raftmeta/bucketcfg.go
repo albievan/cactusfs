@@ -170,6 +170,13 @@ func (s *Store) SetBucketConfig(ctx context.Context, name, kind string, document
 			return fmt.Errorf("raftmeta.SetBucketConfig: %w", err)
 		}
 	}
+	if kind == bucket.ConfigTransformations && transformationsOfVersion4(document) {
+		// And name builders, target templates and nested sub-buckets left
+		// out are of schema 15 (PLAN Goal AS).
+		if err := s.belowLevel15(); err != nil {
+			return fmt.Errorf("raftmeta.SetBucketConfig: %w", err)
+		}
+	}
 	e := entry{Type: cmdSetBucketConfig, SetBucketConfig: &bucketConfigCmd{Bucket: name, Kind: kind, Document: document}}
 	if _, err := s.propose(ctx, e); err != nil {
 		return fmt.Errorf("raftmeta.SetBucketConfig: %w", err)

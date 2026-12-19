@@ -108,6 +108,10 @@ const (
 	// user, recorded by the session.put of the sign-in, and sub-buckets
 	// without a limit of depth (schema14.go).
 	entrySchema14 = 14
+	// entrySchema15 is the schema of ADR-0049: transformations with name
+	// builders, target templates and numbered copies - a document of
+	// version 4 - and the claims and sweeps of their numbers (schema15.go).
+	entrySchema15 = 15
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -124,8 +128,9 @@ const (
 // are pinned by testdata/schema11.golden.txt), then 12 (ADR-0039, ADR-0045;
 // pinned by testdata/schema12.golden.txt), then 13 (ADR-0046; pinned by
 // testdata/schema13.golden.txt), then 14 (ADR-0047; pinned by
-// testdata/schema14.golden.txt).
-const MetadataVersion = entrySchema14
+// testdata/schema14.golden.txt), then 15 (ADR-0049; pinned by
+// testdata/schema15.golden.txt).
+const MetadataVersion = entrySchema15
 
 // Command types.
 const (
@@ -200,6 +205,10 @@ type entry struct {
 	PutSubBucketSettings *subBucketSettingsCmd `json:"put_sub_bucket_settings,omitempty"`
 	// Schema 13 (ADR-0046): the deployment's settings of uploads.
 	PutUploadSettings *uploadSettingsCmd `json:"put_upload_settings,omitempty"`
+	// Schema 15 (ADR-0049): the claims and sweeps of the numbers of
+	// numbered copies.
+	ClaimTransformNumbers *transformClaimsCmd `json:"claim_transform_numbers,omitempty"`
+	SweepTransformNumbers *transformSweepCmd  `json:"sweep_transform_numbers,omitempty"`
 }
 
 // bucketConfigCmd replaces one configuration document of a bucket; without
@@ -543,6 +552,12 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the fifteenth schema says (ADR-0049): a binary of the
+	// fourteenth would stop at the commands and refuse a transformations
+	// document of version 4.
+	if ofSchema15(e) {
+		return entrySchema15
+	}
 	// What only the fourteenth schema says (ADR-0047): a binary of the
 	// thirteenth would drop the time of a sign-in, and refuse the depth
 	// and a transformations document of version 3 (PLAN Goal AQ).
@@ -676,7 +691,7 @@ func versionOf(e entry) byte {
 // And so for schema 13 (ADR-0046): once every member knows it, the same
 // three are written as 13, and the first of them makes the state schema 13,
 // which the release of schema 12 does not open. And for 14 (ADR-0047) and
-// the release of 13.
+// the release of 13, and for 15 (ADR-0049) and the release of 14.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -684,7 +699,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, min(level, entrySchema14))
+			return max(needs, min(level, entrySchema15))
 		}
 	}
 	switch e.Type {
@@ -742,6 +757,11 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// Nor does a binary of the twelfth see the settings of uploads.
 		e.PutUploadSettings = nil
 	}
+	if data[0] < entrySchema15 {
+		// Nor does a binary of the fourteenth see the numbers of
+		// transformations.
+		e.ClaimTransformNumbers, e.SweepTransformNumbers = nil, nil
+	}
 	set := 0
 	for _, present := range []bool{
 		e.CreateBucket != nil, e.DeleteBucket != nil, e.PutObject != nil, e.DeleteObject != nil, e.SetRoot != nil, e.SetTopology != nil,
@@ -753,6 +773,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		e.SetBucketQuota != nil, e.WalkBucketUsage != nil, e.PutTarget != nil, e.DeleteTarget != nil,
 		e.AckOutbox != nil, e.SetBucketReplica != nil, e.PutResync != nil,
 		e.RevokeNode != nil, e.Activity != nil, e.PutSubBucketSettings != nil, e.PutUploadSettings != nil,
+		e.ClaimTransformNumbers != nil, e.SweepTransformNumbers != nil,
 	} {
 		if present {
 			set++
@@ -835,6 +856,10 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		ok = ok && e.PutSubBucketSettings != nil && data[0] >= entrySchema12
 	case cmdPutUploadSettings:
 		ok = ok && e.PutUploadSettings != nil && data[0] >= entrySchema13
+	case cmdClaimTransformNumbers:
+		ok = ok && e.ClaimTransformNumbers != nil && data[0] >= entrySchema15
+	case cmdSweepTransformNumbers:
+		ok = ok && e.SweepTransformNumbers != nil && data[0] >= entrySchema15
 	default:
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)
@@ -1006,12 +1031,16 @@ type wireResult struct {
 	// Unrelated counts the results of an acknowledgement that were not its
 	// target's to give and changed nothing (schema 5); left out when none.
 	Unrelated int `json:"unrelated,omitempty"`
+	// Numbers are the numbers a claim gave, in the order of its claims,
+	// and More that a sweep left rows of numbers to sweep (schema 15).
+	Numbers []uint64 `json:"numbers,omitempty"`
+	More    bool     `json:"more,omitempty"`
 }
 
 func encodeResult(r applyResult) ([]byte, error) {
 	w := wireResult{
 		Previous: r.previous, Stored: r.stored, Marker: r.marker, Parts: r.parts, Usage: r.usage, Drift: r.drift, Unrelated: r.unrelated,
-		Activity: r.activity,
+		Activity: r.activity, Numbers: r.numbers, More: r.more,
 	}
 	if r.err != nil {
 		w.Codes, w.Message = domain.Codes(r.err), r.err.Error()
@@ -1030,7 +1059,7 @@ func decodeResult(data []byte) (applyResult, error) {
 	}
 	r := applyResult{
 		previous: w.Previous, stored: w.Stored, marker: w.Marker, parts: w.Parts, usage: w.Usage, drift: w.Drift, unrelated: w.Unrelated,
-		activity: w.Activity,
+		activity: w.Activity, numbers: w.Numbers, more: w.More,
 	}
 	if len(w.Codes) > 0 {
 		r.err = domain.FromCodes(w.Codes, w.Message)

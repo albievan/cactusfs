@@ -200,6 +200,10 @@ type applyResult struct {
 	unrelated int
 	// activity is the record a command of schema 10 left (activities.go).
 	activity []byte
+	// numbers are the numbers a claim gave, and more that a sweep left
+	// rows of numbers (schema15.go).
+	numbers []uint64
+	more    bool
 	// events describe what the entry changed; none when it was refused.
 	events []ports.Event
 	// fatal marks err as a failure to apply, as opposed to a refusal: the
@@ -664,6 +668,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema15 {
+			// And for the release of schema 14 (ADR-0049): no record of
+			// an older schema holds what 15 means, so nothing goes first
+			// (schema15.go).
+			if err := raiseStateSchema(tx, stateSchema15); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -755,6 +767,10 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		return audited(tx, e.PutSubBucketSettings.Audit)(applyPutSubBucketSettings(tx, *e.PutSubBucketSettings, now.schema))
 	case cmdPutUploadSettings:
 		return audited(tx, e.PutUploadSettings.Audit)(applyPutUploadSettings(tx, *e.PutUploadSettings))
+	case cmdClaimTransformNumbers:
+		return applyTransformClaims(tx, *e.ClaimTransformNumbers)
+	case cmdSweepTransformNumbers:
+		return applyTransformSweep(tx, *e.SweepTransformNumbers)
 	case cmdPutTagDefinition:
 		return audited(tx, e.PutTagDefinition.Audit)(applyPutTagDefinition(tx, *e.PutTagDefinition))
 	case cmdDeleteTagDefinition:

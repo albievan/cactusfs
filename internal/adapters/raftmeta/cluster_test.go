@@ -76,6 +76,8 @@ type testCluster struct {
 	schema12 map[string]bool
 	// schema13 those that run the binary of the release of entry schema 13.
 	schema13 map[string]bool
+	// schema14 those that run the binary of the release of entry schema 14.
+	schema14 map[string]bool
 }
 
 type recorder struct {
@@ -102,7 +104,7 @@ func newTestCluster(t *testing.T) *testCluster {
 		t: t, base: t.TempDir(), stores: map[string]*Store{}, members: map[string]Member{}, sockets: map[string]*heldSocket{},
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
 		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, schema10: map[string]bool{},
-		schema11: map[string]bool{}, schema12: map[string]bool{}, schema13: map[string]bool{}, deaf: map[string]bool{},
+		schema11: map[string]bool{}, schema12: map[string]bool{}, schema13: map[string]bool{}, schema14: map[string]bool{}, deaf: map[string]bool{},
 	}
 }
 
@@ -206,8 +208,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The release of schema 13 first, then 12, 11, 10, 8, 7, 6, 5: a node
-	// of one that is taken back further runs the older one.
+	// The release of schema 14 first, then 13, 12, 11, 10, 8, 7, 6, 5: a
+	// node of one that is taken back further runs the older one.
+	if c.schema14[id] {
+		asSchema14Release(store)
+	}
 	if c.schema13[id] {
 		asSchema13Release(store)
 	}
@@ -395,6 +400,19 @@ func asSchema3Release(s *Store) {
 	s.supported = entrySchema3
 	s.fsm.supported = entrySchema3
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
+}
+
+// asSchema14Release makes a store behave like the binary of the release of
+// schema 14 (0.12.0, build 456), which applies entry schema 14 and nothing
+// newer: it announces 14, writes nothing above it - a transformations
+// document of version 4, a claim and a sweep of numbers are refused as
+// unavailable - stops at an entry of schema 15 and does not open a state of
+// schema 15. It is an imitation by its supported schema only, as
+// asSchema13Release is: the real release does not read a document of
+// version 4 at all, which is why checkTransformations refuses it below 15.
+func asSchema14Release(s *Store) {
+	s.supported = entrySchema14
+	s.fsm.supported = entrySchema14
 }
 
 // asSchema13Release makes a store behave like the binary of the release of
