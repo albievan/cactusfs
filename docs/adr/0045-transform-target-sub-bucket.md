@@ -132,3 +132,11 @@ only ADR-0039 allows.
 - **Create a missing target sub-bucket at Put or at copy time**: undoes a removal and its
   policy (item 6).
 - **A `has_children` hint in the list**: leaks sub-buckets the caller may not see.
+
+## Amended by ADR-0047
+
+ADR-0047 item 10 (2026-12-18, PLAN Goal AQ) adds, at entry schema 14, a target prefix and a
+target suffix: sub-buckets between the target sub-bucket and the item and below the item,
+made when missing as the item is (items 3 and 6 hold for them; the target sub-bucket is
+still never made), bounded by 959 bytes of path, in a transformations document of version
+3. What is written above is unchanged for a rule without them.

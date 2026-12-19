@@ -474,7 +474,7 @@ The chart ([`deploy/helm/cactusfs`](../deploy/helm/cactusfs/README.md),
 
 | Service | Port | Selects | Default type |
 |---|---|---|---|
-| `<release>` | 9000 (`service.port`) | Pods labelled `cactusfs.io/gateway: "true"` - the nodes whose pool has the `gateway` role - that are ready | `ClusterIP` |
+| `<release>` | 9000 (`service.port`) | Pods labelled `cactusfs.io/gateway: "true"` - the nodes whose pool has the `gateway` role - that are ready | `NodePort`, `30900` (ADR-0048; `ClusterIP` before) |
 | `<release>-admin` | 9001 (`adminService.port`) | The same pods | `ClusterIP` |
 | `<release>-nodes` | 9002, 9003 | Every pod, ready or not; headless | Never publish it |
 
@@ -488,9 +488,10 @@ pool with `gateway` the `console` role as well; a gateway without it answers the
 management API and Swagger UI and has no console.
 
 > **The most common mistake: the NetworkPolicy.** The chart installs a default-deny
-> NetworkPolicy. Until `networkPolicy.clientsFrom` (port 9000) and
-> `networkPolicy.adminFrom` (port 9001) name who may come in, **nobody does** - and a
-> balancer or ingress controller in front changes who that is. Each is a list of
+> NetworkPolicy. Port 9000 is open by default to every address and every pod
+> (`networkPolicy.clientsFrom`, ADR-0048); once you narrow that list, and for port 9001
+> (`networkPolicy.adminFrom`, empty by default) always, **nobody comes in until named** -
+> and a balancer or ingress controller in front changes who that is. Each is a list of
 > NetworkPolicy peers: `podSelector`, `namespaceSelector`, `ipBlock`. Traffic that is
 > not named is dropped without a word: the symptom is a timeout, not a refusal.
 >

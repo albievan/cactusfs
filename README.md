@@ -32,6 +32,12 @@ control and a hash-chained audit trail.
 > Nested sub-buckets with their depth a setting, and transformations into a sub-bucket
 > chosen from a tree (PLAN Goals AC and AK, metadata level 12:
 > [Nested sub-buckets](#nested-sub-buckets)) are built and in no published release.
+> The users as a list with every API key on a tab of its own and each user's last
+> sign-in, sub-buckets without a depth limit, and sub-buckets before and after a
+> transformation's item (PLAN Goals AP and AQ, metadata level 14:
+> [Users, keys and the audit trail](#users-keys-and-the-audit-trail),
+> [Nested sub-buckets](#nested-sub-buckets), [Transformations](#transformations)) are
+> built and in no published release.
 > [What is not there yet](#what-is-not-there-yet) says the rest plainly.
 > CactusFS is not offered as ready for production, and no independent review of its
 > security is recorded here: do not keep data in it that you cannot lose.
@@ -93,8 +99,9 @@ control and a hash-chained audit trail.
   uploads, versioning, Object Lock, lifecycle rules, bucket policies, CORS, tagging,
   copies. [The S3 API](#the-s3-api) lists the operations.
 - **Identities.** Users, groups, roles and IAM-style policies; API keys that expire, can
-  be narrowed and are revoked at once; five built-in roles; a single authorizer with
-  default deny; a hash-chained audit trail.
+  be narrowed and are revoked at once, every one of them listed in one place; each
+  user's last sign-in; five built-in roles; a single authorizer with default deny; a
+  hash-chained audit trail.
 - **Sub-buckets** ([ADR-0017](docs/adr/0017-sub-buckets.md)): named first-level
   prefixes of a bucket, as many as you make once every node runs this release (metadata
   level 11, [ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md); at most 10 a bucket
@@ -106,7 +113,9 @@ control and a hash-chained audit trail.
   API (`/api/v1/buckets/{bucket}/subbuckets`, listed a page at a time by
   `/api/v1/buckets/{bucket}/subbucket-pages`) and in the console, in a bucket's details.
   Once every node is at metadata level 12 they **nest** - `xyz/level1/level2` - down to a
-  depth set for the deployment under **Settings > Sub-buckets** (1 to 15, 15 unless set),
+  depth set for the deployment under **Settings > Sub-buckets** (1 to 15, 15 unless set;
+  from metadata level 14 also 0, no limit: a path of up to 959 bytes,
+  [ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md)),
   and a key is judged by the policy of every sub-bucket it is in
   ([ADR-0039](docs/adr/0039-nested-sub-buckets.md);
   [Nested sub-buckets](#nested-sub-buckets)).
@@ -117,7 +126,10 @@ control and a hash-chained audit trail.
   those already there with **Run now**; each copy is made once, as whoever set the rules.
   From metadata level 12 a rule may copy into a sub-bucket of the target, chosen from a
   tree - `catalogue/2026/023123/<GUID>.jpg`
-  ([ADR-0045](docs/adr/0045-transform-target-sub-bucket.md)).
+  ([ADR-0045](docs/adr/0045-transform-target-sub-bucket.md)); from metadata level 14
+  also with sub-buckets before and after the item, made when missing -
+  `catalogue/2026/north/023123/photos/<GUID>.jpg`
+  ([ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md) item 10).
   See [Transformations](#transformations).
 - **Tag rules and a catalogue of tags** ([ADR-0018](docs/adr/0018-tag-rules-and-catalogue.md)):
   a bucket's rules keep its tags in lower case, take only tags of the deployment's
@@ -251,7 +263,9 @@ Said plainly, so that nobody finds out by trying:
 - **No rotation of the local KMS key**, and no revocation list for node certificates.
 - **A rolling upgrade is tested with the binaries themselves for six steps only**: from
   entry schema 3 to 4, from 4 to 5, from 8 to 10, from 10 to 11, from 11 to 12 and from 12 to 13 (`make test-rolling`). Older states are tested by
-  opening fixtures that the older binaries wrote.
+  opening fixtures that the older binaries wrote. The step from 13 to 14
+  (`TestRollingUpgradeFromSchema13ToSchema14`, from 0.11.0) is written and waits for its
+  run on this tree (PLAN AP.10).
 - **What `deploy/deploy.sh` does not do**
   ([Deploying with deploy/deploy.sh](#deploying-with-deploydeploysh)):
   - no PowerShell entry point: on Windows it runs in WSL 2 only;
@@ -281,10 +295,12 @@ Said plainly, so that nobody finds out by trying:
     engine replaces them, or a purge ([Image tags](#image-tags)); on Kubernetes only
     a purge removes them; a tag the script did not make is never removed, and on k3s
     an image imported by `K3S_IMPORT`'s command is left;
-  - S3 published beyond the loopback (a non-loopback `BIND`, a compose cluster, a
-    NodePort or a LoadBalancer) and reached by an address or name fails TLS
-    verification unless `TLS_HOSTS` listed it at the first install: the install warns
-    when it is empty, and the development certificate cannot be given names later.
+  - S3 is published beyond the loopback by default (`BIND=0.0.0.0`, a compose cluster,
+    a NodePort; ADR-0048), and a client that reaches it by an address or name fails TLS
+    verification unless `TLS_HOSTS` listed it at the first install (with `CE_HOST`, the
+    server's HostName is added): the install warns when it is empty, and the
+    development certificate cannot be given names later. The script does not find this
+    machine's or a cluster's LAN addresses itself.
     The binaries of `make image-binaries` are in no published release: run
     `make image-binaries` first for the default `IMAGE_SOURCE=binaries`.
 
@@ -413,11 +429,78 @@ Where the two client ports are, by way of running it:
 | The binary with `--dev-plaintext` | `http://127.0.0.1:9000` | `http://127.0.0.1:9001` |
 | Compose cluster (`make up`) | `https://localhost:9000`, `:9010`, `:9020`, `:9030` (nodes 1 to 4) | `https://localhost:9001`, `:9011`, `:9021`, `:9031`, on this machine only |
 | Helm chart, inside the cluster | `https://<release>.<namespace>.svc:9000` | `https://<release>-admin.<namespace>.svc:9001` |
-| Helm chart, published as NodePorts | `https://<machine>:<service.nodePort>` (`service.type=NodePort`) | `https://<machine>:<adminService.nodePort>` (`adminService.type=NodePort`) |
+| Helm chart, from the LAN | `https://<machine>:30900` (the default `service.type=NodePort`, `service.nodePort`) | only when you open it: `https://<machine>:<adminService.nodePort>` (`adminService.type=NodePort`) |
 | Made by `deploy/deploy.sh` | what `--install` and `--status` print ([Reaching the deployment](#reaching-the-deployment)) | the same; the admin port on `127.0.0.1`, or a ClusterIP, unless you open it |
 
 The certificate authority to trust is your own; for the development setups it is
-`s3-ca.pem`, which `cactusfs dev-init` writes.
+`s3-ca.pem`, which `cactusfs dev-init` writes. S3 is reachable from the other machines
+of the LAN by default on every target, and the admin port is not
+([Reaching S3 from the LAN](#reaching-s3-from-the-lan)).
+
+### Reaching S3 from the LAN
+
+S3 listens on every address and every deployment publishes it there by default
+([ADR-0048](docs/adr/0048-s3-reachable-on-the-lan.md)): another machine of the LAN uses
+it with an API key (SigV4) over TLS, and nothing else is opened - the admin port (9001,
+the console's first user `admin` / `admin`) stays on the loopback or a closed ClusterIP.
+Two things make a LAN client work:
+
+1. **The certificate names the address the client uses.** The development certificate
+   (`cactusfs dev-init`) names `localhost`, the loopback addresses and the node IDs, and
+   what you add before it is first made - it cannot be given names later (no CA key is
+   kept). Add this machine's LAN addresses and names, or on Kubernetes the addresses of
+   the nodes (`kubectl get nodes -o wide`). A certificate of your own replaces it at any
+   time ([ADR-0020](docs/adr/0020-certificate-rotation.md)).
+2. **The client trusts the CA**, `s3-ca.pem` (or your own CA). Never turn verification
+   off: `--no-verify-ssl` would send your signed requests to whoever answers.
+
+| Target | Published (default) | Add names to the certificate | Get the CA |
+|---|---|---|---|
+| Binary (`cactusfs server`) | `:9000`, every address | `cactusfs dev-init --hosts 192.0.2.10,nas.example.test` (or `CACTUSFS_TLS_HOSTS`), or your own `--tls-cert` | the `s3-ca.pem` dev-init wrote |
+| Compose cluster (`make up`, Docker CE, Docker Desktop, Podman) | `9000`, `9010`, `9020`, `9030`, every address | `CACTUSFS_TLS_HOSTS=192.0.2.10,nas.example.test` in `deploy/compose/.env` or the shell, before the first `up` | `docker compose -f deploy/compose/compose.yaml cp node1:/var/lib/cactusfs/config/s3-ca.pem .` |
+| `deploy.sh`, Docker targets (`dd`, `ce`, `podman`, `rancher`) | `BIND` = `0.0.0.0`, port `S3_PORT` | `TLS_HOSTS=192.0.2.10,nas.example.test` before the first install; on `CE_HOST` the server's HostName is added for you | `config/s3-ca.pem` of the deployment's `STATE_DIR` entry (`--status` prints it) |
+| `deploy.sh`, `k3s` and `k8s` | a NodePort (`--status` lists it) open to `K8S_S3_ALLOW_FROM=any` | `TLS_HOSTS=<node addresses>` before the first install | as above |
+| Helm chart, default values | NodePort `30900` on every node, `networkPolicy.clientsFrom` every address and pod | the names of the `secrets.tls` certificate, which you make | your own CA |
+
+From another machine of the LAN, with the CA beside you:
+
+```sh
+export AWS_ACCESS_KEY_ID=<access key ID> AWS_SECRET_ACCESS_KEY=<secret key>
+aws --endpoint-url https://192.0.2.10:9000 --ca-bundle s3-ca.pem s3 ls          # a Docker target, compose, the binary
+aws --endpoint-url https://192.0.2.21:30900 --ca-bundle s3-ca.pem s3 ls         # the Helm chart's NodePort, any node
+```
+
+Where a platform puts a step of its own between a published port and the LAN:
+
+- **A host firewall** (`ufw`, `firewalld`, Windows Defender Firewall, the macOS
+  application firewall) must let TCP 9000 (or the NodePort) in.
+- **Docker Desktop** publishes on the host's addresses; on macOS the application
+  firewall may ask once.
+- **Podman** (`podman machine` on macOS and Windows) and **Rancher Desktop** may forward
+  published ports to the host's loopback only, depending on their version and network
+  settings: check with `curl --cacert s3-ca.pem https://<LAN address>:9000/` from
+  another machine, and if it does not connect, enable their option to publish on all
+  interfaces.
+- **WSL 2** on Windows reaches the LAN through Windows: Docker Desktop's WSL backend
+  does this; a Docker CE inside WSL needs WSL's mirrored networking or a port proxy.
+- **Kubernetes**: a NetworkPolicy binds only where the network plugin enforces it, and a
+  cloud's security group or a node firewall must let the NodePort range in.
+
+To keep S3 off the LAN: `BIND=127.0.0.1` (Docker targets),
+`K8S_SERVICE_TYPE=ClusterIP`, with `K8S_S3_ALLOW_FROM` unset or `none`, or your
+clients' ranges (`deploy.sh` on Kubernetes), `service.type=ClusterIP`, `service.nodePort=null` and
+`networkPolicy.clientsFrom=[]` or your clients (the chart).
+
+**Integrator note.** A product that installs this chart in a namespace of its own and
+uses CactusFS as its S3 store keeps using
+`https://<release>.<namespace>.svc.cluster.local:9000` inside the cluster; with the
+chart's defaults the same S3 is on the LAN at `https://<node address>:30900`, and the
+product sets nothing for it. It puts the node addresses (or a LAN name that resolves to
+them) in its `secrets.tls` certificate beside the in-cluster name, and hands LAN clients
+its CA. A second release in the same cluster sets `service.nodePort` to another port
+(30000 to 32767) or `null`. To keep S3 inside, it sets `service.type=ClusterIP`,
+`service.nodePort=null` and `networkPolicy.clientsFrom` to its own namespace (the
+chart's README, "Who may reach it").
 
 ## Running a node
 
@@ -825,9 +908,11 @@ its metadata and one for each drive, behind a headless Service for the nodes, a 
 for S3 (`<release>`) and a Service of its own for the admin port (`<release>-admin`).
 Pods run as a non-root user with a read-only root filesystem and every capability
 dropped, and are admitted under the `restricted` Pod Security Standard. A NetworkPolicy
-lets the nodes reach each other and DNS, and nobody reach them until you say who:
-`networkPolicy.clientsFrom` for S3, `networkPolicy.adminFrom` for the admin port, each
-apart, and `networkPolicy.egressTo` for what the nodes must reach themselves (Vault).
+lets the nodes reach each other and DNS, and nobody else reach them but what it names:
+`networkPolicy.clientsFrom` for S3 - by default every address and every pod, behind the
+S3 Service's NodePort `30900` ([Reaching S3 from the LAN](#reaching-s3-from-the-lan)) -
+`networkPolicy.adminFrom` for the admin port, nobody by default, each apart, and
+`networkPolicy.egressTo` for what the nodes must reach themselves (Vault).
 The chart's own README has every value.
 `deploy/deploy.sh --docker k3s` or `--docker k8s` renders this chart and applies it
 in a namespace of its own, with the Secrets it needs
@@ -924,9 +1009,10 @@ Which write that is depends on the release you come from:
 | From a release of | The way back ends with |
 |---|---|
 | entry schema 3 | the first upload, the first flushed count of downloads or the first bucket created |
-| entry schema 12 (this tree raises it to 13) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 13 each is written in schema 13 ([ADR-0046](docs/adr/0046-upload-size-limits.md)), as at 11 and 12 - whether or not an upload limit was ever set. Level 13 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, the default upload limit cannot be read or set and no user can be given a limit (503 from the nodes of this release; a creation that names a limit creates nothing), and every upload is held to S3's maxima alone, as before ([Upload limits](#upload-limits)) |
-| entry schema 11 (a release of Goal AK raises it to 12; this tree to 13) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) by the nodes of this release, while a node of the release before ignores a rule's `target_sub_bucket` and saves the rule into the target bucket itself (200): set such rules only once `GET /api/v1/settings/sub-buckets` answers 200 - until then the console offers no sub-bucket (unless that read is refused 403, when it cannot tell), and after a save says if an older node kept a rule without its sub-bucket |
-| entry schema 10 (a release of Goal AJ raises it to 11; this tree to 12) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
+| entry schema 13 (0.11.0; this tree raises it to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 14 each is written in schema 14 ([ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md)), as at 11 to 13 - whether or not a depth of 0 was ever set or anybody signed in. Level 14 is one-way: **copy the metadata first** - a snapshot of the metadata, taken before you upgrade the last node, is the only way back ([Backing up](#backing-up)). Then upgrade as from 12 to 13, one node at a time: the nodes that do not vote, then the voters, the one that leads last, each ready before the next ([Upgrade, uninstall, purge](#upgrade-uninstall-purge); on Kubernetes, **Upgrading** under [On Kubernetes](#on-kubernetes)). Until every node runs this release, the nodes of this release answer `503` - with the level in the problem's `detail`, "the cluster is at metadata level 13, ... from 14" - to a depth of 0 (`PUT /api/v1/settings/sub-buckets`) and to a transformation rule with `target_prefix` or `target_suffix`, which a node of 0.11.0 saves without them (200); a sub-bucket deeper than 15 levels is `400 SubBucketTooDeep`, as in 0.11.0; a sign-in records no time, and the console's Last sign-in says "Not recorded (recorded from 0.12.0)"; `GET /api/v1/keys` answers `404` from a node of 0.11.0 |
+| entry schema 12 (0.10.0, 0.10.1; 0.11.0 raises it to 13, this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 13 each is written in schema 13 ([ADR-0046](docs/adr/0046-upload-size-limits.md)), as at 11 and 12 - whether or not an upload limit was ever set. Level 13 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs 0.11.0 or later, the default upload limit cannot be read or set and no user can be given a limit (503 from the nodes of this release; a creation that names a limit creates nothing), and every upload is held to S3's maxima alone, as before ([Upload limits](#upload-limits)) |
+| entry schema 11 (a release of Goal AK raises it to 12; this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) by the nodes of this release, while a node of the release before ignores a rule's `target_sub_bucket` and saves the rule into the target bucket itself (200): set such rules only once `GET /api/v1/settings/sub-buckets` answers 200 - until then the console offers no sub-bucket (unless that read is refused 403, when it cannot tell), and after a save says if an older node kept a rule without its sub-bucket |
+| entry schema 10 (a release of Goal AJ raises it to 11; this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
 | entry schema 4 (a release of milestone 8 raises it to 5) | **within seconds of the last node's upgrade**: the node that leads begins by itself to count what each bucket you already have holds ([Quotas](#quotas)), and that count is a write of schema 5 - as is the first bucket created, a quota set and a target defined. A deployment without a bucket keeps its way back until its first bucket. A node that runs alone has no other node to wait for: it writes schema 5 from its first start on this release, and its first count of a bucket ends the way back |
 
 Two things about the machine, which are not the chart's to do:
@@ -1023,13 +1109,17 @@ A cluster on the local KMS shares one key file among its nodes and is refused un
 | Docker Desktop's Kubernetes | `k8s` with `K8S_CONTEXT=docker-desktop` | yes, in both of its modes, told apart by asking the cluster: in kubeadm mode the node shares the Docker engine's images, and the image built there is run with `imagePullPolicy: Never`; in kind mode (its one node, `desktop-control-plane`, a container of the engine with a containerd of its own) the image built there is imported into that node with `docker exec -i desktop-control-plane ctr --namespace k8s.io images import -`, checked there, run with `imagePullPolicy: Never`, and removed by a purge | yes | kind mode, Docker Desktop 4.x for macOS (Kubernetes v1.34.3, node `desktop-control-plane` on containerd 2.2.0), 2026-11-24: standalone installed from build 364 (the image imported into the node and recorded), a round trip of 5 MiB (put, get, list) through `kubectl port-forward` - a NodePort was not used, and in kind mode remains unchecked - a rolling upgrade to build 370 (its tag recorded, the object kept), uninstall keeping the claims, reinstall reading the object back, and a purge that removed the namespace and both imported tags from the node (none left); another project's namespace and every cluster-scoped object (namespaces, PVs, StorageClasses, CRDs, cluster roles and bindings, by resourceVersion) unchanged. Kubeadm mode: the fakes only |
 
 Every target is also run by the harness of `make deploy-check`, against recording fakes
-of each tool. On Docker targets S3 is published on `BIND` (default `127.0.0.1`) and the
+of each tool. On Docker targets S3 is published on `BIND` (default `0.0.0.0`, every
+address: ADR-0048) and the
 admin port on `ADMIN_BIND`, `127.0.0.1`; in cluster mode the ports are compose's - S3 on
 every address of the machine at `S3_PORT`, `+10`, `+20` and `+30`, the admin ports on
 `127.0.0.1` - and `BIND` cannot be set. On Kubernetes the script renders the chart with
 `helm template` and applies it with `kubectl apply --server-side`; there is **no Helm
-release**. S3 is a NodePort by default, and a NodePort or LoadBalancer needs
-`K8S_S3_ALLOW_FROM` (address ranges, or `any`); the admin Service stays a ClusterIP
+release**. S3 is a NodePort by default, open to `K8S_S3_ALLOW_FROM` - address ranges, or
+`any`, the default (every address and every pod); `none` admits nobody and is refused
+for a NodePort or LoadBalancer. With `K8S_SERVICE_TYPE=ClusterIP` and no
+`K8S_S3_ALLOW_FROM`, S3 admits nobody from outside the deployment, as before ADR-0048,
+and the run says so; the admin Service stays a ClusterIP
 unless `K8S_ADMIN_SERVICE_TYPE` and `K8S_ADMIN_ALLOW_FROM` are both set. The pods reach
 nothing outside the cluster but DNS (and Vault, with `KMS=vault`) unless
 `K8S_EGRESS_TO` (address ranges, or `any`) and `K8S_EGRESS_PORTS` (ports) say where
@@ -1251,7 +1341,7 @@ never the credentials themselves:
 
 | Target | S3 | Admin API and console |
 |---|---|---|
-| Docker, standalone | `https://<BIND>:<S3_PORT>`, by default `https://localhost:9000` | `https://127.0.0.1:9001` (`ADMIN_BIND:ADMIN_PORT`) |
+| Docker, standalone | `https://<BIND>:<S3_PORT>`, by default every address of the machine: `https://localhost:9000` here, `https://<its LAN address>:9000` from the LAN | `https://127.0.0.1:9001` (`ADMIN_BIND:ADMIN_PORT`) |
 | Docker, cluster | `S3_PORT`, `+10`, `+20`, `+30` (nodes 1 to 4) on every address | `127.0.0.1`, `S3_PORT + 1`, `+11`, `+21`, `+31` |
 | Docker CE on `CE_HOST` | the server's address | the server's `127.0.0.1` only: `--status` prints the `ssh -L` command that brings it here |
 | Kubernetes | each address of a machine that runs a ready pod, at the NodePort, or the load balancer's | a ClusterIP: `--status` prints the `kubectl port-forward` command (with `K3S_SSH`, the `ssh -L` to the server and the `k3s kubectl port-forward` to run there) |
@@ -1265,9 +1355,10 @@ aws --endpoint-url https://localhost:9000 --ca-bundle "$E/config/s3-ca.pem" s3 m
 ```
 
 The development certificate names `localhost`, the loopback addresses and what
-`TLS_HOSTS` lists (`s3.example.test,192.0.2.10`, say); a client that reaches S3 by
+`TLS_HOSTS` lists (`s3.example.test,192.0.2.10`, say) - with `CE_HOST`, the server's
+HostName as well; a client that reaches S3 by
 another name needs it there at the first install, as the certificate cannot be given
-names later. **The console's first user is `admin` / `admin`** ([First
+names later ([Reaching S3 from the LAN](#reaching-s3-from-the-lan)). **The console's first user is `admin` / `admin`** ([First
 sign-in](#first-sign-in)): every install says so. Change its password or delete it
 before the admin port is reachable from anywhere but this machine; a non-loopback
 `ADMIN_BIND` is warned about.
@@ -1282,6 +1373,13 @@ before the admin port is reachable from anywhere but this machine; a non-loopbac
   vote, then the voters, the leader last when the admin API names it - each ready
   before the next; the first that is not ready within `WAIT_TIMEOUT` seconds stops the
   upgrade with a non-zero exit.
+- **Kubernetes, who may reach S3 after an upgrade of the script** (ADR-0048). An env
+  file that says `K8S_SERVICE_TYPE=ClusterIP` and no `K8S_S3_ALLOW_FROM` keeps S3 closed
+  to everything outside the deployment, as before: the `any` default applies to a
+  NodePort or LoadBalancer only, which an earlier script refused without ranges, and the
+  run says which it chose. To open such an install to the pods and machines of the
+  cluster, add `K8S_S3_ALLOW_FROM=any` (or ranges); to put it on the LAN, also remove
+  `K8S_SERVICE_TYPE=ClusterIP`.
 - **Kubernetes and the console's upgrade.** The script reads the lock of an upgrade from
   the console ([Checking for releases and upgrading](#checking-for-releases-and-upgrading))
   and refuses, or stops, while it is held; it never takes it. After the console has
@@ -1435,7 +1533,8 @@ What the API has, under `/api/v1` (the contract is
 | `/buckets/{bucket}/transformations`, `/transformations/test`, `/transformations/status`, `/transformations/runs` | a bucket's name transformations: read, set and remove; try a name; how copying stands, from the node that leads; Run now over the objects already there (`202`, an activity) ([Transformations](#transformations)) |
 | `/buckets/{bucket}/tags`, `/buckets/{bucket}/object/tags`, `/buckets/{bucket}/tag-rules`, `/tag-definitions`, `/tag-definitions/{key}`; `X-CactusFS-Tagging` on an upload | tags of buckets and objects, a bucket's tag rules and the catalogue of tags (ADR-0018); tags are sent and answered as lists of `{key, value}`, and an upload's tags as a query string in `X-CactusFS-Tagging`. A bucket made here keeps its tags in lower case from the start (its rule `lowercase`); one made with S3's `CreateBucket` has no rules |
 | `/search` | buckets by name and objects by key |
-| `/users`, `/users/{name}`, `/users/{name}/keys`, `/keys/{access_key_id}` | users and their API keys; a user's own upload limit, `max_upload_bytes` (absent: the default; `0` on a change removes it; [Upload limits](#upload-limits)) |
+| `/users`, `/users/{name}`, `/users/{name}/keys`, `/keys/{access_key_id}` | users and their API keys; a user's own upload limit, `max_upload_bytes` (absent: the default; `0` on a change removes it; [Upload limits](#upload-limits)); a user's last console sign-in, `last_sign_in_at` (read only; absent when none is recorded - none before metadata level 14) |
+| `/keys` | every API key of every user, with its owner and never its secret (`GET`, `listAllAPIKeys`): one decision on the users as a whole, `admin:ListAPIKeys` on `arn:cactusfs:admin:::user` - `cluster-admin` and `auditor` hold it; a grant on one user's keys is not enough. Not paged, as `/users` is not. In the console: **Users › API keys** |
 | `/groups`, `/roles`, `/policies` (and `/{name}` of each) | groups, roles, policies |
 | `/policy-catalogue` | what a policy can say on this node: every action a policy can grant, with its group, what it allows, the resources it is asked on and where it may be used; the condition keys and their operators; the resource kinds, the limits and the principals of a bucket policy (`admin:GetPolicyCatalogue`: `cluster-admin`, `bucket-admin`, `auditor`) |
 | `/policy-validation`, `/buckets/{bucket}/policy/validation`, `/buckets/{bucket}/subbuckets/{name}/policy/validation` | check a named policy or a new key's inline policy, a bucket's policy, a sub-bucket's policy, without storing it: every fault with where it is, and what each statement covers and whether it opens the bucket to anyone. Allowed to whoever may save that document there ([below](#the-policy-builder-and-who-may-do-this)) |
@@ -1443,7 +1542,7 @@ What the API has, under `/api/v1` (the contract is
 | `/cluster`, `/cluster/maintenance` | nodes, drives and erasure sets; healing, scrubbing and collection |
 | `/settings` | the settings of every node |
 | `/settings/uploads` | the deployment's default upload limit, `default_max_upload_bytes`, 1 byte to 5 TiB (5 TiB unless set): read (`admin:GetUploadSettings`: `cluster-admin`, `auditor`) and set (`admin:PutUploadSettings`: `cluster-admin`); `503` until every node is at metadata level 13 ([Upload limits](#upload-limits)) |
-| `/settings/sub-buckets` | how deep sub-buckets may be made in the whole deployment, 1 to 15 (15 unless set): read (`admin:GetSubBucketSettings`: `cluster-admin`, `auditor`) and set (`admin:PutSubBucketSettings`: `cluster-admin`); `503` until every node is at metadata level 12 ([Nested sub-buckets](#nested-sub-buckets)) |
+| `/settings/sub-buckets` | how deep sub-buckets may be made in the whole deployment, 1 to 15 (15 unless set), or `0` for no limit from metadata level 14 (a path of up to 959 bytes; answered as `max_depth: 15` with `unlimited: true`, so that a client of 0.11 reads the deepest it knows): read (`admin:GetSubBucketSettings`: `cluster-admin`, `auditor`) and set (`admin:PutSubBucketSettings`: `cluster-admin`); `503` until every node is at metadata level 12, and a `0` until level 14 ([Nested sub-buckets](#nested-sub-buckets)) |
 | `/audit` | the audit trail |
 | `/targets`, `/targets/{name}`, `/targets/{name}/status` | define, read, list and delete the targets things are sent to (webhooks and NATS servers; other deployments, of kind `s3`, for replication); a secret and the path of an endpoint are written and never read back, a webhook's signing key is shown once; how delivery to each stands, from the node that leads ([Notifications](#notifications), [Replication between sites](#replication-between-sites)) |
 | `/buckets/{bucket}/notifications` | a bucket's notification rules: read, set (in order) and remove - the configuration S3's `?notification` reads and writes |
@@ -1452,8 +1551,9 @@ What the API has, under `/api/v1` (the contract is
 | `/buckets/{bucket}/replication/status` | how far a bucket's replication has come: what waits and what failed, the state of its target and the class of its last failure, what was lost, and the resync (`admin:GetReplicationStatus`: `cluster-admin`, `auditor`) |
 
 The console has a screen for each: **Buckets** (a grid), the object browser of a
-bucket, **Search** (the field at the top of the navigation), **Users** (with a user's
-API keys), **Groups**, **Roles**, **Policies**, **Who may do this?**, **Tags** (the catalogue of tags),
+bucket, **Search** (the field at the top of the navigation), **Users** (the list of
+users, **Add user**, and every API key on the tab **API keys**; a user's own keys on
+their page), **Groups**, **Roles**, **Policies**, **Who may do this?**, **Tags** (the catalogue of tags),
 **Targets** (where notifications and the audit trail are sent, and how delivery to each
 stands), **Cluster**, **Settings** and **Audit log**; a bucket's replication, resync and
 replica mode are in its details, and the object browser shows the replication status of
@@ -1570,6 +1670,21 @@ the sub-buckets inside it with a breadcrumb, and **Create a sub-bucket inside
   new ones: those already deeper stay. Reading it needs `admin:GetSubBucketSettings`
   (`cluster-admin`, `auditor`), changing it `admin:PutSubBucketSettings`
   (`cluster-admin`).
+- **0 means no limit** once every node is at metadata level 14
+  ([ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md)). The only bound
+  left is the length of a path: at most 959 bytes (15 names of 63 bytes and their
+  slashes, so that 64 bytes of S3's 1024-byte key are left for the object's name), so at
+  most 480 levels of one-letter names; a longer path is `400 SubBucketTooDeep`. The
+  settings screen shows "No limit"; the API answers `{"max_depth": 15, "unlimited": true}`,
+  so that a client of 0.11 reads the deepest it knows. Explicit values stay 1 to 15.
+- **Folders can be made sub-buckets.** A folder - a key prefix that uploads made, never
+  registered - is listed in the **Sub-buckets** section (and in a sub-bucket's, for the
+  level inside it) under **Folders that are not sub-buckets**, with **Make it a
+  sub-bucket**: the create call of the form, without a policy, so the keys stay where
+  they are. Only the first page of the level's listing (1000 keys and folders) is read
+  for folders ("there may be more folders" when it was cut), and a caller who may not
+  list the bucket sees none. A folder can also be chosen as a transformation's target
+  ([Transformations](#transformations)): it is made a sub-bucket when the rule is saved.
 - **A child needs its parent, and a parent with children stays.** `a/b` is made only
   inside an `a` that is there (`404 NoSuchParentSubBucket`); `a` is not deleted while
   anything is inside it, a sub-bucket included (`409 SubBucketNotEmpty`).
@@ -1580,14 +1695,19 @@ the sub-buckets inside it with a breadcrumb, and **Create a sub-bucket inside
   `arn:aws:s3:::<bucket>/<path>/*`. A nested sub-bucket follows its parent as a
   first-level one follows its bucket: who may list the keys of `a` sees the sub-buckets
   inside it, and who may write the keys of `a/b` may make `a/b` without a policy. The
-  node reads each level of the chain with the bucket's policy, and answers `503` (try
-  again) rather than decide from levels that changed while the request was judged.
+  node reads the levels of the chain it has not read for the request with the bucket's
+  policy, in one consistent read whatever the depth, and answers `503` (try again)
+  rather than decide from levels that changed while the request was judged. A Deny at
+  any depth holds, at level 300 as at level 2.
 - **Before level 12** (a node of an older release in the cluster) a sub-bucket has one
   level, and a nested one, the depth setting and a page with `parent` answer `503`. A
   node of the older release itself ignores what it does not know: it lists the first
   level for any `parent`, and keeps a transformation's `target_sub_bucket` out of the rule
   it saves - so set a rule into a sub-bucket only once `/settings/sub-buckets` answers
   200.
+- **Before level 14** (a node of 0.11.0 in the cluster) the depth cannot be set to 0
+  (`503`, the problem's `detail` naming the level), and a sub-bucket deeper than 15
+  levels is `400 SubBucketTooDeep`.
 
 ### Transformations
 
@@ -1600,7 +1720,10 @@ is a sequence (`1`), is copied to `catalogue/023123/<GUID>.jpg`, the sub-bucket
 It needs every node at metadata level 11 (503 before). From metadata level 12 a rule may
 copy into a **sub-bucket of the target**: with target sub-bucket `2026`, the copy is
 `catalogue/2026/023123/<GUID>.jpg` and `023123` is made inside `2026`
-([ADR-0045](docs/adr/0045-transform-target-sub-bucket.md)).
+([ADR-0045](docs/adr/0045-transform-target-sub-bucket.md)). From metadata level 14 a rule
+may also name **sub-buckets before and after the item**, made when missing:
+`catalogue/2026/north/023123/photos/<GUID>.jpg`
+([ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md) item 10).
 
 **The rule.** In the source bucket's details, under **Transformations**, **Add rule**
 (or the example button, "Example: 6-digit item, 1-digit sequence, keep extension"):
@@ -1619,12 +1742,32 @@ copy into a **sub-bucket of the target**: with target sub-bucket `2026`, the cop
   time, with **Load more** and a filter on a long level), and one with nothing inside
   loses its arrow. It works from the keyboard (arrows, Home, End, Enter, Space, typing a
   name). The root means the bucket itself. A sub-bucket at the deployment's depth is
-  shown and cannot be chosen, since the item's sub-bucket inside it would be too deep.
+  shown and cannot be chosen, since the item's sub-bucket inside it would be too deep;
+  with no limit of depth a target is still at most 14 levels deep. The tree also shows
+  the **folders** of the bucket and of each opened sub-bucket that are not sub-buckets
+  (marked "folder", never opened; from the first page of each level's listing): one
+  chosen is made a sub-bucket, as you, when the rule is saved - before the rules are
+  sent, and if that is refused the rules are not sent; it stays a sub-bucket if the
+  rules are refused after it.
   Under the tree, `catalogue › 2026 › 023123/<GUID>.jpg` shows where copies go. You must
   be allowed to write there (`s3:PutObject` on `catalogue/2026/*`, the policies of the
   sub-buckets on the way included); the sub-bucket must be there when you save (`400`
   otherwise - a transformation never makes it); and its items must fit the depth
   (`400 SubBucketTooDeep`);
+- **Sub-buckets before the item** and **Sub-buckets after the item**, if you like, below
+  the tree once a target bucket is chosen: each one or more sub-bucket names joined by
+  `/` (`north`, `north/east`), empty for none. A copy then goes to
+  `<target bucket>/[<target sub-bucket>/][<before>/]<item>[/<after>]/<GUID>[.<ext>]` -
+  `catalogue › 2026 › north › 023123 › photos › <GUID>.jpg` under the tree. Every level
+  before the item, the item and every level after it is made when missing, outermost
+  first, as the rules' owner; the target sub-bucket itself is still never made. They need
+  not be there when you save. The bound is bytes, not levels: the deepest path - the
+  target sub-bucket, the levels before, an item of the pattern's length and the levels
+  after - is at most 959 bytes (the console hints from 897), and its depth must fit the
+  deployment's (`400 SubBucketTooDeep`, judged again at each copy as
+  `sub_bucket_too_deep`). A rule with either is a document of version 3, which needs
+  every node at metadata level 14 (`503` before, the problem's `detail` naming the
+  level); a node of 0.11.0 saves the rule without them, and the console says so;
 - a label, if you like.
 
 The rule is shown as a sentence: "Files like 0231231.jpg in this bucket are copied to
@@ -1689,7 +1832,10 @@ background for up to 48 hours (a restart of that node forgets it: check the rule
 The rules are also read, set and removed with `GET`/`PUT`/`DELETE
 /api/v1/buckets/{bucket}/transformations`, tried with `POST .../transformations/test`,
 watched with `GET .../transformations/status` and run with `POST
-.../transformations/runs`. A rule's target sub-bucket is `target_sub_bucket`.
+.../transformations/runs`. A rule's target sub-bucket is `target_sub_bucket`, its
+sub-buckets before and after the item `target_prefix` and `target_suffix` (an empty
+string is taken as none; an empty `target_sub_bucket` stays a `400`); "Try a name"
+answers the `target_key` with them in place.
 
 **When the target sub-bucket goes.** A target sub-bucket removed after the rules were
 saved is never made again - that would undo whoever removed it, and its policy: copies of
@@ -1697,7 +1843,9 @@ that rule stop, counted as "no target sub-bucket", until the rule is changed or 
 sub-bucket is made again. A depth lowered later stops new items that would be too deep;
 item sub-buckets already there are used. An item's sub-bucket is made before its copy is
 written, so a copy refused after it (a Deny on the copy's key alone, the quota) leaves
-that sub-bucket empty; the next object of that item uses it.
+that sub-bucket empty; the next object of that item uses it. So do the levels before and
+after the item: those made before a level found too deep for a depth lowered later, or
+before a refused copy, stay and are reused by the next copy.
 
 ### Activities: background work and its kill switch
 
@@ -2069,7 +2217,7 @@ object, until it is set.
   `{"default_max_upload_bytes": <bytes>}`), 1 byte to 5 TiB. Reading it needs
   `admin:GetUploadSettings` (`cluster-admin`, `auditor`), changing it
   `admin:PutUploadSettings` (`cluster-admin`).
-- **A user's own** is set when the user is made or changed - **Users › create** and the
+- **A user's own** is set when the user is made or changed - **Users › Add user** and the
   user's page, section Limits, or `max_upload_bytes` on `POST /api/v1/users` and
   `PUT /api/v1/users/{name}` (`admin:PutUser`): absent on a creation is the default; on a change absent keeps it and
   `0` removes it ("Use the default"). `GET /api/v1/session` says the caller's own
@@ -2553,6 +2701,36 @@ A user and a group carry a **version**, and every change the console makes of on
 at the version it read (`If-Match`): when another administrator changed the user or the
 group in between, the node refuses the change with 412 `PreconditionFailed`, nothing is
 written over, and the console reads it again.
+
+**Users** (`#/users`) has two tabs. **Users** is the list - **All users**, with **Add
+user** above it - and **API keys** (`#/users?tab=keys`) lists every key of every user
+([ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md)):
+
+- **Add user** opens the form that makes one (Account, Access, Sign-in, Limits) on a page
+  of its own, `#/users?new` - a query, not `#/users/new`, so that a user named `new`
+  keeps their page at `#/users/new`. Creating returns to the list, which says what was
+  made; Cancel returns without making anything.
+- **The columns** of the list: the actions, name, roles, groups, status, console
+  password, email, **Max upload** - the user's own limit, or "Default (5 TiB)" with the
+  deployment's default ([Upload limits](#upload-limits); "Default" when you may not read
+  it) - **Last sign-in** and when the user was made.
+- **Last sign-in** is the user's last successful console sign-in, in your local time
+  (UTC in its tooltip): a sign-in that opens a new session. A failed attempt, unlocking a
+  locked session, an upload that keeps a session locked and a change of password do not
+  count. It is kept in the replicated metadata with the sign-in's session, never moved
+  back in time, deleted with the user, and not part of the user's version, so an edit
+  made at the same moment is not refused for it. Sign-ins before 0.12.0 (metadata level
+  14) are not recorded: "-", "Not recorded (recorded from 0.12.0)". The API answers
+  `last_sign_in_at` on `GET /api/v1/users` and `/users/{name}`, absent when none is
+  recorded. It is a convenience: the audit trail is the record of sign-ins.
+- **API keys** shows each key's access key ID, owner (a link to the user), description,
+  when it was made, when it expires, when it was last used and whether it is active or
+  expired, with **Revoke** (`DELETE /api/v1/keys/{access_key_id}`, asked first); never a
+  secret. Keys are still made on a user's page. The list is `GET /api/v1/keys`, decided
+  once as `admin:ListAPIKeys` on the users as a whole (`arn:cactusfs:admin:::user`), which
+  `cluster-admin` and `auditor` hold: a grant on one user's keys does not open it, and
+  the refusal is audited. A node of 0.11.0 answers `404`, and the tab says every node
+  must run 0.12.0.
 
 The **Users** table has, in its first column, compact buttons for each user: enable or
 disable; **revoke** - end every console session of the user, on every node, and delete

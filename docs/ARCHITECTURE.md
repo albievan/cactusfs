@@ -33,7 +33,12 @@ console from a tree (ADR-0045), at entry schema 12, are implemented (PLAN Goals 
 AK; "Sub-buckets and tag rules", section 6, and "Name transformations", section 5); no
 published release has them yet. Upload size limits - a user's own, or the deployment's
 default under Settings › Uploads - at entry schema 13 (ADR-0046) are implemented (PLAN
-Goal AM; "Upload limits", section 5); no published release has them yet. This tree is
+Goal AM; "Upload limits", section 5); no published release has them yet. The last
+sign-in of each user, every API key in one list (`GET /keys`), sub-buckets without a
+depth limit and sub-buckets before and after a transformation's item, at entry schema 14
+(ADR-0047), are implemented (PLAN Goals AP and AQ; schema 14 in section 5, "Sub-buckets
+and tag rules" in section 6, "Name transformations" in section 5); no published release
+has them yet. This tree is
 0.11.0 (`internal/buildinfo/VERSION`, from 2026-12-18; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
@@ -162,7 +167,13 @@ cactusfs dev-init --dir <directory> --nodes <id>[,<id>...]
 
 `dev-init` writes what the nodes of a development cluster must share: a throw-away node
 CA with a certificate per node, a second CA with a certificate for the S3 listener, and
-one sealed KMS key file. It never overwrites; a complete directory is left alone.
+one sealed KMS key file. It never overwrites; a complete directory is left alone. The S3
+certificate names `localhost`, the loopback addresses, the node IDs and the names and
+addresses of `--hosts`, or of `CACTUSFS_TLS_HOSTS` when the flag is not given (the flag
+wins; an entry that is neither an IP address nor a DNS name is refused, as is a wildcard
+over a single label such as `*.com`) - the LAN names
+of a deployment (ADR-0048). `CACTUSFS_TLS_HOSTS` is read by `dev-init` only, not a
+setting of `server`.
 
 Configuration is 12-factor: every setting is a `CACTUSFS_*` environment variable with a
 matching flag, and the flag wins. The settings are declared once, in `serverSettings()`
@@ -633,7 +644,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 13 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 14 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -650,6 +661,7 @@ The entry schema is at 13 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 11 | sub-buckets without a limit (`subbucket.put` uncounted in a state of 11); the bucket configuration `transformations`; outbox rows and the replicated cursor of the internal consumer `t:<bucket>`, and its `outbox.ack`; `put_object.if_absent`, a put that commits only when its key holds no live object | 0043 (with 0044) |
 | 12 | nested sub-buckets: a `subbucket.put` whose name is a path, judged by depth and parent where it is applied; `subbucket.settings.put` and the bucket `subbucketsettings` (the deployment's depth, 1 to 15, 15 while unset); a `transformations` document of version 2 (a rule into a target sub-bucket) | 0039 (with 0045) |
 | 13 | upload size limits: `upload.settings.put` and the bucket `uploadsettings` (the deployment's default, 5 TiB while unset); an `iam.user.put` whose user carries `max_upload_bytes` | 0046 |
+| 14 | the last sign-in: a `session.put` carrying `signed_in_at`, kept in the bucket `usersignins`; sub-buckets without a depth limit: a `subbucket.settings.put` of `max_depth` 0 and a `subbucket.put` deeper than 15 levels (a path of at most 959 bytes); a `transformations` document of version 3 (sub-buckets before and after the item) | 0047 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -714,6 +726,62 @@ process (`TestRollingUpgradeToSchema13`,
 `UploadLimitsBelowLevel13Contract`) and with the binaries of both releases of schema 12,
 `ca18e29` (0.10.0) and `3ddece9` (0.10.1) (`TestRollingUpgradeFromSchema12ToSchema13`,
 `make test-rolling`).
+
+Schema 14 (ADR-0047, `internal/adapters/raftmeta/schema14.go`) has no command of its own.
+`versionOf` is 14 (`ofSchema14`, checked first) for a `subbucket.settings.put` of
+`max_depth` 0, a `subbucket.put` deeper than 15 levels, a `session.put` with
+`signed_in_at`, and a `bucket.config.put` of `transformations` whose document is of
+version 3.
+- **The sign-in record.** A successful `SessionService.SignIn` proposes its
+  `session.put` through `ports.SessionStore.PutSignIn`; applying it writes
+  `usersignins/<name>` in the same transaction as the session and its audit record. The
+  time kept is `min(signed_in_at, entry time)` - the gateway's clock capped by the
+  leader's time of the entry, deterministic on every member - and is never moved back by
+  an older one; the record is deleted with the user (`cmdDeleteUser`, at every schema)
+  and ignored when older than the user's `created_at`. It is not part of
+  `iam.User.Version()`. `IAMStore.GetUser` and `ListUsers` fill `iam.User.LastSignInAt` in
+  the same read. Which entry is written is decided where it is held to the level
+  (`heldTo` drops `signed_in_at` below 14, as it drops `created_by` and `by` below the
+  schemas that carry them), at every
+  attempt of `propose`: below 14 a sign-in is exactly `PutSession`. `decodeEntry` stops
+  on `signed_in_at` in an entry that claims an older schema.
+- **Depth 0.** `max_depth` 0 means no deployment limit; the bound left is structural: a
+  path of at most 959 bytes (`bucket.MaxSubBucketPathBytes`, at most 480 levels,
+  `MaxUnlimitedSubBucketDepth`), a parent of at most 957 (`MaxSubBucketParentBytes`).
+  `checkSubBucketName` at schema 14 and `nestable` with no limit judge a path with
+  `bucket.ValidateDeepSubBucketPath`; at 12 and 13 nothing changes
+  (`ValidateSubBucketPath`, 15 segments). Settings of 0 and a path deeper than 15 in an
+  entry below 14 are refused where they are applied, alike in both releases. Lowering
+  the setting refuses only new creations.
+- **Transformations document version 3.** A rule with `TargetPrefix` or `TargetSuffix`
+  (ADR-0047 item 10) makes the document version 3; without one it stays version 1 or 2,
+  byte for byte. `checkTransformations` refuses version 3 in an entry or a state below
+  14 on every member, as it refuses version 2 below 12.
+
+Below level 14 (`belowLevel14`) `PUT` of 0 and a version-3 document are refused before
+anything is proposed (503), a creation deeper than 15 is 400 `SubBucketTooDeep` as in
+0.11.0, and a sign-in records no time. As at 11 to 13, from level 14 every put,
+completion and `subbucket.put` is written as 14 (`writtenAt`, the leader's raise to
+`min(level, entrySchema14)`), so the first ordinary write after every member runs 14
+makes the state 14 (`stateSchema14`), which the release of schema 13 refuses to open:
+one-way - copy the metadata before upgrading the last member if a way back may be
+needed. The level floor of a state of 14 is 14. The entries and records are pinned
+(`testdata/schema14.golden.txt`, `TestTheGoldenFileOfSchema14IsFrozen`; the goldens of 7
+to 13 unchanged, `TestTheGoldenFilesOfSchema13AndBeforeAreUnchanged`); the rise is tested
+in process (`TestRollingUpgradeToSchema14`,
+`TestAMemberThatHasNotRegisteredDoesNotTakeSchema14Back`, `Schema14Contract`,
+`BelowLevel14Contract`, `TestASignInIsHeldToTheTimeOfItsEntry`), and with the binaries
+of `a9f2c31` (0.11.0) by `TestRollingUpgradeFromSchema13ToSchema14` (`make
+test-rolling`, PLAN AP.10).
+
+**A refusal for the level says the level.** Every store refusal below a level
+(`belowLevel12`, `belowLevel13`, `belowLevel14`, and the `porttest` fake) is a
+`ports.BelowLevelError{At, Needs, What}`, which wraps `domain.ErrUnavailable` with the
+same error text as before; the management API's 503 carries its `Detail()` in the
+problem's `detail` - "the cluster is at metadata level 13, sub-buckets without a depth
+limit from 14" - so that the console tells a refusal for the level from any other 503.
+The levels are no secret (`GET /settings` says the cluster's); every other 503 keeps no
+detail.
 
 Upgrades from schema 2, 3 and 4 are tested against fixtures written by the binaries of
 those schemas (`test/integration/testdata`), and rolling upgrades from 3 to 4 and from
@@ -1229,7 +1297,24 @@ four at a time.
   `p` (400 when missing; never made) and the depth (400 `SubBucketTooDeep`), in that
   order. The executor looks `p/<item>` up, then `p` before it creates anything: `p` gone
   is the skip `no_target_sub_bucket`, an item too deep for the setting
-  `sub_bucket_too_deep`.
+  `sub_bucket_too_deep`. With no depth limit (ADR-0047) `p` stays 1 to 14 segments.
+- **Around the item (ADR-0047 item 10, PLAN Goal AQ).** `TargetPrefix` `q` and
+  `TargetSuffix` `s`, each one or more sub-bucket names joined by `/`, put the copy at
+  `<target>/[<p>/][<q>/]<item>[/<s>]/<uuid>[.<ext>]` (`TargetSubBucketPath`, `TargetKey`).
+  They are bounded by bytes, not levels: the deepest path with an item of the pattern's
+  length is at most 959 bytes, so a copy's key stays within 1013 bytes. A document with
+  either is of version 3, set only by an entry of schema 14 (503 below level 14, with the
+  level in the problem's detail); without, everything is byte for byte as before
+  (`TestEmptyPrefixAndSuffixChangeNothing`). `TransformService.Put` (`admitTarget`) judges
+  the deepest level of the rules into a target against `max_depth` (400
+  `SubBucketTooDeep`) and checks none of the levels: they need not be there.
+  `TargetSubBuckets(item)` lists the levels of `q`, the item and the levels of `s`,
+  outermost first; the executor (`TransformExecutor.subBuckets`) looks up the deepest
+  (one read when it is there), else `p` (gone: `no_target_sub_bucket`, never made), then
+  each level outermost first to the first missing, and creates that one and every one
+  below it through `SubBucketService.Create` as the owner. A level too deep for a depth
+  lowered later is `sub_bucket_too_deep`; the levels above it, made by then, stay and are
+  reused. The contract's `target_prefix` and `target_suffix` take `""` as left out.
 - **Executor.** `app.TransformExecutor.Apply` applies one rule to one object as the
   rules' owner, rebuilt as they are now with no request conditions, through the single
   authorizer: it reads the current object (`s3:GetObject`, and its tags with
@@ -1399,7 +1484,10 @@ four at a time.
   is about it; PLAN 8.1.10, ADR-0026 open 17),
   `/buckets/{bucket}/object/access` (who uploaded and who downloaded) and
   `/buckets/{bucket}/object/preview` (an object's bytes for the console to show, below); `/search`;
-  `/users`, `/users/{name}`, `/users/{name}/keys` and `/keys/{access_key_id}`; `/groups`,
+  `/users`, `/users/{name}` (with `last_sign_in_at` from metadata level 14),
+  `/users/{name}/keys`, `/keys` (every key with its owner, never a secret: one decision,
+  `admin:ListAPIKeys` on `arn:cactusfs:admin:::user`; ADR-0047) and
+  `/keys/{access_key_id}`; `/groups`,
   `/roles` and `/policies`, each with `/{name}`; `/policy-catalogue`,
   `/policy-validation`, `/buckets/{bucket}/policy/validation`,
   `/buckets/{bucket}/subbuckets/{name}/policy/validation` and `/access/explain` (the
@@ -1918,6 +2006,35 @@ four at a time.
   takes a `parent`, and the console shows nested sub-buckets in a sub-bucket's details
   and a tree of them where a transformation's target is chosen
   (`web/src/ui/SubBucketTree.tsx`).
+  From entry schema 14 (ADR-0047) a depth setting of 0 lifts the deployment's limit: a
+  path is then bounded by 959 bytes (at most 480 levels), and `bucket.SubBucketChain`
+  follows a key that far. **The chain is read in one read.** The authorizer reads the
+  levels its request scope does not know with one consistent read,
+  `ports.BucketAccessReader.GetSubBucketChainAccess(ctx, bucket, chain)`: the bucket's
+  policy and every registered level of `chain`, outermost first, down to the first that
+  is missing (not read past it: a sub-bucket is made only inside one that is), at most
+  480 paths (else `ErrInvalidArgument`). When the scope does not know the first level,
+  `scopedPolicy` reads the whole chain with the bucket's policy - one read for a cold
+  chain of any depth, where ADR-0039 needed up to 2n-1 (29 at 15) - and learns each level
+  read, and the first absent one, at one read number (`requestScope.learnChain`);
+  `sameChain` re-reads the levels read before the newest in one chain read from the
+  first of them. `readChainAccess` refuses an answer of other paths than were asked
+  (`ErrIntegrity`) and forgets the parsed policy of a level found gone or without one.
+  The raftmeta store decodes the bucket's record once and opens its sub-buckets once,
+  then one Get and one decode a level: the measured worst case, a bucket policy and 480
+  sub-bucket policies of 20 KiB each, is 17.6 to 22.9 ms and 10.6 MB a cold read on an
+  Apple M3, one node (`BenchmarkGetSubBucketChainAccessAt480`), almost all of it the
+  JSON decode; the parses come on top when the bounded LRU does not hold them (threat
+  model, open question 92). `sameChain`, the stale-absence re-read and `lookupFor` keep
+  their meaning, and a Deny at any depth holds (`TestADeepChainIsDecided`,
+  `TestAChainStopsAtTheFirstUnregisteredLevel`,
+  `TestADeepChainKnownInPartIsReadFromItsFirstUnknownLevel`,
+  `TestTheChainIsReadInOneConsistentRead`). `iam.ParseSubBucketPolicy` confines a
+  sub-bucket's policy by the same 959 bytes, not 15 segments. The console offers the
+  folders of a level that are not sub-buckets - from the first page of its delimiter
+  listing - to be made sub-buckets with the create call, in a bucket's or sub-bucket's
+  details and in the target tree of a transformation (PLAN AP.13); the server decides
+  as for any creation.
   A sub-bucket policy is confined (`iam.ParseSubBucketPolicy`: its own keys and the
   bucket's listings, named actions only, no governance bypass, no Allow to `*`); a
   Deny in any of the three sources refuses - an anonymous caller too - and an Allow in
@@ -2203,6 +2320,23 @@ in `docs/brand/retired/` and used nowhere.
 | Rancher Desktop | `deploy/lib/rancher.sh` — moby through the context `rancher-desktop` (standalone and cluster, as Docker Desktop), containerd through `nerdctl` (standalone; a cluster refused). Its own Kubernetes (`RANCHER_KUBERNETES=yes`) is not built: the script exits 3 (PLAN 10.6). Proven against recording fakes only |
 | k3s, k8s (script) | `deploy/lib/k8s.sh` — the chart rendered by `helm template` in the pinned helm image and applied with `kubectl apply --server-side --field-manager=cactusfs-deploy` (no Helm release), in a namespace of its own made with a marker; the Secrets read back and compared; upgrade one pod at a time, respecting the console upgrade's lock; `--take-image`. Run on k3s by `make test-k8s` (`TestDeployScriptOnK3s`) |
 | Secrets and the image | `deploy/lib/secrets.sh` — the custody of the secrets (made once, two copies, never made again, refused when they differ); `deploy/lib/image.sh` — the image from `make image-binaries`, the tree or a reference, built for the target's architecture and delivered (same engine, load, import into k3s, a registry); `deploy/lib/env.sh` and `common.sh` — the env file as data, the target and its recorded identity, every tool under `env -i`, ssh with strict host keys |
+
+**Reaching S3 from the LAN (ADR-0048, PLAN Goal AR).** On every target S3 listens and
+is published on every address by default, and the admin port keeps its closed default
+(ADR-0014):
+
+| Target | S3, by default | Admin port, by default | Names of the S3 certificate |
+|---|---|---|---|
+| Binary | `:9000` | `:9001` (the operator's host) | the operator's certificate, or `dev-init --hosts` / `CACTUSFS_TLS_HOSTS` |
+| Compose | `9000`, `9010`, `9020`, `9030` on every address | `127.0.0.1` | `CACTUSFS_TLS_HOSTS` for the `init` service |
+| `deploy.sh`, Docker targets | `BIND=0.0.0.0` | `ADMIN_BIND=127.0.0.1` | `TLS_HOSTS`, and `CE_HOST`'s HostName |
+| `deploy.sh`, Kubernetes | NodePort, `externalTrafficPolicy: Local`, `K8S_S3_ALLOW_FROM=any` (every address and pod) | ClusterIP, nobody admitted | `TLS_HOSTS` |
+| Helm chart | NodePort `30900`, `clientsFrom`: every address (as halves) and every pod | ClusterIP, `adminFrom: []` | `secrets.tls`, the operator's |
+
+The opt-out is per target: `BIND=127.0.0.1`; `K8S_SERVICE_TYPE=ClusterIP` with
+`K8S_S3_ALLOW_FROM=none`; `service.type=ClusterIP`, `service.nodePort=null`,
+`networkPolicy.clientsFrom=[]`. A product that installs the chart in its own namespace
+keeps the in-cluster name `<release>.<namespace>.svc.cluster.local:9000` either way.
 
 Core code uses no cloud-provider API. Hybrid means separate clusters per site linked by
 asynchronous bucket replication; one Raft quorum is never stretched across a WAN.

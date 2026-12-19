@@ -1562,3 +1562,13 @@ Defaults are applied until answered; the threat model has each, numbered 72 to 8
 9. **The group `docker` on a server Docker CE is installed on** (80, PLAN 10.7).
    Default: `CE_INSTALL_DOCKER=yes` with a user other than root is refused unless
    `CE_DOCKER_GROUP=yes` says to add that user to the group, which is root there.
+
+## Amended by ADR-0048
+
+ADR-0048 (proposed 2026-12-18, PLAN Goal AR) amends section 8 and open point 73: S3 is
+reachable from the LAN by default. `K8S_S3_ALLOW_FROM` defaults to `any` (every address,
+and every pod of the cluster), so a NodePort install no longer needs it; `none` says
+nobody and is refused for a NodePort or LoadBalancer, as an empty list was. `BIND`
+defaults to `0.0.0.0`. With `CE_HOST`, the server's HostName joins `TLS_HOSTS` in the
+development certificate. The admin port is unchanged. What is written above is unchanged
+as the record of what was decided then.
