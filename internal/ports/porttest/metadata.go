@@ -75,6 +75,11 @@ type MemMetadata struct {
 	dropped uint64
 	row     delivery.Seq
 	resyncs map[string]bucket.Resync
+	// What entry schema 15 added (schema15.go): the last number given of
+	// every rule's item, and the number of every rule's source key with the
+	// write it was given to; each by "<bucket>\x00<rule>\x00<item or key>".
+	transformCounters map[string]uint64
+	transformNumbers  map[string]memTransformNumber
 
 	// MaxOutboxRows, when set, is how many rows the outbox holds, in place
 	// of delivery.MaxOutboxRows: tests of the bound set it low.
@@ -111,14 +116,16 @@ type MemMetadata struct {
 }
 
 // newestLevel is the level of a fake whose Level is not set: that of entry
-// schema 14 (ADR-0047: sub-buckets without a limit of depth, schema14.go;
-// the sign-ins are MemIAM's, as the settings of uploads of 13 are).
+// schema 15 (ADR-0049: transformations of version 4 and the numbers of
+// numbered copies, schema15.go). At 14 (ADR-0047) sub-buckets lost their
+// limit of depth (schema14.go; the sign-ins are MemIAM's, as the settings
+// of uploads of 13 are).
 // Below ports.Level12 sub-buckets do not nest and
 // there are no settings of sub-buckets (domain.ErrUnavailable). Below
 // ports.Level11 the fake keeps the rules of the schemas before it: at most
 // bucket.MaxSubBuckets sub-buckets a bucket, and no transformations and no
 // put IfAbsent (domain.ErrUnavailable).
-const newestLevel = ports.Level14
+const newestLevel = ports.Level15
 
 // MetadataLevel returns the metadata level of the fake's cluster, as the
 // real store's MetadataLevel does.
@@ -907,6 +914,11 @@ func (m *MemMetadata) SetBucketConfig(_ context.Context, name, kind string, docu
 		// A rule with a target prefix or suffix (PLAN Goal AQ), as the
 		// real store refuses an entry of schema 14 below its level.
 		return &ports.BelowLevelError{At: m.level(), Needs: ports.Level14, What: "sub-buckets around a transformation's item"}
+	case transformations && m.level() < ports.Level15 && transformationsOfVersion4(document):
+		// A rule with a name builder, a target template or nested
+		// sub-buckets left out (PLAN Goal AS), as the real store refuses an
+		// entry of schema 15 below its level.
+		return &ports.BelowLevelError{At: m.level(), Needs: ports.Level15, What: transformsOfVersion4}
 	case !ok:
 		return fmt.Errorf("%w: %s", domain.ErrBucketNotFound, name)
 	case !bucket.ValidConfigKind(kind) && kind != bucket.ConfigTagRules && !delivered && !transformations:

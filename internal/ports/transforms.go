@@ -3,6 +3,8 @@ package ports
 import (
 	"context"
 	"time"
+
+	"github.com/albievan/cactusfs/internal/domain/bucket"
 )
 
 // TransformStatus is how the name transformations of one bucket stand
@@ -62,4 +64,42 @@ type TransformStatusReader interface {
 	// domain.ErrUnavailable - or domain.ErrNotLeader, asked of a node
 	// that does not lead.
 	TransformStatus(ctx context.Context, bucket string) (TransformStatus, error)
+}
+
+// Level15 is the first metadata level (PLAN Goal AS, ADR-0049) at which a
+// bucket's name transformations may have a name builder, a target template
+// or leave nested sub-buckets out - a transformations document of version 4
+// - and at which the numbers of numbered copies are claimed
+// (TransformNumbers). Below it such a document and every claim and sweep are
+// refused with a BelowLevelError, which wraps domain.ErrUnavailable,
+// decided before anything is proposed.
+const Level15 = 15
+
+// TransformNumbers gives the copies of a numbered rule - one whose target
+// template holds {n} - their numbers, through the metadata (ADR-0049 item
+// 5): a number per rule and item, from 1, never used again. A claim is
+// remembered by its rule, source key and data ID, so the same write always
+// has the same number, on every node and under every leader; a new write of
+// the key takes the next number of its item. The claims of one call are
+// answered in order, in one change, so a wave of the outbox is numbered in
+// the order of its rows.
+type TransformNumbers interface {
+	// ClaimTransformNumbers returns the number of each claim, in order,
+	// for writes of the bucket sourceBucket. claims are 1 to
+	// bucket.MaxTransformClaims claims bucket.ValidateTransformClaims
+	// accepts; the rules they name are not asked - a number of a rule
+	// removed since is given and swept later. The error wraps
+	// domain.ErrInvalidArgument for claims that cannot be asked,
+	// domain.ErrBucketNotFound when the bucket is not there, and is a
+	// BelowLevelError below Level15.
+	ClaimTransformNumbers(ctx context.Context, sourceBucket string, claims []bucket.TransformClaim) ([]uint64, error)
+	// SweepTransformNumbers removes at most limit (1 to
+	// bucket.MaxTransformSweep) of what is kept of the numbers of the
+	// bucket sourceBucket's rules whose IDs are not among keepRuleIDs (at
+	// most bucket.MaxTransformRules), and reports whether more of it is
+	// left. The bucket need not be there: the numbers of a deleted bucket
+	// are swept by keeping no rule. The error wraps
+	// domain.ErrInvalidArgument for a limit or IDs that cannot be asked, and
+	// is a BelowLevelError below Level15.
+	SweepTransformNumbers(ctx context.Context, sourceBucket string, keepRuleIDs []string, limit int) (more bool, err error)
 }

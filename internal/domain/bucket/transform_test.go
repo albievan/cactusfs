@@ -518,7 +518,7 @@ func TestTransformationsDocument(t *testing.T) {
 		"something follows":                 {string(doc) + "{}", domain.ErrInvalidArgument},
 		"version 2 of rules of version 1":   {strings.Replace(string(doc), `"version":1`, `"version":2`, 1), domain.ErrInvalidArgument},
 		"version 1 of a target sub-bucket":  {strings.Replace(string(doc), `"target_bucket":"items"`, `"target_bucket":"items","target_sub_bucket":"a"`, 1), domain.ErrInvalidArgument},
-		"a version this code does not know": {strings.Replace(string(doc), `"version":1`, `"version":4`, 1), domain.ErrUnsupportedFormat},
+		"a version this code does not know": {strings.Replace(string(doc), `"version":1`, `"version":5`, 1), domain.ErrUnsupportedFormat},
 		"no rules":                          {`{"version":1,"owner":{"user":"a","via":"console"},"set_at":"2026-12-14T00:00:00Z","rules":[]}`, domain.ErrInvalidArgument},
 	} {
 		if _, err := bucket.ParseTransformations([]byte(tt.text)); !errors.Is(err, tt.want) {
@@ -584,8 +584,8 @@ func TestTransformationsDocumentVersions(t *testing.T) {
 	if version, err := bucket.TransformationsDocumentVersion(nil); err != nil || version != 0 {
 		t.Errorf("TransformationsDocumentVersion of none = %d, %v", version, err)
 	}
-	if _, err := bucket.TransformationsDocumentVersion([]byte(`{"version":4}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
-		t.Errorf("TransformationsDocumentVersion of version 4 = %v", err)
+	if _, err := bucket.TransformationsDocumentVersion([]byte(`{"version":5}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
+		t.Errorf("TransformationsDocumentVersion of version 5 = %v", err)
 	}
 }
 
@@ -659,6 +659,25 @@ func FuzzTransformations(f *testing.F) {
 	f.Add(v2)
 	f.Add([]byte(strings.Replace(string(v2), `"version":2`, `"version":1`, 1)))
 	f.Add([]byte(strings.Replace(string(v2), `"catalogue/2026"`, `"catalogue//2026"`, 1)))
+	// Documents of version 4 (PLAN AS.3): a name builder from the folder
+	// with a numbered template, and a pattern with nested sub-buckets left
+	// out; and the same claiming a lower version.
+	folder := sample()
+	folder.Rules[0].Pattern = bucket.NamePattern{}
+	folder.Rules[0].Name = &bucket.NameBuilder{
+		Parts:     []bucket.NamePart{{Rest: true, Class: bucket.CharAny, Role: bucket.RoleIgnore}},
+		Extension: bucket.ExtensionOptional, ItemFrom: bucket.ItemFromFolder,
+	}
+	folder.Rules[0].TargetTemplate, folder.Rules[0].TargetSubBucket = "{item}/{item}_{n:4}.{ext}", "out"
+	folder.Version = bucket.TransformationsVersion4
+	v4, err := folder.Document()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(v4)
+	f.Add([]byte(strings.Replace(string(v4), `"version":4`, `"version":3`, 1)))
+	f.Add([]byte(strings.Replace(string(doc), `"version":1`, `"version":4`, 1)))
+	f.Add([]byte(strings.Replace(strings.Replace(string(doc), `"version":1`, `"version":4`, 1), `"prefix":"incoming/"`, `"prefix":"incoming/","exclude_nested":true`, 1)))
 	f.Add([]byte(`{"version":2}`))
 	f.Add([]byte(`{"version":1}`))
 	f.Add([]byte(""))

@@ -454,3 +454,17 @@ func TestMemARowDroppedAtTheBoundIsLostToTheTransformationsOnce(t *testing.T) {
 		t.Errorf("after one row was dropped: lost %v, dropped %d", lost, state.Dropped)
 	}
 }
+
+func TestMemSchema15Contract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema15Contract(t, func(*testing.T) porttest.Schema15 { return porttest.NewMemMetadata() })
+}
+
+func TestMemBelowLevel15Contract(t *testing.T) {
+	t.Parallel()
+	porttest.BelowLevel15Contract(t, func(*testing.T) porttest.Schema15 {
+		m := porttest.NewMemMetadata()
+		m.Level = ports.Level14
+		return m
+	})
+}

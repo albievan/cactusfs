@@ -77,6 +77,9 @@ type TargetTemplate struct {
 	file     []templateToken
 	numbered bool
 	maxKey   int
+	// maxDirs is the most bytes the directories joined by '/' can have;
+	// -1 for a template with none.
+	maxDirs int
 }
 
 // TemplateValues are what a template is rendered with: a NameMatch's parts,
@@ -121,6 +124,11 @@ func (t TargetTemplate) Numbered() bool { return t.numbered }
 // MaxKeyBytes returns the most bytes a key the template renders can have,
 // at most MaxTargetKeyBytes.
 func (t TargetTemplate) MaxKeyBytes() int { return t.maxKey }
+
+// MaxDirBytes returns the most bytes the directories a template renders can
+// have, joined by '/': at most MaxSubBucketPathBytes, and -1 for a template
+// whose copies go into the target itself.
+func (t TargetTemplate) MaxDirBytes() int { return t.maxDirs }
 
 // Levels returns how many directories - levels of sub-buckets - the
 // template renders.
@@ -421,6 +429,7 @@ func ParseTargetTemplate(s string, b NameBuilder) (TargetTemplate, error) {
 	if err := t.checkFile(itemAlone); err != nil {
 		return TargetTemplate{}, err
 	}
+	t.maxDirs = dirBytes
 	switch {
 	case dirBytes > MaxSubBucketPathBytes:
 		return TargetTemplate{}, invalidTransformations("the directories of a target template can be %d bytes, and a sub-bucket's path is at most %d", dirBytes, MaxSubBucketPathBytes)

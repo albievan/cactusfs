@@ -31,7 +31,11 @@ const ConfigTransformations = "transformations"
 // set only where every member applies entry schema 12. A document with a
 // rule that has a target prefix or a target suffix is of version 3 (PLAN
 // Goal AQ, ADR-0047 item 10), set only where every member applies entry
-// schema 14; one without stays of version 1 or 2, byte for byte.
+// schema 14; one without stays of version 1 or 2, byte for byte. A document
+// with a rule that has a name builder, a target template or leaves nested
+// sub-buckets out is of version 4 (PLAN Goal AS, ADR-0049), set only where
+// every member applies entry schema 15; one without stays of version 1, 2
+// or 3, byte for byte.
 const (
 	// TransformationsVersion is the version of a document whose rules all
 	// copy into their target bucket itself.
@@ -42,6 +46,10 @@ const (
 	// TransformationsVersion3 is the version of a document with a rule that
 	// has a target prefix or a target suffix: sub-buckets around the item.
 	TransformationsVersion3 = 3
+	// TransformationsVersion4 is the version of a document with a rule
+	// that has a name builder, a target template or ExcludeNested
+	// (ADR-0049).
+	TransformationsVersion4 = 4
 )
 
 // Bounds of the transformations of a bucket.
@@ -234,6 +242,14 @@ func FileName(key string) string {
 // q and a TargetSuffix s (PLAN Goal AQ) the copy goes to
 // "[p/][q/]<item>[/s]/<uuid>[.<ext>]": every level of q, the item and every
 // level of s are sub-buckets made when missing; p never is.
+//
+// A rule of a document of version 4 (PLAN Goal AS, ADR-0049) may describe
+// the name with a builder (Name) in place of Pattern, take the item from the
+// folder, leave out the keys of nested sub-buckets (ExcludeNested), and say
+// where a copy goes and what it is called with a target template
+// (TargetTemplate), which may number the copies. Match and Target are what
+// every rule is applied by; MatchKey, TargetKey and TargetSubBuckets are
+// their forms of the rules before.
 type TransformRule struct {
 	// ID names the rule: 32 lower-case hex characters, given by the server
 	// (NewTransformRuleID). It is part of what the name of a copy is made
@@ -246,8 +262,17 @@ type TransformRule struct {
 	Enabled bool `json:"enabled"`
 	// Prefix selects the keys the rule is about; empty selects all.
 	Prefix string `json:"prefix,omitempty"`
-	// Pattern is what the file name of a key must fit.
-	Pattern NamePattern `json:"pattern"`
+	// ExcludeNested leaves out the keys of nested sub-buckets: no '/' may
+	// follow the prefix - or, with the item from the folder, the item's
+	// folder. A rule with it makes its document version 4.
+	ExcludeNested bool `json:"exclude_nested,omitempty"`
+	// Pattern is what the file name of a key must fit; zero, and left out
+	// of the document, for a rule with a Name.
+	Pattern NamePattern `json:"pattern,omitzero"`
+	// Name is what the file name of a key must fit, as a name builder, in
+	// place of Pattern: exactly one of the two. A rule with one makes its
+	// document version 4.
+	Name *NameBuilder `json:"name,omitempty"`
 	// TargetBucket is the bucket the copies go to.
 	TargetBucket string `json:"target_bucket"`
 	// TargetSubBucket is the path of the sub-bucket of TargetBucket the
@@ -265,6 +290,13 @@ type TransformRule struct {
 	// empty for none. Its levels are made when they are missing. A rule
 	// with one makes its document version 3.
 	TargetSuffix string `json:"target_suffix,omitempty"`
+	// TargetTemplate says where below TargetSubBucket (or the bucket) a
+	// copy goes and what it is called (ParseTargetTemplate), in place of
+	// TargetPrefix and TargetSuffix, which it cannot be combined with; its
+	// directories are sub-buckets made when they are missing. Empty for
+	// the layout of the rules before. A rule with one makes its document
+	// version 4.
+	TargetTemplate string `json:"target_template,omitempty"`
 }
 
 // NewTransformRuleID returns a new ID of a rule: 16 random bytes, in hex.
@@ -322,13 +354,199 @@ func (r TransformRule) Validate() error {
 	case r.TargetSuffix != "" && validSegments(r.TargetSuffix) != nil:
 		return invalidTransformations("the target suffix is a path of segments joined by '/', each a name a sub-bucket can have")
 	}
-	if err := r.Pattern.Validate(); err != nil {
+	if r.Name == nil && r.TargetTemplate == "" && !r.ExcludeNested {
+		// A rule of the documents before version 4, judged as it always
+		// was: its document's validity is part of the replicated format.
+		if err := r.Pattern.Validate(); err != nil {
+			return err
+		}
+		if n := len(r.TargetSubBucketPath(strings.Repeat("0", r.Pattern.ItemLength))); n > MaxSubBucketPathBytes {
+			return invalidTransformations("the sub-buckets a copy goes into would be a path of %d bytes, and a sub-bucket's is at most %d", n, MaxSubBucketPathBytes)
+		}
+		return nil
+	}
+	return r.validateVersion4()
+}
+
+// validateVersion4 judges what a rule of version 4 may say (ADR-0049):
+// exactly one of a pattern and a name builder; the item from the folder
+// only under a prefix that is empty or ends with '/'; a template not with a
+// target prefix or suffix, parsed for the rule's builder; and the static
+// bounds - the sub-buckets a copy goes into at most MaxSubBucketPathBytes
+// and its key at most MaxTargetKeyBytes, below the target sub-bucket.
+func (r TransformRule) validateVersion4() error {
+	switch {
+	case (r.Name == nil) == (r.Pattern == NamePattern{}):
+		return invalidTransformations("a rule has a pattern or a name builder, not both and not neither")
+	case r.Name != nil:
+		if err := r.Name.Validate(); err != nil {
+			return err
+		}
+	default:
+		if err := r.Pattern.Validate(); err != nil {
+			return err
+		}
+	}
+	b := r.builder()
+	switch {
+	case b.fromFolder() && r.Prefix != "" && !strings.HasSuffix(r.Prefix, "/"):
+		return invalidTransformations("an item from the folder needs a prefix that is empty or ends with '/'")
+	case r.TargetTemplate != "" && (r.TargetPrefix != "" || r.TargetSuffix != ""):
+		return invalidTransformations("a target template is not combined with a target prefix or suffix: it says them")
+	}
+	if r.TargetTemplate == "" {
+		_, high := itemBounds(b)
+		if n := len(r.TargetSubBucketPath(strings.Repeat("0", high))); n > MaxSubBucketPathBytes {
+			return invalidTransformations("the sub-buckets a copy goes into would be a path of %d bytes, and a sub-bucket's is at most %d", n, MaxSubBucketPathBytes)
+		}
+		return nil
+	}
+	template, err := ParseTargetTemplate(r.TargetTemplate, b)
+	if err != nil {
 		return err
 	}
-	if n := len(r.TargetSubBucketPath(strings.Repeat("0", r.Pattern.ItemLength))); n > MaxSubBucketPathBytes {
-		return invalidTransformations("the sub-buckets a copy goes into would be a path of %d bytes, and a sub-bucket's is at most %d", n, MaxSubBucketPathBytes)
+	above := 0
+	if r.TargetSubBucket != "" {
+		above = len(r.TargetSubBucket) + 1
+	}
+	if n := above + template.MaxDirBytes(); template.MaxDirBytes() >= 0 && n > MaxSubBucketPathBytes {
+		return invalidTransformations("the sub-buckets a copy goes into could be a path of %d bytes, and a sub-bucket's is at most %d", n, MaxSubBucketPathBytes)
+	}
+	if n := above + template.MaxKeyBytes(); n > MaxTargetKeyBytes {
+		return invalidTransformations("a copy's key could be %d bytes, and a key is at most %d", n, MaxTargetKeyBytes)
 	}
 	return nil
+}
+
+// builder returns the rule's name builder: Name, or the builder of Pattern.
+func (r TransformRule) builder() NameBuilder {
+	if r.Name != nil {
+		return *r.Name
+	}
+	return r.Pattern.Builder()
+}
+
+// itemBounds returns the least and the most characters the item of a
+// builder can have: its item part's, or 1 to MaxItemLength from the folder.
+func itemBounds(b NameBuilder) (low, high int) {
+	if p, ok := b.part(RoleItem); ok && !b.fromFolder() {
+		return partBounds(p)
+	}
+	return 1, MaxItemLength
+}
+
+// TransformMatch is what a rule found in a key (Match): the parts of its
+// file name, and the item from the name or from the folder.
+type TransformMatch struct {
+	// Item is the item: from the name, its letters lower-cased; from the
+	// folder, as it is written (a sub-bucket name).
+	Item string
+	// Seq is the sequence of the name, as it was written; empty when there
+	// is none.
+	Seq string
+	// Subs are the sub-buckets of the name, in the order of their parts.
+	Subs []string
+	// Ext is the extension as it was written, without its dot; empty for a
+	// name without one.
+	Ext string
+}
+
+// Match reports whether the rule is about a key and returns what it found:
+// the key begins with the rule's prefix; with the item from the folder, the
+// first segment below the prefix is a sub-bucket name and is the item; with
+// ExcludeNested no '/' follows the prefix (or the item's folder); and the
+// file name fits the pattern or the name builder. Whether the rule is
+// enabled is for the caller to ask.
+func (r TransformRule) Match(key string) (TransformMatch, bool) {
+	rest, found := strings.CutPrefix(key, r.Prefix)
+	if !found {
+		return TransformMatch{}, false
+	}
+	if r.Name == nil {
+		if r.ExcludeNested && strings.Contains(rest, "/") {
+			return TransformMatch{}, false
+		}
+		item, seq, ext, ok := r.Pattern.Match(FileName(key))
+		return TransformMatch{Item: item, Seq: seq, Ext: ext}, ok
+	}
+	var folder string
+	if r.Name.fromFolder() {
+		var inside string
+		folder, inside, found = strings.Cut(rest, "/")
+		if !found || ValidateSubBucketName(folder) != nil {
+			return TransformMatch{}, false
+		}
+		rest = inside
+	}
+	if r.ExcludeNested && strings.Contains(rest, "/") {
+		return TransformMatch{}, false
+	}
+	m, ok := r.Name.Match(FileName(key))
+	if !ok {
+		return TransformMatch{}, false
+	}
+	if r.Name.fromFolder() {
+		m.Item = folder
+	}
+	return TransformMatch{Item: m.Item, Seq: m.Seq, Subs: m.Subs, Ext: m.Ext}, true
+}
+
+// Numbered reports whether the rule's copies are numbered: whether its
+// target template holds {n}. A rule that cannot be kept is not.
+func (r TransformRule) Numbered() bool {
+	if r.TargetTemplate == "" || r.Validate() != nil {
+		return false
+	}
+	template, err := ParseTargetTemplate(r.TargetTemplate, r.builder())
+	return err == nil && template.Numbered()
+}
+
+// TransformTarget is where the copy of a write goes under a rule.
+type TransformTarget struct {
+	// Key is the key of the copy in the rule's TargetBucket.
+	Key string
+	// SubBuckets are the sub-buckets the copy needs, which are made when
+	// they are missing, outermost first, each a full path; the rule's
+	// TargetSubBucket and the levels above it are never among them.
+	SubBuckets []string
+}
+
+// Target returns where the copy of a write goes under the rule: the write
+// of key in sourceBucket whose data is dataID, matched as m, with the
+// number n ({n}; ignored by a rule that does not number). A rule without a
+// template has the layout of the rules before (ADR-0044, ADR-0045, PLAN
+// Goal AQ). With one, the template is rendered with m, the copy's UUID and
+// n, below TargetSubBucket, and each of its directories is a sub-bucket.
+// The rule is one Validate accepts and m one of its matches; for a template
+// that cannot be parsed the target is the zero one.
+func (r TransformRule) Target(m TransformMatch, sourceBucket, key, dataID string, n uint64) TransformTarget {
+	uuid := transformUUID(r.ID, sourceBucket, key, dataID)
+	if r.TargetTemplate == "" {
+		name := r.TargetSubBucketPath(m.Item) + "/" + uuid
+		if m.Ext != "" {
+			name += "." + m.Ext
+		}
+		return TransformTarget{Key: name, SubBuckets: r.TargetSubBuckets(m.Item)}
+	}
+	template, err := ParseTargetTemplate(r.TargetTemplate, r.builder())
+	if err != nil {
+		return TransformTarget{}
+	}
+	dirs, file := template.Render(TemplateValues{Item: m.Item, Seq: m.Seq, Subs: m.Subs, Ext: m.Ext, UUID: uuid, N: n})
+	target := TransformTarget{SubBuckets: make([]string, 0, len(dirs))}
+	path := r.TargetSubBucket
+	for _, dir := range dirs {
+		if path != "" {
+			path += "/"
+		}
+		path += dir
+		target.SubBuckets = append(target.SubBuckets, path)
+	}
+	if path != "" {
+		path += "/"
+	}
+	target.Key = path + file
+	return target
 }
 
 // MatchKey reports whether the rule is about a key - the key begins with
@@ -336,10 +554,8 @@ func (r TransformRule) Validate() error {
 // parts of the name as NamePattern.Match does. Whether the rule is enabled
 // is for the caller to ask.
 func (r TransformRule) MatchKey(key string) (item, seq, ext string, ok bool) {
-	if !strings.HasPrefix(key, r.Prefix) {
-		return "", "", "", false
-	}
-	return r.Pattern.Match(FileName(key))
+	m, ok := r.Match(key)
+	return m.Item, m.Seq, m.Ext, ok
 }
 
 // TargetSubBucketPath returns the path of the sub-bucket the copies of an
@@ -392,11 +608,7 @@ func (r TransformRule) TargetSubBuckets(item string) []string {
 // another, also in a bucket that keeps no versions, where every write has
 // the version ID "null" (ADR-0044).
 func (r TransformRule) TargetKey(item, ext, sourceBucket, key, dataID string) string {
-	name := r.TargetSubBucketPath(item) + "/" + transformUUID(r.ID, sourceBucket, key, dataID)
-	if ext != "" {
-		name += "." + ext
-	}
-	return name
+	return r.Target(TransformMatch{Item: item, Ext: ext}, sourceBucket, key, dataID, 0).Key
 }
 
 // transformUUID returns the RFC 9562 version 8 UUID of a copy: the first 16
@@ -462,17 +674,20 @@ func validOwner(who activity.Initiator) bool {
 }
 
 // DocumentVersion returns the version of the document the rules make:
-// TransformationsVersion3 when a rule has a target prefix or a target
-// suffix, else TransformationsVersion2 when a rule has a target sub-bucket,
-// and TransformationsVersion when none has.
+// TransformationsVersion4 when a rule has a name builder, a target template
+// or ExcludeNested, else TransformationsVersion3 when a rule has a target
+// prefix or a target suffix, else TransformationsVersion2 when a rule has a
+// target sub-bucket, and TransformationsVersion when none has.
 func (t Transformations) DocumentVersion() int {
 	version := TransformationsVersion
 	for _, rule := range t.Rules {
 		switch {
+		case rule.Name != nil || rule.TargetTemplate != "" || rule.ExcludeNested:
+			return TransformationsVersion4
 		case rule.TargetPrefix != "" || rule.TargetSuffix != "":
-			return TransformationsVersion3
+			version = TransformationsVersion3
 		case rule.TargetSubBucket != "":
-			version = TransformationsVersion2
+			version = max(version, TransformationsVersion2)
 		}
 	}
 	return version
@@ -530,8 +745,9 @@ type transformationsDocument struct {
 
 // Document returns the transformations as the document that is stored: at
 // most MaxConfigBytes, of version 1 when no rule has a target sub-bucket -
-// the bytes entry schema 11 stores - of version 2 when one has, and of
-// version 3 when a rule has a target prefix or suffix.
+// the bytes entry schema 11 stores - of version 2 when one has, of version 3
+// when a rule has a target prefix or suffix, and of version 4 when a rule
+// has a name builder, a target template or ExcludeNested.
 func (t Transformations) Document() ([]byte, error) {
 	if err := t.Validate(); err != nil {
 		return nil, err
@@ -554,7 +770,7 @@ func (t Transformations) Document() ([]byte, error) {
 	return document, nil
 }
 
-// ParseTransformations reads a stored document of version 1, 2 or 3. An empty
+// ParseTransformations reads a stored document of version 1 to 4. An empty
 // document is no transformations. A document whose version is not the one
 // Document writes for its rules is refused. The error wraps
 // domain.ErrInvalidArgument, or domain.ErrUnsupportedFormat for a document of
@@ -575,7 +791,7 @@ func ParseTransformations(document []byte) (Transformations, error) {
 	if decoder.More() {
 		return Transformations{}, invalidTransformations("something follows the document")
 	}
-	if doc.Version != TransformationsVersion && doc.Version != TransformationsVersion2 && doc.Version != TransformationsVersion3 {
+	if doc.Version < TransformationsVersion || doc.Version > TransformationsVersion4 {
 		return Transformations{}, fmt.Errorf("%w: transformations of version %d", domain.ErrUnsupportedFormat, doc.Version)
 	}
 	t := Transformations{
@@ -594,11 +810,12 @@ func ParseTransformations(document []byte) (Transformations, error) {
 }
 
 // TransformationsDocumentVersion returns the version of a stored document of
-// transformations, after reading it whole as ParseTransformations does: 1, 2
-// or 3, and 0 for an empty document, which is none. The state machine asks
-// it to refuse a document of version 2 where entry schema 12 is not applied
-// (ADR-0045), and one of version 3 where entry schema 14 is not (PLAN Goal
-// AQ). The error is ParseTransformations'.
+// transformations, after reading it whole as ParseTransformations does: 1 to
+// 4, and 0 for an empty document, which is none. The state machine asks it
+// to refuse a document of version 2 where entry schema 12 is not applied
+// (ADR-0045), one of version 3 where entry schema 14 is not (PLAN Goal AQ),
+// and one of version 4 where entry schema 15 is not (PLAN Goal AS). The
+// error is ParseTransformations'.
 func TransformationsDocumentVersion(document []byte) (int, error) {
 	t, err := ParseTransformations(document)
 	if err != nil {
