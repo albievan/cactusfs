@@ -179,7 +179,8 @@ func TestParseServerConfig(t *testing.T) {
 			DeliveryTimeout: 30 * time.Second, ReplicationWorkers: 4, PreviewMaxSizeMiB: 32,
 			Roles: cluster.AllRoles(), RPCAddr: ":9002", RaftAddr: ":9003",
 			UpdateCheckInterval: 24 * time.Hour, UpdateChannel: "stable", UpgradeMode: "off",
-			secrets: secrets{kmsPassphrase: "unit test passphrase"},
+			ClientIPHeader: "x-forwarded-for",
+			secrets:        secrets{kmsPassphrase: "unit test passphrase"},
 		}
 		if change != nil {
 			change(&c)
@@ -375,6 +376,29 @@ func TestParseServerConfig(t *testing.T) {
 		{name: "this network allowed", args: dev("--egress-allow", "0.0.0.0/8"), env: passphrase, wantErr: "never connected to"},
 		{name: "multicast allowed", args: dev("--egress-allow", "224.0.0.0/4"), env: passphrase, wantErr: "never connected to"},
 		{name: "multicast of IPv6 allowed", args: dev("--egress-allow", "ff00::/8"), env: passphrase, wantErr: "never connected to"},
+		{
+			name: "trusted proxies, by flag over variable",
+			args: dev("--trusted-proxies", "10.0.0.0/8", "--trusted-proxies", "fd00:1::/64,192.0.2.10/32", "--client-ip-header", "CF-Connecting-IP"),
+			env:  withPassphrase(map[string]string{envTrustedProxies: "172.16.0.0/12", envClientIPHeader: "x-forwarded-for"}),
+			want: base(func(c *serverConfig) {
+				c.TrustedProxies = []netip.Prefix{
+					netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00:1::/64"), netip.MustParsePrefix("192.0.2.10/32"),
+				}
+				c.ClientIPHeader = "cf-connecting-ip"
+			}),
+		},
+		{
+			name: "trusted proxies, by variable", args: dev(),
+			env:  withPassphrase(map[string]string{envTrustedProxies: "172.16.0.0/12"}),
+			want: base(func(c *serverConfig) { c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("172.16.0.0/12")} }),
+		},
+		{name: "a trusted proxy that is no range", args: dev("--trusted-proxies", "proxy.example.com"), env: passphrase, wantErr: `trusted-proxies "proxy.example.com": want ranges`},
+		{name: "a trusted range from inside it", args: dev("--trusted-proxies", "10.1.2.3/8"), env: passphrase, wantErr: "write the range from its first address, 10.0.0.0/8"},
+		{name: "a trusted IPv4 range as IPv6", args: dev("--trusted-proxies", "::ffff:10.0.0.0/104"), env: passphrase, wantErr: "write a range of IPv4 addresses as IPv4"},
+		{name: "every IPv4 address trusted", args: dev("--trusted-proxies", "0.0.0.0/0"), env: passphrase, wantErr: "would believe anyone"},
+		{name: "every IPv6 address trusted", env: withPassphrase(map[string]string{envTrustedProxies: "10.0.0.0/8,::/0"}), args: dev(), wantErr: `trusted-proxies "::/0"`},
+		{name: "an unknown client IP header", args: dev("--client-ip-header", "x-real-ip"), env: passphrase, wantErr: `client-ip-header "x-real-ip"`},
+		{name: "trusted proxies without a header", args: dev("--trusted-proxies", "10.0.0.0/8", "--client-ip-header", ""), env: passphrase, wantErr: "client-ip-header"},
 		{name: "the well-known NAT64 prefix allowed", args: dev("--egress-allow", "64:ff9b::/96"), env: passphrase, wantErr: "never connected to"},
 		{name: "a delivery timeout too short", args: dev("--delivery-timeout", "999ms"), env: passphrase, wantErr: "delivery-timeout 999ms: must be between 1s and 5m"},
 		{name: "a delivery timeout too long", args: dev("--delivery-timeout", "5m1s"), env: passphrase, wantErr: "delivery-timeout"},

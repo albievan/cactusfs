@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/albievan/cactusfs/internal/adapters/adminapi"
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
 	"github.com/albievan/cactusfs/internal/adapters/passwords"
 	"github.com/albievan/cactusfs/internal/adapters/raftmeta"
@@ -62,6 +63,8 @@ const (
 	envSessionGrace    = "CACTUSFS_SESSION_UPLOAD_GRACE"
 	envSessionLockMax  = "CACTUSFS_SESSION_LOCK_MAX"
 	envEgressAllow     = "CACTUSFS_EGRESS_ALLOW"
+	envTrustedProxies  = "CACTUSFS_TRUSTED_PROXIES"
+	envClientIPHeader  = "CACTUSFS_CLIENT_IP_HEADER"
 	envDeliveryTimeout = "CACTUSFS_DELIVERY_TIMEOUT"
 	envReplWorkers     = "CACTUSFS_REPLICATION_WORKERS"
 	envReplRate        = "CACTUSFS_REPLICATION_RATE_MIB"
@@ -262,6 +265,12 @@ type serverConfig struct {
 	// (delivery.AllowedAddress, ADR-0023). Empty, the default, admits none
 	// of them.
 	EgressAllow []netip.Prefix
+	// TrustedProxies are the ranges of the proxies in front of the admin
+	// listener; ClientIPHeader is the header they name the client in
+	// (PLAN AT.10a, ADR-0051). Empty, the default, believes no header: a
+	// request's address is its TCP peer's.
+	TrustedProxies []netip.Prefix
+	ClientIPHeader string
 	// DeliveryTimeout is how long a target has to answer one request of a
 	// delivery, once it is sent (ADR-0023).
 	DeliveryTimeout time.Duration
@@ -456,6 +465,14 @@ func parseServerSettings(args []string, getenv func(string) string, stderr io.Wr
 	if cfg.EgressAllow, err = parseEgressAllow(targets.egressAllow); err != nil {
 		return cfg, nil, err
 	}
+	if cfg.TrustedProxies, err = parseTrustedProxies(targets.trustedProxies); err != nil {
+		return cfg, nil, err
+	}
+	cfg.ClientIPHeader = strings.ToLower(strings.TrimSpace(cfg.ClientIPHeader))
+	if err := cfg.clientAddresses().Validate(); err != nil {
+		return cfg, nil, fmt.Errorf("client-ip-header %q: want %s or %s", cfg.ClientIPHeader,
+			adminapi.ClientIPHeaderForwardedFor, adminapi.ClientIPHeaderCFConnectingIP)
+	}
 	if err := cfg.LogLevel.UnmarshalText([]byte(targets.logLevel)); err != nil {
 		return cfg, nil, fmt.Errorf("log level %q: want debug, info, warn or error", targets.logLevel)
 	}
@@ -491,6 +508,38 @@ func (c *serverConfig) validateSessions() error {
 			durationText(c.SessionLockMax), durationText(maxSessionLockMax))
 	}
 	return nil
+}
+
+// parseTrustedProxies parses the ranges of --trusted-proxies: each written
+// from its first address, IPv4 as IPv4. A range of every address is
+// refused: it would believe a header from anyone, which is what the
+// setting exists to prevent.
+func parseTrustedProxies(items []string) ([]netip.Prefix, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(items))
+	for _, item := range items {
+		prefix, err := netip.ParsePrefix(item)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("trusted-proxies %q: want ranges such as 10.0.0.0/8 or fd00::/8, separated by commas", item)
+		case prefix != prefix.Masked():
+			return nil, fmt.Errorf("trusted-proxies %q: write the range from its first address, %s", item, prefix.Masked())
+		case prefix.Addr().Is4In6():
+			return nil, fmt.Errorf("trusted-proxies %q: write a range of IPv4 addresses as IPv4", item)
+		case prefix.Bits() == 0:
+			return nil, fmt.Errorf("trusted-proxies %q: a range of every address would believe anyone; name the proxies' ranges", item)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+// clientAddresses is how the admin listener decides the address a request
+// comes from.
+func (c serverConfig) clientAddresses() adminapi.ClientAddresses {
+	return adminapi.ClientAddresses{TrustedProxies: slices.Clone(c.TrustedProxies), Header: c.ClientIPHeader}
 }
 
 // parseEgressAllow parses the ranges of --egress-allow. A range is written

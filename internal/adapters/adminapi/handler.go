@@ -22,7 +22,6 @@ import (
 	"math"
 	"mime"
 	"net/http"
-	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -287,6 +286,11 @@ type Config struct {
 	// been authenticated and to nobody else: only the operations of the
 	// contract that need a credential name it.
 	Build buildinfo.Info
+	// ClientAddresses decides the address a request comes from: the TCP
+	// peer's, or - behind a proxy the operator trusts - the one the proxy
+	// names (--trusted-proxies, --client-ip-header). The zero value trusts
+	// no proxy.
+	ClientAddresses ClientAddresses
 }
 
 // Handler serves the management API.
@@ -404,9 +408,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	begun := h.cfg.Clock.Now()
 	info := &requestInfo{id: newRequestID(), contentLength: r.ContentLength}
 	info.session = iam.Session{SecureTransport: r.TLS != nil, RequestID: info.id}
-	if addr, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
-		info.session.SourceIP = addr.Addr().Unmap()
-	}
+	info.session.SourceIP = h.cfg.ClientAddresses.Of(r)
 	header := w.Header()
 	header.Set(headerRequestID, info.id)
 	header.Set("X-Content-Type-Options", "nosniff")
@@ -941,6 +943,14 @@ func problemOf(err error) problem {
 		return problem{status: http.StatusBadRequest, code: "SubBucketTooDeep", title: "The sub-bucket would be too deep"}
 	case is(domain.ErrNoSuchParentSubBucket):
 		return problem{status: http.StatusNotFound, code: "NoSuchParentSubBucket", title: "The parent sub-bucket does not exist"}
+	case is(domain.ErrShareGone):
+		// Sending a file by email (ADR-0051): used, expired, voided or
+		// revoked - nothing the caller sends brings it back.
+		return problem{status: http.StatusGone, code: "ShareGone", title: "The file is no longer available"}
+	case is(domain.ErrShareClaimed):
+		return problem{status: http.StatusConflict, code: "ShareClaimed", title: "A download of the file is in progress"}
+	case is(domain.ErrCodeSpent):
+		return problem{status: http.StatusGone, code: "SecurityCodeGone", title: "The security code is used or expired"}
 	case is(domain.ErrEntityExists):
 		return problem{status: http.StatusConflict, code: "EntityAlreadyExists", title: "Entity already exists"}
 	case is(domain.ErrEntityInUse):

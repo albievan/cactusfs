@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/albievan/cactusfs/internal/adapters/adminapi"
 	"github.com/albievan/cactusfs/internal/adapters/egress"
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
 	"github.com/albievan/cactusfs/internal/app"
@@ -66,9 +67,9 @@ type settingTargets struct {
 	// export is the configuration of "cactusfs export", whose settings are
 	// declared as the server's are (exportSettings).
 	export *exportConfig
-	// data, driveLabels and egressAllow are lists; a list is taken from the
-	// variable when its flag names nothing.
-	data, driveLabels, egressAllow stringList
+	// data, driveLabels, egressAllow and trustedProxies are lists; a list
+	// is taken from the variable when its flag names nothing.
+	data, driveLabels, egressAllow, trustedProxies stringList
 	// roles, peers and logLevel are parsed after the flags, so that what is
 	// wrong with one is reported as every other error of the configuration
 	// is and not as a mistake of the command line.
@@ -152,6 +153,29 @@ func serverSettings() []settingSpec {
 			Name: "region", Env: envRegion, Flag: true, Group: groupListeners, Kind: plain, Scope: all, DefaultNote: "`us-east-1`",
 			Usage: "`region` name reported to S3 clients; default us-east-1",
 			bind:  func(t *settingTargets) any { return &t.cfg.Region },
+		},
+		{
+			Name: "trusted-proxies", Env: envTrustedProxies, Flag: true, Group: groupListeners, Kind: plain, Scope: node,
+			DefaultNote: "none: the address of a request is its TCP peer's",
+			Usage: "`ranges` (CIDRs, separated by commas) of the proxies in front of the admin listener - Cloudflare, Traefik, " +
+				"a load balancer - from which --client-ip-header is believed; none by default",
+			Doc: "ranges (CIDRs, separated by commas, such as `10.0.0.0/8`) of the proxies in front of the admin listener - " +
+				"Cloudflare, Traefik, a load balancer. Only from a TCP peer in one of them is the header `client-ip-header` names " +
+				"read, so that the audit trail, the per-address limits of sign-in and password reset, the `aws:SourceIp` " +
+				"condition and the IP address recorded of a download name the client and not the proxy. Empty, the default, reads " +
+				"no header. Name only proxies that set or overwrite the header: a client that reaches the listener through any other " +
+				"path can write it. `0.0.0.0/0` and `::/0` are refused. The S3 listener always takes the TCP peer",
+			bind: func(t *settingTargets) any { return &t.trustedProxies },
+		},
+		{
+			Name: "client-ip-header", Env: envClientIPHeader, Flag: true, Default: adminapi.ClientIPHeaderForwardedFor,
+			Group: groupListeners, Kind: plain, Scope: node,
+			Usage: "the `header` a trusted proxy names the client in: x-forwarded-for or cf-connecting-ip; read only from " +
+				"--trusted-proxies",
+			Doc: "the header a trusted proxy (`trusted-proxies`) names the client in: `x-forwarded-for`, read from the right - " +
+				"the first address that is not a trusted proxy is the client, so that what a client writes at the left is never " +
+				"believed - or `cf-connecting-ip`, Cloudflare's one address. Read only from a TCP peer in `trusted-proxies`",
+			bind: func(t *settingTargets) any { return &t.cfg.ClientIPHeader },
 		},
 		{
 			Name: "drain-delay", Env: envDrainDelay, Flag: true, Default: "0s", Group: groupListeners, Kind: plain, Scope: node,
@@ -733,7 +757,8 @@ func (s settingSpec) text(targets *settingTargets) string {
 func settingTexts(cfg serverConfig, specs []settingSpec) map[string]string {
 	targets := settingTargets{
 		cfg: &cfg, data: cfg.Data, driveLabels: cfg.DriveLabels, egressAllow: prefixesText(cfg.EgressAllow),
-		roles: cfg.Roles.String(), peers: peersText(cfg.Peers), logLevel: strings.ToLower(cfg.LogLevel.String()),
+		trustedProxies: prefixesText(cfg.TrustedProxies),
+		roles:          cfg.Roles.String(), peers: peersText(cfg.Peers), logLevel: strings.ToLower(cfg.LogLevel.String()),
 	}
 	texts := make(map[string]string, len(specs))
 	for _, spec := range specs {
@@ -742,7 +767,7 @@ func settingTexts(cfg serverConfig, specs []settingSpec) map[string]string {
 	return texts
 }
 
-// prefixesText writes ranges as --egress-allow takes them, sorted and each
+// prefixesText writes ranges as --egress-allow and --trusted-proxies take them, sorted and each
 // once: the same ranges in another order are the same setting, and two
 // nodes that list them differently do not differ.
 func prefixesText(prefixes []netip.Prefix) stringList {

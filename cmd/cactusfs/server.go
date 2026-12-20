@@ -213,7 +213,7 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 			Idempotency: n.idempotency, Identities: n.identities,
 			Clock: n.clock, Logger: logger,
 			SpecYAML: openapi.AdminYAML(), SpecJSON: openapi.AdminJSON(), Observe: tel.ObserveAdmin,
-			Build: build,
+			Build: build, ClientAddresses: cfg.clientAddresses(),
 		})))
 		swaggerui.Register(admin)
 	}

@@ -13,6 +13,8 @@ Usage of cactusfs server:
     	write every audit record to standard output as a JSON line with "stream":"audit" ($CACTUSFS_AUDIT_EXPORT)
   -background-workers int
     	the most workers this node gives background work - bulk deletions - while it serves nothing else; each upload in flight takes 4 of them and each download 2, down to one per activity; 0: four for each processor ($CACTUSFS_BACKGROUND_WORKERS)
+  -client-ip-header header
+    	the header a trusted proxy names the client in: x-forwarded-for or cf-connecting-ip; read only from --trusted-proxies ($CACTUSFS_CLIENT_IP_HEADER) (default "x-forwarded-for")
   -data directory
     	drive directory; repeat the flag or separate directories with commas ($CACTUSFS_DATA)
   -delivery-timeout duration
@@ -103,6 +105,8 @@ Usage of cactusfs server:
     	region this node is in, for placement ($CACTUSFS_TOPOLOGY_REGION)
   -topology-zone zone
     	zone this node is in, for placement ($CACTUSFS_TOPOLOGY_ZONE)
+  -trusted-proxies ranges
+    	ranges (CIDRs, separated by commas) of the proxies in front of the admin listener - Cloudflare, Traefik, a load balancer - from which --client-ip-header is believed; none by default ($CACTUSFS_TRUSTED_PROXIES)
   -update-ca path
     	path of a PEM file of the CA certificates the update source's certificate is verified against; default the system's CAs ($CACTUSFS_UPDATE_CA)
   -update-channel string
