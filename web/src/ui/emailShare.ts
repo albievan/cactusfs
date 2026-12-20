@@ -53,37 +53,38 @@ export const SHARING_UNAVAILABLE =
 /** What is said of a request that never reached the server, or whose answer was lost. */
 const NOT_REACHED = 'The server could not be reached. Check your connection and try again.';
 
+/** The account has no email address to send a security code to: said before a code is asked for, and of a 400 `NoEmailAddress`. */
+export const NO_EMAIL_ADDRESS =
+  'Your account has no email address to send the security code to. Ask an administrator to add one to your user.';
+
 /**
  * Why a security code was not sent (`POST /email-shares/codes`), in plain
- * words. The API tells its three 400s apart only by their detail, which is
- * read here to choose the words and is shown with them all the same.
+ * words, by the problem's code: `ShareSseCNotSupported`, `NoEmailAddress`
+ * and `NoLocalPassword`; `InvalidArgument` for a request that is not well
+ * formed.
  */
 export function codeProblem(error: unknown, maxObjectBytes?: number): ApiError | Error {
   if (!(error instanceof ApiError)) {
     return worded(error, NOT_REACHED);
   }
-  const detail = error.problem.detail ?? '';
   switch (error.problem.status) {
     case 400:
-      if (detail.includes('SSE-C')) {
-        return worded(
-          error,
-          'This file is encrypted with a key of its owner’s (SSE-C). The server cannot read it, so it cannot be sent by email.',
-        );
+      switch (error.problem.code) {
+        case 'ShareSseCNotSupported':
+          return worded(
+            error,
+            'This file is encrypted with a key of its owner’s (SSE-C). The server cannot read it, so it cannot be sent by email.',
+          );
+        case 'NoEmailAddress':
+          return worded(error, NO_EMAIL_ADDRESS);
+        case 'NoLocalPassword':
+          return worded(
+            error,
+            'Only users who sign in with a password of this deployment can send files by email. Your account has none.',
+          );
+        default:
+          return worded(error, 'This file cannot be sent by email: the request was not accepted.');
       }
-      if (detail.includes('email address')) {
-        return worded(
-          error,
-          'Your account has no email address to send the security code to. Ask an administrator to add one to your user.',
-        );
-      }
-      if (detail.includes('password')) {
-        return worded(
-          error,
-          'Only users who sign in with a password of this deployment can send files by email. Your account has none.',
-        );
-      }
-      return worded(error, 'This file cannot be sent by email.');
     case 403:
       return isCsrfRefusal(error)
         ? error

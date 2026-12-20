@@ -24,8 +24,10 @@ function renderObjects(screenOfABucket: ReactElement) {
 }
 
 /** Whether sending by email is on, as the API says it. */
-function available(enabled = true, reason?: string) {
-  return () => json(200, { enabled, reason, link_ttl_minutes: 60, max_object_bytes: 2 * 1024 ** 3 });
+function available(enabled = true, reason?: string, masked: string | null = 'a***@example.com') {
+  // null: the caller has no address, and the API leaves the field out.
+  return () =>
+    json(200, { enabled, reason, link_ttl_minutes: 60, max_object_bytes: 2 * 1024 ** 3, sender_email_masked: masked ?? undefined });
 }
 
 /** A share as the API gives it, with what a test changes. */
@@ -71,7 +73,7 @@ function typeInto(label: string, value: string) {
 
 async function openTheDialogAndAskForACode() {
   fireEvent.click(await screen.findByRole('button', { name: 'Email report.pdf' }));
-  fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to my email address' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to a***@example.com' }));
   await within(dialog()).findByText('a***@example.com');
 }
 
@@ -128,7 +130,7 @@ describe('the Email dialog', () => {
     expect(dialog().getAttribute('aria-modal')).toBe('true');
     expect(within(dialog()).getByText(/The same password opens the download and the ZIP file/)).toBeDefined();
     expect(within(dialog()).getByText(/works for 1 hour after it is sent, and for one download/)).toBeDefined();
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to my email address' }));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to a***@example.com' }));
 
     expect(await within(dialog()).findByText('a***@example.com')).toBeDefined();
     const [asked] = api.callsTo('POST', '/email-shares/codes');
@@ -259,14 +261,11 @@ describe('the Email dialog', () => {
   });
 
   it.each([
-    [
-      400,
-      'InvalidArgument',
-      'invalid argument: an object under a customer’s key (SSE-C) cannot be read by the server to be sent',
-      /encrypted with a key of its owner/,
-    ],
-    [400, 'InvalidArgument', 'invalid argument: the user has no email address to send a security code to', /no email address/],
-    [400, 'InvalidArgument', 'invalid argument: a user without a password of this deployment cannot send files by email', /Only users who sign in with a password/],
+    [400, 'ShareSseCNotSupported', undefined, /encrypted with a key of its owner/],
+    [400, 'NoEmailAddress', undefined, /no email address/],
+    [400, 'NoLocalPassword', undefined, /Only users who sign in with a password/],
+    // Worded by the code, never by the detail: a malformed request is said as one, whatever its detail says.
+    [400, 'InvalidArgument', 'an object under SSE-C; no email address; no password', /the request was not accepted/],
     [403, 'AccessDenied', undefined, /You may not send this file by email/],
     [404, 'NoSuchObject', undefined, /not there any more/],
     [413, 'EntityTooLarge', undefined, /larger than the largest file that can be sent by email \(2 GiB\)/],
@@ -282,11 +281,45 @@ describe('the Email dialog', () => {
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Email report.pdf' }));
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to my email address' }));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to a***@example.com' }));
     const alert = await within(dialog()).findByRole('alert');
     expect(alert.textContent).toMatch(words);
     // Still at the first step: nothing is asked that cannot be sent.
     expect(within(dialog()).queryByLabelText('Your password')).toBeNull();
+  });
+
+  it('says before anything is sent that the account has no email address, and offers no code', async () => {
+    const api = bucketWithAFile({ 'GET /email-shares/availability': available(true, undefined, null) });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Email report.pdf' }));
+    expect(within(dialog()).getByText(/Your account has no email address to send the security code to/)).toBeDefined();
+    expect(within(dialog()).queryByRole('button', { name: /^Send a security code/ })).toBeNull();
+    expect(api.callsTo('POST', '/email-shares/codes')).toHaveLength(0);
+  });
+
+  it('names the masked address the code goes to before it is sent', async () => {
+    bucketWithAFile({ 'GET /email-shares/availability': available(true, undefined, 'z***@example.org') });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Email report.pdf' }));
+    expect(within(dialog()).getByRole('button', { name: 'Send a security code to z***@example.org' })).toBeDefined();
+  });
+
+  it('gives the one refusal (403) for a wrong code on a request that has expired, and keeps the form', async () => {
+    bucketWithAFile({
+      'GET /email-shares/availability': available(),
+      'POST /email-shares/codes': () => json(202, { request_id: 'req-1', expires_at: EXPIRES, sent_to: 'a***@example.com' }),
+      // The API answers a wrong code on a used, expired or void request as it answers any wrong code.
+      'POST /email-shares': () => refusal(403, 'AccessDenied', 'Access denied'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await openTheDialogAndAskForACode();
+    fillIn('the password of alice', '00000000');
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send' }));
+    const alert = await within(dialog()).findByRole('alert');
+    expect(alert.textContent).toContain('The password or the security code is not right');
+    expect(alert.textContent).not.toMatch(/expired|used already/);
+    expect(within(dialog()).getByLabelText('Security code')).toBeDefined();
+    expect(within(dialog()).getByRole('button', { name: 'Send a new code' })).toBeDefined();
   });
 
   it('says when a code may be asked for again (429)', async () => {
@@ -296,7 +329,7 @@ describe('the Email dialog', () => {
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Email report.pdf' }));
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to my email address' }));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a security code to a***@example.com' }));
     expect((await within(dialog()).findByRole('alert')).textContent).toContain('Try again in 5 minutes');
   });
 

@@ -907,6 +907,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
           size={emailing.size}
           linkMinutes={sharing.link_ttl_minutes}
           maxObjectBytes={sharing.max_object_bytes}
+          senderEmailMasked={sharing.sender_email_masked}
           onClose={stopEmailing}
         />
       ) : null}

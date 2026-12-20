@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../App';
 import { fakeApi, json, problem, refusal, SERVER, type Handler } from '../test/fakeApi';
-import { RECEIVE_DOWNLOAD_ACTION, RECEIVE_POLL_MS, receiveOf, SAME_PASSWORD } from './Receive';
+import { formatTime } from '../ui/format';
+import { RECEIVE_DOWNLOAD_ACTION, RECEIVE_POLL_MS, receiveOf, SAME_PASSWORD, whenFree } from './Receive';
 
 // The recipient's page of a file sent by email (PLAN AT.13, ADR-0051).
 
@@ -132,7 +133,6 @@ describe("the recipient's page", () => {
 
   it.each([
     [403, 'AccessDenied', /That one-time password is not right.*After five wrong passwords the link stops working/],
-    [409, 'ShareClaimed', /A download of this file is in progress already/],
     [429, 'TooManyAttempts', /Too many attempts were made from your network. Try again in 5 minutes/],
   ])('words a refused claim (%i %s) and keeps the form', async (status, code, words) => {
     const posted = watchTheForm();
@@ -177,10 +177,60 @@ describe("the recipient's page", () => {
     expect(screen.getByText('The link worked until')).toBeDefined();
   });
 
-  it('says a download in progress, and still offers the form', async () => {
-    openTheLink({ 'POST /email-shares/receive': () => json(200, factsOf({ downloading: true })) });
-    expect(await screen.findByText(/A download of this file is in progress/)).toBeDefined();
+  it('says a download in progress and when it lets go of the file, and still offers the form', async () => {
+    const until = '2026-12-20T09:03:00Z';
+    openTheLink({ 'POST /email-shares/receive': () => json(200, factsOf({ downloading: true, claim_expires_at: until })) });
+    const said = await screen.findByText(/A download of this file is in progress/);
+    expect(said.textContent).toContain(`the link works again from ${formatTime(until)}`);
+    expect(said.textContent).not.toContain('about two minutes');
     expect(screen.getByLabelText('One-time password')).toBeDefined();
+  });
+
+  it('says "about two minutes" only when the API gives no time', () => {
+    expect(whenFree(undefined)).toContain('about two minutes');
+    expect(whenFree('2026-12-20T09:03:00Z')).toContain(formatTime('2026-12-20T09:03:00Z'));
+  });
+
+  it('words a claim refused because a download holds the file (409), and asks until when', async () => {
+    const until = '2026-12-20T09:03:00Z';
+    let held = false;
+    const posted = watchTheForm();
+    const api = openTheLink({
+      'POST /email-shares/receive': () => json(200, factsOf(held ? { downloading: true, claim_expires_at: until } : {})),
+      'POST /email-shares/receive/claim': () => {
+        held = true;
+        return refusal(409, 'ShareClaimed', 'A download of the file is in progress');
+      },
+    });
+    fireEvent.change(await screen.findByLabelText('One-time password'), { target: { value: OTP } });
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('A download of this file is in progress already');
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(`the link works again from ${formatTime(until)}`);
+    });
+    expect(api.callsTo('POST', '/email-shares/receive')).toHaveLength(2);
+    expect(posted).toHaveLength(0);
+  });
+
+  it('posts each ticket once: a download tried again claims a new ticket (the API answers a ticket used twice 409)', async () => {
+    const posted = watchTheForm();
+    let claims = 0;
+    const api = openTheLink({
+      'POST /email-shares/receive': () => json(200, factsOf()),
+      'POST /email-shares/receive/claim': () => {
+        claims += 1;
+        return json(200, { ticket: `ticket-${String(claims)}`, expires_at: '2026-12-20T09:02:00Z' });
+      },
+    });
+    fireEvent.change(await screen.findByLabelText('One-time password'), { target: { value: OTP } });
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'The download did not finish' }));
+    fireEvent.change(await screen.findByLabelText('One-time password'), { target: { value: OTP } });
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await screen.findByRole('button', { name: 'The download did not finish' });
+    expect(posted.map((one) => one.ticket)).toEqual(['ticket-1', 'ticket-2']);
+    expect(api.callsTo('POST', '/email-shares/receive/claim')).toHaveLength(2);
+    expect(document.querySelector<HTMLInputElement>('input[name="ticket"]')?.value).toBe('');
   });
 
   it('says a link that names nothing (404)', async () => {

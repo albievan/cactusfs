@@ -289,6 +289,15 @@ function Facts({ token, facts, onChanged }: FactsProps) {
           return;
         }
         setProblem(claimProblem(error));
+        if (error instanceof ApiError && error.problem.status === 409) {
+          // Held by a download in progress: asked again, to say until when.
+          unwrap(api.POST('/email-shares/receive', { body: { token } })).then(
+            (now) => {
+              onChanged({ kind: 'facts', facts: now });
+            },
+            () => undefined,
+          );
+        }
       },
     );
   };
@@ -406,8 +415,7 @@ function StatusSaid({ facts, started }: { facts: ReceiveFacts; started: boolean 
     case 'sent':
       return facts.downloading === true ? (
         <p className="alert alert-info receive-state" role="status">
-          A download of this file is in progress. If it is yours, wait for it; if it breaks off, the link works again after
-          about two minutes.
+          A download of this file is in progress. If it is yours, wait for it; {whenFree(facts.claim_expires_at)}
         </p>
       ) : null;
     case 'preparing':
@@ -451,6 +459,17 @@ function StatusSaid({ facts, started }: { facts: ReceiveFacts; started: boolean 
   }
 }
 
+/**
+ * When a download in progress lets go of the file if it breaks off, as the
+ * API says it (`claim_expires_at`); "about two minutes" from a node that
+ * does not say.
+ */
+export function whenFree(claimExpiresAt: string | undefined): string {
+  return claimExpiresAt === undefined
+    ? 'if it breaks off, the link works again after about two minutes.'
+    : `if it breaks off, the link works again from ${formatTime(claimExpiresAt)}.`;
+}
+
 /** Why a download was not opened, in plain words. */
 function claimProblem(error: unknown): ApiError | Error {
   if (!(error instanceof ApiError)) {
@@ -463,10 +482,7 @@ function claimProblem(error: unknown): ApiError | Error {
         'That one-time password is not right. Check it against the second email and try again. After five wrong passwords the link stops working.',
       );
     case 409:
-      return worded(
-        error,
-        'A download of this file is in progress already. If it breaks off, the link works again after about two minutes.',
-      );
+      return worded(error, 'A download of this file is in progress already, so it cannot be started again now.');
     case 429:
       return worded(error, `Too many attempts were made from your network. Try again ${tryAgainIn(error)}.`);
     default:

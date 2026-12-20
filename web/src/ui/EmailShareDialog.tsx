@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { api, sendEmailShare, unwrap, type EmailShare, type EmailShareCodeIssued } from '../api/client';
 import { routeHref } from '../router';
-import { codeGone, codeProblem, formatMinutes, sendProblem } from './emailShare';
+import { codeGone, codeProblem, formatMinutes, NO_EMAIL_ADDRESS, sendProblem } from './emailShare';
 import { formatBytes, formatTime } from './format';
 import { ProblemNotice } from './ProblemNotice';
 import { reasonOf } from './reason';
@@ -32,6 +32,8 @@ interface EmailShareDialogProps {
   linkMinutes: number;
   /** The largest file that can be sent, as the API said it. */
   maxObjectBytes: number;
+  /** The sender's own address, masked as the API gives it (`a***@example.com`); undefined when they have none. */
+  senderEmailMasked?: string;
   /** Puts the dialog away. Whatever was sent goes on without it. */
   onClose: () => void;
 }
@@ -55,7 +57,16 @@ type Stage = { kind: 'ask' } | { kind: 'send'; issued: EmailShareCodeIssued } | 
  * While it is open the rest of the page is inert, the keyboard stays in the
  * dialog, and Escape puts it aside - unless a request is on its way.
  */
-export function EmailShareDialog({ bucket, objectKey, name, size, linkMinutes, maxObjectBytes, onClose }: EmailShareDialogProps) {
+export function EmailShareDialog({
+  bucket,
+  objectKey,
+  name,
+  size,
+  linkMinutes,
+  maxObjectBytes,
+  senderEmailMasked,
+  onClose,
+}: EmailShareDialogProps) {
   const [stage, setStage] = useState<Stage>({ kind: 'ask' });
   const [busy, setBusy] = useState(false);
   const busyNow = useRef(false);
@@ -289,24 +300,31 @@ export function EmailShareDialog({ bucket, objectKey, name, size, linkMinutes, m
                   <li>The link works for {formatMinutes(linkMinutes)} after it is sent, and for one download.</li>
                   <li>Files of up to {formatSize(maxObjectBytes)} can be sent.</li>
                   <li>
-                    To confirm it is you, a security code is emailed to your own registered address first. You then type it
-                    with your password.
+                    To confirm it is you, a security code is emailed to your own registered address first
+                    {senderEmailMasked === undefined ? '' : ` (${senderEmailMasked})`}. You then type it with your password.
                   </li>
                 </ul>
               </div>
+              {senderEmailMasked === undefined ? (
+                <p className="alert alert-warning mb-0" role="status">
+                  {NO_EMAIL_ADDRESS}
+                </p>
+              ) : null}
               <ProblemNotice error={problem} />
             </div>
             <footer className="upgrade-foot">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy}
-                onClick={askForCode}
-                title="Email a security code to your registered email address"
-              >
-                <i className="bi bi-shield-lock" aria-hidden="true" />{' '}
-                <span className="btn-text">Send a security code to my email address</span>
-              </button>
+              {senderEmailMasked === undefined ? null : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={askForCode}
+                  title="Email a security code to your registered email address"
+                >
+                  <i className="bi bi-shield-lock" aria-hidden="true" />{' '}
+                  <span className="btn-text">Send a security code to {senderEmailMasked}</span>
+                </button>
+              )}
               {closeButton}
             </footer>
           </div>
