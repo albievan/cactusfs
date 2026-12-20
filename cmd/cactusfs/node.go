@@ -105,6 +105,13 @@ type node struct {
 	// it (PLAN Goal W, ADR-0036).
 	mailSettings   *app.MailSettingsService
 	passwordResets *app.PasswordResetService
+	// emailShares sends files by email, receive is the recipient's side,
+	// sharingSettings Settings › Sharing, and shareSweeper ends and purges
+	// shares while this node leads (PLAN Goal AT, ADR-0051).
+	emailShares     *app.EmailShareService
+	receive         *app.ReceiveService
+	sharingSettings *app.SharingSettingsService
+	shareSweeper    *app.ShareSweeper
 	// cluster, idempotency and maintenance serve the management API.
 	cluster *app.ClusterService
 	// local is how this node was configured, as it says it when asked;
@@ -479,6 +486,9 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Provider: n.telemetry.InstrumentIdentityProvider(provider), Auditor: n.auditor, Clock: n.clock, Entropy: rand.Reader,
 		Lifetime: cfg.SessionLifetime, UploadGrace: cfg.SessionUploadGrace, LockMax: lockMax,
 	})
+	if err := n.openEmailShares(ctx, identities, hasher, mailer, logger); err != nil {
+		return err
+	}
 	// The body of a repeated request that may hold a secret - a password,
 	// the secret of a target - is fingerprinted as Argon2id at the fixed
 	// cost of passwords.Hasher.Conceal, which is the same on every node
@@ -1059,6 +1069,9 @@ func (n *node) startBackground(ctx context.Context, cfg serverConfig) {
 	n.background.Go(func() { n.sessions.Run(ctx) })
 	// Sends the links to reset passwords that were asked for on this node.
 	n.background.Go(func() { n.passwordResets.Run(ctx) })
+	// Ends the shares whose time is over and purges old records, while
+	// this node leads (ADR-0051).
+	n.background.Go(func() { n.shareSweeper.Run(ctx) })
 	// Asks the update source now and then, when one is configured.
 	n.background.Go(func() { n.updates.Run(ctx) })
 	// Counts the usage of buckets that are not exact, while this node
