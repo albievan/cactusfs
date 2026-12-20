@@ -15,7 +15,7 @@
   the unknown part of a chain in one read.
   Item 10 amends ADR-0045: sub-buckets before and after the item, a transformations
   document of version 3.
-- **Amended by:** ADR-0049 (proposed 2026-12-18, PLAN Goal AS): item 10.
+- **Amended by:** ADR-0049 (proposed 2026-12-18, accepted 2026-12-20, PLAN AS.13; PLAN Goal AS): item 10.
 
 ## Context
 
@@ -235,9 +235,9 @@ levels it should have no limit on the levels."
   Goal AQ reaches deeper through the levels around the item instead (item 10), and
   `target_sub_bucket` stays 1 to 14 segments.
 
-## Amended by ADR-0049 (proposed 2026-12-18)
+## Amended by ADR-0049 (accepted 2026-12-20)
 
-ADR-0049 (PLAN Goal AS), proposed, amends item 10: a target template covers a target
+ADR-0049 (PLAN Goal AS), accepted, amends item 10: a target template covers a target
 prefix and suffix (the legacy layout is the template
 `[<prefix>/]{item}[/<suffix>]/{uuid}.{ext}`, proven equal by a property test), so a rule
 has one or the other, never both. A rule with a template is a transformations document of

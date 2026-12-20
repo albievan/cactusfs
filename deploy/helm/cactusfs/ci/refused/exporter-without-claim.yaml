@@ -1,0 +1,3 @@
+# expect: exporter.claimName
+# Laid over ci/cluster-values.yaml; the exporter needs the claim of its share.
+exporter: {enabled: true, bucket: staging, accessKeyID: AKEXPORTER, secretName: key}

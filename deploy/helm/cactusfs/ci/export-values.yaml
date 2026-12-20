@@ -1,0 +1,20 @@
+# A cluster whose exporter (ADR-0050) mirrors the staging bucket "staging",
+# below "export/", into the claim of an NFS or SMB share.
+secrets: {root: cactusfs-root, tls: cactusfs-tls, nodeCA: cactusfs-node-ca}
+kms:
+  type: vault
+  vault: {addr: "https://vault.vault.svc:8200", key: cactusfs, tokenSecret: cactusfs-vault-token}
+networkPolicy:
+  egressTo:
+    - to: [{ipBlock: {cidr: 10.0.0.5/32}}]
+      ports: [8200]
+exporter:
+  enabled: true
+  bucket: staging
+  prefix: export/
+  interval: 5m
+  claimName: cactusfs-share
+  accessKeyID: AKEXPORTEREXAMPLE
+  secretName: cactusfs-exporter-key
+  caSecret: cactusfs-s3-ca
+  supplementalGroups: [5000]

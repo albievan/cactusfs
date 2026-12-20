@@ -14,3 +14,10 @@ import (
 func newETagHash() hash.Hash {
 	return md5.New()
 }
+
+// NewETagHash returns the hash behind the entity tag of an object of one
+// part, for a client of the S3 API that holds what it reads to it: the
+// exporter (ADR-0050). It is the hash of newETagHash, kept in this one file.
+func NewETagHash() hash.Hash {
+	return newETagHash()
+}

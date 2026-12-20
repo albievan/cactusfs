@@ -218,6 +218,7 @@ RUN schema() { python /usr/local/bin/fetch.py --file \
       "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/${K8S_SCHEMAS_COMMIT}/v${K8S_SCHEMAS_VERSION}-standalone-strict/$1.json" \
       "$2" "/opt/kubernetes-schemas/v${K8S_SCHEMAS_VERSION}-standalone-strict/$1.json"; } \
  && schema statefulset-apps-v1           cfa6579916fc2a1be0deb6372a3c67c3747a212131d0cb7b342d645f65639987 \
+ && schema deployment-apps-v1            3725782fb01e3f27d8be2da565e2d653d7b78bf6debe5440804cea993c87b8f9 \
  && schema service-v1                    8bf019854daed511e7c174896a898173fa65d88ec5937c687a37303d4cc9351b \
  && schema networkpolicy-networking-v1   f6324cc464f62228b0418f438d167208e4f86c7e3677ba30f608e79a8b26ba79 \
  && schema poddisruptionbudget-policy-v1 92b2b2cf7c193b9d10943e7785ebe6eefce439d9e1e34e5fd9e820155a657137 \

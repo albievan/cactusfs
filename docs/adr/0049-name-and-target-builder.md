@@ -1,13 +1,19 @@
 # ADR-0049: A name and target builder, numbered copies and a source tree (entry schema 15)
 
-- **Status:** proposed (2026-12-18, PLAN AS.0). Built so far: the domain of items 1 to 4
-  (PLAN AS.1 to AS.3: `internal/domain/bucket/namebuilder.go`, `template.go`,
-  `portable.go`, and `TransformRule`, which uses the builder and the template in documents
-  of version 4), the port of numbers (AS.4) and entry schema 15 (AS.5,
-  `internal/adapters/raftmeta/schema15.go`, committed 2026-12-19, not yet released); what
-  was decided while it was built is written in below. Albie answered open question 96 on
-  2026-12-18 ("yes to stable numbers", item 5); open questions 97 to 101 and 104 keep the
-  defaults below until he answers them.
+- **Status:** accepted (2026-12-20, PLAN AS.13; proposed 2026-12-18, PLAN AS.0).
+  Implemented by PLAN AS.1 to AS.9: the domain (`internal/domain/bucket/namebuilder.go`,
+  `template.go`, `portable.go`, `TransformRule` and documents of version 4), the port of
+  numbers (`ports.TransformNumbers`), entry schema 15
+  (`internal/adapters/raftmeta/schema15.go`), the use cases (`TransformService.TestDraft`,
+  the executor's `prepare`/`finish`, numbering in the delivery worker and Run now, the
+  leader's sweep), the contract `/buckets/{bucket}/transformation-rules` and its
+  handlers, the wiring, four nodes across a change of leader
+  (`TestNumberedTransformationsAcrossTheCluster`) and the rolling upgrade from 0.12.0
+  (`TestRollingUpgradeFromSchema14ToSchema15`). The console's builder is PLAN AS.14, not
+  yet built: until then rules of version 4 are set over the API. What was decided while
+  it was built is written in below. Albie answered open question 96 on 2026-12-18 ("yes
+  to stable numbers", item 5); open questions 97 to 101 and 104 keep the defaults below
+  until he answers them.
 - **Deciders:** Albie (the goal, PLAN Goal AS), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0023 (the delivery outbox),
   ADR-0039 (nested sub-buckets), ADR-0043 (sub-buckets without a limit), ADR-0044 (name
@@ -108,14 +114,19 @@ Need 4's shared drive is ADR-0050.
      AS.5, 2026-12-19). A directory that is a placeholder alone is the value's, not the
      template's: a folder's item named `aux` makes a directory `aux`, which S3 holds
      but Windows cannot; it is accepted, and trying a name (Try a name, the draft
-     preview) warns of it.
+     preview) warns of it (`windows_reserved`). The exporter (ADR-0050) judges every
+     segment of a key with `ValidatePortablePath`, so such a copy is counted `refused`
+     there and never written to a share.
 
    `DefaultTargetTemplate(prefix, suffix)` is the legacy layout
    `[<prefix>/]{item}[/<suffix>]/{uuid}.{ext}`; `TestDefaultTemplateIsTheLegacyKey`
    proves that it renders `TargetKey` for every valid legacy rule. A template cannot be
    combined with `target_prefix` or `target_suffix` (it covers them).
 3. **The scope.** `exclude_nested` (`omitempty`): no `/` may follow the prefix, so a rule
-   on `photos/` leaves out `photos/2026/x.jpg`. The console picks the prefix from a tree
+   on `photos/` leaves out `photos/2026/x.jpg`. Decided while it was built (AS.3): with
+   the item from the folder it means "directly in the item's folder" - no `/` may follow
+   `<prefix><item>/` - since read literally a folder rule would match nothing (an open
+   question for Albie, recorded in PLAN.md). The console picks the prefix from a tree
    of the source bucket (`SubBucketTree`), the root meaning the whole bucket. One scope
    per rule (open question 98).
 4. **The item from the folder.** `item_from: folder` takes the first sub-bucket below the

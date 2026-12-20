@@ -8,7 +8,7 @@
   (PLAN AJ.0); what was decided while it was built is written in below. Amended by
   ADR-0045 (accepted 2026-12-15, PLAN Goal AK): a rule may copy into a sub-bucket of its
   target, the item one level down, as a document of version 2 at entry schema 12 (see the
-  end of this record). Amended by ADR-0049 (proposed 2026-12-18, PLAN Goal AS): items 2,
+  end of this record). Amended by ADR-0049 (proposed 2026-12-18, accepted 2026-12-20, PLAN AS.13; PLAN Goal AS): items 2,
   3, 8, 10 and 11 (see the end of this record).
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0011 (bucket configuration),
@@ -217,9 +217,9 @@ with a target sub-bucket is a document of version 2, accepted only at metadata l
 (503 below it); a rule set without one is version 1, byte for byte as before. The
 console chooses `p` from a tree of the target's sub-buckets.
 
-## Amended by ADR-0049 (proposed 2026-12-18)
+## Amended by ADR-0049 (accepted 2026-12-20)
 
-ADR-0049 (PLAN Goal AS), proposed and not yet in force for stored rules, amends:
+ADR-0049 (PLAN Goal AS), accepted and in force for rules of document version 4 at metadata level 15, amends:
 
 - **Item 2.** A rule may describe the file name with a name builder (`name`) instead of a
   pattern: ordered parts of a fixed length or "the rest", each with a class and a role

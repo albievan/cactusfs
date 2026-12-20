@@ -271,6 +271,98 @@ networkPolicy:
 A target the policy does not let the nodes reach is shown `retrying` with the class
 `connect` or `timeout` on the Targets screen, and its messages wait in the outbox.
 
+## Exporting to a file share
+
+`exporter.enabled=true` runs `cactusfs export` (ADR-0050) in a Deployment of its own: an
+S3 client of the release that mirrors `exporter.bucket`, below `exporter.prefix`, into
+the PersistentVolumeClaim `exporter.claimName`, mounted at `/export`. The chart makes
+no volume and depends on no CSI driver: the claim is yours, made beforehand. Its pods
+are named `cactusfs-exporter`, so the nodes' Services, NetworkPolicy and
+PodDisruptionBudget never select them; their NetworkPolicy lets them reach the release's
+pods on 9000 and DNS only, and the nodes' policy admits them on 9000 whatever
+`networkPolicy.clientsFrom` says. The probes run `/cactusfs export probe` in the
+container: the exporter's listener is loopback-only.
+
+| Value | Meaning |
+|---|---|
+| `exporter.bucket`, `exporter.prefix` | the staging bucket, and what the exported keys begin with (empty, or ending with `/`) |
+| `exporter.interval` | time between passes (default `1m`, at least `10s`) |
+| `exporter.claimName` | the claim of the share (required) |
+| `exporter.accessKeyID` | the ID of the exporter's own read-only API key (required) |
+| `exporter.secretName` | a Secret with the key `secret`, mounted as a file (required) |
+| `exporter.caSecret` | a Secret with the key `ca.crt`: the CA of `secrets.tls` |
+| `exporter.endpoint` | default `https://<release>.<namespace>.svc.<clusterDomain>:<service.port>`, which the S3 certificate must name |
+| `exporter.fsGroup`, `exporter.supplementalGroups` | the groups of the pod, for a share whose files belong to a group |
+
+```sh
+kubectl -n cactusfs create secret generic cactusfs-exporter --from-file=secret=./exporter-secret
+helm upgrade --install cactusfs deploy/helm/cactusfs -n cactusfs --reuse-values \
+  --set exporter.enabled=true --set exporter.bucket=staging --set exporter.prefix=export/ \
+  --set exporter.claimName=cactusfs-share --set exporter.accessKeyID=AKEXPORTER \
+  --set exporter.secretName=cactusfs-exporter --set exporter.caSecret=cactusfs-s3-ca
+```
+
+**An NFS share, with the [NFS CSI driver](https://github.com/kubernetes-csi/csi-driver-nfs)**
+(a static volume of an existing export; NFSv4.2, and `sec=krb5p` where the server
+offers it - NFSv3 sends the files in clear):
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: cactusfs-share}
+spec:
+  capacity: {storage: 1Ti}
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  mountOptions: [nfsvers=4.2, hard]
+  csi:
+    driver: nfs.csi.k8s.io
+    volumeHandle: nas.example.test/exports/cactusfs
+    volumeAttributes: {server: nas.example.test, share: /exports/cactusfs}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cactusfs-share, namespace: cactusfs}
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 1Ti}}
+  volumeName: cactusfs-share
+  storageClassName: ""
+```
+
+**An SMB share, with the [SMB CSI driver](https://github.com/kubernetes-csi/csi-driver-smb)**
+(SMB 3.1.1 with encryption; the files belong to the uid and gid of the mount options,
+65532 being the exporter's user):
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: cactusfs-share}
+spec:
+  capacity: {storage: 1Ti}
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  mountOptions: [vers=3.1.1, seal, uid=65532, gid=65532, dir_mode=0750, file_mode=0640]
+  csi:
+    driver: smb.csi.k8s.io
+    volumeHandle: fileserver.example.test/exports#cactusfs
+    volumeAttributes: {source: //fileserver.example.test/exports}
+    nodeStageSecretRef: {name: cactusfs-smb-credentials, namespace: cactusfs}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cactusfs-share, namespace: cactusfs}
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 1Ti}}
+  volumeName: cactusfs-share
+  storageClassName: ""
+```
+
+The Secret `cactusfs-smb-credentials` holds the keys `username` and `password` of an
+account that may write the share and nothing else. The files on the share are plaintext:
+who may mount it is who may read them.
+
 ## Monitoring
 
 Two resources for the Prometheus Operator, both off by default; the chart needs no

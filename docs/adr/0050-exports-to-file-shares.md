@@ -1,10 +1,13 @@
 # ADR-0050: Exports to file shares by an S3 client
 
-- **Status:** proposed (2026-12-18, PLAN AS.0). Albie chose this design on 2026-12-18
-  (open question 95 answered: "the separate exporter", `cactusfs export`, an S3 client
-  that mirrors a staging bucket into a mounted folder), so PLAN AS.10 to AS.12 no longer
-  wait on him. Open questions 102 and 103 keep the defaults below until he answers them.
-  Nothing of it is built yet.
+- **Status:** accepted (2026-12-20, PLAN AS.13; proposed 2026-12-18, PLAN AS.0). Albie
+  chose this design on 2026-12-18 (open question 95 answered: "the separate exporter",
+  `cactusfs export`, an S3 client that mirrors a staging bucket into a mounted folder).
+  Implemented by PLAN AS.10 to AS.12: `ports.ExportSource`/`ExportSink`, `app.Exporter`,
+  `internal/adapters/exportdir`, `s3client.Reader`, `telemetry.NewExport`,
+  `cmd/cactusfs/export.go`, the chart's `exporter.*`, the compose profile `export` and
+  `deploy.sh`'s `EXPORT_*`. What was decided while it was built is written in below.
+  Open questions 102 and 103 keep the defaults below until he answers them.
 - **Deciders:** Albie (the goal and the choice), Claude (the design).
 - **Builds on:** ADR-0006 (API keys, the single authorizer), ADR-0013 (lifecycle),
   ADR-0015 (the Helm chart), ADR-0033 (the deployment script), ADR-0049 (numbered
@@ -32,18 +35,30 @@ it does for any authorized GET, over TLS, and the paths are the client's.
 2. **`cactusfs export`, a subcommand** of the one binary, not a role: an S3 client over
    TLS (1.2+, https only) with a dedicated, read-only, scoped API key. Its secret is read
    from a file, never from a flag or the environment, and never logged. Settings
-   `CACTUSFS_EXPORT_{ENDPOINT,BUCKET,PREFIX,TO,ACCESS_KEY_ID,SECRET_FILE,CA_FILE,INTERVAL,LISTEN}`
-   with matching flags; JSON logs, `/healthz`, `/metrics`
-   (`cactusfs_export_files_total{outcome}`), traces.
+   `CACTUSFS_EXPORT_{ENDPOINT,BUCKET,PREFIX,TO,ACCESS_KEY_ID,SECRET_FILE,CA_FILE,REGION,INTERVAL,LISTEN,LOG_LEVEL,OTLP_ENDPOINT}`
+   with matching flags (`--to` for `CACTUSFS_EXPORT_TO`); JSON logs, `/healthz`,
+   `/readyz`, `/metrics` (`cactusfs_export_files_total{outcome}`) in plain HTTP on a
+   loopback address only, so that a container's probe is `cactusfs export probe`;
+   traces. Decided while it was built (AS.11): `s3client.NewReader` takes a CA pool, not
+   a `*tls.Config`, and builds its own TLS 1.2+ configuration, so no caller can turn
+   verification off; it uses `net/http` directly with no proxy and no redirect, not the
+   egress client, which refuses private addresses (ADR-0023) while the exporter's
+   endpoint is usually the operator's own deployment on one.
 3. **Keys become paths only through `bucket.ValidatePortablePath`** (built in AS.2: each
    segment 1 to 255 bytes of `[A-Za-z0-9._-]`, no leading dot, no trailing dot, not `.`
    or `..`, no Windows reserved base name, at most 1024 bytes and a set depth) **and
    `os.Root`**, which refuses `..`, absolute paths and symlinks that leave the directory.
-   A key that fails is counted `refused` and skipped.
+   A key that fails is counted `refused` and skipped. Every segment is judged, so a
+   numbered copy under a folder item Windows reserves (`aux/aux_0001.jpg`, ADR-0049
+   item 2) is refused too. Decided while it was built (AS.10): keys that differ in case
+   alone are refused after the first in key order, so a share that ignores case never
+   sees two keys as one file; at most `app.MaxExportDepth` (32) segments.
 4. **Atomic, additive writes.** A file is written as `.cactusfs-<rand>.part` with
    `O_EXCL`, synced, renamed into place, and its directory synced; stale `.part` files
-   older than an hour are removed. A file present with the same size is skipped. Size and
-   a single-part MD5 entity tag are verified. The exporter never deletes anything at the
+   older than an hour are removed. A file present with the same size is skipped; one of
+   another size is replaced by the same atomic rename (AS.10: nothing is removed without
+   a replacement). Size and a single-part MD5 entity tag are verified; an object of parts
+   is held to its size. The exporter never deletes anything at the
    destination (open question 102).
 5. **Lifecycle bounds the staging bucket**: what was exported can expire there by a
    lifecycle rule (ADR-0013); the exporter does not delete in the store either.
@@ -52,7 +67,7 @@ it does for any authorized GET, over TLS, and the paths are the client's.
    Deployment under the restricted Pod Security Standard and a NetworkPolicy whose only
    egress is the release's S3 port and DNS. Compose: a service `exporter` under the
    profile `export`, a volume by `driver_opts` (nfs or cifs). `deploy.sh`: `EXPORT_*`
-   variables.
+   variables, on Kubernetes targets (on a Docker target the profile is run by hand).
 
 ## Consequences
 

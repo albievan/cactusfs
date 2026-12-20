@@ -12,6 +12,9 @@
 #   make up            # or: scripts/compose-secrets.sh && docker compose -f deploy/compose/compose.yaml up -d --build
 #   make down          # stop; the volumes, and so the data, are kept
 #
+# The profile export adds the exporter (ADR-0050), which mirrors a staging
+# bucket into a share (see the service exporter below).
+#
 # What else the cluster can be told - the log level, the intervals of the
 # background work, a trace collector - is listed in .env.example beside this
 # file. Copy it to .env (git ignores it; `make up` hands it to compose when it
@@ -238,6 +241,49 @@ services:
       - node4-data1:/var/lib/cactusfs/data1
       - node4-data2:/var/lib/cactusfs/data2
 
+  # The exporter (ADR-0050), started only with the profile export:
+  #   docker compose -f deploy/compose/compose.yaml --profile export up -d
+  # An S3 client of node1 that mirrors CACTUSFS_EXPORT_BUCKET, below
+  # CACTUSFS_EXPORT_PREFIX, into the volume export - an NFS or SMB share when
+  # .env names one (see .env.example). The server never writes to the
+  # share; nothing is ever deleted there. Its key is an API key of its own,
+  # read-only and scoped to the staging bucket: its ID in .env, its secret
+  # exported in the shell for scripts/compose-secrets.sh, which
+  # writes it into the compose secret export-secret. Mounting NFS or CIFS
+  # needs a rootful engine: rootless Podman cannot.
+  exporter:
+    image: ${CACTUSFS_IMAGE:-cactusfs:dev}
+    profiles: ["export"]
+    command: ["export"]
+    restart: on-failure
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CACTUSFS_EXPORT_ENDPOINT: https://node1:9000
+      CACTUSFS_EXPORT_TO: /export
+      CACTUSFS_EXPORT_CA_FILE: /var/lib/cactusfs/config/s3-ca.pem
+      # The file of the secret, never its value.
+      CACTUSFS_EXPORT_SECRET_FILE: /run/secrets/export-secret
+      CACTUSFS_EXPORT_BUCKET: ${CACTUSFS_EXPORT_BUCKET:-}
+      CACTUSFS_EXPORT_PREFIX: ${CACTUSFS_EXPORT_PREFIX:-}
+      CACTUSFS_EXPORT_ACCESS_KEY_ID: ${CACTUSFS_EXPORT_ACCESS_KEY_ID:-}
+      CACTUSFS_EXPORT_INTERVAL: ${CACTUSFS_EXPORT_INTERVAL:-}
+      CACTUSFS_EXPORT_LOG_LEVEL: ${CACTUSFS_EXPORT_LOG_LEVEL:-}
+    secrets: [export-secret]
+    # The binary asks its own loopback listener: the image has no shell.
+    healthcheck:
+      test: ["CMD", "/cactusfs", "export", "probe"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - config:/var/lib/cactusfs/config:ro
+      - export:/export
+
 # Files of this machine, written by scripts/compose-secrets.sh and mounted
 # read-only at /run/secrets/<name> into the services that name them. Docker
 # compose and podman compose both take a secret of a file without a swarm.
@@ -248,6 +294,8 @@ secrets:
     file: ./secrets/root-access-key
   root-secret-key:
     file: ./secrets/root-secret-key
+  export-secret:
+    file: ./secrets/export-secret
 
 volumes:
   config:
@@ -263,3 +311,11 @@ volumes:
   node4-meta:
   node4-data1:
   node4-data2:
+  # Where the exporter writes: by default a volume of this machine; with the
+  # share type nfs or cifs, the share .env names (see
+  # .env.example, "The exporter"). Created only when the exporter starts.
+  export:
+    driver_opts:
+      type: ${CACTUSFS_EXPORT_SHARE_TYPE:-}
+      device: ${CACTUSFS_EXPORT_SHARE_DEVICE:-}
+      o: ${CACTUSFS_EXPORT_SHARE_OPTIONS:-}

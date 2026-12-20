@@ -1,0 +1,3 @@
+# expect: exporter.prefix
+# Laid over ci/cluster-values.yaml; a prefix of the exporter ends with a slash.
+exporter: {enabled: true, bucket: staging, prefix: export, claimName: share, accessKeyID: AKEXPORTER, secretName: key}

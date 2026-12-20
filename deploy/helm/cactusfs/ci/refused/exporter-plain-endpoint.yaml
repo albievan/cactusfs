@@ -1,0 +1,3 @@
+# expect: exporter.endpoint
+# Laid over ci/cluster-values.yaml; the exporter speaks https only.
+exporter: {enabled: true, bucket: staging, endpoint: "http://cactusfs:9000", claimName: share, accessKeyID: AKEXPORTER, secretName: key}

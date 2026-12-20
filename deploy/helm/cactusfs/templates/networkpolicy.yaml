@@ -2,7 +2,8 @@
 {{- $nodes := include "cactusfs.nodes" . | fromJsonArray -}}
 # Nothing reaches the pods and the pods reach nothing, except what is listed
 # here: each other on the node ports; whoever the operator names for S3, and
-# whoever for the admin port, each apart; DNS; the addresses the operator names (Vault, a
+# whoever for the admin port, each apart; the release's exporter on the S3
+# port, when it is enabled; DNS; the addresses the operator names (Vault, a
 # collector of traces, the webhooks and NATS servers of notification targets); and the API server, when the console may upgrade. Probes come from the kubelet on the pod's own
 # machine, which a NetworkPolicy does not govern.
 apiVersion: networking.k8s.io/v1
@@ -25,6 +26,14 @@ spec:
     {{- end }}
     {{- with .Values.networkPolicy.clientsFrom }}
     - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 9000}
+    {{- end }}
+    {{- if .Values.exporter.enabled }}
+    # The exporter of the release (ADR-0050), whatever clientsFrom says.
+    - from:
+        - podSelector:
+            matchLabels: {{- include "cactusfs.exporterSelector" . | nindent 14 }}
       ports:
         - {protocol: TCP, port: 9000}
     {{- end }}

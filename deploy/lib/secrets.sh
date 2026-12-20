@@ -161,6 +161,12 @@ tls_hosts_warn() {
 # Empty otherwise: the addresses of this machine or of a cluster's nodes
 # are the operator's to name in TLS_HOSTS.
 tls_hosts_auto() {
+	# The exporter on Kubernetes (ADR-0050) reaches S3 by the Service's
+	# name, which the development certificate must then hold.
+	if [ "$(setting EXPORT)" = yes ] && on_kubernetes; then
+		printf '%s.%s.svc' "$(setting DEPLOY_NAME)" "$(k8s_ns)"
+		return 0
+	fi
 	[ "$TARGET" = ce ] && [ -n "${_ce_hostname:-}" ] || return 0
 	case $_ce_hostname in
 	-* | *. | .* | *..* | *[!A-Za-z0-9.:-]* | localhost | 127.* | ::1) return 0 ;;

@@ -64,6 +64,7 @@ control and a hash-chained audit trail.
 - [Deploying with deploy/deploy.sh](#deploying-with-deploydeploysh)
 - [The S3 API](#the-s3-api)
 - [Management API, documentation and console](#management-api-documentation-and-console)
+- [Exporting to a file share](#exporting-to-a-file-share)
 - [Users, keys and the audit trail](#users-keys-and-the-audit-trail)
 - [Operations](#operations)
 - [Versions and builds](#versions-and-builds)
@@ -721,6 +722,23 @@ A copy of the files is a backup of the whole deployment, at one moment, or of no
 | `--log-level` | `CACTUSFS_LOG_LEVEL` | `info` | minimum log level: debug, info, warn or error |
 | `--audit-export` | `CACTUSFS_AUDIT_EXPORT` | `false` | write every audit record to standard output as a JSON line with "stream":"audit" |
 | `--otlp-endpoint` | `CACTUSFS_OTLP_ENDPOINT` | — | URL of an OTLP/HTTP trace collector, `https` unless the host is a loopback IP address; traces are not exported when empty. A URL with userinfo, a query or a fragment is refused: a credential does not belong in it, and a credential for the collector is not a setting of CactusFS |
+
+**Exporter: "cactusfs export", which mirrors a staging bucket into a directory (CACTUSFS_EXPORT_TO is --to)**
+
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `--endpoint` | `CACTUSFS_EXPORT_ENDPOINT` | required | URL of the deployment's S3 API, an https origin such as https://cactusfs.example:9000 |
+| `--bucket` | `CACTUSFS_EXPORT_BUCKET` | required | staging bucket whose objects are exported |
+| `--prefix` | `CACTUSFS_EXPORT_PREFIX` | — | what the keys exported begin with, ending with '/'; a key is written to the path that is the rest of it; empty for every key |
+| `--to` | `CACTUSFS_EXPORT_TO` | required | directory the files are written into: a mounted share; it must exist |
+| `--access-key-id` | `CACTUSFS_EXPORT_ACCESS_KEY_ID` | required | ID of the API key the exporter reads with: one of its own, read-only, scoped to the staging bucket |
+| `--secret-file` | `CACTUSFS_EXPORT_SECRET_FILE` | required | path of a file holding the secret of the API key. The file holds a secret: its path is not shown with the node's settings |
+| `--ca-file` | `CACTUSFS_EXPORT_CA_FILE` | the system's CAs | path of a PEM file of the CA certificates the S3 API's certificate is verified against; default the system's CAs |
+| `--region` | `CACTUSFS_EXPORT_REGION` | `us-east-1` | region requests are signed for: the deployment's --region |
+| `--interval` | `CACTUSFS_EXPORT_INTERVAL` | `1m` | time between passes, at least 10s; 0 passes once and exits with whether the pass failed |
+| `--listen` | `CACTUSFS_EXPORT_LISTEN` | `127.0.0.1:9004` | loopback address of /healthz, /readyz and /metrics, served in plain HTTP; empty serves nothing |
+| `--log-level` | `CACTUSFS_EXPORT_LOG_LEVEL` | `info` | minimum log level: debug, info, warn or error; keys are logged at debug only |
+| `--otlp-endpoint` | `CACTUSFS_EXPORT_OTLP_ENDPOINT` | — | URL of an OTLP/HTTP trace collector, https unless on loopback; traces are not exported when empty |
 
 <!-- settings:end -->
 
@@ -1847,6 +1865,93 @@ that sub-bucket empty; the next object of that item uses it. So do the levels be
 after the item: those made before a level found too deep for a depth lowered later, or
 before a refused copy, stay and are reused by the next copy.
 
+#### The name builder, the target template and numbered copies
+
+From metadata level 15 a rule can say more than "an item of N characters, then a
+sequence" ([ADR-0049](docs/adr/0049-name-and-target-builder.md)). Such rules are set
+over the management API, under `/api/v1/buckets/{bucket}/transformation-rules` (`GET`,
+`PUT`, `DELETE`, and `POST .../test` to try a name against the rules or against a draft
+rule that is not stored); the console's editor for them is still to come. The old
+`/transformations` keeps working for rules of a pattern, and answers `409` once a
+bucket holds a rule it cannot show. Below level 15 such a rule is refused with `503`,
+the problem's `detail` naming the level.
+
+**The name builder** (`name`, in place of `pattern`) is 1 to 12 parts read in order from
+the file name's stem, in one pass - never a regular expression. Each part is a number of
+characters (`length`) or the rest of the stem (`rest: true`, one part at most), of a
+class - `digits`, `alnum` (letters and digits, lower-cased), or `any` (only for a part
+that is ignored) - with a role:
+
+| Role | What the part is |
+|---|---|
+| `item` | the item, 1 to 63 characters (once, unless the item comes from the folder) |
+| `sub` | a sub-bucket, `{sub1}` for the first and so on, at most 8 |
+| `seq` | the sequence, 1 to 9 digits, at most once (`cactusfs-sequence` on the copy) |
+| `ignore` | read and dropped |
+| `literal` | fixed `text`, 1 to 16 of `A-Z a-z 0-9 _ -`, matched as it is written |
+
+"The last 3 characters" is a part of length 3 after a `rest` part; "the first 6" one
+before it. `extension` is `required`, `optional` or `none`, as for a pattern.
+`item_from: folder` takes the item from the **sub-bucket the object is in** - the first
+one below the rule's scope (`photos/box-1/a.jpg` under scope `photos/` has item
+`box-1`) - instead of a part of the name. `scope.exclude_nested: true` leaves out keys in
+deeper sub-buckets: those below the prefix, or with a folder item, those below the
+item's folder (`photos/box-1/2026/b.jpg` is left out).
+
+**The target template** (`target.template`) says where below the target bucket and its
+`sub_bucket` a copy goes, and what it is called, for example
+`{sub1}/{item}/{item}_{n:4}.{ext}`:
+
+| Placeholder | Becomes |
+|---|---|
+| `{item}` | the item |
+| `{seq}` | the sequence (only with a `seq` part) |
+| `{sub1}` .. `{sub8}` | the `sub` parts, in order |
+| `{n}`, `{n:W}` | the copy's number, plain or zero-padded to W digits (1 to 9) |
+| `{uuid}` | the copy's GUID, as without a template |
+| `.{ext}` | the extension, only at the end; the dot goes too when there is none |
+
+Every segment but the last is a sub-bucket, made when missing as the rules' owner (text
+of its own is `a-z 0-9 -`); the last is the file name (`A-Z a-z 0-9 . _ -`). The file
+name must hold `{uuid}`, or `{n}` together with `{item}` somewhere in the template, each
+between separators (`/`, `_`, `.` or the ends), so no two copies share a name; a name
+Windows reserves (`CON`, `aux.{ext}`, `com{n}`) is refused. Every bound - 63 bytes a
+directory, 959 the directories, 255 the file name, 1024 the key - is checked when the
+rule is saved, and the template's directory levels count against the deployment's
+depth (`400 SubBucketTooDeep`). A template replaces `target.prefix` and `target.suffix`.
+
+**Numbered copies.** A template with `{n}` numbers copies **per rule and item**, from 1:
+new objects in the order they were uploaded, those already in the bucket in key order at
+their first **Run now**. A number is claimed through Raft, so it is the same on every
+node and after any change of leader: the same write keeps its number, numbers are never
+reused - a deleted object leaves a gap, and writing a key again takes a new number - and
+the rows that hold them are swept, bounded, when a rule is removed. Each numbered copy
+carries `cactusfs-copy-id` beside the lineage of every copy (`cactusfs-transform-rule`,
+`cactusfs-source-version`, `cactusfs-source-name`, `cactusfs-sequence`). Numbered names
+can be predicted, so a copy whose name is already taken counts "copied before" only
+when the object there carries that lineage; otherwise it is skipped as
+`target_taken` and never overwritten. Keep a staging target writable only by the rules'
+owner. Albie's need - every object in a folder item numbered, ready for a share:
+
+```sh
+curl --cacert ca.pem -sS -X PUT https://localhost:9001/api/v1/buckets/photos/transformation-rules \
+  -H "Authorization: Bearer $ACCESS_KEY:$SECRET_KEY" -H 'Content-Type: application/json' \
+  -d '{"rules":[{"label":"numbered","enabled":true,
+        "scope":{"prefix":"in/","exclude_nested":true},
+        "name":{"parts":[{"rest":true,"class":"any","role":"ignore"}],
+                "extension":"required","item_from":"folder"},
+        "target":{"bucket":"staging","sub_bucket":"export",
+                  "template":"{item}/{item}_{n:4}.{ext}"}}]}'
+```
+
+With the sub-bucket `export` of `staging` made beforehand (a target sub-bucket is never
+made by a rule), `photos/in/box-1/a.jpg`, then `photos/in/box-1/b.jpg`, are copied to
+`staging/export/box-1/box-1_0001.jpg` and `staging/export/box-1/box-1_0002.jpg`;
+[`cactusfs export`](#exporting-to-a-file-share) then mirrors `staging` below `export/`
+into a mounted share as `box-1/box-1_0001.jpg`. A folder item is the folder's name as
+it is, so one called `aux` makes a directory S3 holds but Windows cannot: trying a name
+warns of it (`windows_reserved`), and the exporter refuses that path.
+
 ### Activities: background work and its kill switch
 
 A bulk deletion - "Delete selected", "Delete all", or `POST /api/v1/buckets/{bucket}/deletions`
@@ -2656,6 +2761,123 @@ the other way, into an **empty** bucket, made by hand:
 
 To replicate from site A to site B again afterwards, site B needs a new, empty replica
 bucket in turn: every round trip copies the data again.
+
+## Exporting to a file share
+
+CactusFS itself never writes to an NFS or SMB share (ADR-0050): object data leaves the
+store only as an authorized read over TLS. `cactusfs export` - a command of the same
+binary, not a role of a node - is an S3 client that mirrors a **staging bucket** into a
+directory you mount: an NFS or SMB share, a compose volume, a mapped drive. Fill the
+staging bucket with transformations (ADR-0049) whose target templates give portable
+names, and let a lifecycle rule expire what was exported, if you want it gone from the
+store.
+
+What it does, every `--interval` (or once, with `--interval 0`):
+
+- lists the bucket below `--prefix` (empty, or ending with `/`) and writes each object
+  to the path that is the rest of its key, under `--to`;
+- writes a key only when it is a **portable path**: segments of ASCII letters, digits,
+  `.`, `_` and `-`, none beginning with a dot or ending with one, no name Windows
+  reserves (`CON`, `NUL`, `COM1`, ...), at most 32 segments and 1024 bytes. Every
+  segment is judged, so a numbered copy under a folder item named `aux` is refused too.
+  Any other key is counted `refused` and skipped, as is a key that differs from an
+  earlier one in case alone (a share that ignores case would make them one file);
+- leaves a file that is already there with the object's size alone (`present`);
+- writes a new file to `.cactusfs-<random>.part` beside it, holds it to the object's
+  size and - for an object of one part - its MD5 entity tag, syncs it, renames it into
+  place and syncs its directory; a file is there whole or not at all. Temporary files
+  of writes cut off are removed after an hour;
+- **never deletes anything**, at the share or in the bucket.
+
+Every path goes through an `os.Root` on `--to`, which refuses `..`, absolute paths and
+symbolic links that lead out of the directory. The directory must exist: a share that is
+not mounted is not written into.
+
+**Its key.** Give the exporter an API key of its own: a user with the role `read-only`
+or a policy that allows `s3:ListBucket` and `s3:GetObject` on the staging bucket only.
+The secret is read from `--secret-file` - never from a flag or a variable - and never
+logged. Revoke the key to stop the exporter. S3 reads are not in the audit trail; the
+key being the exporter's alone is what makes its reads attributable.
+
+**The share is yours to protect.** The files on it are plaintext, and NFSv3 sends them
+in clear. Use SMB 3 with encryption (`seal`) or NFS with Kerberos privacy (`sec=krb5p`),
+and limit who may mount the share.
+
+**Its settings** are `CACTUSFS_EXPORT_*` variables with matching flags
+(`CACTUSFS_EXPORT_TO` is `--to`), listed in [Settings](#settings) under "Exporter". It
+logs JSON lines to standard output (keys at `debug` only), serves `/healthz`, `/readyz`
+and `/metrics` (`cactusfs_export_files_total{outcome}`, `cactusfs_export_passes_total`,
+`cactusfs_export_last_success_timestamp_seconds`) in plain HTTP on `--listen`, a
+loopback address (default `127.0.0.1:9004`), and sends traces like a node when
+`--otlp-endpoint` is set. `cactusfs export probe` asks `/healthz` of the exporter its
+settings describe: the health check of an image without a shell.
+
+### The single binary (Linux, macOS, Windows)
+
+Mount the share first (`mount -t nfs4 ...`, `mount -t cifs ...`, Finder, or a mapped
+drive on Windows), then:
+
+```sh
+printf '%s' "$EXPORTER_SECRET" > ~/.cactusfs-export-secret && chmod 600 ~/.cactusfs-export-secret
+cactusfs export --endpoint https://cactusfs.example:9000 --ca-file s3-ca.pem \
+  --bucket staging --prefix export/ --to /mnt/share/cactusfs \
+  --access-key-id AKEXPORTER --secret-file ~/.cactusfs-export-secret
+```
+
+On Windows `--to` is a drive letter of a mapped share (`Z:\cactusfs`) or a UNC path.
+Run it under a service manager (systemd, launchd, a Windows service wrapper) to keep it
+going.
+
+### Docker Desktop, Podman: the compose profile `export`
+
+`deploy/compose/compose.yaml` has a service `exporter` under the profile `export`. It
+reads `node1` with the CA of the development certificate and writes into the volume
+`export`, which is a share when `deploy/compose/.env` says so:
+
+```sh
+# deploy/compose/.env
+CACTUSFS_EXPORT_BUCKET=staging
+CACTUSFS_EXPORT_PREFIX=export/
+CACTUSFS_EXPORT_ACCESS_KEY_ID=AKEXPORTER
+CACTUSFS_EXPORT_SHARE_TYPE=nfs
+CACTUSFS_EXPORT_SHARE_DEVICE=:/exports/cactusfs
+CACTUSFS_EXPORT_SHARE_OPTIONS=addr=192.0.2.20,nfsvers=4.2,rw
+```
+
+```sh
+export CACTUSFS_EXPORT_SECRET=...       # written by scripts/compose-secrets.sh into a compose secret
+scripts/compose-secrets.sh
+docker compose -f deploy/compose/compose.yaml --profile export up -d exporter
+```
+
+For SMB the type is `cifs`, the device `//192.0.2.30/exports` and the options
+`vers=3.1.1,seal,uid=65532,gid=65532,credentials=/root/.smbcredentials` (a file on the
+engine's machine - a password in the options would be in `.env` and in `docker volume
+inspect`). The options are read when the volume is made: remove the volume
+`cactusfs_export` to change them. Mounting NFS or CIFS needs a rootful engine; rootless
+Podman cannot. `deploy/deploy.sh` does not run the profile: `EXPORT=yes` on a Docker
+target is refused.
+
+### k3s, Kubernetes: the chart's exporter
+
+Make a PersistentVolumeClaim of the share in the release's namespace - with the
+[NFS CSI driver](https://github.com/kubernetes-csi/csi-driver-nfs) or the
+[SMB CSI driver](https://github.com/kubernetes-csi/csi-driver-smb), or a
+PersistentVolume of your own (examples in
+[the chart's README](deploy/helm/cactusfs/README.md#exporting-to-a-file-share)) - and a
+Secret with the key `secret`, then set `exporter.enabled=true`, `exporter.bucket`,
+`exporter.claimName`, `exporter.accessKeyID`, `exporter.secretName` and, for a
+certificate of your own CA, `exporter.caSecret`. The exporter runs in a Deployment of
+its own under the `restricted` Pod Security Standard, and its NetworkPolicy lets it
+reach the release's pods on 9000 and DNS, nothing else. It reaches S3 at
+`https://<release>.<namespace>.svc.<clusterDomain>:9000`, which the S3 certificate must
+name.
+
+With `deploy/deploy.sh` (k3s, k8s, Rancher Desktop's Kubernetes): `EXPORT=yes`,
+`EXPORT_BUCKET`, `EXPORT_PREFIX`, `EXPORT_INTERVAL`, `EXPORT_ACCESS_KEY_ID`,
+`EXPORT_SECRET_FILE` and `EXPORT_CLAIM` (the claim, made beforehand). The script makes
+the Secrets, and with `EXPORT=yes` at the first install its development certificate
+names `<DEPLOY_NAME>.<namespace>.svc`, by which the exporter reaches S3.
 
 ## Users, keys and the audit trail
 

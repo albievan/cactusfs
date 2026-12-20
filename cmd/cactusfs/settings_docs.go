@@ -19,8 +19,8 @@ const (
 const configUsage = `Usage of cactusfs config:
   cactusfs config [--format env|markdown]
 
-Prints every setting of "cactusfs server", from the list the server itself
-reads them by:
+Prints every setting of "cactusfs server", and then of "cactusfs export",
+from the lists the commands themselves read them by:
 
   env        an environment file with every variable commented out, to copy
              and fill in (deploy/cactusfs.env.example is this output)
@@ -58,9 +58,9 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	var text string
 	switch *format {
 	case formatEnv:
-		text = settingsEnvFile(serverSettings())
+		text = settingsEnvFile(documentedSettings())
 	case formatMarkdown:
-		text = settingsMarkdown(serverSettings())
+		text = settingsMarkdown(documentedSettings())
 	default:
 		_, _ = fmt.Fprintf(stderr, "cactusfs config: unknown format %q: want %s or %s\n", *format, formatEnv, formatMarkdown)
 		return exitUsage
@@ -70,6 +70,18 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	return exitOK
+}
+
+// documentedSettings returns what the documents list: the settings of
+// "cactusfs server", then those of "cactusfs export".
+func documentedSettings() []settingSpec {
+	return append(serverSettings(), exportSettings()...)
+}
+
+// documentedGroups returns the headings of the documents, in their order:
+// the server's groups, then the exporter's.
+func documentedGroups() []settingGroup {
+	return append(settingGroups(), exportSettingGroup())
 }
 
 // holdsSecret reports whether the value of a setting is a secret or the path
@@ -90,7 +102,8 @@ func (s settingSpec) plainUsage() string {
 // secret, and the path of a file that holds one, has no value in it.
 func settingsEnvFile(specs []settingSpec) string {
 	var b strings.Builder
-	b.WriteString(`# CactusFS - every setting of "cactusfs server", as an environment file.
+	b.WriteString(`# CactusFS - every setting of "cactusfs server", and of "cactusfs export"
+# after them, as an environment file.
 #
 # Printed by "cactusfs config --format env"; "make settings-docs" writes this
 # file, and a test fails when the two differ. Do not edit it by hand.
@@ -111,8 +124,9 @@ func settingsEnvFile(specs []settingSpec) string {
 # "$" or a quote in a value means something to it - which is why README.md
 # has a loop instead.
 #
-# Each variable has a flag of the same name (CACTUSFS_S3_ADDR is --s3-addr),
-# and the flag wins. A variable that is set to nothing counts as not set.
+# Each variable has a flag of the same name (CACTUSFS_S3_ADDR is --s3-addr;
+# of the exporter, without EXPORT_: CACTUSFS_EXPORT_TO is --to), and the
+# flag wins. A variable that is set to nothing counts as not set.
 #
 # SECRETS DO NOT BELONG IN THIS FILE. The lines of a secret are here so that
 # the list is whole: give the value from a secret store (a Kubernetes Secret,
@@ -120,7 +134,7 @@ func settingsEnvFile(specs []settingSpec) string {
 # names a file that holds a secret takes the path; keep that file outside the
 # repository, readable by the node alone. Neither is ever committed.
 `)
-	for _, group := range settingGroups() {
+	for _, group := range documentedGroups() {
 		fmt.Fprintf(&b, "\n# ---- %s ----\n", group.Title)
 		for _, spec := range specs {
 			if spec.Group != group.Name {
@@ -193,7 +207,7 @@ func envComment(b *strings.Builder, text string) {
 // the flag, the variable, the default and the meaning of each.
 func settingsMarkdown(specs []settingSpec) string {
 	var b strings.Builder
-	for i, group := range settingGroups() {
+	for i, group := range documentedGroups() {
 		if i > 0 {
 			b.WriteString("\n")
 		}

@@ -7,7 +7,7 @@
   machine's check of version 2 (`checkTransformations`), `app.TransformService` and
   `app.TransformExecutor`, the handlers and the wiring, and the console's tree
   (`web/src/ui/SubBucketTree.tsx`). What was decided while it was built is written in
-  below. Amended by ADR-0049 (proposed 2026-12-18, PLAN Goal AS): item 2.
+  below. Amended by ADR-0049 (proposed 2026-12-18, accepted 2026-12-20, PLAN AS.13; PLAN Goal AS): item 2.
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0039 (nested sub-buckets, entry
   schema 12), ADR-0043 (sub-buckets without a limit, paged lists), ADR-0044 (name
@@ -141,9 +141,9 @@ made when missing as the item is (items 3 and 6 hold for them; the target sub-bu
 still never made), bounded by 959 bytes of path, in a transformations document of version
 3. What is written above is unchanged for a rule without them.
 
-## Amended by ADR-0049 (proposed 2026-12-18)
+## Amended by ADR-0049 (accepted 2026-12-20)
 
-ADR-0049 (PLAN Goal AS), proposed, amends item 2: below the target sub-bucket `p` a rule
+ADR-0049 (PLAN Goal AS), accepted, amends item 2: below the target sub-bucket `p` a rule
 may put a target template, whose directories are sub-buckets made when missing as the
 item's is; `p` is still never made. A rule with a template, a name builder or
 `exclude_nested` is a document of version 4, accepted only at entry schema 15.

@@ -1,0 +1,3 @@
+# expect: exporter.secretName
+# Laid over ci/cluster-values.yaml; the exporter needs the Secret of its key.
+exporter: {enabled: true, bucket: staging, claimName: share, accessKeyID: AKEXPORTER}

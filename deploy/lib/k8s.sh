@@ -225,6 +225,19 @@ k8s_validate() {
 	if [ "$(setting KMS)" = vault ] && ! k8s_vault_endpoint "$(setting VAULT_ADDR)" >/dev/null; then
 		bad VAULT_ADDR "must name Vault by its IPv4 address on Kubernetes: the NetworkPolicy lets the pods reach addresses, not names"
 	fi
+	if [ "$(setting EXPORT)" = yes ]; then
+		[ -n "$(setting EXPORT_CLAIM)" ] ||
+			refuse "EXPORT=yes on Kubernetes needs EXPORT_CLAIM: the PersistentVolumeClaim of the share, made beforehand in the namespace $(k8s_ns) - of the NFS CSI or SMB CSI driver, say (deploy/helm/cactusfs/README.md, \"Exporting to a file share\")"
+		if [ -n "$(setting TLS_CERT_FILE)" ]; then
+			say "EXPORT=yes: the exporter reaches S3 at https://$(k8s_export_host):9000 - the certificate of TLS_CERT_FILE must name $(k8s_export_host)"
+		fi
+	fi
+}
+
+# k8s_export_host: the name the exporter reaches S3 by - the Service's, in
+# its namespace.
+k8s_export_host() {
+	printf '%s.%s.svc' "$(setting DEPLOY_NAME)" "$(k8s_ns)"
 }
 
 # k8s_q <text>: the text as a YAML scalar in single quotes, in which only a
@@ -410,6 +423,7 @@ k8s_values() {
 			printf '      ports: [%s]\n' "$(setting K8S_EGRESS_PORTS)"
 		fi
 		printf 'upgrade:\n  fromConsole: {enabled: false}\n'
+		k8s_values_export
 	} >"$_k_file"
 	if [ "$(setting K8S_STORAGE)" = hostpath ] && [ -z "${_k8_values_said:-}" ]; then
 		_k_volumes=$(k8s_node_ids | wc -l | tr -d ' ')
@@ -419,6 +433,29 @@ k8s_values() {
 			_k_volumes=$((_k_volumes * ($(setting DRIVES) + 1)))
 		fi
 		say "K8S_STORAGE=hostpath makes cluster-scoped objects: the StorageClass $_k_namespace-$_k_name-local and $_k_volumes PersistentVolumes ($_k_namespace-<node ID>-<volume>), directories under $(setting K8S_HOSTPATH)/$_k_namespace on the node $_k_first - not for a shared cluster; a purge deletes none of them (ADR-0033 section 7)"
+	fi
+}
+
+# k8s_values_export: the exporter's values (ADR-0050): off, or a Deployment
+# that reads the staging bucket with the exporter's key - its ID here, its
+# secret in the Secret <name>-exporter - by the Service's name, trusting the
+# CA of the S3 certificate (<name>-exporter-ca), into EXPORT_CLAIM.
+k8s_values_export() {
+	if [ "$(setting EXPORT)" != yes ]; then
+		printf 'exporter: {enabled: false}\n'
+		return 0
+	fi
+	_k_ename=$(setting DEPLOY_NAME)
+	printf 'exporter:\n  enabled: true\n'
+	printf '  endpoint: %s\n' "$(k8s_q "https://$(k8s_export_host):9000")"
+	printf '  bucket: %s\n' "$(k8s_q "$(setting EXPORT_BUCKET)")"
+	printf '  prefix: %s\n' "$(k8s_q "$(setting EXPORT_PREFIX)")"
+	printf '  interval: %s\n' "$(k8s_q "$(setting EXPORT_INTERVAL)")"
+	printf '  claimName: %s\n' "$(k8s_q "$(setting EXPORT_CLAIM)")"
+	printf '  accessKeyID: %s\n' "$(k8s_q "$(setting EXPORT_ACCESS_KEY_ID)")"
+	printf '  secretName: %s\n' "$(k8s_q "$_k_ename-exporter")"
+	if [ -n "$(setting TLS_CA_FILE)" ] || [ -z "$(setting TLS_CERT_FILE)" ]; then
+		printf '  caSecret: %s\n' "$(k8s_q "$_k_ename-exporter-ca")"
 	fi
 }
 
@@ -1099,6 +1136,16 @@ k8s_secret_list() {
 	else
 		printf '%s\n' "$_k_name-kms$_k_t${_k_o}kms.json${_k_t}keep$_k_t$(k8s_secret_file config/kms.json KMS_KEY_FILE)"
 		printf '%s\n' "$_k_name-kms-passphrase$_k_t${_k_o}passphrase${_k_t}keep$_k_t$(k8s_secret_file secrets/kms-passphrase KMS_PASSPHRASE_FILE)"
+	fi
+	# The exporter (ADR-0050): the secret of its key, the operator's file;
+	# and the CA of the S3 certificate it verifies.
+	if [ "$(setting EXPORT)" = yes ]; then
+		printf '%s\n' "$_k_name-exporter$_k_t${_k_o}secret${_k_t}rotate$_k_t$(setting EXPORT_SECRET_FILE)"
+		if [ -n "$(setting TLS_CA_FILE)" ]; then
+			printf '%s\n' "$_k_name-exporter-ca$_k_t${_k_o}ca.crt${_k_t}rotate$_k_t$(setting TLS_CA_FILE)"
+		elif [ -z "$(setting TLS_CERT_FILE)" ]; then
+			printf '%s\n' "$_k_name-exporter-ca$_k_t${_k_o}ca.crt${_k_t}keep$_k_t$STATE/config/s3-ca.pem"
+		fi
 	fi
 }
 

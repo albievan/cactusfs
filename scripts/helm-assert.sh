@@ -144,6 +144,9 @@ update_ca=$(q "$V" '.updates.caSecret // ""')
 update_root=$(q "$V" '.updates.trustedRootSecret // ""')
 # The Secret of the root credentials, mounted as files.
 root_secret=$(q "$V" '.secrets.root')
+# The exporter (ADR-0050): a Deployment of its own, and its NetworkPolicy.
+exporter=$(q "$V" '.exporter.enabled // false')
+EXPORTER_SELECTOR="app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/name=$(q "$CHART/Chart.yaml" '.name')-exporter"
 # update_file <resource> <document> <volume> <variable> <key> <Secret or "">
 update_file() {
 	if [ -n "$6" ]; then
@@ -226,7 +229,8 @@ while IFS= read -r kind <&3; do
 	NetworkPolicy) [ "$policy" = true ] || fail "$kind" "no NetworkPolicy when networkPolicy.enabled is false" ;;
 	StorageClass | PersistentVolume) [ "$local_volumes" = true ] || fail "$kind" "no $kind unless localVolumes.enabled" ;;
 	ServiceAccount | Role | RoleBinding) [ "$upgrade" = true ] || fail "$kind" "no $kind unless upgrade.fromConsole.enabled" ;;
-	*) fail "$kind" "the chart renders Service, StatefulSet, PodDisruptionBudget and NetworkPolicy (and StorageClass, PersistentVolume with localVolumes; ServiceAccount, Role, RoleBinding with upgrade.fromConsole.enabled) - no $kind" ;;
+	Deployment) [ "$exporter" = true ] || fail "$kind" "no Deployment unless exporter.enabled" ;;
+	*) fail "$kind" "the chart renders Service, StatefulSet, PodDisruptionBudget and NetworkPolicy (and StorageClass, PersistentVolume with localVolumes; ServiceAccount, Role, RoleBinding with upgrade.fromConsole.enabled; Deployment with exporter.enabled) - no $kind" ;;
 	esac
 done 3<"$TMP/kinds.unique"
 
@@ -633,7 +637,9 @@ checks=$((checks + 1))
 if [ "$policy" != true ]; then
 	[ "$(count NetworkPolicy)" = 0 ] || fail "NetworkPolicy" "none when networkPolicy.enabled is false, found $(count NetworkPolicy)"
 else
-	[ "$(count NetworkPolicy)" = 1 ] || fail "NetworkPolicy" "one NetworkPolicy, found $(count NetworkPolicy)"
+	policies=1
+	if [ "$exporter" = true ]; then policies=2; fi
+	[ "$(count NetworkPolicy)" = "$policies" ] || fail "NetworkPolicy" "$policies NetworkPolicies (the nodes', and the exporter's with exporter.enabled), found $(count NetworkPolicy)"
 	R="NetworkPolicy/$RELEASE"
 	D=$(document NetworkPolicy "$RELEASE")
 	[ -s "$D" ] || fail "$R" "the NetworkPolicy named after the release"
@@ -662,6 +668,16 @@ EOF
 	fi
 	if [ "$(q "$V" '.networkPolicy.adminFrom | length')" != 0 ]; then
 		echo "TCP/9001 $(peers "$V" ".networkPolicy.adminFrom")" >>"$TMP/ingress.expected"
+	fi
+	# The release's exporter, on the S3 port, whatever clientsFrom says.
+	if [ "$exporter" = true ]; then
+		cat >"$TMP/exporter-peer.yaml" <<EOF
+- podSelector:
+    matchLabels:
+      app.kubernetes.io/name: $CHARTNAME-exporter
+      app.kubernetes.io/instance: $RELEASE
+EOF
+		echo "TCP/9000 $(peers "$TMP/exporter-peer.yaml" ".")" >>"$TMP/ingress.expected"
 	fi
 	rules "$D" '.spec.ingress' from >"$TMP/ingress.actual"
 	same_rules "$R" ingress "$TMP/ingress.expected" "$TMP/ingress.actual"
@@ -730,6 +746,66 @@ EOF
 		checks=$((checks + 1))
 		port=$(port_of "$otlp")
 		grep -Eq "^([^ ]*,)?TCP/$port(,[^ ]*)? " "$TMP/egress.named" || fail "$R" "egress: a rule of networkPolicy.egressTo for the trace collector's port $port (otlpEndpoint)"
+	fi
+fi
+
+# --- The exporter (ADR-0050, PLAN AS.12) ------------------------------------------
+checks=$((checks + 1))
+if [ "$exporter" != true ]; then
+	[ "$(count Deployment)" = 0 ] || fail "Deployment" "none unless exporter.enabled, found $(count Deployment)"
+else
+	R="Deployment/$RELEASE-exporter"
+	D=$(document Deployment "$RELEASE-exporter")
+	[ -s "$D" ] || fail "$R" "the exporter's Deployment, named after the release"
+	EP='.spec.template.spec'
+	EC='.spec.template.spec.containers[0]'
+	want "$R" "one exporter, replaced and never doubled" "$D" '[.spec.replicas, .spec.strategy.type] | join(",")' "1,Recreate"
+	want "$R" "pods selected by the exporter's labels alone" "$D" ".spec.selector.matchLabels | $LABELS" "$EXPORTER_SELECTOR"
+	want "$R" "pods carry no label of the nodes' selector: nothing of the nodes selects them" "$D" '.spec.template.metadata.labels["app.kubernetes.io/name"]' "$CHARTNAME-exporter"
+	want "$R" "one container, running the image of the nodes" "$D" "[($EP.containers | length), $EC.image] | join(\",\")" "1,$image"
+	want "$R" "runs cactusfs export" "$D" "$EC.args | join(\" \")" "export"
+	want "$R" "restricted: non-root, its seccomp profile the runtime's" "$D" "[$EP.securityContext.runAsNonRoot, $EP.securityContext.seccompProfile.type] | join(\",\")" "true,RuntimeDefault"
+	want "$R" "restricted: no escalation, a read-only root, every capability dropped" "$D" \
+		"[$EC.securityContext.allowPrivilegeEscalation, $EC.securityContext.readOnlyRootFilesystem, ($EC.securityContext.capabilities.drop | join(\"+\"))] | join(\",\")" "false,true,ALL"
+	want "$R" "no token of a ServiceAccount" "$D" "$EP.automountServiceAccountToken" "false"
+	for probe in startupProbe livenessProbe readinessProbe; do
+		want "$R" "$probe asks the exporter's loopback listener through the binary" "$D" "$EC.$probe.exec.command | join(\" \")" "/cactusfs export probe"
+	done
+	have "$R" "a memory limit" "$D" "$EC.resources.limits.memory"
+	have "$R" "a CPU request" "$D" "$EC.resources.requests.cpu"
+	want "$R" "the share is the claim exporter.claimName, mounted at /export" "$D" \
+		"[($EP.volumes[] | select(.name == \"export\") | .persistentVolumeClaim.claimName), ($EC.volumeMounts[] | select(.name == \"export\") | .mountPath)] | join(\",\")" \
+		"$(q "$V" '.exporter.claimName'),/export"
+	want "$R" "CACTUSFS_EXPORT_TO is the mount" "$D" "$EC.env[] | select(.name == \"CACTUSFS_EXPORT_TO\") | .value" "/export"
+	want "$R" "the key's ID of exporter.accessKeyID" "$D" "$EC.env[] | select(.name == \"CACTUSFS_EXPORT_ACCESS_KEY_ID\") | .value" "$(q "$V" '.exporter.accessKeyID')"
+	want "$R" "the bucket of exporter.bucket" "$D" "$EC.env[] | select(.name == \"CACTUSFS_EXPORT_BUCKET\") | .value" "$(q "$V" '.exporter.bucket')"
+	endpoint=$(q "$V" '.exporter.endpoint // ""')
+	if [ -z "$endpoint" ]; then
+		endpoint="https://$RELEASE.$NAMESPACE.svc.$(q "$V" '.clusterDomain'):$(q "$V" '.service.port')"
+	fi
+	want "$R" "the endpoint: this release's Service, over https" "$D" "$EC.env[] | select(.name == \"CACTUSFS_EXPORT_ENDPOINT\") | .value" "$endpoint"
+	want "$R" "the secret is a file of the key secret of exporter.secretName" "$D" \
+		"[($EC.env[] | select(.name == \"CACTUSFS_EXPORT_SECRET_FILE\") | .value), ($EP.volumes[] | select(.name == \"export-key\") | .secret | [.secretName, (.items | length), .items[0].key] | join(\"/\"))] | join(\",\")" \
+		"/etc/cactusfs/export-key/secret,$(q "$V" '.exporter.secretName')/1/secret"
+	want "$R" "no variable holds the secret's value" "$D" "[$EC.env[] | select(.valueFrom.secretKeyRef.key == \"secret\")] | length" "0"
+	want "$R" "the listener is left at its loopback default" "$D" "[$EC.env[] | select(.name == \"CACTUSFS_EXPORT_LISTEN\")] | length" "0"
+	ca=$(q "$V" '.exporter.caSecret // ""')
+	if [ -n "$ca" ]; then
+		want "$R" "the CA of exporter.caSecret, as a file" "$D" "$EC.env[] | select(.name == \"CACTUSFS_EXPORT_CA_FILE\") | .value" "/etc/cactusfs/export-ca/ca.crt"
+	fi
+	if [ "$policy" = true ]; then
+		R="NetworkPolicy/$RELEASE-exporter"
+		D=$(document NetworkPolicy "$RELEASE-exporter")
+		[ -s "$D" ] || fail "$R" "the exporter's NetworkPolicy"
+		want "$R" "selects the exporter's pods" "$D" ".spec.podSelector.matchLabels | $LABELS" "$EXPORTER_SELECTOR"
+		want "$R" "both policy types" "$D" '.spec.policyTypes | sort | join(",")' "Egress,Ingress"
+		want "$R" "nothing reaches the exporter" "$D" '(.spec.ingress // []) | length' "0"
+		echo "TCP/9000 $own" >"$TMP/xegress.expected"
+		if [ "$(q "$V" '.networkPolicy.dns | length')" != 0 ]; then
+			echo "TCP/53,UDP/53 $(peers "$V" ".networkPolicy.dns")" >>"$TMP/xegress.expected"
+		fi
+		rules "$D" '.spec.egress' to >"$TMP/xegress.actual"
+		same_rules "$R" egress "$TMP/xegress.expected" "$TMP/xegress.actual"
 	fi
 fi
 

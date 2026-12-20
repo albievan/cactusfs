@@ -38,7 +38,12 @@ sign-in of each user, every API key in one list (`GET /keys`), sub-buckets witho
 depth limit and sub-buckets before and after a transformation's item, at entry schema 14
 (ADR-0047), are implemented (PLAN Goals AP and AQ; schema 14 in section 5, "Sub-buckets
 and tag rules" in section 6, "Name transformations" in section 5); no published release
-has them yet. This tree is
+has them yet. A name and target builder for transformations, numbered copies and a scope
+that leaves nested sub-buckets out, at entry schema 15 (ADR-0049), and `cactusfs
+export`, an S3 client that mirrors a staging bucket into a mounted file share
+(ADR-0050), are implemented (PLAN Goal AS; schema 15 in section 5, "Name
+transformations" in section 5, the binary in section 3); the console's builder is not
+yet (PLAN AS.14), and no published release has them. This tree is
 0.11.0 (`internal/buildinfo/VERSION`, from 2026-12-18; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
@@ -121,7 +126,7 @@ Conventions that follow from it:
 | `internal/domain/preview/previewtest` | the hostile files of the preview's tests, made by code, for the domain's, the use case's and the API's suites (a depguard rule keeps it out of the binary) |
 | `internal/domain/release` | versions (semantic versioning 2.0), releases and their files, the channels, what may be installed (`Allowed`, `NextStep`), the signed lists `SHA256SUMS` and `digests.txt` read strictly, `Verified` - the one thing an upgrader takes - and the progress of an upgrade (ADR-0029) |
 | `internal/domain/tagging` | the catalogue of tag definitions (ADR-0018), kept by `app.TagDefinitionService` |
-| `internal/ports` | `KMS`, `ShardStore` (`ShardWriter`, `ShardReader`), `ErasureCodec`, `BucketStore`, `BucketPolicies`, `ObjectIndex`, `UploadStore`, `ObjectAccessStore`, `BucketActivityStore`, `RootCredentialStore`, `TopologyStore`, `NodeRegistry`, `ClusterView`, `DriveSource`, `NodeSettingsReader`, `LocalSettings` (a function), `EventPublisher`, `IAMStore`, `AuditLog`, `SessionStore`, `IdempotencyStore`, `PasswordHasher`, `IdentityProvider`, `Authorizer`, `Clock`, `ReadinessCheck`, `ReleaseSource`, `ReleaseVerifier`, `Upgrader` (ADR-0029); `SubBucketStore` and `TagDefinitionStore` (read by the object use cases and kept by `app.TagDefinitionService`), and of milestone 8 `BucketUsageStore` (kept by `app.UsageCounter`, read by `app.QuotaService` and the object use cases), `TargetStore` (of `app.TargetService`), `Outbox` (read by `app.DeliveryWorker`) and `ReplicationStore` (of `app.ReplicationService` and `app.ResyncWorker`), implemented by the metadata store; `DeliveryStatusReader` (implemented by `app.DeliveryWorker` on the node that leads and, on the others, by asking it over node RPC - `leaderDelivery` in `cmd/cactusfs`; read by `app.TargetService` and `app.ReplicationService`); `SiteClient` (implemented by `internal/adapters/s3client`, called by `app.Replicator`) |
+| `internal/ports` | `KMS`, `ShardStore` (`ShardWriter`, `ShardReader`), `ErasureCodec`, `BucketStore`, `BucketPolicies`, `ObjectIndex`, `UploadStore`, `ObjectAccessStore`, `BucketActivityStore`, `RootCredentialStore`, `TopologyStore`, `NodeRegistry`, `ClusterView`, `DriveSource`, `NodeSettingsReader`, `LocalSettings` (a function), `EventPublisher`, `IAMStore`, `AuditLog`, `SessionStore`, `IdempotencyStore`, `PasswordHasher`, `IdentityProvider`, `Authorizer`, `Clock`, `ReadinessCheck`, `ReleaseSource`, `ReleaseVerifier`, `Upgrader` (ADR-0029); `SubBucketStore` and `TagDefinitionStore` (read by the object use cases and kept by `app.TagDefinitionService`), and of milestone 8 `BucketUsageStore` (kept by `app.UsageCounter`, read by `app.QuotaService` and the object use cases), `TargetStore` (of `app.TargetService`), `Outbox` (read by `app.DeliveryWorker`) and `ReplicationStore` (of `app.ReplicationService` and `app.ResyncWorker`), implemented by the metadata store; `DeliveryStatusReader` (implemented by `app.DeliveryWorker` on the node that leads and, on the others, by asking it over node RPC - `leaderDelivery` in `cmd/cactusfs`; read by `app.TargetService` and `app.ReplicationService`); `SiteClient` (implemented by `internal/adapters/s3client`, called by `app.Replicator`); `ExportSource` and `ExportSink` of `app.Exporter` (ADR-0050; implemented by `s3client.Reader` and `exportdir.Dir`) |
 | `internal/ports/porttest` | in-memory fakes and the contract tests every implementation runs |
 | `internal/app` | bucket, object (previews included), multipart, lifecycle, search, settings and identity use cases; quotas and the usage of buckets (`QuotaService`, `UsageCounter`, ADR-0024); targets (`TargetService`); delivery to targets (`DeliveryWorker`) and the export of the audit trail (`AuditExporter`); bucket notifications (`NotificationService`, `Notifier`, ADR-0025); replication between sites (`ReplicationService`, `Replicator`, `ResyncWorker`, ADR-0026); name transformations (`TransformService`, `TransformExecutor`, their delivery from the outbox and Run now, `OwnedStopper`, ADR-0044); checking for releases and installing one (`UpdateService`, ADR-0029); sessions and idempotency; who read what; striped storage, healing, scrubbing, garbage collection, topology; the authorizer; the audit trail; health |
 | `internal/buildinfo` | the version, build and commit of the binary, and whether it was built as the image's (section 8) |
@@ -135,6 +140,7 @@ Conventions that follow from it:
 | `internal/adapters/disk` | out: shards on a local drive (ADR-0001); the file system behind a drive, per OS |
 | `internal/adapters/erasurecodec` | out: Reed-Solomon (ADR-0004) |
 | `internal/adapters/fsutil` | durable file creation and directory sync per OS |
+| `internal/adapters/exportdir` | out: the exporter's destination (`ports.ExportSink`, ADR-0050) - a directory through an `os.Root`, files written to a temporary name, synced and renamed; stale temporary files removed; nothing else ever deleted |
 | `internal/adapters/raftmeta` | out: Raft + bbolt metadata, one voter or a cluster (ADR-0003, 0005) |
 | `internal/adapters/noderpc` | both: node-to-node gRPC (`nodev1/`: generated from `api/proto`); drives of other nodes as `ShardStore` (ADR-0005) |
 | `internal/adapters/nodetls` | mutual TLS 1.3 between nodes; certificates read again from disk (ADR-0020); development certificates |
@@ -145,7 +151,7 @@ Conventions that follow from it:
 | `internal/adapters/events/inproc` | out: in-process event bus |
 | `internal/adapters/events/webhook`, `events/nats` | out: the publishers of a target - a signed POST through the egress client; a message to NATS JetStream through the egress dial function, acknowledged (ADR-0025) |
 | `internal/adapters/sealed` | the opener of a target's sealed fields through the KMS, shared by the publishers (ADR-0023) |
-| `internal/adapters/s3client` | out: the client of another deployment that replication sends to (`ports.SiteClient`) - path-style S3 through the egress client, every request signed with SigV4, the replica headers among the signed ones, objects and parts sent as signed chunks; failures classed as the publishers' are (ADR-0026) |
+| `internal/adapters/s3client` | out: the client of another deployment that replication sends to (`ports.SiteClient`) - path-style S3 through the egress client, every request signed with SigV4, the replica headers among the signed ones, objects and parts sent as signed chunks; failures classed as the publishers' are (ADR-0026); and `Reader`, the exporter's client (`ports.ExportSource`, ADR-0050) - ListObjectsV2 and GetObject with one API key, https with TLS 1.2+ against a given CA |
 | `internal/adapters/kms/local` | out: sealed local key file |
 | `internal/adapters/kms/vault` | out: Vault Transit (ADR-0006) |
 | `internal/adapters/passwords` | out: Argon2id password hashes |
@@ -156,14 +162,38 @@ Conventions that follow from it:
 | `test/integration`, `test/clustertest` | black-box tests of the built binary and of a four-node cluster of containers; fixtures of older schemas for the upgrade tests; `releasemirror`, a TLS mirror of releases signed with `sigstoretest`, for the test of upgrading from the console |
 | `test/s3compat`, `test/chaos`, `test/k8s` | the S3 compatibility suite and its baseline; fault injection; the chart on k3s |
 
-## 3. The binary **(implemented: `version`, `server` standalone and clustered, `config`, `dev-init`)**
+## 3. The binary **(implemented: `version`, `server` standalone and clustered, `config`, `dev-init`, `export`)**
 
 ```
 cactusfs version
 cactusfs server [flags]
+cactusfs export [flags] | cactusfs export probe
 cactusfs config [--format env|markdown]
 cactusfs dev-init --dir <directory> --nodes <id>[,<id>...]
 ```
+
+`export` (ADR-0050; PLAN AS.10 to AS.12) is an S3 client of a deployment, not a
+role of a node: it holds no drive, no metadata and no key of the deployment's, only an
+API key of its own, read-only and scoped to a staging bucket. `app.Exporter` lists the
+bucket below a prefix (`ports.ExportSource`, implemented by `s3client.Reader` -
+ListObjectsV2 and GetObject signed by package `sigv4`, https only, TLS 1.2 or newer
+against the CA it is given, no proxy, no redirect) and writes each object whose key
+below the prefix is a portable path (`bucket.ValidatePortablePath`, at most
+`app.MaxExportDepth` segments) into a directory (`ports.ExportSink`, implemented by
+`internal/adapters/exportdir` through an `os.Root`): a temporary
+`.cactusfs-<random>.part` made with `O_EXCL`, held to the object's size and single-part
+MD5 entity tag, synced, renamed into place, its directory synced. A file there with
+the object's size is left alone; nothing is ever deleted. Its settings are
+`CACTUSFS_EXPORT_*` (the documents list them after the server's); it logs JSON, serves
+`/healthz`, `/readyz` and `/metrics` (a registry of its own:
+`cactusfs_export_files_total{outcome}`, `cactusfs_export_passes_total{result}`,
+`cactusfs_export_last_success_timestamp_seconds`, `cactusfs_export_requests_total`,
+and the port calls of its two ports) in plain HTTP on a loopback address only, and
+traces like a node. The server never mounts or writes a share. A numbered copy's
+directory can come from a placeholder (a folder item `aux`, ADR-0049 item 2): S3 holds
+it, but it is not a portable path, so the exporter counts it `refused` and writes
+nothing for it. The chart runs it as a Deployment of its own (`exporter.*`), compose
+under the profile `export`.
 
 `dev-init` writes what the nodes of a development cluster must share: a throw-away node
 CA with a certificate per node, a second CA with a certificate for the S3 listener, and
@@ -314,6 +344,23 @@ test. The binary reads no file of variables: what starts it hands it its environ
 | `--log-level` | `CACTUSFS_LOG_LEVEL` | `info` | minimum log level: debug, info, warn or error |
 | `--audit-export` | `CACTUSFS_AUDIT_EXPORT` | `false` | write every audit record to standard output as a JSON line with "stream":"audit" |
 | `--otlp-endpoint` | `CACTUSFS_OTLP_ENDPOINT` | — | URL of an OTLP/HTTP trace collector, `https` unless the host is a loopback IP address; traces are not exported when empty. A URL with userinfo, a query or a fragment is refused: a credential does not belong in it, and a credential for the collector is not a setting of CactusFS |
+
+**Exporter: "cactusfs export", which mirrors a staging bucket into a directory (CACTUSFS_EXPORT_TO is --to)**
+
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `--endpoint` | `CACTUSFS_EXPORT_ENDPOINT` | required | URL of the deployment's S3 API, an https origin such as https://cactusfs.example:9000 |
+| `--bucket` | `CACTUSFS_EXPORT_BUCKET` | required | staging bucket whose objects are exported |
+| `--prefix` | `CACTUSFS_EXPORT_PREFIX` | — | what the keys exported begin with, ending with '/'; a key is written to the path that is the rest of it; empty for every key |
+| `--to` | `CACTUSFS_EXPORT_TO` | required | directory the files are written into: a mounted share; it must exist |
+| `--access-key-id` | `CACTUSFS_EXPORT_ACCESS_KEY_ID` | required | ID of the API key the exporter reads with: one of its own, read-only, scoped to the staging bucket |
+| `--secret-file` | `CACTUSFS_EXPORT_SECRET_FILE` | required | path of a file holding the secret of the API key. The file holds a secret: its path is not shown with the node's settings |
+| `--ca-file` | `CACTUSFS_EXPORT_CA_FILE` | the system's CAs | path of a PEM file of the CA certificates the S3 API's certificate is verified against; default the system's CAs |
+| `--region` | `CACTUSFS_EXPORT_REGION` | `us-east-1` | region requests are signed for: the deployment's --region |
+| `--interval` | `CACTUSFS_EXPORT_INTERVAL` | `1m` | time between passes, at least 10s; 0 passes once and exits with whether the pass failed |
+| `--listen` | `CACTUSFS_EXPORT_LISTEN` | `127.0.0.1:9004` | loopback address of /healthz, /readyz and /metrics, served in plain HTTP; empty serves nothing |
+| `--log-level` | `CACTUSFS_EXPORT_LOG_LEVEL` | `info` | minimum log level: debug, info, warn or error; keys are logged at debug only |
+| `--otlp-endpoint` | `CACTUSFS_EXPORT_OTLP_ENDPOINT` | — | URL of an OTLP/HTTP trace collector, https unless on loopback; traces are not exported when empty |
 
 <!-- settings:end -->
 
@@ -645,7 +692,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 14 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 15 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -663,6 +710,7 @@ The entry schema is at 14 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 12 | nested sub-buckets: a `subbucket.put` whose name is a path, judged by depth and parent where it is applied; `subbucket.settings.put` and the bucket `subbucketsettings` (the deployment's depth, 1 to 15, 15 while unset); a `transformations` document of version 2 (a rule into a target sub-bucket) | 0039 (with 0045) |
 | 13 | upload size limits: `upload.settings.put` and the bucket `uploadsettings` (the deployment's default, 5 TiB while unset); an `iam.user.put` whose user carries `max_upload_bytes` | 0046 |
 | 14 | the last sign-in: a `session.put` carrying `signed_in_at`, kept in the bucket `usersignins`; sub-buckets without a depth limit: a `subbucket.settings.put` of `max_depth` 0 and a `subbucket.put` deeper than 15 levels (a path of at most 959 bytes); a `transformations` document of version 3 (sub-buckets before and after the item) | 0047 |
+| 15 | name builders, target templates and nested sub-buckets left out: a `transformations` document of version 4; numbered copies: `transform.numbers.claim` and `transform.numbers.sweep`, the buckets `transformcounters` and `transformnumbers` | 0049 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -775,8 +823,49 @@ in process (`TestRollingUpgradeToSchema14`,
 of `a9f2c31` (0.11.0) by `TestRollingUpgradeFromSchema13ToSchema14` (`make
 test-rolling`, PLAN AP.10).
 
+Schema 15 (ADR-0049, `internal/adapters/raftmeta/schema15.go`) has two commands of its
+own and a document version:
+
+- **Transformations document version 4.** A rule with a name builder (`Name`), a target
+  template (`TargetTemplate`) or `ExcludeNested` makes the document version 4; without
+  them it stays version 1 to 3, byte for byte (`pattern` is tagged `omitzero`).
+  `versionOf` is 15 (`ofSchema15`, checked first) for a `bucket.config.put` of such a
+  document; `checkTransformations` refuses it in an entry or a state below 15 on every
+  member. The domain's reader (`bucket.ParseTransformations`) and the template's grammar
+  run inside that check, so they are part of the replicated format: a change of the
+  grammar needs a document version 5.
+- **`transform.numbers.claim`** gives the copies of a numbered rule (one whose template
+  holds `{n}`) their numbers: 1 to 100 claims (`bucket.MaxTransformClaims`), each of a
+  rule, an item, a source key and a data ID, answered in order. `transformnumbers`
+  (`<bucket>\x00<rule>\x00<key>`) keeps the number given with the write and item it was
+  given for, so the same write keeps its number and another write of the key - or the
+  same key under an item that changed - takes the next of the item's counter in
+  `transformcounters` (`<bucket>\x00<rule>\x00<item>`, 8 bytes big-endian). Numbers are
+  never reused. Only the claims' shape is judged and that the bucket is there, not the
+  rules.
+- **`transform.numbers.sweep`** removes at most 1000 rows (`bucket.MaxTransformSweep`)
+  of a bucket's rules not named to keep - and keeps, besides those named, every rule the
+  bucket's document holds when it is applied, so a sweep proposed before a rule was
+  added removes nothing of it; a kept rule's rows are skipped with one seek. The bucket
+  need not be there, so the rows of a deleted bucket are swept by keeping no rule. The
+  leader's delivery worker proposes at most one a refresh, for a bucket whose rules
+  lost an ID, went or which was deleted (`app/transform_sweep.go`).
+
+Below level 15 (`belowLevel15`) a version-4 document and both commands are refused
+before anything is proposed (503, a `ports.BelowLevelError` naming "name builders,
+target templates and numbered copies of transformations"). The first entry of schema 15
+a state applies makes it a state of 15 (`stateSchema15`), which the release of schema
+14 refuses to open: one-way - copy the metadata before upgrading the last member if a
+way back may be needed. Nothing of an older schema is rewritten. The entries are pinned
+(`testdata/schema15.golden.txt`, `TestTheGoldenFileOfSchema15IsFrozen`,
+`TestTheEntriesOfSchema15ArePinned`; the goldens of 6 to 14 unchanged,
+`TestTheGoldenFilesOfSchema14AndBeforeAreUnchanged`); the rise is tested in process
+(`TestRollingUpgradeToSchema15`, `TestAMemberThatHasNotRegisteredDoesNotTakeSchema15Back`,
+`Schema15Contract`, `BelowLevel15Contract`), and with the binaries of `c8ff36f` (0.12.0)
+by `TestRollingUpgradeFromSchema14ToSchema15` (`make test-rolling`, PLAN AS.9).
+
 **A refusal for the level says the level.** Every store refusal below a level
-(`belowLevel12`, `belowLevel13`, `belowLevel14`, and the `porttest` fake) is a
+(`belowLevel12`, `belowLevel13`, `belowLevel14`, `belowLevel15`, and the `porttest` fake) is a
 `ports.BelowLevelError{At, Needs, What}`, which wraps `domain.ErrUnavailable` with the
 same error text as before; the management API's 503 carries its `Detail()` in the
 problem's `detail` - "the cluster is at metadata level 13, sub-buckets without a depth
@@ -1316,6 +1405,31 @@ four at a time.
   below it through `SubBucketService.Create` as the owner. A level too deep for a depth
   lowered later is `sub_bucket_too_deep`; the levels above it, made by then, stay and are
   reused. The contract's `target_prefix` and `target_suffix` take `""` as left out.
+- **The builder, the template and numbers (ADR-0049, PLAN Goal AS).** A rule may have a
+  name builder (`bucket.NameBuilder`) in place of its pattern: 1 to 12 ordered parts,
+  each a fixed number of characters or the rest (one at most), of a class (`digits`,
+  `alnum`, `any` - only to ignore) and a role (`item`, `sub` - `{sub1}` to `{sub8}`,
+  `seq`, `ignore`, `literal`), matched in one linear pass; a pattern is the builder
+  `[{N, item}, {M, digits, seq}]` (`TestPatternAndItsBuilderAgree`). `item_from:
+  folder` takes the first sub-bucket below the scope as the item instead of a part of
+  the name. A target template (`bucket.ParseTargetTemplate`) such as
+  `{sub1}/{item}/{item}_{n:4}.{ext}` says where below `<target>/[<p>/]` a copy goes and
+  what it is called: placeholders `{item}`, `{seq}`, `{sub1}`..`{sub8}`, `{n}`,
+  `{n:W}`, `{uuid}` and `.{ext}`; its directories are sub-buckets made when missing, as
+  the levels around an item are; its file name holds `{uuid}`, or `{n}` with `{item}`,
+  each alone between separators, so no two copies of a rule share a key; bounds are
+  checked statically from the builder's lengths. `ExcludeNested` leaves out keys in
+  sub-buckets below the scope's prefix (with a folder item: below the item's folder).
+  `TransformService.Put` takes version 4 only at level 15 and judges the template's
+  directory levels against `max_depth` (`admitTarget`); `TestDraft` tries a draft rule
+  that is not stored. For a numbered rule the executor is split in two - `prepare`
+  (match, owner, source checks) and `finish` with the number - and the delivery worker
+  claims the numbers of a wave in outbox order in one entry (`NumberInOrder`); Run now
+  claims a page in key order. A numbered copy carries `cactusfs-copy-id` (the UUID the
+  copy would otherwise have had, from the write's data ID), and one whose key is taken
+  counts `already` only when its lineage holds the rule's ID, the source's version and
+  that copy ID (compared in constant time); otherwise it is skipped as `target_taken`,
+  never overwritten.
 - **Executor.** `app.TransformExecutor.Apply` applies one rule to one object as the
   rules' owner, rebuilt as they are now with no request conditions, through the single
   authorizer: it reads the current object (`s3:GetObject`, and its tags with
@@ -1553,7 +1667,10 @@ four at a time.
   without rules answers 200 `{"rules":[]}`, a PUT of none is 400, removing them is the
   DELETE. A bucket's name transformations are served under
   `/buckets/{bucket}/transformations` - GET, PUT, DELETE, `/test`, `/status` and `/runs`
-  (PLAN AJ.9, AJ.10; "Name transformations", section 5).
+  (PLAN AJ.9, AJ.10; "Name transformations", section 5) - and rules of every version,
+  version 4 included, under `/buckets/{bucket}/transformation-rules` - GET, PUT, DELETE
+  and `/test` with a draft rule (PLAN AS.8, ADR-0049 item 8); the old resource answers
+  409 for a set of version 4.
   The contract is served at `/api/v1/openapi.json` and
   `.yaml`, and Swagger UI at `/docs` from embedded assets under a Content-Security-Policy
   that allows nothing from another host.

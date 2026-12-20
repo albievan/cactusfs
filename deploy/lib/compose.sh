@@ -609,6 +609,10 @@ compose_env() {
 		# The init service's names of the S3 certificate: the override gives
 		# them to dev-init as --hosts (tls_hosts_known), which wins.
 		CACTUSFS_TLS_HOSTS) _ce_value= ;;
+		# The exporter's (ADR-0050): the script does not start the profile
+		# export, so they are empty (target_validate refuses EXPORT=yes on a
+		# Docker target).
+		CACTUSFS_EXPORT_*) _ce_value= ;;
 		*)
 			if ! _ce_value=$(lookup "$PASSED" "$_ce_var"); then
 				_ce_value=

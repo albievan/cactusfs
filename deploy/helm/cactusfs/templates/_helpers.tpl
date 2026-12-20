@@ -205,3 +205,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "cactusfs.image" -}}
 {{- if .Values.image.digest -}}{{ .Values.image.repository }}@{{ .Values.image.digest }}{{- else -}}{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{- end -}}
 {{- end -}}
+
+{{/* Labels of the exporter's pods (ADR-0050): a name of their own, so that
+     nothing that selects the nodes selects them. */}}
+{{- define "cactusfs.exporterSelector" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}-exporter
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}

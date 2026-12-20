@@ -105,6 +105,13 @@ K8S_ADMIN_NODE_PORT=
 K8S_ADMIN_ALLOW_FROM=
 K8S_EGRESS_TO=
 K8S_EGRESS_PORTS=
+EXPORT=no
+EXPORT_BUCKET=
+EXPORT_PREFIX=
+EXPORT_INTERVAL=1m
+EXPORT_ACCESS_KEY_ID=
+EXPORT_SECRET_FILE=
+EXPORT_CLAIM=
 HELM_IMAGE=
 HELM=
 WAIT_TIMEOUT=600
@@ -295,12 +302,15 @@ secret_name() {
 	esac
 }
 
-# cactusfs_settings: "NAME secret" or "NAME setting" for every setting that
-# deploy/cactusfs.env.example names - the file "cactusfs config" writes. A
-# setting is a secret when its explanation says it is one, or that it is the
-# path of a file that holds one.
+# cactusfs_settings: "NAME secret" or "NAME setting" for every setting of
+# the nodes that deploy/cactusfs.env.example names - the file "cactusfs
+# config" writes - up to the settings of "cactusfs export" after them, which
+# the script's EXPORT_* keys give the exporter instead. A setting is a secret
+# when its explanation says it is one, or that it is the path of a file that
+# holds one.
 cactusfs_settings() {
 	awk '
+		/^# ---- Exporter:/ { exit }
 		/^#CACTUSFS_[A-Z0-9_]*=/ {
 			name = substr($0, 2)
 			sub(/=.*/, "", name)
@@ -891,6 +901,7 @@ env_validate() {
 	word HELM
 	no_equals HELM
 	number WAIT_TIMEOUT 1 86400
+	export_validate
 
 	if [ "$(setting OFFLINE)" = yes ]; then
 		[ "$(setting CE_INSTALL_DOCKER)" != yes ] || refuse "OFFLINE=yes and CE_INSTALL_DOCKER=yes: installing Docker CE fetches it from Docker's repository"
@@ -900,6 +911,45 @@ env_validate() {
 		# (HELM_IMAGE or HELM, the runtime image, IMAGE): checked with "image
 		# inspect" where each is used, and built with "docker build
 		# --pull=false" or "podman build --pull=never" (PLAN 10.4, 10.9).
+	fi
+}
+
+# export_validate: the exporter (ADR-0050), "cactusfs export" beside the
+# deployment, which mirrors a staging bucket into a share. Its keys are
+# checked whether or not EXPORT=yes; with EXPORT=no none of the bucket, the
+# key and the claim may be said, so that a deployment never seems to export
+# when it does not.
+export_validate() {
+	yes_no EXPORT
+	chars EXPORT_BUCKET 'a-z0-9.-' "a bucket name: lower-case letters, digits, '.' and '-'"
+	case $(setting EXPORT_PREFIX) in
+	'') ;;
+	/*) bad EXPORT_PREFIX "must not begin with '/': the keys of S3 do not" ;;
+	*/) chars EXPORT_PREFIX 'A-Za-z0-9_./-' "letters, digits and _./-" ;;
+	*) bad EXPORT_PREFIX "must end with '/': a key is exported to the path that is the rest of it" ;;
+	esac
+	case $(setting EXPORT_INTERVAL) in
+	0 | [123456789]*s | [123456789]*m | [123456789]*h) ;;
+	*) bad EXPORT_INTERVAL "must be 0 (one pass) or a time such as 30s, 5m or 1h" ;;
+	esac
+	_ei=$(setting EXPORT_INTERVAL)
+	case ${_ei%?} in
+	*[!0123456789]*) bad EXPORT_INTERVAL "must be 0 (one pass) or a time such as 30s, 5m or 1h" ;;
+	esac
+	case $_ei in
+	[123456789]s) bad EXPORT_INTERVAL "must be at least 10s" ;;
+	esac
+	chars EXPORT_ACCESS_KEY_ID 'A-Za-z0-9' "letters and digits: the ID of an API key"
+	secret_file EXPORT_SECRET_FILE
+	dns_label EXPORT_CLAIM empty
+	if [ "$(setting EXPORT)" = yes ]; then
+		for _key in EXPORT_BUCKET EXPORT_ACCESS_KEY_ID EXPORT_SECRET_FILE; do
+			[ -n "$(setting "$_key")" ] || refuse "EXPORT=yes needs $_key: the staging bucket, and the ID and the file of the secret of the exporter's own read-only API key"
+		done
+	else
+		for _key in EXPORT_BUCKET EXPORT_ACCESS_KEY_ID EXPORT_SECRET_FILE EXPORT_CLAIM; do
+			[ -z "$(setting "$_key")" ] || refuse "$_key is set and EXPORT is not yes: say EXPORT=yes to run the exporter, or leave $_key out"
+		done
 	fi
 }
 
@@ -1087,6 +1137,12 @@ on_kubernetes() {
 
 # target_validate: the settings that depend on the target.
 target_validate() {
+	# The exporter runs on Kubernetes only, so far: on a Docker target it is
+	# the compose profile export, run by hand (README, "Exporting to a file
+	# share").
+	if [ "$(setting EXPORT)" = yes ] && ! on_kubernetes; then
+		refuse "EXPORT=yes runs the exporter on Kubernetes (k3s, k8s, or rancher with RANCHER_KUBERNETES=yes) only: on $TARGET, start the profile export of deploy/compose/compose.yaml yourself, or run cactusfs export (README, \"Exporting to a file share\")"
+	fi
 	if [ "$TARGET" = k8s ] && [ -z "$(setting K8S_CONTEXT)" ]; then
 		refuse "--docker k8s needs K8S_CONTEXT: the context of your kubeconfig to deploy to is named, never taken from what is current"
 	fi

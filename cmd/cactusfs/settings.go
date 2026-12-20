@@ -63,6 +63,9 @@ func settingGroups() []settingGroup {
 // been read.
 type settingTargets struct {
 	cfg *serverConfig
+	// export is the configuration of "cactusfs export", whose settings are
+	// declared as the server's are (exportSettings).
+	export *exportConfig
 	// data, driveLabels and egressAllow are lists; a list is taken from the
 	// variable when its flag names nothing.
 	data, driveLabels, egressAllow stringList

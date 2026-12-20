@@ -28,6 +28,7 @@ Usage:
 
 Commands:
   server     run a CactusFS node
+  export     mirror a staging bucket into a directory, as an S3 client
   config     print the settings of a node, as an environment file or a table
   dev-init   write the certificates and key file of a development cluster
   version    print version information
@@ -88,6 +89,8 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, ge
 		return exitOK
 	case "server":
 		return runServerCommand(ctx, args[1:], stdout, stderr, getenv, restart)
+	case "export":
+		return runExportCommand(ctx, args[1:], stdout, stderr, getenv)
 	case "config":
 		return runConfig(args[1:], stdout, stderr)
 	case "dev-init":

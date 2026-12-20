@@ -316,3 +316,48 @@ upgrade:
     apiServer:
       cidrs: []
       port: 6443
+
+# --- the exporter (ADR-0050): off ------------------------------------------
+# "cactusfs export" in a Deployment of its own: an S3 client of this release
+# that mirrors a staging bucket into a share - an existing PersistentVolumeClaim,
+# such as one of the NFS CSI driver or the SMB CSI driver (README of the
+# chart, "Exporting to a file share"), so that the chart depends on no CSI
+# driver. The server never writes to the share. Nothing is ever deleted
+# there; a file already there with an object's size is left alone.
+exporter:
+  enabled: false
+  # The staging bucket, and what the keys exported begin with (empty, or
+  # ending with '/'): a key is written to the path that is the rest of it.
+  bucket: ""
+  prefix: ""
+  # Time between passes, at least 10s.
+  interval: 1m
+  # The claim the files are written into, mounted at /export. It must exist.
+  claimName: ""
+  # The API key the exporter reads with: one of its own, read-only and
+  # scoped to the staging bucket. Its ID, which is no secret; and a Secret
+  # with the key secret, mounted as a file and never put in a variable.
+  accessKeyID: ""
+  secretName: ""
+  # A Secret with the key ca.crt: the CA of secrets.tls, whose certificate
+  # must name the endpoint's host. Empty: the system's CAs.
+  caSecret: ""
+  # The S3 API the exporter reads. Empty: this release's Service,
+  # https://<release>.<namespace>.svc.<clusterDomain>:<service.port>. The
+  # NetworkPolicy lets the exporter reach this release's pods on 9000 and
+  # DNS, and nothing else: another endpoint needs networkPolicy.enabled
+  # false or a policy of your own.
+  endpoint: ""
+  # The groups the exporter runs with, for a share whose files must belong
+  # to a group (an NFS export owned by a group; the SMB CSI driver takes
+  # its uid and gid from the mount options of its StorageClass instead).
+  fsGroup: 65532
+  supplementalGroups: []
+  logLevel: info
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi

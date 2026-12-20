@@ -14,6 +14,9 @@
 #                             which a node takes as none given: one node of a
 #                             new deployment then generates a pair and prints
 #                             it once, into its container log.
+#   CACTUSFS_EXPORT_SECRET    the secret of the exporter's API key, for the
+#                             profile export (ADR-0050): written when
+#                             exported; an empty file otherwise.
 #
 # The files are in deploy/compose/secrets/, where compose.yaml names them; git
 # ignores the directory and it never enters the build context. The directory is the user's alone (0700). The files in it are readable by
@@ -59,5 +62,13 @@ elif [ ! -f "$dir/root-access-key" ] || [ ! -f "$dir/root-secret-key" ]; then
 	# Compose needs a file for every secret; empty ones name no credentials.
 	put root-access-key ""
 	put root-secret-key ""
+fi
+# The secret of the exporter's API key (ADR-0050), for the profile export:
+# written when exported; otherwise an empty file, which the exporter refuses.
+export_secret=${CACTUSFS_EXPORT_SECRET:-}
+if [ -n "$export_secret" ]; then
+	put export-secret "$export_secret"
+elif [ ! -f "$dir/export-secret" ]; then
+	put export-secret ""
 fi
 echo "compose-secrets: $dir"

@@ -134,8 +134,9 @@ func TestSettingsDocumentsInSync(t *testing.T) {
 		}
 	}
 
-	// Every setting is in both documents, once.
-	for _, spec := range serverSettings() {
+	// Every setting - the server's and the exporter's - is in both
+	// documents, once.
+	for _, spec := range documentedSettings() {
 		if strings.Count(env, "\n#"+spec.Env+"=") != 1 {
 			t.Errorf("the environment file has %d lines for %s", strings.Count(env, "\n#"+spec.Env+"="), spec.Env)
 		}
@@ -155,7 +156,7 @@ var assignment = regexp.MustCompile(`(?m)^[ \t]*#?[ \t]*(CACTUSFS_[A-Z0-9_]+)=(.
 func TestExamplesCarryNoSecret(t *testing.T) {
 	t.Parallel()
 	secret := map[string]bool{}
-	for _, spec := range serverSettings() {
+	for _, spec := range documentedSettings() {
 		secret[spec.Env] = spec.holdsSecret()
 	}
 	for _, example := range []string{"deploy/cactusfs.env.example", "deploy/compose/.env.example"} {
@@ -373,6 +374,9 @@ func composeOnly() []string {
 		"CACTUSFS_IMAGE", "CACTUSFS_BUILD", "CACTUSFS_COMMIT",
 		"CACTUSFS_PORT_BASE_1", "CACTUSFS_PORT_BASE_2", "CACTUSFS_PORT_BASE_3", "CACTUSFS_PORT_BASE_4",
 		envTLSHosts,
+		// The share behind the exporter's volume, which the engine's
+		// local driver mounts (ADR-0050).
+		"CACTUSFS_EXPORT_SHARE_TYPE", "CACTUSFS_EXPORT_SHARE_DEVICE", "CACTUSFS_EXPORT_SHARE_OPTIONS",
 	}
 }
 
@@ -382,8 +386,10 @@ func composeOnly() []string {
 func TestDeploymentVariablesAreSettings(t *testing.T) {
 	t.Parallel()
 	variable := regexp.MustCompile(`CACTUSFS_[A-Z0-9]+(?:_[A-Z0-9]+)*`)
+	// The exporter's are settings of the binary too: compose's exporter
+	// service and the chart's are told them.
 	settings := map[string]settingSpec{}
-	for _, spec := range serverSettings() {
+	for _, spec := range documentedSettings() {
 		settings[spec.Env] = spec
 	}
 

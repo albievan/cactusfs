@@ -1,0 +1,142 @@
+{{- if .Values.exporter.enabled }}
+{{- $e := .Values.exporter -}}
+{{- if not $e.bucket }}{{ fail "exporter.bucket: the staging bucket is required with exporter.enabled" }}{{ end -}}
+{{- if not $e.claimName }}{{ fail "exporter.claimName: an existing PersistentVolumeClaim of the share is required with exporter.enabled" }}{{ end -}}
+{{- if not $e.accessKeyID }}{{ fail "exporter.accessKeyID: the ID of the exporter's API key is required with exporter.enabled" }}{{ end -}}
+{{- if not $e.secretName }}{{ fail "exporter.secretName: a Secret with the key secret is required with exporter.enabled" }}{{ end -}}
+{{- if and $e.prefix (not (hasSuffix "/" $e.prefix)) }}{{ fail "exporter.prefix: empty, or ending with '/'" }}{{ end -}}
+{{- $endpoint := $e.endpoint | default (printf "https://%s.%s.svc.%s:%d" (include "cactusfs.fullname" .) .Release.Namespace .Values.clusterDomain (int .Values.service.port)) -}}
+{{- if not (hasPrefix "https://" $endpoint) }}{{ fail "exporter.endpoint: https only" }}{{ end -}}
+# The exporter (ADR-0050): "cactusfs export", an S3 client of the release
+# that mirrors exporter.bucket into the claim exporter.claimName. Its pods
+# carry a name of their own, so that nothing of the nodes - their Services,
+# their NetworkPolicy, their PodDisruptionBudget - selects them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cactusfs.fullname" . }}-exporter
+  labels: {{- include "cactusfs.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # One exporter at a time writes the share.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "cactusfs.exporterSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cactusfs.exporterSelector" . | nindent 8 }}
+        app.kubernetes.io/version: {{ include "cactusfs.version" . | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        {{- with $e.fsGroup }}
+        fsGroup: {{ int . }}
+        fsGroupChangePolicy: OnRootMismatch
+        {{- end }}
+        {{- with $e.supplementalGroups }}
+        supplementalGroups: {{- toYaml . | nindent 10 }}
+        {{- end }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: exporter
+          image: {{ include "cactusfs.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["export"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - {name: CACTUSFS_EXPORT_ENDPOINT, value: {{ $endpoint | quote }}}
+            - {name: CACTUSFS_EXPORT_BUCKET, value: {{ $e.bucket | quote }}}
+            {{- with $e.prefix }}
+            - {name: CACTUSFS_EXPORT_PREFIX, value: {{ . | quote }}}
+            {{- end }}
+            - {name: CACTUSFS_EXPORT_TO, value: /export}
+            - {name: CACTUSFS_EXPORT_ACCESS_KEY_ID, value: {{ $e.accessKeyID | quote }}}
+            - {name: CACTUSFS_EXPORT_SECRET_FILE, value: /etc/cactusfs/export-key/secret}
+            {{- if $e.caSecret }}
+            - {name: CACTUSFS_EXPORT_CA_FILE, value: /etc/cactusfs/export-ca/ca.crt}
+            {{- end }}
+            - {name: CACTUSFS_EXPORT_REGION, value: {{ .Values.s3.region | default "us-east-1" | quote }}}
+            - {name: CACTUSFS_EXPORT_INTERVAL, value: {{ $e.interval | quote }}}
+            - {name: CACTUSFS_EXPORT_LOG_LEVEL, value: {{ $e.logLevel | quote }}}
+          # The binary asks its own loopback listener: the image has no
+          # shell, and the listener serves plain HTTP on loopback alone.
+          startupProbe:
+            exec: {command: ["/cactusfs", "export", "probe"]}
+            periodSeconds: 2
+            failureThreshold: 30
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
+          livenessProbe:
+            exec: {command: ["/cactusfs", "export", "probe"]}
+            periodSeconds: {{ .Values.probes.periodSeconds }}
+            failureThreshold: {{ mul 2 (int .Values.probes.failureThreshold) }}
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
+          readinessProbe:
+            exec: {command: ["/cactusfs", "export", "probe"]}
+            periodSeconds: {{ .Values.probes.periodSeconds }}
+            failureThreshold: {{ .Values.probes.failureThreshold }}
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
+          resources: {{- toYaml $e.resources | nindent 12 }}
+          volumeMounts:
+            - {name: export, mountPath: /export}
+            - {name: export-key, mountPath: /etc/cactusfs/export-key, readOnly: true}
+            {{- if $e.caSecret }}
+            - {name: export-ca, mountPath: /etc/cactusfs/export-ca, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: export
+          persistentVolumeClaim: {claimName: {{ $e.claimName | quote }}}
+        - name: export-key
+          secret:
+            secretName: {{ $e.secretName | quote }}
+            defaultMode: 0400
+            items:
+              - {key: secret, path: secret}
+        {{- if $e.caSecret }}
+        - name: export-ca
+          secret:
+            secretName: {{ $e.caSecret | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The exporter reaches the release's pods on the S3 port and DNS, and
+# nothing else; nothing reaches it. Its probes are commands in its own
+# container, which a NetworkPolicy does not govern.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "cactusfs.fullname" . }}-exporter
+  labels: {{- include "cactusfs.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "cactusfs.exporterSelector" . | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {{- include "cactusfs.selector" . | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 9000}
+    {{- with .Values.networkPolicy.dns }}
+    - to: {{- toYaml . | nindent 8 }}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- end }}
+{{- end }}
+{{- end }}

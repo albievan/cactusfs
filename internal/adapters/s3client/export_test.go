@@ -17,3 +17,9 @@ func SetUploadsPage(c *Client, n int) {
 func SetPartsPage(c *Client, n int) {
 	c.partsPage = n
 }
+
+// SetReaderPage sets how many keys a page of r's listings asks for, so that
+// a test lists a few keys over several pages.
+func SetReaderPage(r *Reader, n int) {
+	r.page = n
+}
