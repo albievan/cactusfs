@@ -4,3 +4,6 @@ Makefile text eol=lf
 Dockerfile text eol=lf
 go.sum text eol=lf
 web/pnpm-lock.yaml text eol=lf -diff
+# Messages of RFC 5322 end their lines in CRLF, byte for byte (the goldens of
+# internal/domain/mail): never converted.
+*.eml -text

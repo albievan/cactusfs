@@ -82,7 +82,7 @@ ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 BUILDER_TARGETS := gen settings-docs fmt fmt-check lint vet test cover test-int s3-compat \
 	s3-compat-record test-chaos test-rolling test-k8s vuln contracts licences web-install web-lock web-check \
 	web-build build build-all image sbom sign-verify helm-lint observability-check verify-clone tidy \
-	trusted-root policy-corpus deploy-check check
+	trusted-root policy-corpus brand-png deploy-check check
 
 .PHONY: help builder shell run up down clean release $(BUILDER_TARGETS)
 
@@ -113,6 +113,7 @@ help:
 	@echo "  policy-corpus  write web/src/policy/testdata/corpus.json from the API's policy parsers"
 	@echo "  tidy           go mod tidy                web-lock    rewrite web/pnpm-lock.yaml"
 	@echo "  trusted-root   refresh Sigstore's trusted root the release verifier embeds (network; not part of check)"
+	@echo "  brand-png      render docs/brand/favicon.svg to the PNG the emails carry (not part of check)"
 	@echo "  run            run the standalone binary (host)   shell   open a shell in the builder"
 	@echo "  up / down      4-node compose cluster     test-chaos  fault injection"
 	@echo "  test-k8s       the Helm chart on k3s (a privileged container; not part of check)"
@@ -406,6 +407,15 @@ policy-corpus:
 # part of `make check`; run it when Sigstore rotates a key, and commit the file.
 trusted-root:
 	go run -tags tools ./internal/tools/trustedroot -out internal/adapters/releases/sigstore/trusted_root.json
+
+# The PNG of the brand's icon that the emails carry inline (PLAN AT.4,
+# ADR-0051): docs/brand/favicon.svg rendered, not redrawn, by a renderer of
+# the standard library, at 96 x 96. Gmail and Outlook show no SVG in a
+# message. Go is all it needs; run it when the master changes, and commit
+# both copies (TestTheMarkIsTheCommittedRendering holds them equal).
+brand-png:
+	go run -tags tools ./internal/tools/brandpng -in docs/brand/favicon.svg -size 96 \
+		-out docs/brand/cactusfs-mail-mark.png -out internal/adapters/mail/brand/mark.png
 
 fmt:
 	go tool gofumpt -w $(GO_FILES)

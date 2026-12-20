@@ -1,0 +1,426 @@
+package mail
+
+import (
+	"bytes"
+	"embed"
+	"encoding/base64"
+	"errors"
+	"io"
+	"maps"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	"net/mail"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/albievan/cactusfs/internal/domain"
+)
+
+// goldenMessages are the messages as they are pinned: a change of their
+// bytes shows here, and is made on purpose.
+//
+//go:embed testdata/*.eml
+var goldenMessages embed.FS
+
+// logo is a stand-in for the mark: the PNG signature and a few bytes. The
+// messages check the signature, not the image.
+var logo = append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0xab, 0xcd}, 60)...)
+
+var (
+	brand   = Brand{Product: "CactusFS", Version: "0.13.0", LogoPNG: logo}
+	sentAt  = time.Date(2026, 12, 19, 15, 4, 0, 0, time.UTC)
+	token   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	otp     = "7K2QD-M9X4P-HB6RT-1VZ80"
+	shareOf = ShareFacts{
+		Sender: "alice", FileName: "Report (final) été.pdf", ArchiveName: "Report_final_t.pdf.zip",
+		Size: 1468006, ArchiveSize: 1203004, ExpiresAt: sentAt.Add(time.Hour), Life: time.Hour,
+	}
+)
+
+// shareMessages builds the three messages as the goldens hold them.
+func shareMessages(t testing.TB) map[string]Message {
+	t.Helper()
+	code, err := ShareCodeMessage(settings, brand, "alice", "alice@example.com", "04718263", shareOf.FileName, "c0de", sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := ShareLinkMessage(settings, brand, "bob@example.org", token, shareOf, "11a7", sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, shareOf, "0b75", sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]Message{"share-code.eml": code, "share-link.eml": link, "share-password.eml": password}
+}
+
+// parsed is a message read back with net/mail and mime/multipart.
+type parsed struct {
+	header     mail.Header
+	subject    string
+	text, html string
+	image      []byte
+	imageID    string
+	partCount  int
+}
+
+// parse reads a message back as a client would: the headers, the
+// multipart/related body, its multipart/alternative and its image.
+func parse(t testing.TB, data []byte) parsed {
+	t.Helper()
+	if bytes.Contains(bytes.ReplaceAll(data, []byte("\r\n"), nil), []byte("\n")) || bytes.Contains(bytes.ReplaceAll(data, []byte("\r\n"), nil), []byte("\r")) {
+		t.Fatal("a line of the message does not end in CRLF")
+	}
+	msg, err := mail.ReadMessage(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p parsed
+	p.header = msg.Header
+	if p.subject, err = new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject")); err != nil {
+		t.Fatal(err)
+	}
+	mediaType, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/related" || params["type"] != "multipart/alternative" {
+		t.Fatalf("Content-Type %q: %v", msg.Header.Get("Content-Type"), err)
+	}
+	related := multipart.NewReader(msg.Body, params["boundary"])
+	for {
+		part, err := related.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.partCount++
+		inner, innerParams, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		switch inner {
+		case "multipart/alternative":
+			alternative := multipart.NewReader(part, innerParams["boundary"])
+			for {
+				body, err := alternative.NextRawPart()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.partCount++
+				if body.Header.Get("Content-Transfer-Encoding") != "quoted-printable" {
+					t.Fatalf("a body part is %q", body.Header.Get("Content-Transfer-Encoding"))
+				}
+				decoded, err := io.ReadAll(quotedprintable.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch body.Header.Get("Content-Type") {
+				case "text/plain; charset=utf-8":
+					p.text = string(decoded)
+				case "text/html; charset=utf-8":
+					p.html = string(decoded)
+				default:
+					t.Fatalf("a body part of type %q", body.Header.Get("Content-Type"))
+				}
+			}
+		case "image/png":
+			raw, err := io.ReadAll(part)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range strings.Split(strings.TrimSuffix(string(raw), "\r\n"), "\r\n") {
+				if len(l) > base64Line {
+					t.Fatalf("a line of base64 has %d characters", len(l))
+				}
+			}
+			decoded, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.image, p.imageID = decoded, part.Header.Get("Content-Id")
+			if !strings.HasPrefix(part.Header.Get("Content-Disposition"), "inline") {
+				t.Fatalf("the image is %q", part.Header.Get("Content-Disposition"))
+			}
+		default:
+			t.Fatalf("a part of type %q", inner)
+		}
+	}
+	return p
+}
+
+// TestShareMessagesGolden: the three messages are byte for byte the
+// goldens, and read back as a client reads them: one Subject, a text and
+// an HTML part, the mark inline by its Content-ID, the sentences Albie
+// asked for, the version in the footer.
+func TestShareMessagesGolden(t *testing.T) {
+	t.Parallel()
+	for name, m := range shareMessages(t) {
+		golden, err := goldenMessages.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(m.Data, golden) {
+			t.Errorf("%s differs from testdata/%s; if the change is meant, the file is now:\n%s", name, name, m.Data)
+		}
+		p := parse(t, m.Data)
+		if p.partCount != 4 || !bytes.Equal(p.image, logo) || p.imageID != markContentID {
+			t.Errorf("%s: %d parts, image %d bytes as %q", name, p.partCount, len(p.image), p.imageID)
+		}
+		if !strings.Contains(p.html, `src="cid:mark@cactusfs"`) {
+			t.Errorf("%s: the HTML does not show the mark by its Content-ID", name)
+		}
+		for _, body := range []string{p.text, p.html} {
+			if !strings.Contains(body, "CactusFS 0.13.0") || !strings.Contains(body, "Secure object storage") {
+				t.Errorf("%s: a part has no footer with the version", name)
+			}
+		}
+		if len(p.header["Subject"]) != 1 {
+			t.Errorf("%s: %d Subject headers", name, len(p.header["Subject"]))
+		}
+	}
+
+	all := shareMessages(t)
+	link, password, code := parse(t, all["share-link.eml"].Data), parse(t, all["share-password.eml"].Data), parse(t, all["share-code.eml"].Data)
+	for name, p := range map[string]parsed{"link": link, "password": password} {
+		for _, sentence := range []string{SamePasswordSentence, ToolsSentence, OneDownloadSentence} {
+			if !strings.Contains(p.text, sentence) || !strings.Contains(strings.ReplaceAll(p.html, "&#39;", "'"), sentence) {
+				t.Errorf("the %s message does not say %q in both parts", name, sentence)
+			}
+		}
+		if !strings.Contains(p.text, "at 2026-12-19 16:04 UTC, within 60 minutes") {
+			t.Errorf("the %s message does not say when the link expires", name)
+		}
+	}
+	wantLink := "https://console.example.com/#/receive?token=" + token
+	if !strings.Contains(link.text, wantLink) || !strings.Contains(link.html, `href="`+wantLink+`"`) {
+		t.Error("the link message does not carry the link")
+	}
+	if strings.Contains(link.text, otp) || strings.Contains(link.html, otp) {
+		t.Error("the link message carries the one-time password")
+	}
+	if !strings.Contains(password.text, "    "+otp) || !strings.Contains(password.html, otp) {
+		t.Error("the password message does not carry the one-time password")
+	}
+	if strings.Contains(password.text, token) || strings.Contains(password.html, "href=") {
+		t.Error("the password message carries a link")
+	}
+	if !strings.Contains(code.text, "    04718263") || !strings.Contains(code.text, "within 10 minutes") || strings.Contains(code.html, "href=") {
+		t.Error("the code message does not carry the code alone")
+	}
+	for name, want := range map[string]string{
+		"link":     "alice sent you Report (final) été.pdf with CactusFS",
+		"password": "Your one-time password for Report (final) été.pdf",
+		"code":     "Your CactusFS security code",
+	} {
+		got := map[string]parsed{"link": link, "password": password, "code": code}[name].subject
+		if got != want {
+			t.Errorf("the %s message's subject is %q, want %q", name, got, want)
+		}
+	}
+	if !strings.Contains(link.text, "1.4 MiB (1,468,006 bytes)") || !strings.Contains(link.text, "1.1 MiB (1,203,004 bytes)") {
+		t.Errorf("the sizes are not shown:\n%s", link.text)
+	}
+}
+
+// TestNoRemoteResources: the HTML of a message names no address but the
+// mark's Content-ID and a share's link - no remote image, style sheet,
+// font or script.
+func TestNoRemoteResources(t *testing.T) {
+	t.Parallel()
+	attribute := regexp.MustCompile(`(?i)\b(src|href|background|srcset|action|poster)\s*=\s*"([^"]*)"`)
+	for name, m := range shareMessages(t) {
+		p := parse(t, m.Data)
+		for _, match := range attribute.FindAllStringSubmatch(p.html, -1) {
+			value := match[2]
+			if value != markSource && value != "https://console.example.com/#/receive?token="+token {
+				t.Errorf("%s: %s=%q", name, match[1], value)
+			}
+		}
+		lower := strings.ToLower(p.html)
+		for _, banned := range []string{"<script", "<link", "@import", "url(", "<iframe", "<object", "<embed", "<form"} {
+			if strings.Contains(lower, banned) {
+				t.Errorf("%s: the HTML holds %q", name, banned)
+			}
+		}
+	}
+}
+
+// TestShareMessagesRefuse: every value that is not fixed is validated.
+func TestShareMessagesRefuse(t *testing.T) {
+	t.Parallel()
+	with := func(f func(*ShareFacts)) ShareFacts {
+		facts := shareOf
+		f(&facts)
+		return facts
+	}
+	noLogo, noVersion, newline := brand, brand, brand
+	noLogo.LogoPNG = []byte("GIF89a")
+	noVersion.Version = ""
+	newline.Version = "1.0\r\nBcc: x@y.z"
+	badFrom := settings
+	badFrom.From = "x"
+	badConsole := settings
+	badConsole.ConsoleURL = "http://console.example.com"
+	for name, call := range map[string]func() error{
+		"a code that is not 8 digits": func() error {
+			_, err := ShareCodeMessage(settings, brand, "alice", "a@example.com", "1234", "a.txt", "ab", sentAt)
+			return err
+		},
+		"a user that is no name": func() error {
+			_, err := ShareCodeMessage(settings, brand, "a\r\nb", "a@example.com", "12345678", "a.txt", "ab", sentAt)
+			return err
+		},
+		"a file name with a newline": func() error {
+			_, err := ShareCodeMessage(settings, brand, "alice", "a@example.com", "12345678", "a\r\nBcc: x@y.z", "ab", sentAt)
+			return err
+		},
+		"a recipient that is no address": func() error {
+			_, err := ShareLinkMessage(settings, brand, "bob@example.org>\r\nBcc: <x@y.z", token, shareOf, "ab", sentAt)
+			return err
+		},
+		"a token that is not hexadecimal": func() error {
+			_, err := ShareLinkMessage(settings, brand, "bob@example.org", "nothex", shareOf, "ab", sentAt)
+			return err
+		},
+		"a console in the clear": func() error {
+			_, err := ShareLinkMessage(badConsole, brand, "bob@example.org", token, shareOf, "ab", sentAt)
+			return err
+		},
+		"a sender address that is no address": func() error {
+			_, err := ShareLinkMessage(badFrom, brand, "bob@example.org", token, shareOf, "ab", sentAt)
+			return err
+		},
+		"a message ID that is not hexadecimal": func() error {
+			_, err := ShareLinkMessage(settings, brand, "bob@example.org", token, shareOf, "x y", sentAt)
+			return err
+		},
+		"a password not as written": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", "7k2qd-m9x4p-hb6rt-1vz80", shareOf, "ab", sentAt)
+			return err
+		},
+		"a logo that is no PNG": func() error {
+			_, err := SharePasswordMessage(settings, noLogo, "bob@example.org", otp, shareOf, "ab", sentAt)
+			return err
+		},
+		"no version": func() error {
+			_, err := SharePasswordMessage(settings, noVersion, "bob@example.org", otp, shareOf, "ab", sentAt)
+			return err
+		},
+		"a version with a header": func() error {
+			_, err := SharePasswordMessage(settings, newline, "bob@example.org", otp, shareOf, "ab", sentAt)
+			return err
+		},
+		"a sender that is no name": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.Sender = "a b" }), "ab", sentAt)
+			return err
+		},
+		"a file name of a control": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.FileName = "a\u0085b" }), "ab", sentAt)
+			return err
+		},
+		"a file name not UTF-8": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.FileName = "a\xffb" }), "ab", sentAt)
+			return err
+		},
+		"a package not a zip": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.ArchiveName = "a.exe" }), "ab", sentAt)
+			return err
+		},
+		"a package name not ASCII": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.ArchiveName = "é.zip" }), "ab", sentAt)
+			return err
+		},
+		"a negative size": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.Size = -1 }), "ab", sentAt)
+			return err
+		},
+		"a link of two days": func() error {
+			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.Life = 48 * time.Hour }), "ab", sentAt)
+			return err
+		},
+	} {
+		if err := call(); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("%s: %v, want invalid", name, err)
+		}
+	}
+}
+
+// TestSizesAndTimes: sizes and a link's life as the messages write them.
+func TestSizesAndTimes(t *testing.T) {
+	t.Parallel()
+	for n, want := range map[int64]string{
+		0: "0 bytes", 1: "1 byte", 1023: "1,023 bytes", 1024: "1.0 KiB (1,024 bytes)",
+		5 << 30: "5.0 GiB (5,368,709,120 bytes)", 3 << 40: "3.0 TiB (3,298,534,883,328 bytes)",
+	} {
+		if got := sizeText(n); got != want {
+			t.Errorf("sizeText(%d) = %q, want %q", n, got, want)
+		}
+	}
+	for life, want := range map[time.Duration]string{
+		5 * time.Minute: "within 5 minutes", time.Hour: "within 60 minutes", 90 * time.Minute: "within 90 minutes",
+		24 * time.Hour: "within 24 hours",
+	} {
+		if got := untilText(ShareFacts{ExpiresAt: sentAt, Life: life}); !strings.Contains(got, want) {
+			t.Errorf("untilText(%s) = %q", life, got)
+		}
+	}
+}
+
+// FuzzShareMessageHeaders: whatever the file's name, a message has the
+// headers it is built with and no other, one Subject that reads back as
+// written, the parts it is built with, and the name escaped in its HTML.
+func FuzzShareMessageHeaders(f *testing.F) {
+	for _, name := range []string{
+		"report.pdf", "a\r\nBcc: x@y.z", "<script>alert(1)</script>", "=?utf-8?q?x?=", "--=_cactusfs_alternative_ab",
+		"é", strings.Repeat("x", 300), "\"quoted\" & 'single'", "a b",
+	} {
+		f.Add(name, "alice")
+	}
+	f.Fuzz(func(t *testing.T, fileName, sender string) {
+		facts := shareOf
+		facts.FileName, facts.Sender = fileName, sender
+		m, err := ShareLinkMessage(settings, brand, "bob@example.org", token, facts, "ab", sentAt)
+		if err != nil {
+			if !errors.Is(err, domain.ErrInvalidArgument) {
+				t.Fatalf("a refusal that is not invalid: %v", err)
+			}
+			return
+		}
+		p := parse(t, m.Data)
+		want := []string{"Content-Type", "Date", "From", "Message-Id", "Mime-Version", "Subject", "To"}
+		for key, values := range p.header {
+			if len(values) != 1 {
+				t.Fatalf("%d %s headers", len(values), key)
+			}
+		}
+		if got := slices.Sorted(maps.Keys(p.header)); !slices.Equal(got, want) {
+			t.Fatalf("headers %v, want %v", got, want)
+		}
+		wantSubject := strings.ReplaceAll(sender+" sent you "+fileName+" with CactusFS", "=?", "= ?")
+		if p.subject != wantSubject {
+			t.Fatalf("the subject reads %q, want %q", p.subject, wantSubject)
+		}
+		if p.partCount != 4 || !bytes.Equal(p.image, logo) {
+			t.Fatalf("%d parts", p.partCount)
+		}
+		if !strings.Contains(p.text, fileName) {
+			t.Fatal("the text does not name the file")
+		}
+		// Escaped, a name adds no tag: the HTML has as many '<' as the
+		// message of a plain name.
+		plain := facts
+		plain.FileName = "x"
+		base, err := ShareLinkMessage(settings, brand, "bob@example.org", token, plain, "ab", sentAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.Count(p.html, "<"), strings.Count(parse(t, base.Data).html, "<"); got != want {
+			t.Fatalf("the HTML has %d '<', the message of a plain name %d", got, want)
+		}
+	})
+}

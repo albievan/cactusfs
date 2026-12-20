@@ -1,0 +1,106 @@
+From: CactusFS <cactusfs@example.com>
+To: <alice@example.com>
+Subject: Your CactusFS security code
+Date: Sat, 19 Dec 2026 15:04:00 +0000
+Message-ID: <c0de@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="=_cactusfs_related_c0de"; type="multipart/alternative"
+
+--=_cactusfs_related_c0de
+Content-Type: multipart/alternative; boundary="=_cactusfs_alternative_c0de"
+
+--=_cactusfs_alternative_c0de
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain; charset=utf-8
+
+Hello alice,
+
+Your security code to send a file by email is:
+
+    04718263
+
+It is for sending Report (final) =C3=A9t=C3=A9.pdf. It works once, within 1=
+0 minutes,
+together with your password.
+
+If you did not ask to send a file, do not give this code to anyone, and cha=
+nge
+your password: someone may be signed in as you. CactusFS never asks for
+this code by phone or by email.
+
+--=20
+CactusFS 0.13.0 - Secure object storage
+
+--=_cactusfs_alternative_c0de
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset=utf-8
+
+<!DOCTYPE html>
+<html lang=3D"en">
+<head>
+<meta charset=3D"utf-8">
+<meta name=3D"viewport" content=3D"width=3Ddevice-width, initial-scale=3D1"=
+>
+<title>Your security code</title>
+</head>
+<body style=3D"margin:0;padding:0;background:#F4ECDD;">
+<table role=3D"presentation" width=3D"100%" cellpadding=3D"0" cellspacing=
+=3D"0" border=3D"0" style=3D"background:#F4ECDD;">
+<tr><td align=3D"center" style=3D"padding:24px 12px;">
+<table role=3D"presentation" width=3D"600" cellpadding=3D"0" cellspacing=3D=
+"0" border=3D"0" style=3D"max-width:600px;width:100%;background:#ffffff;bor=
+der-radius:12px;overflow:hidden;font-family:Helvetica,Arial,sans-serif;colo=
+r:#163B2C;">
+<tr><td style=3D"background:#1c201d;padding:20px 24px;">
+<table role=3D"presentation" cellpadding=3D"0" cellspacing=3D"0" border=3D"=
+0"><tr>
+<td style=3D"padding-right:12px;"><img src=3D"cid:mark@cactusfs" width=3D"4=
+8" height=3D"48" alt=3D"CactusFS" style=3D"display:block;border:0;"></td>
+<td><div style=3D"font-size:26px;font-weight:800;line-height:1;color:#9CC9B=
+1;">cactus<span style=3D"color:#77BF89;">FS</span></div>
+<div style=3D"font-size:11px;font-weight:700;letter-spacing:2.5px;line-heig=
+ht:1;padding-top:6px;color:#9CC9B1;text-transform:uppercase;">Secure object=
+ storage</div></td>
+</tr></table>
+</td></tr>
+<tr><td style=3D"padding:28px 24px 8px 24px;">
+<h1 style=3D"margin:0 0 16px 0;font-size:22px;color:#163B2C;">Your security=
+ code</h1>
+<p style=3D"margin:0 0 16px 0;font-size:15px;line-height:1.5;">Hello alice,=
+</p>
+<p style=3D"margin:0 0 16px 0;font-size:15px;line-height:1.5;">Your securit=
+y code to send a file by email is:</p>
+<p style=3D"margin:0 0 16px 0;padding:14px 16px;background:#F4ECDD;border:1=
+px solid #D9C39A;border-radius:8px;font-family:Menlo,Consolas,monospace;fon=
+t-size:24px;font-weight:700;letter-spacing:2px;text-align:center;color:#163=
+B2C;">04718263</p>
+<p style=3D"margin:0 0 16px 0;font-size:15px;line-height:1.5;">It is for se=
+nding Report (final) =C3=A9t=C3=A9.pdf. It works once, within 10 minutes, t=
+ogether with your password.</p>
+<p style=3D"margin:0 0 16px 0;font-size:13px;line-height:1.5;color:#555555;=
+">If you did not ask to send a file, do not give this code to anyone, and c=
+hange your password: someone may be signed in as you. CactusFS never asks f=
+or this code by phone or by email.</p>
+</td></tr>
+<tr><td style=3D"padding:16px 24px;border-top:1px solid #D9C39A;font-size:1=
+2px;color:#555555;">CactusFS 0.13.0 &middot; Secure object storage</td></tr=
+>
+</table>
+</td></tr>
+</table>
+</body>
+</html>
+
+--=_cactusfs_alternative_c0de--
+
+--=_cactusfs_related_c0de
+Content-Disposition: inline; filename=cactusfs.png
+Content-Id: <mark@cactusfs>
+Content-Transfer-Encoding: base64
+Content-Type: image/png
+
+iVBORw0KGgqrzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82r
+zavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavN
+q82rzavNq82rzavNq80=
+
+--=_cactusfs_related_c0de--

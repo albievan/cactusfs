@@ -1,0 +1,138 @@
+From: CactusFS <cactusfs@example.com>
+To: <bob@example.org>
+Subject: =?utf-8?q?alice_sent_you_Report_(final)_=C3=A9t=C3=A9.pdf_with_CactusFS?=
+Date: Sat, 19 Dec 2026 15:04:00 +0000
+Message-ID: <11a7@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="=_cactusfs_related_11a7"; type="multipart/alternative"
+
+--=_cactusfs_related_11a7
+Content-Type: multipart/alternative; boundary="=_cactusfs_alternative_11a7"
+
+--=_cactusfs_alternative_11a7
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain; charset=utf-8
+
+alice sent you a file with CactusFS.
+
+File:    Report (final) =C3=A9t=C3=A9.pdf, 1.4 MiB (1,468,006 bytes)
+Package: Report_final_t.pdf.zip, 1.1 MiB (1,203,004 bytes), a ZIP file encr=
+ypted with AES-256
+
+Download it here:
+
+https://console.example.com/#/receive?token=3D0123456789abcdef0123456789abc=
+def0123456789abcdef0123456789abcdef
+
+The link works for one download. It expires at 2026-12-19 16:04 UTC, within=
+ 60 minutes of this email.
+
+A one-time password comes in a second email. Use this same one-time passwor=
+d twice: to authorize the download, and to open (decompress) the ZIP file.
+
+To open the ZIP file you need a tool that reads AES-encrypted ZIP files: 7-=
+Zip on Windows and Linux, or Keka or The Unarchiver on macOS. The zip suppo=
+rt built into Windows cannot open it.
+
+If you did not expect a file from alice, do not open the link.
+
+--=20
+CactusFS 0.13.0 - Secure object storage
+
+--=_cactusfs_alternative_11a7
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset=utf-8
+
+<!DOCTYPE html>
+<html lang=3D"en">
+<head>
+<meta charset=3D"utf-8">
+<meta name=3D"viewport" content=3D"width=3Ddevice-width, initial-scale=3D1"=
+>
+<title>alice sent you a file</title>
+</head>
+<body style=3D"margin:0;padding:0;background:#F4ECDD;">
+<table role=3D"presentation" width=3D"100%" cellpadding=3D"0" cellspacing=
+=3D"0" border=3D"0" style=3D"background:#F4ECDD;">
+<tr><td align=3D"center" style=3D"padding:24px 12px;">
+<table role=3D"presentation" width=3D"600" cellpadding=3D"0" cellspacing=3D=
+"0" border=3D"0" style=3D"max-width:600px;width:100%;background:#ffffff;bor=
+der-radius:12px;overflow:hidden;font-family:Helvetica,Arial,sans-serif;colo=
+r:#163B2C;">
+<tr><td style=3D"background:#1c201d;padding:20px 24px;">
+<table role=3D"presentation" cellpadding=3D"0" cellspacing=3D"0" border=3D"=
+0"><tr>
+<td style=3D"padding-right:12px;"><img src=3D"cid:mark@cactusfs" width=3D"4=
+8" height=3D"48" alt=3D"CactusFS" style=3D"display:block;border:0;"></td>
+<td><div style=3D"font-size:26px;font-weight:800;line-height:1;color:#9CC9B=
+1;">cactus<span style=3D"color:#77BF89;">FS</span></div>
+<div style=3D"font-size:11px;font-weight:700;letter-spacing:2.5px;line-heig=
+ht:1;padding-top:6px;color:#9CC9B1;text-transform:uppercase;">Secure object=
+ storage</div></td>
+</tr></table>
+</td></tr>
+<tr><td style=3D"padding:28px 24px 8px 24px;">
+<h1 style=3D"margin:0 0 16px 0;font-size:22px;color:#163B2C;">alice sent yo=
+u a file</h1>
+<table role=3D"presentation" cellpadding=3D"0" cellspacing=3D"0" border=3D"=
+0" style=3D"margin:0 0 16px 0;font-size:15px;">
+<tr><td style=3D"padding:4px 16px 4px 0;color:#2E6B4E;font-weight:700;verti=
+cal-align:top;">File</td><td style=3D"padding:4px 0;overflow-wrap:anywhere;=
+word-break:break-word;">Report (final) =C3=A9t=C3=A9.pdf, 1.4 MiB (1,468,00=
+6 bytes)</td></tr>
+<tr><td style=3D"padding:4px 16px 4px 0;color:#2E6B4E;font-weight:700;verti=
+cal-align:top;">Package</td><td style=3D"padding:4px 0;overflow-wrap:anywhe=
+re;word-break:break-word;">Report_final_t.pdf.zip, 1.1 MiB (1,203,004 bytes=
+), a ZIP file encrypted with AES-256</td></tr>
+<tr><td style=3D"padding:4px 16px 4px 0;color:#2E6B4E;font-weight:700;verti=
+cal-align:top;">Expires</td><td style=3D"padding:4px 0;overflow-wrap:anywhe=
+re;word-break:break-word;">at 2026-12-19 16:04 UTC, within 60 minutes of th=
+is email</td></tr>
+</table>
+<table role=3D"presentation" cellpadding=3D"0" cellspacing=3D"0" border=3D"=
+0" style=3D"margin:8px 0 20px 0;"><tr>
+<td style=3D"background:#2E6B4E;border-radius:8px;"><a href=3D"https://cons=
+ole.example.com/#/receive?token=3D0123456789abcdef0123456789abcdef012345678=
+9abcdef0123456789abcdef" style=3D"display:inline-block;padding:12px 24px;co=
+lor:#ffffff;font-size:16px;font-weight:700;text-decoration:none;">Download =
+the file</a></td>
+</tr></table>
+<p style=3D"margin:0 0 16px 0;font-size:12px;color:#555555;word-break:break=
+-all;">https://console.example.com/#/receive?token=3D0123456789abcdef012345=
+6789abcdef0123456789abcdef0123456789abcdef</p>
+<p style=3D"margin:0 0 16px 0;font-size:15px;line-height:1.5;">The link wor=
+ks for one download. It expires at 2026-12-19 16:04 UTC, within 60 minutes =
+of this email.</p>
+<p style=3D"margin:0 0 16px 0;font-size:15px;line-height:1.5;font-weight:70=
+0;color:#163B2C;">A one-time password comes in a second email. Use this sam=
+e one-time password twice: to authorize the download, and to open (decompre=
+ss) the ZIP file.</p>
+<p style=3D"margin:0 0 16px 0;font-size:15px;line-height:1.5;">To open the =
+ZIP file you need a tool that reads AES-encrypted ZIP files: 7-Zip on Windo=
+ws and Linux, or Keka or The Unarchiver on macOS. The zip support built int=
+o Windows cannot open it.</p>
+<p style=3D"margin:0 0 16px 0;font-size:13px;line-height:1.5;color:#555555;=
+">If you did not expect a file from alice, do not open the link.</p>
+</td></tr>
+<tr><td style=3D"padding:16px 24px;border-top:1px solid #D9C39A;font-size:1=
+2px;color:#555555;">CactusFS 0.13.0 &middot; Secure object storage</td></tr=
+>
+</table>
+</td></tr>
+</table>
+</body>
+</html>
+
+--=_cactusfs_alternative_11a7--
+
+--=_cactusfs_related_11a7
+Content-Disposition: inline; filename=cactusfs.png
+Content-Id: <mark@cactusfs>
+Content-Transfer-Encoding: base64
+Content-Type: image/png
+
+iVBORw0KGgqrzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82r
+zavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavNq82rzavN
+q82rzavNq82rzavNq80=
+
+--=_cactusfs_related_11a7--
