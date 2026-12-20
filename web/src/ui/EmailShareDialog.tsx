@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { api, sendEmailShare, unwrap, type EmailShare, type EmailShareCodeIssued } from '../api/client';
 import { routeHref } from '../router';
-import { codeGone, codeProblem, formatMinutes, NO_EMAIL_ADDRESS, sendProblem } from './emailShare';
+import { codeGone, codeProblem, formatMinutes, MAX_MESSAGE_CHARACTERS, NO_EMAIL_ADDRESS, sendProblem } from './emailShare';
 import { formatBytes, formatTime } from './format';
 import { ProblemNotice } from './ProblemNotice';
 import { reasonOf } from './reason';
@@ -11,7 +11,7 @@ import { SecretInput } from './SecretInput';
 import { formatSize } from './size';
 
 // What the keyboard goes round, inside the dialog.
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** How often a share that is being prepared is asked after. */
 export const SHARE_POLL_MS = 2000;
@@ -72,6 +72,7 @@ export function EmailShareDialog({
   const busyNow = useRef(false);
   const [problem, setProblem] = useState<unknown>(null);
   const [destination, setDestination] = useState('');
+  const [message, setMessage] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const backdrop = useRef<HTMLDivElement>(null);
@@ -116,7 +117,7 @@ export function EmailShareDialog({
     };
     document.addEventListener('focusin', keepFocus);
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !busyNow.current) {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && !busyNow.current) {
         event.preventDefault();
         closing.current();
       }
@@ -217,7 +218,14 @@ export function EmailShareDialog({
     // Out of the field as it is sent: from here on it is only in the request.
     setPassword('');
     begin();
-    sendEmailShare({ request_id: stage.issued.request_id, destination_email: destination.trim(), password: typed, code: code.trim() }).then(
+    const written = message.trim();
+    sendEmailShare({
+      request_id: stage.issued.request_id,
+      destination_email: destination.trim(),
+      password: typed,
+      code: code.trim(),
+      ...(written === '' ? {} : { message: written }),
+    }).then(
       (share) => {
         end();
         if (shown.current) {
@@ -240,6 +248,10 @@ export function EmailShareDialog({
 
   // Escape closes; Tab goes round the dialog's own controls.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Escape that puts an input method's suggestions away is not the dialog's.
+    if (event.nativeEvent.isComposing) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -355,6 +367,24 @@ export function EmailShareDialog({
                     setDestination(event.target.value);
                   }}
                 />
+              </div>
+              <div className="field">
+                <label htmlFor={`${fieldId}-message`}>Message to the recipient (optional)</label>
+                <textarea
+                  id={`${fieldId}-message`}
+                  className="form-control email-share-message"
+                  name="message"
+                  rows={4}
+                  maxLength={MAX_MESSAGE_CHARACTERS}
+                  aria-describedby={`${fieldId}-message-help`}
+                  value={message}
+                  onChange={(event) => {
+                    setMessage(event.target.value);
+                  }}
+                />
+                <p id={`${fieldId}-message-help`} className="form-hint mb-0">
+                  Plain text, shown in the email with the download link. {message.length} of {MAX_MESSAGE_CHARACTERS} characters.
+                </p>
               </div>
               <div className="field">
                 <label htmlFor={`${fieldId}-password`}>Your password</label>

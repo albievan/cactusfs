@@ -187,6 +187,56 @@ describe('the Email dialog', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('sends what is written to the recipient, trimmed, with its line breaks', async () => {
+    const api = bucketWithAFile({
+      'GET /email-shares/availability': available(),
+      'POST /email-shares/codes': () => json(202, { request_id: 'req-1', expires_at: EXPIRES, sent_to: 'a***@example.com' }),
+      'POST /email-shares': () => json(202, shareOf()),
+      'GET /email-shares/sh-1': () => json(200, shareOf()),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await openTheDialogAndAskForACode();
+    const message = within(dialog()).getByLabelText('Message to the recipient (optional)');
+    expect(message.tagName).toBe('TEXTAREA');
+    expect(message.getAttribute('maxlength')).toBe('1000');
+    fireEvent.change(message, { target: { value: ' Hi Bob,\nas promised. ' } });
+    expect(within(dialog()).getByText(/22 of 1000 characters/)).toBeDefined();
+    fillIn();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send' }));
+    await within(dialog()).findByText(/Packing report.pdf/);
+    const [sent] = api.callsTo('POST', '/email-shares');
+    expect((JSON.parse(sent?.body ?? 'null') as { message?: string }).message).toBe('Hi Bob,\nas promised.');
+  });
+
+  it('stays open when Escape ends the composition of an input method', async () => {
+    bucketWithAFile({
+      'GET /email-shares/availability': available(),
+      'POST /email-shares/codes': () => json(202, { request_id: 'req-1', expires_at: EXPIRES, sent_to: 'a***@example.com' }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await openTheDialogAndAskForACode();
+    const message = within(dialog()).getByLabelText('Message to the recipient (optional)');
+    fireEvent.keyDown(message, { key: 'Escape', isComposing: true });
+    expect(screen.queryByRole('dialog')).not.toBeNull();
+    fireEvent.keyDown(message, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps the message when the send is refused', async () => {
+    bucketWithAFile({
+      'GET /email-shares/availability': available(),
+      'POST /email-shares/codes': () => json(202, { request_id: 'req-1', expires_at: EXPIRES, sent_to: 'a***@example.com' }),
+      'POST /email-shares': () => refusal(400, 'InvalidArgument', 'Invalid argument'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await openTheDialogAndAskForACode();
+    fireEvent.change(within(dialog()).getByLabelText('Message to the recipient (optional)'), { target: { value: 'Hi Bob' } });
+    fillIn();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send' }));
+    expect((await within(dialog()).findByRole('alert')).textContent).toContain('Check the destination email address and the message');
+    expect((within(dialog()).getByLabelText('Message to the recipient (optional)') as HTMLTextAreaElement).value).toBe('Hi Bob');
+  });
+
   it('says a share that failed', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     bucketWithAFile({

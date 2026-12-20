@@ -179,6 +179,7 @@ func sendShare(ctx context.Context, t *testing.T, c *clustertest.Cluster, sink *
 	code := mailedSecret(ctx, t, c, sink, skip, "sender@example.com", shareCodeInMail)
 	status, _, body, err = gridCall(ctx, c, "node2", session.headers(), http.MethodPost, "/email-shares", map[string]any{
 		"request_id": issued.RequestID, "destination_email": recipient, "password": password, "code": code,
+		"message": "Dear recipient,\nas promised.",
 	})
 	if err != nil || status != http.StatusAccepted {
 		t.Fatalf("the send through node2 = %d %s (%v)", status, body, err)
@@ -193,6 +194,8 @@ func sendShare(ctx context.Context, t *testing.T, c *clustertest.Cluster, sink *
 		status, _, body, err := gridCall(ctx, c, "node3", session.headers(), http.MethodGet, "/email-shares/"+made.ID, nil)
 		return err == nil && status == http.StatusOK && bytes.Contains(body, []byte(`"status":"sent"`))
 	})
+	// The sender's words come with the link, quoted.
+	mailedSecret(ctx, t, c, sink, skip, recipient, regexp.MustCompile(`(> as promised\.)`))
 	return made.ID, mailedSecret(ctx, t, c, sink, skip, recipient, shareTokenInMail), mailedSecret(ctx, t, c, sink, skip, recipient, shareOTPInMail)
 }
 

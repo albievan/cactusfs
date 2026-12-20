@@ -51,8 +51,9 @@ one-time link - at entry schema 16 (ADR-0051), is implemented (PLAN Goal AT; sch
 "Sending a file by email" in section 5, the endpoints in section 6), with the console's
 Email button, the recipient's page, Settings › Sharing and the list of shares; no
 published release has it. AS and AT ship together as 0.13.0, whose upgrade is from
-0.12.0 (schema 14) to schema 16. This tree is 0.13.0 (`internal/buildinfo/VERSION`,
-from 2026-12-20). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+0.12.0 (schema 14) to schema 16. This tree is 0.14.0 (`internal/buildinfo/VERSION`,
+from 2026-12-20), which adds the sender's message to the recipient (PLAN Goal AU) and no
+schema. The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no
@@ -1567,7 +1568,9 @@ four at a time.
   message, the one-time password are mailed (`internal/domain/mail`, branded with the
   mark and the version). A failure marks the share failed and discards the package.
   The one-time password and the link's token are forgotten once mailed; only hashes are
-  kept.
+  kept. What the sender wrote to the recipient (`message`, optional, plain text of at most
+  1000 characters, `share.NormaliseMessage`) goes the same way: it is quoted in the link's
+  email alone and is in no record, log or audit detail but its length.
 - **The recipient** (`app.ReceiveService`) has no account. The link
   (`<console_url>/#/receive?token=`, the token in the fragment) and the one-time
   password authenticate a share principal that the single authorizer allows

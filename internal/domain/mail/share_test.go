@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/share"
 )
 
 // goldenMessages are the messages as they are pinned: a change of their
@@ -227,6 +228,45 @@ func TestShareMessagesGolden(t *testing.T) {
 	}
 }
 
+// TestTheSendersMessage: what the sender wrote is in both parts of the
+// link's message, quoted under their name, escaped and never made a link;
+// the one-time password's message does not carry it, and no message has a
+// quotation when they wrote nothing.
+func TestTheSendersMessage(t *testing.T) {
+	t.Parallel()
+	facts := shareOf
+	facts.Message = "Hi Bob,\n\nthe <b>report</b> & more: https://example.net/x\n--=_cactusfs_alternative_11a7\n.\nDownload it here:"
+	m, err := ShareLinkMessage(settings, brand, "bob@example.org", token, facts, "11a7", sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := parse(t, m.Data)
+	quoted := "Message from alice:\n\n> Hi Bob,\n>\n> the <b>report</b> & more: https://example.net/x\n" +
+		"> --=_cactusfs_alternative_11a7\n> .\n> Download it here:\n\nFile:"
+	if !strings.Contains(strings.ReplaceAll(p.text, "\r\n", "\n"), quoted) {
+		t.Errorf("the text does not quote the message:\n%s", p.text)
+	}
+	if !strings.Contains(p.html, "Message from alice:") || !strings.Contains(p.html, "Hi Bob,<br><br>the &lt;b&gt;") ||
+		!strings.Contains(p.html, "the &lt;b&gt;report&lt;/b&gt; &amp; more: https://example.net/x") {
+		t.Errorf("the HTML does not show the message escaped:\n%s", p.html)
+	}
+	if p.partCount != 4 || strings.Count(p.html, "href=") != 1 {
+		t.Errorf("%d parts and %d links", p.partCount, strings.Count(p.html, "href="))
+	}
+	second, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, facts, "0b75", sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parse(t, second.Data); strings.Contains(got.text, "Hi Bob") || strings.Contains(got.html, "Hi Bob") {
+		t.Error("the one-time password's message carries the sender's message")
+	}
+	for name, m := range shareMessages(t) {
+		if got := parse(t, m.Data); strings.Contains(got.text, "Message from") || strings.Contains(got.html, "Message from") {
+			t.Errorf("%s introduces a message when there is none", name)
+		}
+	}
+}
+
 // TestNoRemoteResources: the HTML of a message names no address but the
 // mark's Content-ID and a share's link - no remote image, style sheet,
 // font or script.
@@ -339,6 +379,14 @@ func TestShareMessagesRefuse(t *testing.T) {
 			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.Size = -1 }), "ab", sentAt)
 			return err
 		},
+		"a message not as normalised": func() error {
+			_, err := ShareLinkMessage(settings, brand, "bob@example.org", token, with(func(f *ShareFacts) { f.Message = "a\r\nb" }), "ab", sentAt)
+			return err
+		},
+		"a message with a control": func() error {
+			_, err := ShareLinkMessage(settings, brand, "bob@example.org", token, with(func(f *ShareFacts) { f.Message = "a\x1bb" }), "ab", sentAt)
+			return err
+		},
 		"a link of two days": func() error {
 			_, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, with(func(f *ShareFacts) { f.Life = 48 * time.Hour }), "ab", sentAt)
 			return err
@@ -429,6 +477,44 @@ func FuzzShareMessageHeaders(f *testing.F) {
 		}
 		if got, want := strings.Count(p.html, "<"), strings.Count(parse(t, base.Data).html, "<"); got != want {
 			t.Fatalf("the HTML has %d '<', the message of a plain name %d", got, want)
+		}
+	})
+}
+
+// FuzzSendersMessage: whatever the sender writes, the link's message has
+// the headers and the parts it is built with, and the text escaped in its
+// HTML.
+func FuzzSendersMessage(f *testing.F) {
+	for _, message := range []string{
+		"Hello", "a\nBcc: x@y.z\n\nb", "<script>alert(1)</script>", "{{.Link}}", "\n.\n", "--=_cactusfs_related_ab--", strings.Repeat("é", 1000),
+	} {
+		f.Add(message)
+	}
+	plain := shareOf
+	plain.Message = "x"
+	base, err := ShareLinkMessage(settings, brand, "bob@example.org", token, plain, "ab", sentAt)
+	if err != nil {
+		f.Fatal(err)
+	}
+	tags := strings.Count(parse(f, base.Data).html, "<")
+	f.Fuzz(func(t *testing.T, message string) {
+		normal, err := share.NormaliseMessage(message)
+		if err != nil || normal == "" {
+			return
+		}
+		facts := shareOf
+		facts.Message = normal
+		m, err := ShareLinkMessage(settings, brand, "bob@example.org", token, facts, "ab", sentAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := parse(t, m.Data)
+		if len(p.header) != 7 || p.partCount != 4 || !bytes.Equal(p.image, logo) {
+			t.Fatalf("%d headers and %d parts", len(p.header), p.partCount)
+		}
+		// A line break is a <br>, and nothing else of it is a tag.
+		if got, want := strings.Count(p.html, "<"), tags+strings.Count(normal, "\n"); got != want {
+			t.Fatalf("the HTML has %d '<', want %d", got, want)
 		}
 	})
 }

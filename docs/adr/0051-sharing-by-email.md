@@ -236,8 +236,22 @@ exists.
      - that the link works for one download;
      - which tools open AES ZIP files (`mail.ToolsSentence`);
      - "CactusFS <version>" in the footer.
-   - **What they never carry:** free text of the sender's, and the sender's address
-     (open question 117).
+   - **What they never carry:** the sender's address (open question 117).
+   - **The sender's message (Albie, 2026-12-20, PLAN Goal AU; it replaces "no free text of
+     the sender's").** The sender may write to the recipient: `message` of `POST
+     /email-shares`, plain text of at most 1000 characters (`share.NormaliseMessage`: UTF-8,
+     line breaks made line feeds, no other control character but the tab; characters that
+     override the direction of text are taken out).
+     - Only the link's email shows it, under "Message from <user>:", as a quotation ("> "
+       before each line of the text part, a bordered block in the HTML), so that it does not
+       read as words of the product's. It is escaped, and never made a link here
+       (`TestTheSendersMessage`, `FuzzSendersMessage`).
+     - It is held in memory beside the one-time password until it is mailed, and kept
+       nowhere: not in the share's record, the log or the audit trail, which says only
+       `message_characters`. So entry schema 16 does not change.
+     - **Rolling upgrade.** A node of 0.13.0 ignores `message`: until every node runs
+       0.14.0, a send it answers mails the file without it. No metadata level gates it; the
+       window is the upgrade's, and a deployment of one node has none.
    - **MIME structure.** `multipart/related` holds a `multipart/alternative` of a
      quoted-printable text part and an HTML part, plus the mark as `image/png`, inline,
      `Content-ID: <mark@cactusfs>`. The HTML shows it by `cid:`; no remote URL is named but

@@ -210,6 +210,7 @@ func TestEmailSharesOverHTTP(t *testing.T) {
 	}
 	r = f.do(s.asCarol(call{method: "POST", path: "/email-shares", body: map[string]any{
 		"request_id": issued.RequestID, "destination_email": "bob@example.org", "password": "carol-password-MARKED-41ad", "code": code,
+		"message": "Dear Bob,\nhere it is.",
 	}}))
 	if r.status != http.StatusAccepted {
 		t.Fatalf("a send = %d %s", r.status, r.body)
@@ -217,6 +218,7 @@ func TestEmailSharesOverHTTP(t *testing.T) {
 	r.decode(t, &made)
 	token := findInMail(t, f, "bob@example.org", tokenInMail)
 	otp := findInMail(t, f, "bob@example.org", otpInMail)
+	findInMail(t, f, "bob@example.org", regexp.MustCompile(`(> here it is\.)`))
 
 	stranger := f.Client()
 	inspect := f.do(call{method: "POST", path: "/email-shares/receive", client: stranger, body: map[string]any{"token": token}})
@@ -284,7 +286,7 @@ func TestEmailSharesOverHTTP(t *testing.T) {
 		t.Errorf("carol's shares = %v", list.Shares)
 	}
 	// Nothing secret in the logs or the trail.
-	for _, secret := range []string{code, token, otp, ticket.Ticket, "carol-password-MARKED-41ad"} {
+	for _, secret := range []string{code, token, otp, ticket.Ticket, "carol-password-MARKED-41ad", "here it is."} {
 		if strings.Contains(f.logs.String(), secret) {
 			t.Errorf("the log holds a secret %.4s...", secret)
 		}

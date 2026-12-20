@@ -636,6 +636,56 @@ func TestSendBuildsAndMails(t *testing.T) {
 	}
 }
 
+// TestSendMailsTheSendersMessage: what the sender writes is mailed with the
+// link alone; the audit trail says how long it was and never what it said;
+// one that is not plain text is refused before the code is looked at, which
+// still works after.
+func TestSendMailsTheSendersMessage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	issued, code := f.requestCode(ctx, t, "alice")
+	in := app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: alicePassword, Code: code}
+	for _, refused := range []string{strings.Repeat("x", share.MaxMessageCharacters+1), "a\x00b"} {
+		in.Message = refused
+		if _, err := f.svc.Send(ctx, f.principal(t, "alice"), "alice-token", in); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Fatalf("a message of %d bytes = %v", len(refused), err)
+		}
+	}
+	in.Message = "  Dear Bob,\r\nthe MARKED-e1 figures.  "
+	if _, err := f.svc.Send(ctx, f.principal(t, "alice"), "alice-token", in); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	f.svc.Wait()
+	sent := f.mailer.Sent()
+	if len(sent) != 3 {
+		t.Fatalf("%d messages", len(sent))
+	}
+	link := strings.ReplaceAll(textOf(t, sent[1]), "\r\n", "\n")
+	if !strings.Contains(link, "Message from alice:\n\n> Dear Bob,\n> the MARKED-e1 figures.\n") {
+		t.Errorf("the link's message does not carry what alice wrote:\n%s", link)
+	}
+	if strings.Contains(textOf(t, sent[2]), "MARKED-e1") {
+		t.Error("the one-time password's message carries what alice wrote")
+	}
+	records, err := f.shares.ListAudit(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := false
+	for _, r := range records {
+		counted = counted || r.Details["message_characters"] == "32"
+		for key, value := range r.Details {
+			if strings.Contains(value, "MARKED-e1") {
+				t.Errorf("the audit trail holds what alice wrote, as %s", key)
+			}
+		}
+	}
+	if !counted {
+		t.Error("the audit trail does not say that a message was sent along")
+	}
+}
+
 // TestAFailedBuildFailsTheShare: a package that cannot be sealed, or emails
 // that cannot be sent, leave the share failed and no package referenced.
 func TestAFailedBuildFailsTheShare(t *testing.T) {

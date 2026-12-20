@@ -2705,6 +2705,13 @@ export interface components {
              * @description The security code mailed to the caller, 8 digits.
              */
             code: string;
+            /**
+             * @description What the caller writes to the recipient, if anything: plain text of at most 1000 characters, with
+             *     line breaks and tabs and no other control character; characters that override the direction of text
+             *     are taken out. It is shown in the email that carries the link,
+             *     as a quotation under the caller's user name. It is not kept: the audit trail says only how long it was.
+             */
+            message?: string;
         };
         /**
          * @description Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
@@ -9293,7 +9300,7 @@ export interface operations {
                     "application/json": components["schemas"]["EmailShare"];
                 };
             };
-            /** @description A destination that is not an email address. */
+            /** @description A destination that is not an email address, or a message that is too long or holds control characters. */
             400: {
                 headers: {
                     [name: string]: unknown;

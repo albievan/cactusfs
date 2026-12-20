@@ -183,8 +183,13 @@ func (o *operations) SendEmailShare(ctx context.Context, request api.SendEmailSh
 		return nil, fmt.Errorf("%w: no body", domain.ErrInvalidArgument)
 	}
 	info := infoOf(ctx)
+	message := ""
+	if request.Body.Message != nil {
+		message = *request.Body.Message
+	}
 	made, err := svc.Send(ctx, who(ctx), info.token, app.SendInput{
 		RequestID: request.Body.RequestId, Destination: request.Body.DestinationEmail, Password: request.Body.Password, Code: request.Body.Code,
+		Message: message,
 	})
 	if err != nil {
 		if errors.Is(err, domain.ErrCredentialNotFound) && errors.Is(err, domain.ErrTooManyAttempts) {

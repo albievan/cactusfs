@@ -19,9 +19,12 @@ import (
 // password to the recipient, in two messages so that a message forwarded,
 // indexed or scanned for links never carries both. Each is branded - the
 // mark inline, the name and tagline as text, the product's version in the
-// footer - and has a text part and an HTML part that say the same. There is
-// no free text of the sender's: every word is fixed here but the sender's
-// user name and the file's name and sizes, which are validated and escaped.
+// footer - and has a text part and an HTML part that say the same. Every word
+// is fixed here but the sender's user name and the file's name and sizes,
+// which are validated and escaped, and - in the link's message alone - the
+// message the sender wrote (Albie, 2026-12-20): bounded plain text, escaped,
+// never made a link here, and shown as a quotation under the sender's name,
+// so that it does not read as words of the product's.
 
 // Brand is how the messages name and show the product.
 type Brand struct {
@@ -90,6 +93,10 @@ type ShareFacts struct {
 	// from the moment the messages are sent.
 	ExpiresAt time.Time
 	Life      time.Duration
+	// Message is what the sender wrote to the recipient, as
+	// share.NormaliseMessage returns it; empty when they wrote nothing. The
+	// link's message alone shows it.
+	Message string
 }
 
 func (f ShareFacts) validate() error {
@@ -107,6 +114,9 @@ func (f ShareFacts) validate() error {
 	}
 	if f.Life < share.MinLinkTTL || f.Life > share.MaxLinkTTL || f.ExpiresAt.IsZero() {
 		return fmt.Errorf("%w: a link works %s to %s", domain.ErrInvalidArgument, share.MinLinkTTL, share.MaxLinkTTL)
+	}
+	if normal, err := share.NormaliseMessage(f.Message); err != nil || normal != f.Message {
+		return fmt.Errorf("%w: a sender's message is as share.NormaliseMessage writes it", domain.ErrInvalidArgument)
 	}
 	return nil
 }
@@ -184,8 +194,8 @@ func ShareCodeMessage(s Settings, b Brand, user, to, code, fileName, messageID s
 }
 
 // ShareLinkMessage is the first message to the recipient: who sent what,
-// and the one-time link to download it. The one-time password follows in
-// a message of its own.
+// what they wrote, if anything, and the one-time link to download it. The
+// one-time password follows in a message of its own.
 func ShareLinkMessage(s Settings, b Brand, to, token string, f ShareFacts, messageID string, now time.Time) (Message, error) {
 	if err := checkEnvelope(s, b, to, messageID); err != nil {
 		return Message{}, err
@@ -204,25 +214,36 @@ func ShareLinkMessage(s Settings, b Brand, to, token string, f ShareFacts, messa
 	text := []string{
 		f.Sender + " sent you a file with " + b.Product + ".",
 		"",
-		"File:    " + f.FileName + ", " + sizeText(f.Size),
-		"Package: " + f.ArchiveName + ", " + sizeText(f.ArchiveSize) + ", a ZIP file encrypted with AES-256",
+	}
+	if f.Message != "" {
+		text = append(text, messageFrom(f.Sender), "")
+		for _, l := range messageLines(f.Message) {
+			text = append(text, strings.TrimRight("> "+l, " \t"))
+		}
+		text = append(text, "")
+	}
+	text = append(text,
+		"File:    "+f.FileName+", "+sizeText(f.Size),
+		"Package: "+f.ArchiveName+", "+sizeText(f.ArchiveSize)+", a ZIP file encrypted with AES-256",
 		"",
 		"Download it here:",
 		"",
 		link,
 		"",
-		OneDownloadSentence + " It expires " + until + ".",
+		OneDownloadSentence+" It expires "+until+".",
 		"",
-		"A one-time password comes in a second email. " + SamePasswordSentence,
+		"A one-time password comes in a second email. "+SamePasswordSentence,
 		"",
 		ToolsSentence,
 		"",
-		"If you did not expect a file from " + f.Sender + ", do not open the link.",
-	}
+		"If you did not expect a file from "+f.Sender+", do not open the link.",
+	)
 	return render(b, branded{
 		from: s.From, to: to, subject: f.Sender + " sent you " + f.FileName + " with " + b.Product, messageID: messageID, now: now,
 	}, text, page{
-		Heading: f.Sender + " sent you a file",
+		Heading:     f.Sender + " sent you a file",
+		MessageFrom: messageFrom(f.Sender),
+		Message:     messageLines(f.Message),
 		Facts: []fact{
 			{"File", f.FileName + ", " + sizeText(f.Size)},
 			{"Package", f.ArchiveName + ", " + sizeText(f.ArchiveSize) + ", a ZIP file encrypted with AES-256"},
@@ -284,6 +305,18 @@ func SharePasswordMessage(s Settings, b Brand, to, otp string, f ShareFacts, mes
 	})
 }
 
+// messageFrom introduces what a sender wrote.
+func messageFrom(sender string) string { return "Message from " + sender + ":" }
+
+// messageLines is what a sender wrote, line by line; none when they wrote
+// nothing.
+func messageLines(message string) []string {
+	if message == "" {
+		return nil
+	}
+	return strings.Split(message, "\n")
+}
+
 // untilText is when a link expires: an absolute time in UTC and how long
 // from the messages.
 func untilText(f ShareFacts) string {
@@ -326,9 +359,14 @@ func sizeText(n int64) string {
 type page struct {
 	Product, Version string
 	Heading          string
-	Facts            []fact
-	Link, LinkLabel  string
-	Lines            []line
+	// Message is the lines of what the sender wrote, MessageFrom the line
+	// above them. Each ends in a <br>: not every mail client keeps the line
+	// breaks of white-space:pre-wrap.
+	MessageFrom     string
+	Message         []string
+	Facts           []fact
+	Link, LinkLabel string
+	Lines           []line
 }
 
 type fact struct{ Name, Value string }
@@ -380,6 +418,10 @@ const pageTemplate = `<!DOCTYPE html>
 </td></tr>
 <tr><td style="padding:28px 24px 8px 24px;">
 <h1 style="margin:0 0 16px 0;font-size:22px;color:#163B2C;">{{.Heading}}</h1>
+{{- if .Message}}
+<p style="margin:0 0 6px 0;font-size:13px;font-weight:700;color:#2E6B4E;">{{.MessageFrom}}</p>
+<p style="margin:0 0 20px 0;padding:4px 0 4px 14px;border-left:4px solid #D9C39A;font-size:15px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{{range $i, $l := .Message}}{{if $i}}<br>{{end}}{{$l}}{{end}}</p>
+{{- end}}
 {{- if .Facts}}
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 16px 0;font-size:15px;">
 {{- range .Facts}}

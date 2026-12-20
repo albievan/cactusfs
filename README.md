@@ -2376,8 +2376,8 @@ account included - as an encrypted ZIP behind a one-time link
 
 - **Sending.** The **Email** button beside **Download** on an object's row opens a
   dialog. **Send a security code to a\*\*\*@...** mails an 8-digit code to the address
-  of your own user. Then type the destination address, your password and the code, and
-  **Send**. A wrong password or a wrong code gets one answer that does not say which,
+  of your own user. Then type the destination address, a message to the recipient if you
+  want one, your password and the code, and **Send**. A wrong password or a wrong code gets one answer that does not say which,
   and is recorded; five wrong codes cancel the code, and too many wrong passwords end the
   session. The dialog then follows the share: preparing, sent, or failed.
 - **Who may.** `s3:ShareByEmail` and read access on the object
@@ -2393,6 +2393,13 @@ account included - as an encrypted ZIP behind a one-time link
   share is revoked. The recipient gets two emails, branded with the logo and the
   version: the link, then the one-time password. Both say: *use this same one-time
   password twice: to authorize the download, and to open (decompress) the ZIP file.*
+- **Your message.** Optional plain text of up to 1000 characters, line breaks included.
+  It is shown in the email that carries the link, as a quotation under your user name. An
+  address typed in it is not made a link by CactusFS, though a mail program may do so. The
+  message is not stored: the audit trail says only how many characters it had. Through the
+  API it is `message` of `POST /api/v1/email-shares`. While a cluster is being upgraded
+  from 0.13.0, a node not yet upgraded leaves the message out: write one once every node
+  runs 0.14.0.
 - **Receiving.** The link opens the console's recipient page, with no sign-in. Type the
   one-time password (any case, dashes optional) and **Download**. The link works for
   one complete download; a download that breaks can be tried again while the link

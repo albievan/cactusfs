@@ -1896,6 +1896,12 @@ type EmailShareSend struct {
 	// DestinationEmail Any email address; it need not be a user's.
 	DestinationEmail string `json:"destination_email"`
 
+	// Message What the caller writes to the recipient, if anything: plain text of at most 1000 characters, with
+	// line breaks and tabs and no other control character; characters that override the direction of text
+	// are taken out. It is shown in the email that carries the link,
+	// as a quotation under the caller's user name. It is not kept: the audit trail says only how long it was.
+	Message *string `json:"message,omitempty"`
+
 	// Password The password of the session's user, typed again.
 	Password  string `json:"password"`
 	RequestId string `json:"request_id"`

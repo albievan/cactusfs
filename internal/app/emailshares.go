@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
@@ -428,8 +430,11 @@ func (s *EmailShareService) mailCode(ctx context.Context, p iam.Principal, setti
 type SendInput struct {
 	RequestID   string
 	Destination string
-	Password    string
-	Code        string
+	// Message is what the sender writes to the recipient, if anything
+	// (share.NormaliseMessage). It is mailed with the link and kept nowhere.
+	Message  string
+	Password string
+	Code     string
 }
 
 // Send sends the object version of a code request to a destination. The
@@ -454,6 +459,10 @@ type SendInput struct {
 func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionToken string, in SendInput) (share.Share, error) {
 	destination := strings.TrimSpace(in.Destination)
 	if err := iam.ValidateEmail(destination); err != nil {
+		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
+	}
+	message, err := share.NormaliseMessage(in.Message)
+	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}
 	if err := s.refuseLocked(ctx, p); err != nil {
@@ -512,9 +521,15 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}
-	record := s.cfg.Auditor.Record(p, iam.ActionShareByEmail, resource, audit.Succeeded, map[string]string{
+	secrets.message = message
+	details := map[string]string{
 		"step": "sent by email", "share": made.ID, "request": code.ID, "version": code.Object.VersionID, "destination": destination,
-	})
+	}
+	if message != "" {
+		// That there was one, and how long: never what it said.
+		details["message_characters"] = strconv.Itoa(utf8.RuneCountInString(message))
+	}
+	record := s.cfg.Auditor.Record(p, iam.ActionShareByEmail, resource, audit.Succeeded, details)
 	created, err := s.cfg.Shares.CreateShare(ctx, made, code.ID, record)
 	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
@@ -585,11 +600,12 @@ func (s *EmailShareService) judge(ctx context.Context, p iam.Principal, sessionT
 	return nil
 }
 
-// shareSecrets are what the recipient is mailed: the one-time password and
-// the link's token. They are not kept.
+// shareSecrets are what the recipient is mailed and nothing keeps: the
+// one-time password, the link's token and what the sender wrote to them.
 type shareSecrets struct {
-	otp   string
-	token string
+	otp     string
+	token   string
+	message string
 }
 
 // newShare makes the secrets and the record of a share.
@@ -657,6 +673,7 @@ func (s *EmailShareService) build(ctx context.Context, p iam.Principal, sh share
 	facts := mail.ShareFacts{
 		Sender: sh.SenderUser, FileName: fileName(sh.Object.Key), ArchiveName: share.ArchiveFileName(sh.Object.Key),
 		Size: sh.Size, ArchiveSize: sh.ArchiveSize, ExpiresAt: marked.ExpiresAt, Life: marked.ExpiresAt.Sub(marked.SentAt),
+		Message: secrets.message,
 	}
 	if err := s.mailRecipient(ctx, mailSettings, sh.DestinationEmail, secrets, facts, now); err != nil {
 		s.fail(ctx, p, sh, "the emails could not be sent", err)

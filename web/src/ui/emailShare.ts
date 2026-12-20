@@ -50,6 +50,9 @@ export function tryAgainIn(error: ApiError): string {
 export const SHARING_UNAVAILABLE =
   'Sending files by email is not available right now: it was turned off under Settings › Sharing, email is not set up, or the deployment is being upgraded.';
 
+/** The longest message to a recipient, as the API's contract has it. */
+export const MAX_MESSAGE_CHARACTERS = 1000;
+
 /** What is said of a request that never reached the server, or whose answer was lost. */
 const NOT_REACHED = 'The server could not be reached. Check your connection and try again.';
 
@@ -125,7 +128,10 @@ export function sendProblem(error: unknown): ApiError | Error {
   }
   switch (error.problem.status) {
     case 400:
-      return worded(error, 'Check the destination email address: it was not accepted.');
+      return worded(
+        error,
+        `Check the destination email address and the message: one of them was not accepted. A message is plain text of at most ${String(MAX_MESSAGE_CHARACTERS)} characters.`,
+      );
     case 401:
       return worded(error, 'Your session has ended - after too many wrong passwords, or for another reason. Nothing was sent.');
     case 403:
