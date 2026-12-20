@@ -115,7 +115,9 @@ export function codeProblem(error: unknown, maxObjectBytes?: number): ApiError |
 
 /**
  * Why a file was not sent (`POST /email-shares`), in plain words. A wrong
- * password and a wrong code are one answer of the API, and are one here.
+ * password, a wrong code, and a request the API does not know or that is
+ * another user's - purged after a day, say - are one answer of the API
+ * (403), and are one here; a new code is the way on from any of them.
  */
 export function sendProblem(error: unknown): ApiError | Error {
   if (!(error instanceof ApiError)) {
@@ -131,7 +133,7 @@ export function sendProblem(error: unknown): ApiError | Error {
         ? error
         : worded(
             error,
-            'The password or the security code is not right. Check both and try again. Too many wrong passwords end your session, and five wrong codes cancel the code.',
+            'The password or the security code is not right. Check both and try again, or ask for a new code. Too many wrong passwords end your session, and five wrong codes cancel the code.',
           );
     case 410:
       return worded(

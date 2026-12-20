@@ -322,6 +322,43 @@ describe('the Email dialog', () => {
     expect(within(dialog()).getByRole('button', { name: 'Send a new code' })).toBeDefined();
   });
 
+  it('gives the one refusal (403) for a request the API does not know or that is not the caller\'s, and a new code goes on', async () => {
+    let issued = 0;
+    const api = bucketWithAFile({
+      'GET /email-shares/availability': available(),
+      'POST /email-shares/codes': () => {
+        issued += 1;
+        return json(202, { request_id: `req-${String(issued)}`, expires_at: EXPIRES, sent_to: 'a***@example.com' });
+      },
+      // req-1 was purged, or is another user's: the API answers it as a wrong code, never as a gone one (410).
+      'POST /email-shares': () => refusal(403, 'AccessDenied', 'Access denied'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await openTheDialogAndAskForACode();
+    fillIn();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send' }));
+    const alert = await within(dialog()).findByRole('alert');
+    expect(alert.textContent).toContain('The password or the security code is not right');
+    expect(alert.textContent).toContain('ask for a new code');
+    expect(alert.textContent).not.toMatch(/no such request|another user|expired|used already/);
+    // The code typed stays: the answer does not say the code was what was wrong.
+    expect((within(dialog()).getByLabelText('Security code') as HTMLInputElement).value).toBe('12345678');
+
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send a new code' }));
+    await waitFor(() => {
+      expect(api.callsTo('POST', '/email-shares/codes')).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(within(dialog()).queryByRole('alert')).toBeNull();
+    });
+    typeInto('Your password', 'the password of alice');
+    typeInto('Security code', '87654321');
+    api.on({ 'POST /email-shares': () => json(202, shareOf()) });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Send' }));
+    await within(dialog()).findByText(/Packing report.pdf/);
+    expect(JSON.parse(api.callsTo('POST', '/email-shares')[1]?.body ?? 'null')).toMatchObject({ request_id: 'req-2', code: '87654321' });
+  });
+
   it('says when a code may be asked for again (429)', async () => {
     bucketWithAFile({
       'GET /email-shares/availability': available(),
