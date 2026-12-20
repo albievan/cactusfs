@@ -409,7 +409,16 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 // domain's, written first (PLAN AC.1, AM.1), and the walk must not reach
 // them until the step that asks them takes them off this list.
 func askedLater() map[iam.Action]string {
-	return map[iam.Action]string{}
+	// Sending a file by email (PLAN Goal AT): the catalogue is AT.3's, the
+	// use cases are AT.8's and AT.9's.
+	return map[iam.Action]string{
+		iam.ActionShareByEmail:       "PLAN AT.8 (EmailShareService.RequestCode and Send)",
+		iam.ActionGetSharingSettings: "PLAN AT.8 (SharingSettingsService.Get)",
+		iam.ActionPutSharingSettings: "PLAN AT.8 (SharingSettingsService.Put)",
+		iam.ActionListEmailShares:    "PLAN AT.9 (EmailShareService.List)",
+		iam.ActionGetEmailShare:      "PLAN AT.9 (EmailShareService.Get)",
+		iam.ActionRevokeEmailShare:   "PLAN AT.9 (EmailShareService.Revoke)",
+	}
 }
 
 // askedByAdapters are the actions of the catalogue that no use case asks -

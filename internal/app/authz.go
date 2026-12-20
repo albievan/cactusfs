@@ -87,11 +87,12 @@ func (a *Authorizer) WithSubBuckets(source ports.BucketAccessReader) *Authorizer
 
 // bindsPolicies reports whether the policies of buckets and sub-buckets
 // have a say in a request: one of the S3 API about a bucket, by somebody
-// such a policy binds. The root identity, a node and a service are bound by
-// none; a caller who has not authenticated is.
+// such a policy binds. The root identity, a node, a service and the
+// recipient of a file sent by email (a share principal, ADR-0051) are bound
+// by none; a caller who has not authenticated is.
 func bindsPolicies(req iam.Request) bool {
 	return req.Resource.Bucket != "" && !req.Principal.Root && req.Principal.NodeID == "" &&
-		req.Principal.Service == "" && strings.HasPrefix(string(req.Action), "s3:")
+		req.Principal.Service == "" && req.Principal.Share == "" && strings.HasPrefix(string(req.Action), "s3:")
 }
 
 // bound reports whether the policy of a bucket has a say in a request.

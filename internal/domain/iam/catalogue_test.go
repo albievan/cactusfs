@@ -164,7 +164,10 @@ func TestCatalogueHoldsEveryAction(t *testing.T) {
 		if grantable {
 			declared = append(declared, c.value)
 		}
-		if c.action && !grantable && !strings.HasPrefix(c.value, "cluster:") {
+		// share:Receive is the capability of a file sent by email
+		// (ADR-0051): no policy grants it, and Decide gives it to a share
+		// principal alone.
+		if c.action && !grantable && !strings.HasPrefix(c.value, "cluster:") && c.value != string(iam.ActionReceiveShare) {
 			t.Errorf("the action %s (%s) is neither grantable nor a cluster action", c.name, c.value)
 		}
 	}

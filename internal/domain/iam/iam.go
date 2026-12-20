@@ -126,7 +126,26 @@ const (
 	// of one of another deployment. It is granted as ActionReplicateObject
 	// is.
 	ActionReplicateDelete Action = "s3:ReplicateDelete"
+	// ActionShareByEmail allows sending an object version by email, as a
+	// package under a one-time password, to any address (PLAN Goal AT,
+	// ADR-0051). It is asked on the object, together with s3:GetObject (or
+	// s3:GetObjectVersion). Its name begins with neither Get nor Put and
+	// holds no "Object", so that no grant of "s3:Get*", "s3:Put*" or
+	// "s3:*Object*" gives it: sending a file out of the organisation is a
+	// disclosure channel of its own. "s3:*" gives it, so the built-in
+	// cluster-admin and bucket-admin hold it; read-write and read-only do
+	// not (open question 107).
+	ActionShareByEmail Action = "s3:ShareByEmail"
 )
+
+// ActionReceiveShare is what the recipient of a file sent by email does with
+// the link's token and the one-time password (ADR-0051 item 6, accepted by
+// Albie as open question 105): download the package of one share, asked on
+// the resource Resource{Share: <id>}. It is no action of the catalogue and
+// no policy can name it - a policy names "s3:" and "admin:" actions only -
+// and only a share principal (Principal.Share) of that same share is
+// allowed it, by a rule of Decide.
+const ActionReceiveShare Action = "share:Receive"
 
 // byNameOnly reports whether the action is one that no wildcard grants: an
 // Allow covers it only by naming it, so that no role holds it by having
@@ -208,6 +227,30 @@ const (
 	// ActionCancelActivity allows stopping an activity: the kill switch.
 	// Who started one may stop it without it.
 	ActionCancelActivity Action = "admin:CancelActivity"
+)
+
+// The admin actions of files sent by email (PLAN Goal AT, ADR-0051 items 10
+// and 11). A sender reads and revokes their own shares without them; these
+// cover every share. The reading ones begin with Get or List, so the
+// built-in auditor holds them; none is an S3 action, so "s3:*" - the
+// built-in bucket-admin - gives none.
+const (
+	// ActionListEmailShares allows listing every share - who sent which
+	// object to which address, and when it was downloaded from where -
+	// asked on "email-shares".
+	ActionListEmailShares Action = "admin:ListEmailShares"
+	// ActionGetEmailShare allows reading one share, asked on
+	// "email-share/<id>".
+	ActionGetEmailShare Action = "admin:GetEmailShare"
+	// ActionRevokeEmailShare allows ending a share that is not over, asked
+	// on "email-share/<id>".
+	ActionRevokeEmailShare Action = "admin:RevokeEmailShare"
+	// ActionGetSharingSettings allows reading the deployment's settings of
+	// sharing by email, asked on "sharing-settings".
+	ActionGetSharingSettings Action = "admin:GetSharingSettings"
+	// ActionPutSharingSettings allows changing them: on or off, how long a
+	// link works, the largest object, shares a day, record retention.
+	ActionPutSharingSettings Action = "admin:PutSharingSettings"
 )
 
 // The admin actions of quotas, targets and replication (ADR-0023 to
@@ -376,6 +419,9 @@ type Resource struct {
 	Bucket string
 	// Key is the object key, or empty for bucket-level actions.
 	Key string
+	// Share is the ID of a file sent by email (ADR-0051), the resource of
+	// ActionReceiveShare; empty for anything else. No policy can name it.
+	Share string
 }
 
 // String returns the resource in ARN form.
@@ -383,6 +429,8 @@ func (r Resource) String() string {
 	switch {
 	case r.Node != "":
 		return "arn:cactusfs:cluster:::node/" + r.Node
+	case r.Share != "":
+		return "arn:cactusfs:share:::share/" + r.Share
 	case r.Admin != "":
 		return adminARNPrefix + r.Admin
 	case r.Bucket == "":
@@ -443,6 +491,12 @@ type Principal struct {
 	// and nothing else: Decide says so. Only the session use case sets it;
 	// no API key, node or service is ever locked.
 	LockedSession bool
+	// Share is set, and nothing else is, when the caller is the recipient
+	// of a file sent by email (ADR-0051 item 6): the link's token and the
+	// one-time password of that share authenticated it. Such a principal
+	// may do ActionReceiveShare on that share and nothing else: Decide says
+	// so. It is a capability, not an anonymous caller.
+	Share string
 }
 
 // ServiceLifecycle is the service that carries out the lifecycle rules of
@@ -491,6 +545,9 @@ func (p Principal) Name() string {
 	if p.Service != "" {
 		return "service/" + p.Service
 	}
+	if p.Share != "" {
+		return "share/" + p.Share
+	}
 	if p.NodeID != "" {
 		return "node/" + p.NodeID
 	}
@@ -502,7 +559,7 @@ func (p Principal) Name() string {
 
 // Anonymous reports whether the principal is unauthenticated.
 func (p Principal) Anonymous() bool {
-	return p.AccessKeyID == "" && p.NodeID == "" && p.User == "" && p.Service == ""
+	return p.AccessKeyID == "" && p.NodeID == "" && p.User == "" && p.Service == "" && p.Share == ""
 }
 
 // Request is one authorization question: may Principal perform Action on
@@ -681,6 +738,20 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 		return source, rule, fmt.Errorf("%w: anonymous principal may not %s on %s", domain.ErrAccessDenied, req.Action, req.Resource)
 	}
 	refused := fmt.Errorf("%w: %s may not %s on %s", domain.ErrAccessDenied, req.Principal.Name(), req.Action, req.Resource)
+	if share := req.Principal.Share; share != "" || req.Action == ActionReceiveShare {
+		// The capability of a file sent by email (ADR-0051 item 6): a
+		// share principal is that and nothing else, bound by no policy,
+		// and may receive its own share and nothing more; nobody else -
+		// root included - may receive one. Until the contract names a rule
+		// of its own (PLAN AT.1), the answer is told as RuleNoUser's: a
+		// principal of no user and no policy.
+		p := req.Principal
+		if share != "" && p.AccessKeyID == "" && !p.Root && p.NodeID == "" && p.User == "" && p.Service == "" &&
+			req.Action == ActionReceiveShare && req.Resource == (Resource{Share: share}) {
+			return SourceRule, RuleNoUser, nil
+		}
+		return SourceRule, RuleNoUser, refused
+	}
 	if service := req.Principal.Service; service != "" {
 		// A service is that and nothing else, and is bound by no policy:
 		// what it may do is fixed here.

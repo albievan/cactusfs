@@ -12,6 +12,11 @@
       "text": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":[\"s3:*\"],\"Resource\":[\"*\"],\"Condition\":{\"IpAddress\":{\"aws:SourceIp\":[\"10.0.0.0/8\"]}}}]}"
     },
     {
+      "kind": "identity",
+      "origin": "FuzzParsePolicy seed 9",
+      "text": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:Share*\",\"Resource\":\"arn:aws:s3:::b/*\"}]}"
+    },
+    {
       "kind": "bucket",
       "origin": "FuzzBucketPolicy seed 1",
       "bucket": "site",

@@ -69,6 +69,7 @@ const (
 	groupTargets      = "Targets"
 	groupTagCatalogue = "Tag catalogue"
 	groupUpdates      = "Releases"
+	groupSharing      = "Sharing by email"
 )
 
 // The templates of the resources actions are asked on. A placeholder in
@@ -107,6 +108,9 @@ const (
 	templateUpdates        = adminARNPrefix + "updates"
 	templatePolicyCatalog  = adminARNPrefix + "policy-catalogue"
 	templateAnonymous      = adminARNPrefix + "anonymous"
+	templateEmailShares    = adminARNPrefix + "email-shares"
+	templateEmailShare     = adminARNPrefix + "email-share/{id}"
+	templateSharingSet     = adminARNPrefix + "sharing-settings"
 )
 
 // ResourceKind describes one kind of resource a policy can name.
@@ -153,6 +157,9 @@ func ResourceKinds() []ResourceKind {
 		{"updates", templateUpdates, "the releases of the product and the upgrade of the deployment"},
 		{"policy-catalogue", templatePolicyCatalog, "this catalogue"},
 		{"anonymous", templateAnonymous, "a caller without credentials, as the subject of an explanation of access"},
+		{"email-shares", templateEmailShares, "the files sent by email as a whole: what listing them is asked on"},
+		{"email-share", templateEmailShare, "a file sent by email, by its ID"},
+		{"sharing-settings", templateSharingSet, "the deployment's settings of sending files by email"},
 	}
 }
 
@@ -328,6 +335,8 @@ func s3Entries() []entry {
 		{ActionPutReplication, groupReplication, "Set or remove the replication configuration of a bucket.", bucket, false},
 		{ActionReplicateObject, groupReplication, "Commit a version as the copy of another deployment's, with the ID and time it had there. Granted only by a statement that names it.", []string{templateBucket, templateObject}, false},
 		{ActionReplicateDelete, groupReplication, "Commit a delete marker as the copy of another deployment's. Granted only by a statement that names it.", object, false},
+
+		{ActionShareByEmail, groupSharing, "Send an object by email to any address, as a ZIP file under a one-time password; s3:GetObject is needed as well.", object, false},
 	}
 }
 
@@ -403,6 +412,12 @@ func adminEntries() []entry {
 		{ActionGetUpdates, groupUpdates, "Read the running build, the releases found and how far an upgrade has come.", []string{templateUpdates}, true},
 		{ActionCheckForUpdates, groupUpdates, "Have the node ask the update source for releases now.", []string{templateUpdates}, false},
 		{ActionUpgradeCluster, groupUpdates, "Install a release on every node; needs the password of a console session.", []string{templateUpdates}, false},
+
+		{ActionListEmailShares, groupSharing, "List every file sent by email: sender, path, recipient, when it was downloaded and from where; a sender lists their own without this.", []string{templateEmailShares}, true},
+		{ActionGetEmailShare, groupSharing, "Read a file sent by email; its sender reads it without this.", []string{templateEmailShare}, true},
+		{ActionRevokeEmailShare, groupSharing, "End a file sent by email before it is downloaded; its sender may without this.", []string{templateEmailShare}, false},
+		{ActionGetSharingSettings, groupSharing, "Read the deployment's settings of sending files by email.", []string{templateSharingSet}, true},
+		{ActionPutSharingSettings, groupSharing, "Change the settings of sending files by email: on or off, how long a link works, the largest file, shares a day, record retention.", []string{templateSharingSet}, false},
 	}
 }
 

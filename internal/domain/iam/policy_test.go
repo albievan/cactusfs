@@ -424,6 +424,11 @@ func FuzzParsePolicy(f *testing.F) {
 	f.Add([]byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Effect":"Allow","Action":"s3:*","Resource":"*"}]}`))
 	f.Add([]byte(`{"Version":"2012-10-17","Statement":[{"effect":"Allow","Action":"s3:*","Resource":"*","Condition":{"IpAddress":{}}}]}`))
 	f.Add([]byte(`[]`))
+	// The capability of a file sent by email is named by no policy
+	// (ADR-0051): neither its action nor its resource.
+	f.Add([]byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"share:Receive","Resource":"*"}]}`))
+	f.Add([]byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"arn:cactusfs:share:::share/s1"}]}`))
+	f.Add([]byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:Share*","Resource":"arn:aws:s3:::b/*"}]}`))
 	// A closing brace after the document: refused (PLAN 9.2a).
 	f.Add([]byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}]}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -456,6 +461,10 @@ func FuzzParsePolicy(f *testing.F) {
 		// Deciding with it never panics either.
 		p := iam.Principal{AccessKeyID: "K", User: "u", Policies: []iam.Document{doc}, Boundary: &doc}
 		_ = iam.Decide(iam.Request{Principal: p, Action: iam.ActionGetObject, Resource: iam.Resource{Bucket: "b", Key: "k"}, Now: policyNow})
+		// No policy, whatever it says, gives anybody a share.
+		if iam.Decide(iam.Request{Principal: p, Action: iam.ActionReceiveShare, Resource: iam.Resource{Share: "s1"}, Now: policyNow}) == nil {
+			t.Fatalf("a policy gave a user share:Receive: %s", data)
+		}
 	})
 }
 
