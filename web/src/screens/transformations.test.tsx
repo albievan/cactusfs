@@ -17,6 +17,9 @@ import {
   ruleSentenceOf,
   skipReasonOf,
   transformSentenceOf,
+  sequenceGuideExample,
+  sequenceGuideOf,
+  sequenceGuideTemplate,
   usesVersion4,
   warningOf,
 } from '../ui/transforms';
@@ -28,6 +31,9 @@ import {
   FOLDER_ITEM_NUMBERED,
   LAST_THREE_A_SUB_BUCKET,
   LAST_THREE_IGNORED,
+  GUIDE_BEFORE_NEEDED,
+  GUIDE_TEXT_RULE,
+  SEQUENCE_THEN_ITEM,
   needsLevel15,
   AROUND_TOO_DEEP,
   deepestPathBytes,
@@ -2524,9 +2530,149 @@ describe('the name and target builder (PLAN AS.14, ADR-0049)', () => {
       name: 'items/aux/1.jpg',
     });
   });
+  describe('the preset of a sequence to ignore and text around the item (Albie, 2026-12-20, PLAN Goal AV)', () => {
+    function guide(): HTMLElement {
+      return within(form()).getByRole('group', { name: 'Sequence to ignore, and the text around the item' });
+    }
+
+    function templateValue(): string {
+      return (within(form()).getByLabelText('Target template (optional)') as HTMLInputElement).value;
+    }
+
+    it("fills the form from Albie's example, holds the save until the text before the item is typed, and sends it", async () => {
+      const api = builderNode([]);
+      await newRuleIntoCatalogue();
+      fireEvent.click(within(form()).getByRole('button', { name: SEQUENCE_THEN_ITEM }));
+      expectEveryButtonHasATitle();
+      expect((within(form()).getByRole('radio', { name: 'Name parts' }) as HTMLInputElement).checked).toBe(true);
+      expect((within(guide()).getByLabelText('Characters of the sequence') as HTMLInputElement).value).toBe('3');
+      expect((within(guide()).getByRole('checkbox', { name: /Begin with the item/ }) as HTMLInputElement).checked).toBe(true);
+      expect(guide().textContent).toContain(GUIDE_BEFORE_NEEDED);
+      // The template is not one yet: the preview waits for the text before the item.
+      expect(preview().textContent).not.toContain('could not be made');
+
+      // Nothing is sent while the text before the item is missing.
+      fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+      expect((await within(form()).findByRole('alert')).textContent).toContain(GUIDE_BEFORE_NEEDED);
+      expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(0);
+
+      fireEvent.change(within(guide()).getByLabelText('Text before the item'), { target: { value: 'photos' } });
+      expect(templateValue()).toBe('{item}/photos/{item}/{uuid}.{ext}');
+      expect(guide().textContent).toContain(
+        'For example cd269801124879.webp: 879 is ignored, cd269801124 is the item, copied to cd269801124/photos/cd269801124/<GUID>.webp.',
+      );
+      // The breadcrumb ends with the template's steps.
+      expect(whereTheCopiesGo()).toBe('catalogue › {item} › photos › {item} › {uuid}.{ext}');
+
+      fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+      await screen.findByText(TRANSFORMS_SAVED);
+      expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual({
+        rules: [
+          {
+            enabled: true,
+            scope: {},
+            name: {
+              parts: [
+                { rest: true, class: 'alnum', role: 'item' },
+                { length: 3, class: 'any', role: 'ignore' },
+              ],
+              extension: 'required',
+            },
+            target: { bucket: 'catalogue', template: '{item}/photos/{item}/{uuid}.{ext}' },
+          },
+        ],
+      });
+    });
+
+    it('writes the length, the text after the item and the first step into the parts and the template', async () => {
+      const api = builderNode([]);
+      await newRuleIntoCatalogue();
+      fireEvent.click(within(form()).getByRole('button', { name: SEQUENCE_THEN_ITEM }));
+      fireEvent.change(within(guide()).getByLabelText('Characters of the sequence'), { target: { value: '4' } });
+      fireEvent.change(within(guide()).getByLabelText('Text before the item'), { target: { value: 'north/{seq}' } });
+      fireEvent.change(within(guide()).getByLabelText('Text after the item (optional)'), { target: { value: 'large' } });
+      // Braces are the template's own: typed ones are left out.
+      expect(templateValue()).toBe('{item}/north/seq/{item}/large/{uuid}.{ext}');
+      expect((within(form()).getByLabelText('Part 2: characters') as HTMLInputElement).value).toBe('4');
+      expect(guide().textContent).toContain('4879 is ignored, cd26980112 is the item');
+
+      fireEvent.click(within(guide()).getByRole('checkbox', { name: /Begin with the item/ }));
+      expect(templateValue()).toBe('north/seq/{item}/large/{uuid}.{ext}');
+
+      fireEvent.change(within(guide()).getByLabelText('Text before the item'), { target: { value: 'North' } });
+      expect(guide().textContent).toContain(GUIDE_TEXT_RULE);
+      expect(within(guide()).getByLabelText('Text before the item').getAttribute('aria-invalid')).toBe('true');
+      expect(within(guide()).getByLabelText('Text after the item (optional)').getAttribute('aria-invalid')).toBeNull();
+      // A name Windows reserves is refused as the API refuses it.
+      fireEvent.change(within(guide()).getByLabelText('Text before the item'), { target: { value: 'north/aux' } });
+      expect(guide().textContent).toContain(GUIDE_TEXT_RULE);
+      fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+      expect((await within(form()).findByRole('alert')).textContent).toContain(GUIDE_TEXT_RULE);
+      expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(0);
+
+      fireEvent.change(within(guide()).getByLabelText('Characters of the sequence'), { target: { value: 'x' } });
+      expect(guide().textContent).toContain(PART_LENGTH_RULE);
+    });
+
+    it('shows a saved rule of the preset with its fields, and puts them away once the template is another', async () => {
+      const saved: TransformRuleV2 = {
+        id: BUILT_ID,
+        label: 'catalogue images',
+        enabled: true,
+        scope: {},
+        name: {
+          parts: [
+            { rest: true, class: 'alnum', role: 'item' },
+            { length: 3, class: 'any', role: 'ignore' },
+          ],
+          extension: 'required',
+        },
+        target: { bucket: 'catalogue', template: '{item}/photos/{item}/{uuid}.{ext}' },
+      };
+      builderNode([saved]);
+      render(<TransformationsSection bucket="photos" />);
+      unfold();
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit catalogue images' }));
+      expect((within(guide()).getByLabelText('Text before the item') as HTMLInputElement).value).toBe('photos');
+      expect((within(guide()).getByLabelText('Characters of the sequence') as HTMLInputElement).value).toBe('3');
+      // Another extension rule puts the fields away; the extension required brings them back.
+      fireEvent.change(within(form()).getByRole('combobox', { name: 'Extension' }), { target: { value: 'optional' } });
+      expect(within(form()).queryByRole('group', { name: 'Sequence to ignore, and the text around the item' })).toBeNull();
+      fireEvent.change(within(form()).getByRole('combobox', { name: 'Extension' }), { target: { value: 'required' } });
+      expect(guide()).toBeDefined();
+      typeIn('Target template (optional)', '{item}/{item}_{n:4}.{ext}');
+      expect(within(form()).queryByRole('group', { name: 'Sequence to ignore, and the text around the item' })).toBeNull();
+    });
+  });
 });
 
 describe('the words of the builder', () => {
+  it("reads the preset of a sequence to ignore back from its parts and template, and says Albie's example", () => {
+    const item = { role: 'item' as const, sizing: 'rest' as const, class: 'alnum' as const, length: '' };
+    const ignored = { role: 'ignore' as const, sizing: 'fixed' as const, class: 'any' as const, length: '3' };
+    const parts = [item, ignored];
+    const cases = [
+      { length: '3', leading: true, before: 'photos', after: '' },
+      { length: '3', leading: true, before: 'north/east', after: 'large' },
+      { length: '3', leading: false, before: 'photos', after: '' },
+      { length: '3', leading: false, before: '', after: 'large' },
+      { length: '3', leading: true, before: '', after: '' },
+    ];
+    for (const one of cases) {
+      expect(sequenceGuideOf(parts, sequenceGuideTemplate(one))).toEqual(one);
+    }
+    expect(sequenceGuideTemplate({ length: '3', leading: true, before: '', after: '' })).toBe('{item}//{item}/{uuid}.{ext}');
+    expect(sequenceGuideOf(parts, '{item}/{item}_{n:4}.{ext}')).toBeUndefined();
+    expect(sequenceGuideOf(parts, '{sub1}/{item}/{uuid}.{ext}')).toBeUndefined();
+    expect(sequenceGuideOf([item, { ...ignored, class: 'digits' as const }], '{item}/{uuid}.{ext}')).toBeUndefined();
+    expect(sequenceGuideOf([...parts, ignored], '{item}/{uuid}.{ext}')).toBeUndefined();
+    expect(sequenceGuideExample({ length: '3', leading: true, before: 'photos', after: '' })).toBe(
+      'cd269801124879.webp: 879 is ignored, cd269801124 is the item, copied to cd269801124/photos/cd269801124/<GUID>.webp',
+    );
+    expect(sequenceGuideExample({ length: '0', leading: true, before: 'photos', after: '' })).toBeUndefined();
+    expect(sequenceGuideExample({ length: '14', leading: true, before: 'photos', after: '' })).toBeUndefined();
+  });
+
   it('says a rule of version 4 in a sentence, and a rule of a pattern as before', () => {
     expect(ruleSentenceOf(v2(ALBIE))).toBe(ALBIE_SENTENCE);
     expect(

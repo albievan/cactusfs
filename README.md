@@ -1931,6 +1931,15 @@ directory, 959 the directories, 255 the file name, 1024 the key - is checked whe
 rule is saved, and the template's directory levels count against the deployment's
 depth (`400 SubBucketTooDeep`). A template replaces `target.prefix` and `target.suffix`.
 
+The console's **Start from** presets fill the form with a whole rule, to be changed before
+it is saved. **Last characters a sequence to ignore, text around the item** has fields of
+its own: how many characters at the end of the stem are a sequence to ignore (the rest,
+letters and digits, is the item), the text before the item, the text after it (optional),
+and whether the key begins with the item. `cd269801124879.webp` with 3 characters and
+`photos` before the item is copied to `cd269801124/photos/cd269801124/<uuid>.webp`
+(template `{item}/photos/{item}/{uuid}.{ext}`); without the first step,
+`photos/cd269801124/<uuid>.webp`. The texts are sub-bucket names, made when missing.
+
 **Numbered copies.** A template with `{n}` numbers copies **per rule and item**, from 1:
 new objects in the order they were uploaded, those already in the bucket in key order at
 their first **Run now**. A number is claimed through Raft, so it is the same on every

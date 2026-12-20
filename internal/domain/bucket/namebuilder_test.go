@@ -23,6 +23,12 @@ var (
 		{Rest: true, Class: bucket.CharDigits, Role: bucket.RoleItem},
 		{Length: 3, Class: bucket.CharAny, Role: bucket.RoleIgnore},
 	}, Extension: bucket.ExtensionOptional, ItemFrom: bucket.ItemFromName}
+	// sequenceThenItem is the name of the preset of PLAN Goal AV: the item
+	// is the rest, letters and digits, and the last 3 characters are ignored.
+	sequenceThenItem = bucket.NameBuilder{Parts: []bucket.NamePart{
+		{Rest: true, Class: bucket.CharAlnum, Role: bucket.RoleItem},
+		{Length: 3, Class: bucket.CharAny, Role: bucket.RoleIgnore},
+	}, Extension: bucket.ExtensionRequired, ItemFrom: bucket.ItemFromName}
 	firstSixTheItem = bucket.NameBuilder{Parts: []bucket.NamePart{
 		{Length: 6, Class: bucket.CharDigits, Role: bucket.RoleItem},
 		{Rest: true, Class: bucket.CharAny, Role: bucket.RoleIgnore},

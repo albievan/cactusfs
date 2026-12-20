@@ -45,6 +45,11 @@ import {
   skipReasonOf,
   usesVersion4,
   warningOf,
+  sequenceGuideExample,
+  sequenceGuideOf,
+  sequenceGuideTemplate,
+  SEQUENCE_GUIDE_START,
+  type SequenceGuide,
 } from '../ui/transforms';
 
 const TRANSFORMS_ON_AN_OLDER_NODE = olderNode('Name transformations are');
@@ -280,6 +285,8 @@ export const FIRST_SIX_THE_ITEM = 'First 6 digits the item, the rest ignored';
 export const LAST_THREE_A_SUB_BUCKET = 'Last 3 characters a sub-bucket';
 /** "The last 3 characters are a sequence that can be ignored" (Goal AS, need 1). */
 export const LAST_THREE_IGNORED = 'Last 3 characters ignored';
+/** "The last characters are a sequence to ignore, with text before and after the item" (Albie, 2026-12-20, Goal AV). */
+export const SEQUENCE_THEN_ITEM = 'Last characters a sequence to ignore, text around the item';
 /** "The sub-bucket is the item, numbered from 1" (Goal AS, need 4). */
 export const FOLDER_ITEM_NUMBERED = 'The sub-bucket is the item, copies numbered 1..N';
 
@@ -759,6 +766,13 @@ function faultOf(draft: Draft): string | undefined {
   if (draft.target === '') {
     return 'Choose the bucket the copies go to.';
   }
+  const guide = guideOfDraft(draft);
+  if (guide !== undefined) {
+    const fault = guideFault(guide);
+    if (fault !== undefined) {
+      return fault;
+    }
+  }
   return aroundFault(draft.targetPrefix, TARGET_PREFIX_RULE) ?? aroundFault(draft.targetSuffix, TARGET_SUFFIX_RULE);
 }
 
@@ -836,6 +850,49 @@ function tailOf(rule: TransformRuleV2): string | string[] {
     return `<item>/${file}`;
   }
   return [...(before === '' ? [] : before.split('/')), '<item>', ...(after === '' ? [] : after.split('/')), file];
+}
+
+/** The name parts of a guide as the form holds them: the item - the rest, letters and digits - then the characters ignored, as typed. */
+function guidePartsOf(guide: SequenceGuide): PartDraft[] {
+  return [
+    { key: 1, role: 'item', sizing: 'rest', length: '', class: 'alnum', text: '' },
+    { key: 2, role: 'ignore', sizing: 'fixed', length: guide.length, class: 'any', text: '' },
+  ];
+}
+
+/** The guide a draft is, or undefined: only name parts read from the name, with the extension required, can be one. */
+function guideOfDraft(draft: Draft): SequenceGuide | undefined {
+  return draft.nameMode === 'parts' && draft.itemFrom === 'name' && draft.extension === 'required'
+    ? sequenceGuideOf(draft.parts, draft.template)
+    : undefined;
+}
+
+/** The names Windows reserves, which no directory of a template may be (the API's `isWindowsReserved`). */
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+/** What is wrong with a text before or after the item, or undefined: empty is none. */
+function guideTextFault(typed: string): string | undefined {
+  const path = typed.trim();
+  if (path === '') {
+    return undefined;
+  }
+  return isSubBucketPath(path) && !path.split('/').some((name) => WINDOWS_RESERVED.test(name)) ? undefined : GUIDE_TEXT_RULE;
+}
+
+/** What is said while the text before the item is not typed and the key begins with the item. */
+export const GUIDE_BEFORE_NEEDED =
+  'Type the text before the item: the key is <item>/<text before>/<item>/<GUID>.<ext>. Or untick "Begin with the item" for <item>/<GUID>.<ext>.';
+
+/** What is said of text before or after the item that is not a path of sub-bucket names. */
+export const GUIDE_TEXT_RULE =
+  'The text before and after the item is one or more sub-bucket names separated by / - photos, or photos/large - each 1 to 63 lower-case letters, digits and hyphens, beginning and ending with a letter or digit, and not a name Windows reserves (con, aux, nul, com1..).';
+
+/** What is wrong with a guide as typed, in words, or undefined: a hint, the API judges the rule. */
+function guideFault(guide: SequenceGuide): string | undefined {
+  if (guide.leading && guide.before.trim() === '') {
+    return GUIDE_BEFORE_NEEDED;
+  }
+  return guideTextFault(guide.before) ?? guideTextFault(guide.after);
 }
 
 /** A preset of the form: what its button says, its hint, and what it sets. */
@@ -916,6 +973,19 @@ const PRESETS: readonly Preset[] = [
         { rest: true, class: 'alnum', role: 'item' },
         { length: 3, class: 'any', role: 'ignore' },
       ]),
+    },
+  },
+  {
+    words: SEQUENCE_THEN_ITEM,
+    title:
+      'cd269801124879.webp: the last 3 characters (879) are ignored, cd269801124 is the item; copied to cd269801124/<text before>/cd269801124/<GUID>.webp',
+    set: {
+      nameMode: 'parts',
+      itemFrom: 'name',
+      partsTouched: true,
+      extension: 'required',
+      parts: guidePartsOf(SEQUENCE_GUIDE_START),
+      template: sequenceGuideTemplate(SEQUENCE_GUIDE_START),
     },
   },
   {
@@ -1048,11 +1118,15 @@ function RuleForm({ bucket, initial, action, explain, onSave, onCancel }: RuleFo
       : () => undefined,
     explain,
   );
+  const guide = guideOfDraft(draft);
   const subParts = draft.nameMode === 'parts' ? draft.parts.filter((part) => part.role === 'sub').length : 0;
   // The preview is asked with the draft as it is: without a target bucket
   // yet, the source bucket stands in for it, which changes no key.
+  // The preview waits too while the fields of the preset do not say a template yet.
   const preview =
-    numbersFault === undefined && !(draft.scope === 'folder' && draft.folder === '')
+    numbersFault === undefined &&
+    (guide === undefined || guideFault(guide) === undefined) &&
+    !(draft.scope === 'folder' && draft.folder === '')
       ? { ...rule, target: { ...rule.target, bucket: draft.target === '' ? bucket : draft.target } }
       : undefined;
 
@@ -1080,6 +1154,15 @@ function RuleForm({ bucket, initial, action, explain, onSave, onCancel }: RuleFo
           </button>
         ))}
       </div>
+      {guide === undefined ? null : (
+        <SequenceGuideFields
+          guide={guide}
+          disabled={busy}
+          onChange={(next) => {
+            change({ parts: guidePartsOf(next), partsTouched: true, template: sequenceGuideTemplate(next) });
+          }}
+        />
+      )}
       <label className="field">
         <span>Label (optional)</span>
         <input
@@ -2143,5 +2226,117 @@ function RunNow({ bucket }: { bucket: string }) {
         ) : null}
       </div>
     </section>
+  );
+}
+
+interface SequenceGuideFieldsProps {
+  guide: SequenceGuide;
+  disabled: boolean;
+  onChange: (guide: SequenceGuide) => void;
+}
+
+/**
+ * The fields of the preset "the last characters a sequence to ignore, text
+ * around the item" (Albie, 2026-12-20, PLAN Goal AV): how many characters
+ * at the end of the name, before its extension, are ignored; whether the key
+ * begins with the item; the text before and after the item. They write the
+ * name parts and the target template below, which stay as they are to be
+ * read and changed; changing those so that they are no longer what the
+ * fields write puts the fields away.
+ */
+function SequenceGuideFields({ guide, disabled, onChange }: SequenceGuideFieldsProps) {
+  const hintId = useId();
+  const faultId = useId();
+  const set = (part: Partial<SequenceGuide>) => {
+    onChange({ ...guide, ...part });
+  };
+  const length = guide.length.trim();
+  const lengthFault = /^\d{1,3}$/.test(length) && Number(length) >= 1 && Number(length) <= 255 ? undefined : PART_LENGTH_RULE;
+  const fault = lengthFault ?? guideFault(guide);
+  const beforeInvalid = (guide.leading && guide.before.trim() === '') || guideTextFault(guide.before) !== undefined;
+  const afterInvalid = guideTextFault(guide.after) !== undefined;
+  const example = sequenceGuideExample(guide);
+  const described = `${faultId} ${hintId}`;
+  return (
+    <fieldset className="field-full access-group">
+      <legend>Sequence to ignore, and the text around the item</legend>
+      <div className="transform-pattern">
+        <label className="field">
+          <span>Characters of the sequence</span>
+          <input
+            className="form-control"
+            name="guide_length"
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={3}
+            aria-describedby={described}
+            aria-invalid={lengthFault === undefined ? undefined : true}
+            disabled={disabled}
+            value={guide.length}
+            onChange={(event) => {
+              set({ length: event.target.value });
+            }}
+          />
+        </label>
+        <label className="field">
+          <span>Text before the item</span>
+          <input
+            className="form-control"
+            name="guide_before"
+            maxLength={MAX_SUB_BUCKET_PATH_BYTES}
+            placeholder="photos"
+            aria-invalid={beforeInvalid ? true : undefined}
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={described}
+            disabled={disabled}
+            value={guide.before}
+            onChange={(event) => {
+              set({ before: event.target.value.replace(/[{}]/g, '') });
+            }}
+          />
+        </label>
+        <label className="field">
+          <span>Text after the item (optional)</span>
+          <input
+            className="form-control"
+            name="guide_after"
+            maxLength={MAX_SUB_BUCKET_PATH_BYTES}
+            aria-invalid={afterInvalid ? true : undefined}
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={described}
+            disabled={disabled}
+            value={guide.after}
+            onChange={(event) => {
+              set({ after: event.target.value.replace(/[{}]/g, '') });
+            }}
+          />
+        </label>
+      </div>
+      <label className="check">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          name="guide_leading"
+          aria-describedby={described}
+          checked={guide.leading}
+          disabled={disabled}
+          onChange={(event) => {
+            set({ leading: event.target.checked });
+          }}
+        />{' '}
+        Begin with the item: &lt;item&gt;/&lt;text before&gt;/&lt;item&gt;/&lt;GUID&gt;.&lt;ext&gt;
+      </label>
+      <p id={faultId} className="form-hint" role="status">
+        {fault ?? ''}
+      </p>
+      <p id={hintId} className="form-hint">
+        The last characters of the name before its extension are ignored; the rest - letters and digits, lower-cased - is
+        the item. Each step of the key is a sub-bucket, made when missing.{example === undefined ? '' : ` For example ${example}.`}
+      </p>
+    </fieldset>
   );
 }

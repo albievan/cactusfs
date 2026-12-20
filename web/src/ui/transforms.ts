@@ -407,3 +407,109 @@ const WARNINGS: Record<string, string> = {
 export function warningOf(warning: string): string {
   return Object.hasOwn(WARNINGS, warning) ? (WARNINGS[warning] ?? warning) : warning;
 }
+
+/**
+ * A rule made by the preset "the last characters a sequence to ignore"
+ * (Albie, 2026-12-20, PLAN Goal AV), as its fields say it: the name is the
+ * item - the rest, letters and digits - then `length` characters ignored,
+ * then the extension; the copy goes to
+ * `[{item}/][<before>/]{item}[/<after>]/{uuid}.{ext}`. cd269801124879.webp
+ * with 3 ignored and photos before it is copied to
+ * cd269801124/photos/cd269801124/<uuid>.webp.
+ */
+export interface SequenceGuide {
+  /** The characters ignored at the end of the name, before its extension, as typed. */
+  length: string;
+  /** Whether the copy's key begins with the item's own sub-bucket. */
+  leading: boolean;
+  /** The sub-buckets between that and the item, as typed; "" for none. */
+  before: string;
+  /** The sub-buckets after the item, as typed; "" for none. */
+  after: string;
+}
+
+/** How the preset starts: 3 characters ignored, the key beginning with the item, the text before it not typed yet. */
+export const SEQUENCE_GUIDE_START: SequenceGuide = { length: '3', leading: true, before: '', after: '' };
+
+/** A part of a name as the form holds it, its length as typed: what a guide is read from. */
+export interface GuidePart {
+  role: NamePart['role'];
+  sizing: 'fixed' | 'rest';
+  class: NonNullable<NamePart['class']>;
+  length: string;
+}
+
+/** Braces are the template's own: what is typed in a field of the guide never adds a placeholder. */
+function plain(typed: string): string {
+  return typed.replace(/[{}]/g, '').trim();
+}
+
+/**
+ * The target template of a guide. With the item's sub-bucket first, the text
+ * before the item is written even when it is empty - an empty segment, which
+ * the API refuses - so that the form says it is still to be typed and the
+ * template is read back as the guide it is.
+ */
+export function sequenceGuideTemplate(guide: SequenceGuide): string {
+  const before = plain(guide.before);
+  const after = plain(guide.after);
+  const head = guide.leading ? `{item}/${before}/` : before === '' ? '' : `${before}/`;
+  return `${head}{item}${after === '' ? '' : `/${after}`}/{uuid}.{ext}`;
+}
+
+/** A target template the guide writes, read back: leading item, text before, text after. */
+const GUIDE_TEMPLATE = /^(\{item\}\/)?(?:([^{}]*)\/)?\{item\}(?:\/([^{}]*))?\/\{uuid\}\.\{ext\}$/;
+
+/**
+ * The guide a rule's parts and template are, or undefined when they are
+ * not what the preset writes: so that a rule made with it, saved and opened
+ * again, is shown with the preset's fields.
+ */
+export function sequenceGuideOf(parts: readonly GuidePart[], template: string): SequenceGuide | undefined {
+  const [item, ignored, ...more] = parts;
+  if (
+    more.length > 0 ||
+    item?.role !== 'item' ||
+    item.sizing !== 'rest' ||
+    item.class !== 'alnum' ||
+    ignored?.role !== 'ignore' ||
+    ignored.sizing !== 'fixed' ||
+    ignored.class !== 'any'
+  ) {
+    return undefined;
+  }
+  const read = GUIDE_TEMPLATE.exec(template);
+  if (read === null) {
+    return undefined;
+  }
+  const leading = read[1] !== undefined;
+  const before = read[2];
+  if (leading && before === undefined) {
+    return undefined;
+  }
+  return { length: ignored.length, leading, before: before ?? '', after: read[3] ?? '' };
+}
+
+/** The example name of the preset, as Albie gave it. */
+const GUIDE_EXAMPLE_STEM = 'cd269801124879';
+
+/**
+ * What a guide does to an example name, in words: "cd269801124879.webp:
+ * 879 is ignored, cd269801124 is the item, copied to
+ * cd269801124/photos/cd269801124/<GUID>.webp". Undefined while the number of
+ * characters is not a whole number that leaves an item. It shows what the
+ * fields say and decides nothing: the API judges the rule, and the preview
+ * below tries real names.
+ */
+export function sequenceGuideExample(guide: SequenceGuide): string | undefined {
+  const length = Number(guide.length.trim());
+  if (!/^\d+$/.test(guide.length.trim()) || length < 1 || length >= GUIDE_EXAMPLE_STEM.length) {
+    return undefined;
+  }
+  const item = GUIDE_EXAMPLE_STEM.slice(0, GUIDE_EXAMPLE_STEM.length - length);
+  const ignored = GUIDE_EXAMPLE_STEM.slice(-length);
+  const before = plain(guide.before);
+  const after = plain(guide.after);
+  const key = [guide.leading ? item : '', before, item, after, `${GUID_PLACEHOLDER}.webp`].filter((one) => one !== '').join('/');
+  return `${GUIDE_EXAMPLE_STEM}.webp: ${ignored} is ignored, ${item} is the item, copied to ${key}`;
+}

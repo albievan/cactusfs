@@ -131,6 +131,10 @@ func TestRenderTargetTemplate(t *testing.T) {
 		{"the sequence", "{seq}/{item}/{uuid}.{ext}", itemUnderscoreSeq, "023123_12.PNG", "", 1, "12/023123/" + copyUUID + ".PNG"},
 		{"the folder's item", "{item}/{item}_{n:3}.{ext}", fromTheFolder, "IMG 0001.JPG", "holiday-2026", 12, "holiday-2026/holiday-2026_012.JPG"},
 		{"literals", "photos/{item}/img{n}_x.{ext}", firstSixTheItem, "023123 a.jpg", "", 5, "photos/023123/img5_x.jpg"},
+		// The preset "last characters a sequence to ignore, text around the
+		// item" (PLAN Goal AV): the item twice, the text before it between.
+		{"the item twice around text", "{item}/photos/{item}/{uuid}.{ext}", sequenceThenItem, "cd269801124879.webp", "", 1, "cd269801124/photos/cd269801124/" + copyUUID + ".webp"},
+		{"the item twice, text after it", "{item}/north/{item}/large/{uuid}.{ext}", sequenceThenItem, "CD269801124879.WEBP", "", 1, "cd269801124/north/cd269801124/large/" + copyUUID + ".WEBP"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
