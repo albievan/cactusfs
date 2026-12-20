@@ -1,14 +1,34 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { TransformRule, TransformStatus } from '../api/client';
+import type { TransformRule, TransformRuleV2, TransformStatus } from '../api/client';
 import { CSRF_TOKEN, json, noContent, refusal, signedIn, type Call, type Handler } from '../test/fakeApi';
 import { MAX_TARGET_SUB_BUCKET_DEPTH } from '../ui/subBucketPages';
 import { targetTooDeepWords } from '../ui/SubBucketTree';
-import { exampleOf, ownerOf, skipReasonOf, transformSentenceOf } from '../ui/transforms';
+import { PART_LENGTH_RULE, partDraftsOf, placeOfPart } from '../ui/NameParts';
+import { NUMBER_WIDTH_RULE, paddedNumberOf } from '../ui/TargetTemplate';
+import {
+  exampleOf,
+  forSending,
+  legacyOf,
+  missReasonOf,
+  ownerOf,
+  partsWords,
+  ruleSentenceOf,
+  skipReasonOf,
+  transformSentenceOf,
+  usesVersion4,
+  warningOf,
+} from '../ui/transforms';
 import {
   ALBIES_EXAMPLE,
   AROUND_NEEDS_LEVEL_14,
+  BUILDER_NEEDS_LEVEL_15,
+  FIRST_SIX_THE_ITEM,
+  FOLDER_ITEM_NUMBERED,
+  LAST_THREE_A_SUB_BUCKET,
+  LAST_THREE_IGNORED,
+  needsLevel15,
   AROUND_TOO_DEEP,
   deepestPathBytes,
   deepestPathWords,
@@ -47,6 +67,69 @@ function expectSentAsAChange(call: Call | undefined) {
 /** The body of a request, read as JSON. */
 function bodyOf(call: Call | undefined): unknown {
   return JSON.parse(call?.body ?? 'null') as unknown;
+}
+
+/**
+ * A rule of the form of `/transformations` as `/transformation-rules` has
+ * it (PLAN AS.8): the form the console reads and sends every rule in.
+ */
+function v2(rule: TransformRule): TransformRuleV2 {
+  return {
+    ...(rule.id === undefined ? {} : { id: rule.id }),
+    ...(rule.label === undefined ? {} : { label: rule.label }),
+    enabled: rule.enabled,
+    scope: rule.prefix === undefined ? {} : { prefix: rule.prefix },
+    pattern: rule.pattern,
+    target: {
+      bucket: rule.target_bucket,
+      ...(rule.target_sub_bucket === undefined ? {} : { sub_bucket: rule.target_sub_bucket }),
+      ...(rule.target_prefix === undefined ? {} : { prefix: rule.target_prefix }),
+      ...(rule.target_suffix === undefined ? {} : { suffix: rule.target_suffix }),
+    },
+  };
+}
+
+/**
+ * A rule of `/transformation-rules` as the form of `/transformations` has
+ * it: the test fails for a rule that says more than a rule of a pattern -
+ * a name builder, a template, `exclude_nested`, or `numbered` sent back.
+ */
+function legacy(rule: TransformRuleV2): TransformRule {
+  const { id, label, enabled, scope, pattern, target, ...more } = rule;
+  expect(more).toEqual({});
+  const { prefix, ...moreScope } = scope;
+  expect(moreScope).toEqual({});
+  const { bucket, sub_bucket: subBucket, prefix: before, suffix: after, ...moreTarget } = target;
+  expect(moreTarget).toEqual({});
+  if (pattern === undefined) {
+    throw new Error('a rule without a pattern');
+  }
+  return {
+    ...(id === undefined ? {} : { id }),
+    ...(label === undefined ? {} : { label }),
+    enabled,
+    ...(prefix === undefined ? {} : { prefix }),
+    pattern,
+    target_bucket: bucket,
+    ...(subBucket === undefined ? {} : { target_sub_bucket: subBucket }),
+    ...(before === undefined ? {} : { target_prefix: before }),
+    ...(after === undefined ? {} : { target_suffix: after }),
+  };
+}
+
+/** The rules a PUT sent, each as a rule of a pattern. */
+function sentRules(call: Call | undefined): TransformRule[] {
+  return (bodyOf(call) as { rules: TransformRuleV2[] }).rules.map(legacy);
+}
+
+/** The body a PUT of these rules of a pattern is sent with. */
+function body(rules: TransformRule[]): { rules: TransformRuleV2[] } {
+  return { rules: rules.map(v2) };
+}
+
+/** A rule as the API answers it: with `numbered`, which the console never sends back. */
+function answered(rule: TransformRuleV2): TransformRuleV2 {
+  return { ...rule, numbered: rule.target.template?.includes('{n') === true };
 }
 
 /** That every button styled as one has a hint: on a phone its text folds away. */
@@ -105,8 +188,13 @@ const ALBIE_SENTENCE =
  */
 function node(rules: TransformRule[], more: Record<string, Handler> = {}) {
   return signedIn({
-    'GET /buckets/photos/transformations': () =>
-      json(200, rules.length === 0 ? { rules } : { rules, owner: OWNER, set_at: SET_AT }),
+    'GET /buckets/photos/transformation-rules': () =>
+      json(
+        200,
+        rules.length === 0
+          ? { version: 1, rules: [] }
+          : { version: 1, rules: rules.map((rule) => answered(v2(rule))), owner: OWNER, set_at: SET_AT },
+      ),
     'GET /buckets/photos/transformations/status': () => json(200, STATUS),
     'GET /buckets': () =>
       json(200, [
@@ -120,9 +208,10 @@ function node(rules: TransformRule[], more: Record<string, Handler> = {}) {
 
 /** What a PUT answers: the rules as sent, the new ones given IDs, the caller their owner. */
 function kept(call: Call): Response {
-  const sent = bodyOf(call) as { rules: TransformRule[] };
+  const sent = bodyOf(call) as { rules: TransformRuleV2[] };
   return json(200, {
-    rules: sent.rules.map((rule, index) => ({ ...rule, id: rule.id ?? String(index).padStart(32, 'c') })),
+    version: sent.rules.some((rule) => rule.name !== undefined || rule.target.template !== undefined) ? 4 : 1,
+    rules: sent.rules.map((rule, index) => answered({ ...rule, id: rule.id ?? String(index).padStart(32, 'c') })),
     owner: { user: 'bob', via: 'console' },
     set_at: SET_AT,
   });
@@ -141,6 +230,7 @@ function unfold() {
 const TARGET_TREES: Record<string, Record<string, string[]>> = {
   catalogue: { '': ['a', 'm'], a: ['b'], 'a/b': [], m: [] },
   archive: { '': ['old'], old: [] },
+  photos: { '': ['items'], items: ['chairs'], 'items/chairs': [] },
 };
 
 function subBucketPages(bucket: string): Handler {
@@ -268,7 +358,7 @@ describe('the name transformations of a bucket', () => {
   it('are folded until asked for, then shown a sentence each, with the owner, a switch, Edit and Remove', async () => {
     const api = node([ALBIE, SCANS]);
     render(<TransformationsSection bucket="photos" />);
-    expect(api.callsTo('GET', '/buckets/photos/transformations')).toHaveLength(0);
+    expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(0);
 
     unfold();
     await screen.findByRole('list', { name: 'Name transformations of bucket photos' });
@@ -301,7 +391,7 @@ describe('the name transformations of a bucket', () => {
   });
 
   it('says in a line, without an alert, that the caller may not see them', async () => {
-    signedIn({ 'GET /buckets/photos/transformations': DENIED });
+    signedIn({ 'GET /buckets/photos/transformation-rules': DENIED });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -311,7 +401,7 @@ describe('the name transformations of a bucket', () => {
   });
 
   it('adds a rule built from parts, sending the whole list with its pattern as a change', async () => {
-    const api = node([SCANS], { 'PUT /buckets/photos/transformations': kept });
+    const api = node([SCANS], { 'PUT /buckets/photos/transformation-rules': kept });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -334,11 +424,11 @@ describe('the name transformations of a bucket', () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
 
     expect(await screen.findByText(TRANSFORMS_SAVED)).toBeDefined();
-    const [put] = api.callsTo('PUT', '/buckets/photos/transformations');
+    const [put] = api.callsTo('PUT', '/buckets/photos/transformation-rules');
     expectSentAsAChange(put);
     const withoutId: TransformRule = { ...ALBIE };
     delete withoutId.id;
-    expect(bodyOf(put)).toEqual({ rules: [SCANS, withoutId] });
+    expect(bodyOf(put)).toEqual(body([SCANS, withoutId]));
     expect(screen.queryByRole('form', { name: 'New name transformation' })).toBeNull();
     expect(rowOf('items').textContent).toContain(ALBIE_SENTENCE);
     // The answer's owner is shown: who saved the rules.
@@ -347,7 +437,7 @@ describe('the name transformations of a bucket', () => {
   });
 
   it('builds a rule of letters and digits in a folder, without an extension', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -365,16 +455,14 @@ describe('the name transformations of a bucket', () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
 
     await screen.findByText(TRANSFORMS_SAVED);
-    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({
-      rules: [
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual(body([
         {
           enabled: true,
           prefix: 'incoming/',
           pattern: { item_length: 3, item_class: 'alnum', sequence_length: 0, extension: 'none' },
           target_bucket: 'photos',
         },
-      ],
-    });
+      ]));
   });
 
   it('says what is missing before anything is sent', async () => {
@@ -408,11 +496,11 @@ describe('the name transformations of a bucket', () => {
     await waitFor(() => {
       expect(within(form()).getByRole('alert').textContent).toContain('Type the folder the rule is for');
     });
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(0);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(0);
   });
 
   it('shows the sub-buckets of the target bucket as a tree once one is chosen, and sends the one chosen', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -453,16 +541,16 @@ describe('the name transformations of a bucket', () => {
 
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    const [put] = api.callsTo('PUT', '/buckets/photos/transformations');
+    const [put] = api.callsTo('PUT', '/buckets/photos/transformation-rules');
     expectSentAsAChange(put);
-    const sent = (bodyOf(put) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(put)[0];
     expect(sent?.target_bucket).toBe('catalogue');
     expect(sent?.target_sub_bucket).toBe('a/b');
     expect(rowOf('Rule 1').textContent).toContain('catalogue/a/b/023123/<GUID>.jpg');
   });
 
   it('goes back to the bucket itself when another bucket is chosen, and sends no target sub-bucket for it', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -481,14 +569,14 @@ describe('the name transformations of a bucket', () => {
     expect(whereTheCopiesGo()).toBe('archive › <item>/<GUID>.<ext>');
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent?.target_bucket).toBe('archive');
     expect(sent !== undefined && 'target_sub_bucket' in sent).toBe(false);
   });
 
   it("shows a rule's saved target sub-bucket opened and chosen in the tree when it is edited, and keeps it", async () => {
     const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
-    const api = node([saved], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([saved], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -514,14 +602,12 @@ describe('the name transformations of a bucket', () => {
     typeIn('Item: characters', '5');
     fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({
-      rules: [{ ...saved, pattern: { ...ALBIE.pattern, item_length: 5 } }],
-    });
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual(body([{ ...saved, pattern: { ...ALBIE.pattern, item_length: 5 } }]));
   });
 
   it('sends no target sub-bucket once the bucket itself is chosen for a rule saved with one', async () => {
     const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
-    const api = node([saved], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([saved], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -540,7 +626,7 @@ describe('the name transformations of a bucket', () => {
 
     fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent).toEqual(ALBIE);
     expect(sent !== undefined && 'target_sub_bucket' in sent).toBe(false);
   });
@@ -561,7 +647,7 @@ describe('the name transformations of a bucket', () => {
   });
 
   it('edits a rule in its place, keeping its ID', async () => {
-    const api = node([ALBIE, SCANS], { 'PUT /buckets/photos/transformations': kept });
+    const api = node([ALBIE, SCANS], { 'PUT /buckets/photos/transformation-rules': kept });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -573,13 +659,11 @@ describe('the name transformations of a bucket', () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
 
     await screen.findByText(TRANSFORMS_SAVED);
-    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({
-      rules: [{ ...ALBIE, pattern: { ...ALBIE.pattern, item_length: 5 } }, SCANS],
-    });
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual(body([{ ...ALBIE, pattern: { ...ALBIE.pattern, item_length: 5 } }, SCANS]));
   });
 
   it('turns a rule on with its switch, sending the whole list', async () => {
-    const api = node([ALBIE, SCANS], { 'PUT /buckets/photos/transformations': kept });
+    const api = node([ALBIE, SCANS], { 'PUT /buckets/photos/transformation-rules': kept });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -587,15 +671,15 @@ describe('the name transformations of a bucket', () => {
     fireEvent.click(within(rowOf('Rule 2')).getByRole('switch', { name: 'Rule 2 is on' }));
 
     expect(await screen.findByText('Turned Rule 2 on.')).toBeDefined();
-    const [put] = api.callsTo('PUT', '/buckets/photos/transformations');
+    const [put] = api.callsTo('PUT', '/buckets/photos/transformation-rules');
     expectSentAsAChange(put);
-    expect(bodyOf(put)).toEqual({ rules: [ALBIE, { ...SCANS, enabled: true }] });
+    expect(bodyOf(put)).toEqual(body([ALBIE, { ...SCANS, enabled: true }]));
   });
 
   it('removes a rule by sending the others, and the last one by removing the rules', async () => {
     const api = node([ALBIE, SCANS], {
-      'PUT /buckets/photos/transformations': kept,
-      'DELETE /buckets/photos/transformations': () => noContent(),
+      'PUT /buckets/photos/transformation-rules': kept,
+      'DELETE /buckets/photos/transformation-rules': () => noContent(),
     });
     render(<TransformationsSection bucket="photos" />);
     unfold();
@@ -604,7 +688,7 @@ describe('the name transformations of a bucket', () => {
     fireEvent.click(within(rowOf('Rule 2')).getByRole('button', { name: 'Remove' }));
     fireEvent.click(within(rowOf('Rule 2')).getByRole('button', { name: 'Yes, remove' }));
     expect(await screen.findByText('Removed Rule 2.')).toBeDefined();
-    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({ rules: [ALBIE] });
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual(body([ALBIE]));
 
     fireEvent.click(within(rowOf('items')).getByRole('button', { name: 'Remove' }));
     expect(
@@ -612,18 +696,18 @@ describe('the name transformations of a bucket', () => {
     ).toBeDefined();
     fireEvent.click(within(rowOf('items')).getByRole('button', { name: 'Yes, remove' }));
     expect(await screen.findByText(/Removed items, the last name transformation of bucket photos/)).toBeDefined();
-    const deletes = api.callsTo('DELETE', '/buckets/photos/transformations');
+    const deletes = api.callsTo('DELETE', '/buckets/photos/transformation-rules');
     expect(deletes).toHaveLength(1);
     expectSentAsAChange(deletes[0]);
     // No PUT with an empty list: the contract asks for 1 to 100 rules.
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(1);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(1);
     expect(screen.getByText(/This bucket has no name transformations/)).toBeDefined();
     expect(screen.queryByText(/Copies are made as/)).toBeNull();
   });
 
   it('shows the detail of a rule the API refuses, and keeps the form as typed', async () => {
     node([], {
-      'PUT /buckets/photos/transformations': () =>
+      'PUT /buckets/photos/transformation-rules': () =>
         refusedWith(400, 'InvalidArgument', 'Invalid argument', 'rule 0: target bucket "catalogue" does not exist'),
     });
     render(<TransformationsSection bucket="photos" />);
@@ -643,7 +727,7 @@ describe('the name transformations of a bucket', () => {
   });
 
   it('becomes read-only once the API refuses a change with 403', async () => {
-    node([ALBIE], { 'PUT /buckets/photos/transformations': DENIED });
+    node([ALBIE], { 'PUT /buckets/photos/transformation-rules': DENIED });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -662,8 +746,8 @@ describe('the name transformations of a bucket', () => {
 
   it('keeps the form, not read-only, when a rule saved from it is refused with 403, so that its target can be changed', async () => {
     const api = node([], {
-      'PUT /buckets/photos/transformations': (call) =>
-        (bodyOf(call) as { rules: TransformRule[] }).rules[0]?.target_bucket === 'archive' ? DENIED() : kept(call),
+      'PUT /buckets/photos/transformation-rules': (call) =>
+        sentRules(call)[0]?.target_bucket === 'archive' ? DENIED() : kept(call),
     });
     render(<TransformationsSection bucket="photos" />);
     unfold();
@@ -679,13 +763,13 @@ describe('the name transformations of a bucket', () => {
     fireEvent.change(within(form()).getByRole('combobox', { name: 'Target bucket' }), { target: { value: 'catalogue' } });
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     expect(await screen.findByText(TRANSFORMS_SAVED)).toBeDefined();
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(2);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(2);
     expect(screen.getByRole('button', { name: 'Add rule' })).toBeDefined();
   });
 
   it('stays changeable when a 403 is for the CSRF token', async () => {
     node([ALBIE], {
-      'PUT /buckets/photos/transformations': () => refusal(403, 'CSRFTokenInvalid', 'CSRF token invalid'),
+      'PUT /buckets/photos/transformation-rules': () => refusal(403, 'CSRFTokenInvalid', 'CSRF token invalid'),
     });
     render(<TransformationsSection bucket="photos" />);
     unfold();
@@ -704,12 +788,13 @@ describe('the name transformations of a bucket', () => {
  * itself - and answers 200.
  */
 function keptByAnOlderNode(call: Call): Response {
-  const sent = bodyOf(call) as { rules: TransformRule[] };
+  const sent = bodyOf(call) as { rules: TransformRuleV2[] };
   return json(200, {
+    version: 1,
     rules: sent.rules.map((rule, index) => {
-      const { target_sub_bucket: ignored, ...rest } = rule;
+      const { sub_bucket: ignored, ...target } = rule.target;
       void ignored;
-      return { ...rest, id: rule.id ?? String(index).padStart(32, 'c') };
+      return { ...rule, target, id: rule.id ?? String(index).padStart(32, 'c') };
     }),
     owner: { user: 'bob', via: 'console' },
     set_at: SET_AT,
@@ -726,7 +811,7 @@ describe('a target sub-bucket while a node below metadata level 12 remains', () 
     ['503 below metadata level 12', () => refusal(503, 'Unavailable', 'Unavailable')],
     ['404 NotFound from a node of an older release', () => refusal(404, 'NotFound', 'Not found')],
   ])('offers no sub-bucket when the depth is answered %s, and saves into the bucket itself', async (_, depth) => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...treeRoutesWithDepth(depth) });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept, ...treeRoutesWithDepth(depth) });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -743,7 +828,7 @@ describe('a target sub-bucket while a node below metadata level 12 remains', () 
 
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent?.target_bucket).toBe('catalogue');
     expect(sent !== undefined && 'target_sub_bucket' in sent).toBe(false);
   });
@@ -751,7 +836,7 @@ describe('a target sub-bucket while a node below metadata level 12 remains', () 
   it('still shows the sub-bucket of a rule saved with one, keeps it, or moves it into the bucket itself', async () => {
     const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
     const api = node([saved], {
-      'PUT /buckets/photos/transformations': kept,
+      'PUT /buckets/photos/transformation-rules': kept,
       ...treeRoutesWithDepth(() => refusal(503, 'Unavailable', 'Unavailable')),
     });
     render(<TransformationsSection bucket="photos" />);
@@ -769,7 +854,7 @@ describe('a target sub-bucket while a node below metadata level 12 remains', () 
     expect(form().textContent).toContain('are copied to catalogue/023123/<GUID>.jpg');
     fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({ rules: [ALBIE] });
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual(body([ALBIE]));
   });
 
   it('asks for the depth again with Try again, and offers the tree once it is answered', async () => {
@@ -793,7 +878,7 @@ describe('a target sub-bucket while a node below metadata level 12 remains', () 
   });
 
   it('offers the tree to a caller who may not read the depth (403), saying the level cannot be told', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...treeRoutesWithDepth(DENIED) });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept, ...treeRoutesWithDepth(DENIED) });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -807,12 +892,12 @@ describe('a target sub-bucket while a node below metadata level 12 remains', () 
     chooseInTree('catalogue', 'a');
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent?.target_sub_bucket).toBe('a');
   });
 
   it('says so when an older node saved a new rule without its target sub-bucket, and shows what was kept', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': keptByAnOlderNode, ...TREE_ROUTES });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': keptByAnOlderNode, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -839,12 +924,12 @@ describe('a target sub-bucket while a node below metadata level 12 remains', () 
     expect(screen.queryByRole('form', { name: /name transformation$/ })).toBeNull();
     expect(rowOf('Rule 1').textContent).toContain('catalogue/023123/<GUID>.jpg');
     expect(rowOf('Rule 1').textContent).not.toContain('catalogue/a/b');
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(1);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(1);
   });
 
   it('says so when an older node kept an edited rule, or a switched one, without its target sub-bucket', async () => {
     const saved: TransformRule = { ...ALBIE, target_sub_bucket: 'a/b' };
-    node([saved, SCANS], { 'PUT /buckets/photos/transformations': keptByAnOlderNode, ...TREE_ROUTES });
+    node([saved, SCANS], { 'PUT /buckets/photos/transformation-rules': keptByAnOlderNode, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -887,7 +972,7 @@ describe('a target sub-bucket when the deployment has no limit of depth (ADR-004
 
   it('opens level 16, and keeps a target at most 14 levels deep: one at level 15 cannot be chosen', async () => {
     const api = node([], {
-      'PUT /buckets/photos/transformations': kept,
+      'PUT /buckets/photos/transformation-rules': kept,
       ...TREE_ROUTES,
       'GET /settings/sub-buckets': () => json(200, { max_depth: 15, unlimited: true }),
       'GET /buckets/catalogue/subbucket-pages': deepPages,
@@ -931,7 +1016,7 @@ describe('a target sub-bucket when the deployment has no limit of depth (ADR-004
 
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent?.target_sub_bucket).toBe(pathAt(14));
   });
 });
@@ -939,7 +1024,7 @@ describe('a target sub-bucket when the deployment has no limit of depth (ADR-004
 describe('trying a name', () => {
   it('shows what each rule makes of it, or why it would not copy it', async () => {
     const api = node([ALBIE, { ...SCANS, enabled: true }], {
-      'POST /buckets/photos/transformations/test': () =>
+      'POST /buckets/photos/transformation-rules/test': () =>
         json(200, {
           results: [
             {
@@ -969,14 +1054,14 @@ describe('trying a name', () => {
       'items: copied to catalogue/023123/00000000-0000-8000-8000-000000000000.jpg - item 023123, sequence 1, extension jpg',
     );
     expect(second?.textContent).toBe('Rule 2: not copied: the key is not under scans/');
-    const [tried] = api.callsTo('POST', '/buckets/photos/transformations/test');
+    const [tried] = api.callsTo('POST', '/buckets/photos/transformation-rules/test');
     expectSentAsAChange(tried);
     expect(bodyOf(tried)).toEqual({ name: '0231231.jpg' });
   });
 
   it('says where a rule into a sub-bucket copies a name: under the sub-bucket', async () => {
     node([{ ...ALBIE, target_sub_bucket: 'a/b' }], {
-      'POST /buckets/photos/transformations/test': () =>
+      'POST /buckets/photos/transformation-rules/test': () =>
         json(200, {
           results: [
             {
@@ -1007,7 +1092,7 @@ describe('trying a name', () => {
 
   it('says a name that does not fit, a reason it does not know as it is, and no rule turned on', async () => {
     const api = node([ALBIE], {
-      'POST /buckets/photos/transformations/test': () =>
+      'POST /buckets/photos/transformation-rules/test': () =>
         json(200, {
           results: [
             { rule_id: ALBIE_ID, label: 'items', target_bucket: 'catalogue', matched: false, reason: 'pattern' },
@@ -1027,7 +1112,7 @@ describe('trying a name', () => {
       `Rule ${SCANS_ID}: not copied: too_long`,
     ]);
 
-    api.on({ 'POST /buckets/photos/transformations/test': () => json(200, { results: [] }) });
+    api.on({ 'POST /buckets/photos/transformation-rules/test': () => json(200, { results: [] }) });
     fireEvent.click(within(box).getByRole('button', { name: 'Try' }));
     expect(await screen.findByText('No rule is turned on: nothing would be copied.')).toBeDefined();
   });
@@ -1178,7 +1263,7 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
   /** A node with the target tree, the folders of catalogue, and the answers a test adds. */
   function withFolders(more: Record<string, Handler> = {}) {
     return node([], {
-      'PUT /buckets/photos/transformations': kept,
+      'PUT /buckets/photos/transformation-rules': kept,
       ...TREE_ROUTES,
       'GET /buckets/catalogue/objects': listing,
       'PUT /buckets/catalogue/subbuckets/tenant-logos': () => json(200, { name: 'tenant-logos', created_at: SET_AT }),
@@ -1239,14 +1324,14 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
     const made = api.calls.findIndex((call) => call.method === 'PUT' && call.path === '/buckets/catalogue/subbuckets/tenant-logos');
-    const saved = api.calls.findIndex((call) => call.method === 'PUT' && call.path === '/buckets/photos/transformations');
+    const saved = api.calls.findIndex((call) => call.method === 'PUT' && call.path === '/buckets/photos/transformation-rules');
     expect(made).toBeGreaterThanOrEqual(0);
     expect(made).toBeLessThan(saved);
     const put = api.calls[made];
     expectSentAsAChange(put);
     expect(put?.headers.get('If-None-Match')).toBe('*');
     expect(put?.body).toBe('{}');
-    const sent = (bodyOf(api.calls[saved]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.calls[saved])[0];
     expect(sent?.target_bucket).toBe('catalogue');
     expect(sent?.target_sub_bucket).toBe('tenant-logos');
   });
@@ -1264,7 +1349,7 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
     expect(api.callsTo('PUT', '/buckets/catalogue/subbuckets/a%2Fpics')).toHaveLength(1);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent?.target_sub_bucket).toBe('a/pics');
   });
 
@@ -1280,7 +1365,7 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
     expect(alert.textContent).toContain(
       'You may not create sub-buckets in bucket catalogue, so folder tenant-logos was not made a sub-bucket and the rule was not saved.',
     );
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(0);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(0);
     // Nothing was made, so nothing is said to stay.
     expect(within(form()).queryByText(/is now a registered sub-bucket/)).toBeNull();
     // The form stays as it was, changeable.
@@ -1290,7 +1375,7 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
 
   it('says that a folder made a sub-bucket stays one when the rules are then refused, and makes it once', async () => {
     const api = withFolders({
-      'PUT /buckets/photos/transformations': () =>
+      'PUT /buckets/photos/transformation-rules': () =>
         refusedWith(400, 'InvalidArgument', 'Invalid request', 'rule 0: the label is too long'),
     });
     await newRuleIntoCatalogue();
@@ -1305,7 +1390,7 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
     );
     expect(folderMadeWords('catalogue', 'a/pics')).toContain('a registered sub-bucket of sub-bucket a of bucket catalogue,');
     expect(api.callsTo('PUT', '/buckets/catalogue/subbuckets/tenant-logos')).toHaveLength(1);
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(1);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(1);
   });
 
   it('says nothing of a folder made when the rules are saved', async () => {
@@ -1355,7 +1440,7 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
 
     expect(await screen.findByText(TRANSFORMS_SAVED)).toBeDefined();
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent?.target_sub_bucket).toBe('tenant-logos');
   });
 
@@ -1427,7 +1512,7 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     await screen.findByText(TRANSFORMS_SAVED);
     expect(api.callsTo('PUT', `/buckets/catalogue/subbuckets/${encodeURIComponent(`${pathAt(13)}/g`)}`)).toHaveLength(1);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent?.target_sub_bucket).toBe(`${pathAt(13)}/g`);
   });
 });
@@ -1508,7 +1593,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
   });
 
   it('leaves both out of the rule sent while they are empty, or only spaces', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -1520,7 +1605,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
 
     await screen.findByText(TRANSFORMS_SAVED);
-    const sent = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0]) as { rules: TransformRule[] }).rules[0];
+    const sent = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])[0];
     expect(sent).toBeDefined();
     expect(sent !== undefined && 'target_prefix' in sent).toBe(false);
     expect(sent !== undefined && 'target_suffix' in sent).toBe(false);
@@ -1528,7 +1613,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
   });
 
   it('sends both once set, and shows them in the breadcrumb, the sentence and the list', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -1543,17 +1628,17 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
 
     await screen.findByText(TRANSFORMS_SAVED);
-    const [put] = api.callsTo('PUT', '/buckets/photos/transformations');
+    const [put] = api.callsTo('PUT', '/buckets/photos/transformation-rules');
     expectSentAsAChange(put);
     const unlabelled: TransformRule = { ...AROUND };
     delete unlabelled.id;
     delete unlabelled.label;
-    expect(bodyOf(put)).toEqual({ rules: [unlabelled] });
+    expect(bodyOf(put)).toEqual(body([unlabelled]));
     expect(rowOf('Rule 1').textContent).toContain(AROUND_SENTENCE);
   });
 
   it('fills both from a saved rule when it is edited, and sends them back, or leaves out one emptied', async () => {
-    const api = node([AROUND], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([AROUND], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -1568,9 +1653,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     typeIn('Item: characters', '5');
     fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
     await screen.findByText(TRANSFORMS_SAVED);
-    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[0])).toEqual({
-      rules: [{ ...AROUND, pattern: { ...ALBIE.pattern, item_length: 5 } }],
-    });
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual(body([{ ...AROUND, pattern: { ...ALBIE.pattern, item_length: 5 } }]));
 
     fireEvent.click(within(rowOf('items')).getByRole('button', { name: 'Edit items' }));
     await within(targetTree('catalogue')).findByRole('treeitem', { name: 'a' });
@@ -1578,16 +1661,15 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     expect(whereTheCopiesGo()).toBe('catalogue › a › north › <item> › <GUID>.<ext>');
     fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => {
-      expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(2);
+      expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(2);
     });
-    const second = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformations')[1]) as { rules: TransformRule[] })
-      .rules[0];
+    const second = sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[1])[0];
     expect(second?.target_prefix).toBe('north');
     expect(second !== undefined && 'target_suffix' in second).toBe(false);
   });
 
   it('holds the save back while a field is not a path of sub-buckets, and says why', async () => {
-    const api = node([], { 'PUT /buckets/photos/transformations': kept, ...TREE_ROUTES });
+    const api = node([], { 'PUT /buckets/photos/transformation-rules': kept, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -1604,12 +1686,12 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     await waitFor(() => {
       expect(within(form()).getByRole('alert').textContent).toContain(TARGET_SUFFIX_RULE);
     });
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(0);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(0);
 
     typeIn('Sub-buckets after the item', 'photos/large');
     save();
     await screen.findByText(TRANSFORMS_SAVED);
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(1);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(1);
   });
 
   it('says how long the deepest path is near the bound of 959 bytes, and over it, and leaves the decision to the API', async () => {
@@ -1625,7 +1707,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     expect(deepestPathWords(960)).toContain('more than the 959 a path may have: the API will refuse the rule');
 
     const api = node([], {
-      'PUT /buckets/photos/transformations': () =>
+      'PUT /buckets/photos/transformation-rules': () =>
         refusedWith(400, 'InvalidArgument', 'Invalid argument', 'rule 0: the path of sub-buckets is longer than 959 bytes'),
       ...TREE_ROUTES,
     });
@@ -1643,7 +1725,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
     const alert = await within(form()).findByRole('alert');
     expect(alert.textContent).toContain('rule 0: the path of sub-buckets is longer than 959 bytes');
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(1);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(1);
   });
 
   it.each<[string, () => Response, string, string]>([
@@ -1666,7 +1748,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
       'the deepest sub-bucket is at level 16 of 15',
     ],
   ])("says what a %s means for them, with the server's words, and keeps the form", async (_, answer, words, detail) => {
-    node([], { 'PUT /buckets/photos/transformations': answer, ...TREE_ROUTES });
+    node([], { 'PUT /buckets/photos/transformation-rules': answer, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -1687,7 +1769,7 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
       () => refusedWith(503, 'ServiceUnavailable', 'Temporarily unavailable', 'the metadata group has no leader'),
     ],
   ])('says nothing of the metadata level for another 503, %s', async (_, answer) => {
-    node([], { 'PUT /buckets/photos/transformations': answer, ...TREE_ROUTES });
+    node([], { 'PUT /buckets/photos/transformation-rules': answer, ...TREE_ROUTES });
     render(<TransformationsSection bucket="photos" />);
     unfold();
 
@@ -1713,14 +1795,15 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
 
   it('says so when an older node saved a rule without its sub-buckets around the item', async () => {
     const api = node([], {
-      'PUT /buckets/photos/transformations': (call) => {
-        const sent = bodyOf(call) as { rules: TransformRule[] };
+      'PUT /buckets/photos/transformation-rules': (call) => {
+        const sent = bodyOf(call) as { rules: TransformRuleV2[] };
         return json(200, {
+          version: 1,
           rules: sent.rules.map((rule, index) => {
-            const { target_prefix: before, target_suffix: after, ...rest } = rule;
+            const { prefix: before, suffix: after, ...target } = rule.target;
             void before;
             void after;
-            return { ...rest, id: rule.id ?? String(index).padStart(32, 'c') };
+            return { ...rule, target, id: rule.id ?? String(index).padStart(32, 'c') };
           }),
           owner: { user: 'bob', via: 'console' },
           set_at: SET_AT,
@@ -1743,12 +1826,12 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     expect(screen.queryByText(TRANSFORMS_SAVED)).toBeNull();
     expect(screen.queryByRole('form', { name: /name transformation$/ })).toBeNull();
     expect(rowOf('Rule 1').textContent).toContain('catalogue/a/023123/<GUID>.jpg');
-    expect(api.callsTo('PUT', '/buckets/photos/transformations')).toHaveLength(1);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(1);
   });
 
   it("shows the server's target key when a name is tried, with the sub-buckets around the item", async () => {
     node([AROUND], {
-      'POST /buckets/photos/transformations/test': () =>
+      'POST /buckets/photos/transformation-rules/test': () =>
         json(200, {
           results: [
             {
@@ -1777,5 +1860,742 @@ describe("sub-buckets around a rule's item (PLAN Goal AQ, AQ.2)", () => {
     expect(within(results).getByRole('listitem').textContent).toBe(
       'items: copied to catalogue/a/north/023123/photos/00000000-0000-8000-8000-000000000000.jpg - item 023123, sequence 1, extension jpg',
     );
+  });
+});
+
+describe('the name and target builder (PLAN AS.14, ADR-0049)', () => {
+  const BUILT_ID = 'd'.repeat(32);
+
+  /** A rule of version 4 as the API answers it: the sub-bucket is the item, numbered copies, nested ones left out. */
+  const BUILT: TransformRuleV2 = {
+    id: BUILT_ID,
+    label: 'numbered',
+    enabled: true,
+    scope: { prefix: 'items/', exclude_nested: true },
+    name: { parts: [{ rest: true, class: 'any', role: 'ignore' }], extension: 'optional', item_from: 'folder' },
+    target: { bucket: 'catalogue', template: '{item}/{item}_{n:4}.{ext}' },
+    numbered: true,
+  };
+
+  /** A node whose rules are answered as given, of every version, with the trees and the folders of its buckets. */
+  function builderNode(rules: TransformRuleV2[], more: Record<string, Handler> = {}) {
+    return node([], {
+      'GET /buckets/photos/transformation-rules': () =>
+        json(200, rules.length === 0 ? { version: 1, rules: [] } : { version: 4, rules, owner: OWNER, set_at: SET_AT }),
+      'PUT /buckets/photos/transformation-rules': kept,
+      'GET /buckets/photos/subbucket-pages': subBucketPages('photos'),
+      'GET /buckets/photos/objects': () =>
+        json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
+      'GET /buckets/catalogue/objects': () =>
+        json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
+      ...TREE_ROUTES,
+      ...more,
+    });
+  }
+
+  /** Opens a new rule, with catalogue as its target. */
+  async function newRuleIntoCatalogue() {
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    fireEvent.change(await within(form()).findByRole('combobox', { name: 'Target bucket' }), {
+      target: { value: 'catalogue' },
+    });
+    await within(form()).findByRole('tree', { name: 'Target sub-bucket in bucket catalogue' });
+  }
+
+  function partsList(): HTMLElement {
+    return within(form()).getByRole('list', { name: 'Name parts' });
+  }
+
+  function partRows(): HTMLElement[] {
+    return within(partsList()).getAllByRole('listitem');
+  }
+
+  function choose(name: string, value: string) {
+    fireEvent.change(within(form()).getByRole('combobox', { name }), { target: { value } });
+  }
+
+  function preview(): HTMLElement {
+    return within(form()).getByRole('status', { name: 'Preview of the rule' });
+  }
+
+  it('turns the pattern into name parts, adds, moves and removes parts, and says where each is', async () => {
+    const api = builderNode([]);
+    await newRuleIntoCatalogue();
+    expect(within(form()).queryByRole('list', { name: 'Name parts' })).toBeNull();
+    typeIn('Then a sequence of digits', '1');
+
+    // A pattern given parts starts from the same name: the item, then the sequence.
+    fireEvent.click(within(form()).getByRole('radio', { name: 'Name parts' }));
+    expect(partRows()).toHaveLength(2);
+    expect((within(form()).getByRole('combobox', { name: 'Part 1: use as' }) as HTMLSelectElement).value).toBe('item');
+    expect((within(form()).getByLabelText('Part 1: characters') as HTMLInputElement).value).toBe('6');
+    expect((within(form()).getByRole('combobox', { name: 'Part 2: use as' }) as HTMLSelectElement).value).toBe('seq');
+    expect(partRows()[0]?.textContent).toContain('the first 6 characters');
+    expect(partRows()[1]?.textContent).toContain('characters 7 to 7');
+
+    // Albie's "the last 3 characters are a sub-bucket": the item takes the rest, a part of 3 after it.
+    choose('Part 1: length', 'rest');
+    choose('Part 2: use as', 'sub');
+    typeIn('Part 2: characters', '3');
+    choose('Part 2: made of', 'alnum');
+    expect(partRows()[0]?.textContent).toContain('the rest');
+    expect(partRows()[1]?.textContent).toContain('the last 3 characters');
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Add a part' }));
+    expect(partRows()).toHaveLength(3);
+    choose('Part 3: use as', 'literal');
+    typeIn('Part 3: text', '_v');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Move part 3 up' }));
+    expect((within(form()).getByRole('combobox', { name: 'Part 2: use as' }) as HTMLSelectElement).value).toBe(
+      'literal',
+    );
+    expect(partRows()[2]?.textContent).toContain('the last 3 characters');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Remove part 2' }));
+    expect(partRows()).toHaveLength(2);
+    expect(
+      (within(form()).getByRole('button', { name: 'Move part 1 up' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expectEveryButtonHasATitle();
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    const [put] = api.callsTo('PUT', '/buckets/photos/transformation-rules');
+    expectSentAsAChange(put);
+    expect(bodyOf(put)).toEqual({
+      rules: [
+        {
+          enabled: true,
+          scope: {},
+          name: {
+            parts: [
+              { rest: true, class: 'digits', role: 'item' },
+              { length: 3, class: 'alnum', role: 'sub' },
+            ],
+            extension: 'required',
+          },
+          target: { bucket: 'catalogue' },
+        },
+      ],
+    });
+  });
+
+  it('offers no more than 12 parts, and never fewer than one', async () => {
+    builderNode([]);
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('radio', { name: 'Name parts' }));
+    expect((within(form()).getByRole('button', { name: 'Remove part 1' }) as HTMLButtonElement).disabled).toBe(true);
+    const add = within(form()).getByRole('button', { name: 'Add a part' }) as HTMLButtonElement;
+    while (!add.disabled) {
+      fireEvent.click(add);
+    }
+    expect(partRows()).toHaveLength(12);
+    fireEvent.click(within(form()).getByRole('button', { name: 'Remove part 12' }));
+    expect(add.disabled).toBe(false);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      FIRST_SIX_THE_ITEM,
+      {
+        parts: [
+          { length: 6, class: 'digits', role: 'item' },
+          { rest: true, class: 'any', role: 'ignore' },
+        ],
+        extension: 'required',
+      },
+    ],
+    [
+      LAST_THREE_IGNORED,
+      {
+        parts: [
+          { rest: true, class: 'alnum', role: 'item' },
+          { length: 3, class: 'any', role: 'ignore' },
+        ],
+        extension: 'required',
+      },
+    ],
+  ])('sends the preset "%s" as name parts, without a template', async (preset, name) => {
+    const api = builderNode([]);
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('button', { name: preset }));
+    expect((within(form()).getByRole('radio', { name: 'Name parts' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual({
+      rules: [{ enabled: true, scope: {}, name, target: { bucket: 'catalogue' } }],
+    });
+  });
+
+  it('sends a sub-bucket as the item, chosen from the tree of the bucket, nested ones left out, numbered copies', async () => {
+    const api = builderNode([]);
+    await newRuleIntoCatalogue();
+    typeIn('Label (optional)', 'numbered');
+    fireEvent.click(within(form()).getByRole('button', { name: FOLDER_ITEM_NUMBERED }));
+    expect((within(form()).getByRole('radio', { name: 'The sub-bucket the object is in' }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect((within(form()).getByLabelText('Target template (optional)') as HTMLInputElement).value).toBe(
+      '{item}/{item}_{n:4}.{ext}',
+    );
+    // The breadcrumb ends with the template's steps.
+    expect(whereTheCopiesGo()).toBe('catalogue › {item} › {item}_{n:4}.{ext}');
+
+    // Where: a sub-bucket of photos, from its tree; the root is the whole bucket.
+    fireEvent.click(within(form()).getByRole('radio', { name: 'A sub-bucket' }));
+    const source = within(form()).getByRole('tree', { name: 'Where in bucket photos the rule looks' });
+    const root = within(source).getByRole('treeitem', { name: 'photos' });
+    expect(root.getAttribute('aria-selected')).toBe('true');
+    const rowOfSource = (name: string) => {
+      const row = within(source).getByRole('treeitem', { name }).querySelector(':scope > .sbt-row');
+      if (row === null) {
+        throw new Error(`no row for ${name}`);
+      }
+      fireEvent.click(row);
+    };
+    rowOfSource('photos');
+    await within(source).findByRole('treeitem', { name: 'items' });
+    rowOfSource('items');
+    const nested = within(form()).getByRole('switch', { name: 'Include nested sub-buckets' }) as HTMLInputElement;
+    expect(nested.checked).toBe(true);
+    fireEvent.click(nested);
+    expect(form().textContent).toContain('Only the objects directly in the place chosen');
+    expect(form().textContent).toContain('it is kept only once every node runs release 0.13.0 or later');
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    const [put] = api.callsTo('PUT', '/buckets/photos/transformation-rules');
+    const { id, numbered, ...sent } = BUILT;
+    void id;
+    void numbered;
+    expect(bodyOf(put)).toEqual({ rules: [sent] });
+    // The list says the rule numbers its copies, as the API answers it.
+    const row = rowOf('numbered');
+    expect(row.textContent).toContain('Numbered 1..N');
+    expect(row.textContent).toContain(
+      "Files in items/, not in sub-buckets below it, whose names are the rest (any characters), ignored; and an extension or none are copied to catalogue/{item}/{item}_{n:4}.{ext} - the item is the sub-bucket the object is in, each item's copies are numbered from 1.",
+    );
+  });
+
+  it('puts a placeholder where the cursor is, a chip each for the sub-bucket parts, and a padded number', async () => {
+    builderNode([]);
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('button', { name: LAST_THREE_A_SUB_BUCKET }));
+    const template = within(form()).getByLabelText('Target template (optional)') as HTMLInputElement;
+    expect(template.value).toBe('{sub1}/{item}/{uuid}.{ext}');
+    const chips = within(form()).getByRole('group', { name: 'Placeholders' });
+    expect(within(chips).getAllByRole('button').map((chip) => chip.textContent)).toEqual([
+      '{item}',
+      '{seq}',
+      '{sub1}',
+      '{n}',
+      '{uuid}',
+      '.{ext}',
+      '/',
+    ]);
+
+    fireEvent.change(template, { target: { value: '' } });
+    fireEvent.click(within(chips).getByRole('button', { name: 'Insert {sub1}' }));
+    fireEvent.click(within(chips).getByRole('button', { name: 'Insert /' }));
+    fireEvent.click(within(chips).getByRole('button', { name: 'Insert {item}' }));
+    expect(template.value).toBe('{sub1}/{item}');
+    // In the middle: where the cursor is.
+    template.setSelectionRange(6, 6);
+    fireEvent.click(within(chips).getByRole('button', { name: 'Insert {seq}' }));
+    expect(template.value).toBe('{sub1}{seq}/{item}');
+
+    fireEvent.change(template, { target: { value: '{item}/{item}_' } });
+    typeIn('Digits of a padded number', '3');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Insert {n:3}' }));
+    expect(template.value).toBe('{item}/{item}_{n:3}');
+    typeIn('Digits of a padded number', '0');
+    expect((within(form()).getByRole('button', { name: 'Insert a padded number' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expectEveryButtonHasATitle();
+  });
+
+  it('previews a sample name with the draft, a moment after the last change, and shows what the API says', async () => {
+    const api = builderNode([], {
+      'POST /buckets/photos/transformation-rules/test': (call) => {
+        const asked = bodyOf(call) as { name: string };
+        return json(200, {
+          results: [
+            {
+              target_bucket: 'catalogue',
+              target_template: '{sub1}/{item}/{uuid}.{ext}',
+              numbered: false,
+              matched: true,
+              item: asked.name.slice(0, -7),
+              sequence: '',
+              extension: 'jpg',
+              subs: ['nth'],
+              target_key: `nth/${asked.name.slice(0, -7)}/00000000-0000-8000-8000-000000000000.jpg`,
+              warnings: asked.name.startsWith('aux') ? ['windows_reserved'] : undefined,
+            },
+          ],
+        });
+      },
+    });
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('button', { name: LAST_THREE_A_SUB_BUCKET }));
+    expect(api.callsTo('POST', '/buckets/photos/transformation-rules/test')).toHaveLength(0);
+
+    // Typed a key at a time: the API is asked once, with the name as it ends.
+    typeIn('Sample object name', 'c');
+    typeIn('Sample object name', 'chair');
+    typeIn('Sample object name', 'chairnth.jpg');
+    const facts = await within(preview()).findByLabelText('What the rule makes of chairnth.jpg', undefined, {
+      timeout: 2000,
+    });
+    expect(facts.textContent).toBe(
+      'ItemchairSub-bucket 1nthExtensionjpgCopied tocatalogue/nth/chair/00000000-0000-8000-8000-000000000000.jpg',
+    );
+    const tries = api.callsTo('POST', '/buckets/photos/transformation-rules/test');
+    expect(tries).toHaveLength(1);
+    expectSentAsAChange(tries[0]);
+    expect(bodyOf(tries[0])).toEqual({
+      name: 'chairnth.jpg',
+      rule: {
+        enabled: true,
+        scope: {},
+        name: {
+          parts: [
+            { rest: true, class: 'alnum', role: 'item' },
+            { length: 3, class: 'alnum', role: 'sub' },
+          ],
+          extension: 'required',
+        },
+        target: { bucket: 'catalogue', template: '{sub1}/{item}/{uuid}.{ext}' },
+      },
+    });
+    expect(preview().textContent).toContain('Each copy is given its own UUID in place of the zeros.');
+
+    // A change of the draft asks again: the answer of the draft before is not shown as this one's.
+    typeIn('Sample object name', 'auxnth.jpg');
+    // Said while asked, but outside the live region: only what is answered is announced.
+    expect(within(form()).getByText('Trying auxnth.jpg…')).toBeDefined();
+    expect(preview().textContent).not.toContain('Trying');
+    const warnings = await within(preview()).findByRole('list', { name: 'Warnings' }, { timeout: 2000 });
+    expect(warnings.textContent).toBe(`Warning: ${warningOf('windows_reserved')}.`);
+    expect(api.callsTo('POST', '/buckets/photos/transformation-rules/test')).toHaveLength(2);
+  });
+
+  it('previews before a target is chosen, with the bucket standing in for it, and says why a name is not copied', async () => {
+    const api = builderNode([], {
+      'POST /buckets/photos/transformation-rules/test': () =>
+        json(200, {
+          results: [{ target_bucket: 'photos', numbered: false, matched: false, reason: 'scope' }],
+        }),
+    });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
+    await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    typeIn('Sample object name', 'items/chairs/deep/1.jpg');
+    expect(await within(preview()).findByText(/is not copied/, undefined, { timeout: 2000 })).toBeDefined();
+    expect(preview().textContent).toBe(`items/chairs/deep/1.jpg is not copied: ${missReasonOf('scope')}.`);
+    const [tried] = api.callsTo('POST', '/buckets/photos/transformation-rules/test');
+    expect((bodyOf(tried) as { rule: TransformRuleV2 }).rule.target).toEqual({ bucket: 'photos' });
+    // A legacy draft is tried as a pattern.
+    expect((bodyOf(tried) as { rule: TransformRuleV2 }).rule.pattern).toEqual({
+      item_length: 6,
+      item_class: 'digits',
+      sequence_length: 0,
+      extension: 'required',
+    });
+  });
+
+  it('says in the preview what the API refuses in the draft, and that a rule numbers its copies', async () => {
+    let refuse = true;
+    builderNode([], {
+      'POST /buckets/photos/transformation-rules/test': () =>
+        refuse
+          ? refusedWith(400, 'InvalidArgument', 'Invalid argument', 'the file name holds {uuid}, or {n} with {item}')
+          : json(200, {
+              results: [
+                {
+                  target_bucket: 'catalogue',
+                  numbered: true,
+                  number: 0,
+                  matched: true,
+                  item: 'chair01',
+                  sequence: '',
+                  extension: 'jpg',
+                  target_key: 'chair01/chair01_0000.jpg',
+                },
+              ],
+            }),
+    });
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('button', { name: FOLDER_ITEM_NUMBERED }));
+    typeIn('Target template (optional)', '{item}/photo.{ext}');
+    typeIn('Sample object name', 'chair01/a.jpg');
+    expect(
+      await within(preview()).findByText(
+        'The rule cannot be kept as it is: the file name holds {uuid}, or {n} with {item}',
+        undefined,
+        { timeout: 2000 },
+      ),
+    ).toBeDefined();
+    // Not an alert: the draft is being typed.
+    expect(within(form()).queryByRole('alert')).toBeNull();
+    // A refusal of the draft changes only with the draft: nothing to try again.
+    expect(within(form()).queryByRole('button', { name: 'Try again' })).toBeNull();
+
+    refuse = false;
+    typeIn('Target template (optional)', '{item}/{item}_{n:4}.{ext}');
+    expect(await within(preview()).findByText('Numbered 1..N', undefined, { timeout: 2000 })).toBeDefined();
+    expect(preview().textContent).toContain('catalogue/chair01/chair01_0000.jpg');
+  });
+
+  it('starts every preset afresh: what a preset before set is not kept behind the next', async () => {
+    const api = builderNode([]);
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('button', { name: FOLDER_ITEM_NUMBERED }));
+    fireEvent.click(within(form()).getByRole('radio', { name: 'A folder' }));
+    typeIn('Folder', 'incoming/');
+    fireEvent.click(within(form()).getByRole('switch', { name: 'Include nested sub-buckets' }));
+    typeIn('Sub-buckets before the item', 'north');
+    typeIn('Sub-buckets after the item', 'photos');
+
+    fireEvent.click(within(form()).getByRole('button', { name: ALBIES_EXAMPLE }));
+    expect((within(form()).getByRole('radio', { name: 'Whole bucket' }) as HTMLInputElement).checked).toBe(true);
+    expect((within(form()).getByLabelText('Target template (optional)') as HTMLInputElement).value).toBe('');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    // A rule of a pattern, and nothing more: legacy() fails on a template or exclude_nested.
+    expect(sentRules(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual([
+      {
+        enabled: true,
+        pattern: { item_length: 6, item_class: 'digits', sequence_length: 1, extension: 'required' },
+        target_bucket: 'catalogue',
+      },
+    ]);
+  });
+
+  it('shows the latest answer of the preview, and gives up the request before it', async () => {
+    builderNode([], {
+      'POST /buckets/photos/transformation-rules/test': (call) => {
+        const asked = bodyOf(call) as { name: string };
+        const stem = asked.name.replace(/\.jpg$/, '');
+        return json(200, {
+          results: [
+            {
+              target_bucket: 'catalogue',
+              numbered: false,
+              matched: true,
+              item: stem,
+              sequence: '',
+              extension: 'jpg',
+              target_key: `${stem}/00000000-0000-8000-8000-000000000000.jpg`,
+            },
+          ],
+        });
+      },
+    });
+    // The first request to /test is held until it is let go; its signal is kept.
+    let releaseFirst: (() => void) | undefined;
+    let firstSignal: AbortSignal | undefined;
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname.endsWith('/transformation-rules/test') && firstSignal === undefined) {
+        firstSignal = request.signal;
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return inner(request);
+    });
+    await newRuleIntoCatalogue();
+    typeIn('Sample object name', 'first.jpg');
+    await waitFor(
+      () => {
+        expect(firstSignal).toBeDefined();
+      },
+      { timeout: 2000 },
+    );
+    typeIn('Sample object name', 'second.jpg');
+    const facts = await within(preview()).findByLabelText('What the rule makes of second.jpg', undefined, {
+      timeout: 2000,
+    });
+    expect(facts.textContent).toContain('Itemsecond');
+    expect(firstSignal?.aborted).toBe(true);
+
+    // The first answer, let go at last, is not shown in place of the second.
+    releaseFirst?.();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(preview().textContent).toContain('Itemsecond');
+    expect(preview().textContent).not.toContain('first');
+  });
+
+  it('offers Try again under a preview that failed for another reason than the draft, and asks again', async () => {
+    let fail = true;
+    const api = builderNode([], {
+      'POST /buckets/photos/transformation-rules/test': () =>
+        fail
+          ? refusedWith(503, 'ServiceUnavailable', 'Service unavailable', 'the metadata group has no leader')
+          : json(200, { results: [{ target_bucket: 'catalogue', numbered: false, matched: false, reason: 'pattern' }] }),
+    });
+    await newRuleIntoCatalogue();
+    typeIn('Sample object name', 'readme.txt');
+    expect(
+      await within(preview()).findByText('The preview could not be made: the metadata group has no leader', undefined, {
+        timeout: 2000,
+      }),
+    ).toBeDefined();
+    fail = false;
+    fireEvent.click(within(form()).getByRole('button', { name: 'Try again' }));
+    expect(await within(preview()).findByText(/readme.txt is not copied/)).toBeDefined();
+    expect(api.callsTo('POST', '/buckets/photos/transformation-rules/test')).toHaveLength(2);
+    expect(within(form()).queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('keeps the keyboard on the row moved, and on the next row or Add a part after a removal', async () => {
+    builderNode([]);
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('radio', { name: 'Name parts' }));
+    const add = within(form()).getByRole('button', { name: 'Add a part' });
+    fireEvent.click(add);
+    fireEvent.click(add);
+    choose('Part 3: use as', 'literal');
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Move part 3 up' }));
+    expect(document.activeElement).toBe(within(form()).getByRole('button', { name: 'Move part 2 up' }));
+    // At the top, Up is not there to take it: Down does.
+    fireEvent.click(within(form()).getByRole('button', { name: 'Move part 2 up' }));
+    expect(document.activeElement).toBe(within(form()).getByRole('button', { name: 'Move part 1 down' }));
+    expect((within(form()).getByRole('combobox', { name: 'Part 1: use as' }) as HTMLSelectElement).value).toBe(
+      'literal',
+    );
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Remove part 1' }));
+    expect(document.activeElement).toBe(within(form()).getByRole('combobox', { name: 'Part 1: use as' }));
+    fireEvent.click(within(form()).getByRole('button', { name: 'Remove part 2' }));
+    expect(document.activeElement).toBe(within(form()).getByRole('button', { name: 'Add a part' }));
+  });
+
+  it('says the rule of a number under the field while it is not one', async () => {
+    builderNode([]);
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('radio', { name: 'Name parts' }));
+    const described = (control: HTMLElement) =>
+      (control.getAttribute('aria-describedby') ?? '')
+        .split(' ')
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ');
+    const characters = within(form()).getByLabelText('Part 1: characters');
+    expect(described(characters)).not.toContain(PART_LENGTH_RULE);
+    typeIn('Part 1: characters', '256');
+    expect(characters.getAttribute('aria-invalid')).toBe('true');
+    expect(described(characters)).toContain(PART_LENGTH_RULE);
+
+    const width = within(form()).getByLabelText('Digits of a padded number');
+    expect(described(width)).not.toContain(NUMBER_WIDTH_RULE);
+    typeIn('Digits of a padded number', '0');
+    expect(described(width)).toContain(NUMBER_WIDTH_RULE);
+  });
+
+  it('asks nothing while a part has no number, and says so', async () => {
+    const api = builderNode([]);
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('radio', { name: 'Name parts' }));
+    typeIn('Part 1: characters', '');
+    typeIn('Sample object name', '023123.jpg');
+    expect(preview().textContent).toContain('The preview waits until every number of the name is one.');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    await waitFor(() => {
+      expect(within(form()).getByRole('alert').textContent).toContain('A part has a whole number of characters');
+    });
+    expect(api.callsTo('POST', '/buckets/photos/transformation-rules/test')).toHaveLength(0);
+    expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(0);
+  });
+
+  it('edits a rule of version 4 in the builder, and sends it back without what is only answered', async () => {
+    const api = builderNode([BUILT]);
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+    await screen.findByRole('list', { name: 'Name transformations of bucket photos' });
+    fireEvent.click(within(rowOf('numbered')).getByRole('button', { name: 'Edit numbered' }));
+    await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    expect((within(form()).getByRole('radio', { name: 'Name parts' }) as HTMLInputElement).checked).toBe(true);
+    expect((within(form()).getByRole('radio', { name: 'The sub-bucket the object is in' }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect((within(form()).getByRole('switch', { name: 'Include nested sub-buckets' }) as HTMLInputElement).checked).toBe(
+      false,
+    );
+    expect((within(form()).getByLabelText('Folder') as HTMLInputElement).value).toBe('items/');
+    expect(partRows()).toHaveLength(1);
+    expect((within(form()).getByRole('combobox', { name: 'Part 1: length' }) as HTMLSelectElement).value).toBe('rest');
+
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
+    await screen.findByText(TRANSFORMS_SAVED);
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual({ rules: [forSending(BUILT)] });
+  });
+
+  it('keeps a rule of a pattern a pattern when it is switched, and gives it parts only when asked', async () => {
+    const api = builderNode([v2(ALBIE)]);
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+    await screen.findByRole('list', { name: 'Name transformations of bucket photos' });
+    fireEvent.click(within(rowOf('items')).getByRole('switch', { name: 'items is on' }));
+    await screen.findByText(/Turned items off/);
+    expect(bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[0])).toEqual(
+      body([{ ...ALBIE, enabled: false }]),
+    );
+
+    fireEvent.click(within(rowOf('items')).getByRole('button', { name: 'Edit items' }));
+    await within(form()).findByRole('combobox', { name: 'Target bucket' });
+    expect((within(form()).getByRole('radio', { name: 'A simple pattern' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(form()).getByRole('radio', { name: 'Name parts' }));
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => {
+      expect(api.callsTo('PUT', '/buckets/photos/transformation-rules')).toHaveLength(2);
+    });
+    const [sent] = (bodyOf(api.callsTo('PUT', '/buckets/photos/transformation-rules')[1]) as { rules: TransformRuleV2[] })
+      .rules;
+    expect(sent?.pattern).toBeUndefined();
+    expect(sent?.name).toEqual({
+      parts: [
+        { length: 6, class: 'digits', role: 'item' },
+        { length: 1, class: 'digits', role: 'seq' },
+      ],
+      extension: 'required',
+    });
+    expect(sent?.id).toBe(ALBIE_ID);
+  });
+
+  it('says that every node must run 0.13.0 when a rule of version 4 is refused below metadata level 15', async () => {
+    builderNode([], {
+      'PUT /buckets/photos/transformation-rules': () =>
+        refusedWith(
+          503,
+          'ServiceUnavailable',
+          'Service unavailable',
+          'the cluster is at metadata level 14, a name builder, a target template or nested sub-buckets left out from 15',
+        ),
+    });
+    await newRuleIntoCatalogue();
+    fireEvent.click(within(form()).getByRole('button', { name: FIRST_SIX_THE_ITEM }));
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save rule' }));
+    const alert = await within(form()).findByRole('alert');
+    expect(alert.textContent).toContain(BUILDER_NEEDS_LEVEL_15);
+    expect(alert.textContent).toContain('every node to run release 0.13.0 or later');
+    expect(alert.textContent).toContain('the cluster is at metadata level 14');
+    // The form stays as it was typed.
+    expect((within(form()).getByRole('radio', { name: 'Name parts' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('tries a name against the rules of every version, with their sub-buckets, numbers and warnings', async () => {
+    const api = builderNode([BUILT], {
+      'POST /buckets/photos/transformation-rules/test': () =>
+        json(200, {
+          results: [
+            {
+              rule_id: BUILT_ID,
+              label: 'numbered',
+              target_bucket: 'catalogue',
+              numbered: true,
+              number: 0,
+              matched: true,
+              item: 'aux',
+              sequence: '',
+              extension: 'jpg',
+              subs: ['nth'],
+              target_key: 'aux/aux_0000.jpg',
+              warnings: ['windows_reserved', 'brand_new'],
+            },
+          ],
+        }),
+    });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+    const box = await screen.findByRole('form', { name: 'Try a name' });
+    fireEvent.change(within(box).getByLabelText('File name or key'), { target: { value: 'items/aux/1.jpg' } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Try' }));
+    const results = await screen.findByRole('list', { name: 'What the rules make of items/aux/1.jpg' });
+    expect(within(results).getByRole('listitem').textContent).toBe(
+      `numbered: copied to catalogue/aux/aux_0000.jpg - item aux, sub-bucket 1 nth, extension jpg, numbered from 1 for each item; warning: ${warningOf('windows_reserved')}; warning: brand_new`,
+    );
+    expect(bodyOf(api.callsTo('POST', '/buckets/photos/transformation-rules/test')[0])).toEqual({
+      name: 'items/aux/1.jpg',
+    });
+  });
+});
+
+describe('the words of the builder', () => {
+  it('says a rule of version 4 in a sentence, and a rule of a pattern as before', () => {
+    expect(ruleSentenceOf(v2(ALBIE))).toBe(ALBIE_SENTENCE);
+    expect(
+      ruleSentenceOf({
+        enabled: true,
+        scope: {},
+        name: {
+          parts: [
+            { rest: true, class: 'alnum', role: 'item' },
+            { length: 3, class: 'alnum', role: 'sub' },
+            { role: 'literal', text: '_' },
+            { length: 2, class: 'digits', role: 'seq' },
+          ],
+          extension: 'none',
+        },
+        target: { bucket: 'catalogue', sub_bucket: 'a', template: '{sub1}/{item}/{item}_{seq}_{uuid}' },
+      }),
+    ).toBe(
+      'Files in this bucket whose names are the rest (letters and digits), the item; 3 letters and digits, sub-bucket 1 ({sub1}); the text _; 2 digits, the sequence; and no extension are copied to catalogue/a/{sub1}/{item}/{item}_{seq}_{uuid}.',
+    );
+    expect(ruleSentenceOf({ ...v2(ALBIE), scope: { exclude_nested: true } })).toBe(
+      'Files in this bucket, not in its sub-buckets, whose names are 6 digits, the item; 1 digit, the sequence; and an extension are copied to catalogue/<item>/<GUID>.<ext>.',
+    );
+    expect(partsWords([{ length: 1, class: 'any', role: 'ignore' }])).toBe('1 character, ignored');
+  });
+
+  it('tells a rule of version 4 from a rule of a pattern, and maps a pattern to the form before', () => {
+    expect(usesVersion4(v2(ALBIE))).toBe(false);
+    expect(usesVersion4({ ...v2(ALBIE), target: { bucket: 'catalogue', template: '' } })).toBe(false);
+    expect(usesVersion4({ ...v2(ALBIE), target: { bucket: 'catalogue', template: '{item}/{uuid}' } })).toBe(true);
+    expect(usesVersion4({ ...v2(ALBIE), scope: { exclude_nested: true } })).toBe(true);
+    expect(legacyOf(v2(SCANS))).toEqual(SCANS);
+    expect(legacyOf({ ...v2(ALBIE), scope: { exclude_nested: true } })).toBeUndefined();
+    expect(forSending({ ...v2(ALBIE), numbered: false })).toEqual(v2(ALBIE));
+  });
+
+  it('says where each part is, from the start before the rest and from the end after it', () => {
+    const parts = partDraftsOf([
+      { length: 2, class: 'digits', role: 'item' },
+      { role: 'literal', text: '_' },
+      { rest: true, class: 'any', role: 'ignore' },
+      { length: 3, class: 'alnum', role: 'sub' },
+      { length: 1, class: 'digits', role: 'seq' },
+    ]);
+    expect(parts.map((_, index) => placeOfPart(parts, index))).toEqual([
+      'the first 2 characters',
+      'characters 3 to 3',
+      'the rest',
+      '3 characters, 1 before the end',
+      'the last character',
+    ]);
+  });
+
+  it.each<[string, { status: number; detail?: string }, boolean]>([
+    ['level 15', { status: 503, detail: 'the cluster is at metadata level 14, a name builder from 15' }, true],
+    ['level 14', { status: 503, detail: "the cluster is at metadata level 13, sub-buckets around a transformation's item from 14" }, false],
+    ['another 503', { status: 503, detail: 'from 15' }, false],
+  ])('tells a refusal below metadata level 15: %s', (_, problem, want) => {
+    expect(needsLevel15(problem)).toBe(want);
+  });
+
+  it('makes a padded number of 1 to 9 digits, and words a reason or warning it does not know as it is', () => {
+    expect(paddedNumberOf('4')).toBe('{n:4}');
+    expect(paddedNumberOf(' 9 ')).toBe('{n:9}');
+    expect(paddedNumberOf('0')).toBeUndefined();
+    expect(paddedNumberOf('10')).toBeUndefined();
+    expect(missReasonOf('prefix')).toBe("the key is not under the rule's folder");
+    expect(missReasonOf('toString')).toBe('toString');
+    expect(warningOf('brand_new')).toBe('brand_new');
+    expect(skipReasonOf('target_taken')).toBe("the numbered copy's name holds another object, which is never overwritten");
   });
 });

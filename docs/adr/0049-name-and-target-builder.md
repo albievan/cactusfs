@@ -9,8 +9,8 @@
   leader's sweep), the contract `/buckets/{bucket}/transformation-rules` and its
   handlers, the wiring, four nodes across a change of leader
   (`TestNumberedTransformationsAcrossTheCluster`) and the rolling upgrade from 0.12.0
-  (`TestRollingUpgradeFromSchema14ToSchema15`). The console's builder is PLAN AS.14, not
-  yet built: until then rules of version 4 are set over the API. What was decided while
+  (`TestRollingUpgradeFromSchema14ToSchema15`). The console's builder is PLAN AS.14 (the
+  Transformations screen, through `/transformation-rules`; its preview is the draft test). What was decided while
   it was built is written in below. Albie answered open question 96 on 2026-12-18 ("yes
   to stable numbers", item 5); open questions 97 to 101 and 104 keep the defaults below
   until he answers them.

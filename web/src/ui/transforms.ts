@@ -1,4 +1,11 @@
-import { ApiError, type NamePattern, type TransformOwner, type TransformRule } from '../api/client';
+import {
+  ApiError,
+  type NamePart,
+  type NamePattern,
+  type TransformOwner,
+  type TransformRule,
+  type TransformRuleV2,
+} from '../api/client';
 
 /** The most characters an item may have, as the contract says (`NamePattern`). */
 export const MOST_ITEM_LENGTH = 63;
@@ -147,6 +154,8 @@ const SKIP_REASONS: Record<string, string> = {
   replica: 'the object arrived by replication',
   rejected: 'the target refused the copy',
   gave_up: 'copies kept failing for a day and were given up - Run now copies them',
+  too_large: 'the object is larger than the owner of the rules may upload',
+  target_taken: "the numbered copy's name holds another object, which is never overwritten",
 };
 
 /** Why objects were not copied, in words; a reason this console does not know, as it is. */
@@ -184,3 +193,217 @@ export const RULES_NOT_STOPPED_ON_REVOKE =
 /** What is said of a user whose name transformations could not be turned off yet, after a change of them was saved. */
 export const RULES_NOT_STOPPED_ON_SAVE =
   'Their name transformations could not be turned off yet - they will be retried; save again if this stays.';
+
+/** The most parts a name builder may have, as the contract says (`NameBuilder`). */
+export const MOST_NAME_PARTS = 12;
+
+/** The most sub-bucket parts a name builder may have: `{sub1}` to `{sub8}` (ADR-0049). */
+export const MOST_SUB_PARTS = 8;
+
+/** The most characters a fixed part may have, as the contract says (`NamePart`). */
+export const MOST_PART_LENGTH = 255;
+
+/** The most characters of a literal part's text, as the contract says (`NamePart`). */
+export const MOST_LITERAL_LENGTH = 16;
+
+/** The widest a padded number `{n:W}` may be, as the contract says (`TransformTarget`). */
+export const MOST_NUMBER_WIDTH = 9;
+
+/**
+ * Whether a rule says something only a document of version 4 carries - a
+ * name builder, a target template, nested sub-buckets left out - which the
+ * API keeps only at metadata level 15 (ADR-0049). It chooses the words the
+ * console says of a refusal and decides nothing: the API judges the rule.
+ */
+export function usesVersion4(rule: TransformRuleV2): boolean {
+  return (
+    rule.name !== undefined ||
+    (rule.target.template !== undefined && rule.target.template !== '') ||
+    rule.scope.exclude_nested === true
+  );
+}
+
+/**
+ * The rule of the form of `/transformations` that a rule of every version
+ * is, or undefined for one only a document of version 4 carries: it is how
+ * the sentence of a pattern's rule is made, as it always was.
+ */
+export function legacyOf(rule: TransformRuleV2): TransformRule | undefined {
+  if (rule.pattern === undefined || usesVersion4(rule)) {
+    return undefined;
+  }
+  const { scope, target } = rule;
+  return {
+    ...(rule.id === undefined ? {} : { id: rule.id }),
+    ...(rule.label === undefined ? {} : { label: rule.label }),
+    enabled: rule.enabled,
+    ...(scope.prefix === undefined ? {} : { prefix: scope.prefix }),
+    pattern: rule.pattern,
+    target_bucket: target.bucket,
+    ...(target.sub_bucket === undefined ? {} : { target_sub_bucket: target.sub_bucket }),
+    ...(target.prefix === undefined ? {} : { target_prefix: target.prefix }),
+    ...(target.suffix === undefined ? {} : { target_suffix: target.suffix }),
+  };
+}
+
+/**
+ * A rule as it is sent back: without `numbered`, which the API answers and
+ * never takes. Everything else is sent as it was answered, so that a rule
+ * of a pattern stays one and its document keeps its version.
+ */
+export function forSending(rule: TransformRuleV2): TransformRuleV2 {
+  const { numbered: answered, ...sent } = rule;
+  void answered;
+  return sent;
+}
+
+/**
+ * The name parts a pattern is (ADR-0049 item 1): the item, then the
+ * sequence when it has one. The form starts its parts from them when a rule
+ * of a pattern is given parts.
+ */
+export function patternPartsOf(pattern: NamePattern): NamePart[] {
+  const parts: NamePart[] = [{ length: pattern.item_length, class: pattern.item_class, role: 'item' }];
+  if (pattern.sequence_length > 0) {
+    parts.push({ length: pattern.sequence_length, class: 'digits', role: 'seq' });
+  }
+  return parts;
+}
+
+/** What characters of a class are called, by how many. */
+function classWords(part: NamePart, count: number): string {
+  switch (part.class) {
+    case 'digits':
+      return count === 1 ? 'digit' : 'digits';
+    case 'alnum':
+      return count === 1 ? 'letter or digit' : 'letters and digits';
+    default:
+      return count === 1 ? 'character' : 'characters';
+  }
+}
+
+/** What a part of a name is used as, in words; `sub` is the place of a sub-bucket part among them. */
+function roleWords(part: NamePart, sub: number): string {
+  switch (part.role) {
+    case 'item':
+      return 'the item';
+    case 'sub':
+      return `sub-bucket ${String(sub)} ({sub${String(sub)}})`;
+    case 'seq':
+      return 'the sequence';
+    case 'ignore':
+      return 'ignored';
+    default:
+      return part.role;
+  }
+}
+
+/**
+ * The parts of a name in words, in their order: "6 digits, the item; the
+ * rest (any characters), ignored; the text _". It words what the parts say
+ * and decides nothing.
+ */
+export function partsWords(parts: readonly NamePart[]): string {
+  let sub = 0;
+  return parts
+    .map((part) => {
+      if (part.role === 'literal') {
+        return `the text ${part.text ?? ''}`;
+      }
+      if (part.role === 'sub') {
+        sub += 1;
+      }
+      const size =
+        part.rest === true
+          ? `the rest (${part.class === 'any' || part.class === undefined ? 'any characters' : classWords(part, 2)})`
+          : `${String(part.length ?? 0)} ${classWords(part, part.length ?? 0)}`;
+      return `${size}, ${roleWords(part, sub)}`;
+    })
+    .join('; ');
+}
+
+/** What a rule's extension rule says, as the sentence ends a name. */
+function extensionWords(extension: NamePattern['extension']): string {
+  switch (extension) {
+    case 'optional':
+      return 'and an extension or none';
+    case 'none':
+      return 'and no extension';
+    default:
+      return 'and an extension';
+  }
+}
+
+/**
+ * Where a copy goes after its target bucket and sub-bucket: the template
+ * as it is written, or the layout of a rule without one,
+ * `[<prefix>/]<item>[/<suffix>]/<GUID>[.<ext>]`.
+ */
+function copyTailOf(rule: TransformRuleV2, extension: NamePattern['extension']): string {
+  const template = rule.target.template ?? '';
+  if (template !== '') {
+    return template;
+  }
+  const before = rule.target.prefix ?? '';
+  const after = rule.target.suffix ?? '';
+  return `${before === '' ? '' : `${before}/`}<item>${after === '' ? '' : `/${after}`}/${GUID_PLACEHOLDER}${extension === 'none' ? '' : '.<ext>'}`;
+}
+
+/**
+ * A rule of any version in one plain sentence. A rule of a pattern without
+ * a version-4 feature is said as `transformSentenceOf` says it; any other
+ * names its scope, its name parts, where the item comes from, where the
+ * copies go and whether they are numbered: "Files in scans/, not in
+ * sub-buckets below it, whose names are 6 digits, the item; the rest (any
+ * characters), ignored; and an extension are copied to
+ * catalogue/{item}/{item}_{n:4}.{ext}." It words what the rule says and
+ * decides nothing: whether a rule may be kept is the API's.
+ */
+export function ruleSentenceOf(rule: TransformRuleV2): string {
+  const legacy = legacyOf(rule);
+  if (legacy !== undefined) {
+    return transformSentenceOf(legacy);
+  }
+  const prefix = rule.scope.prefix ?? '';
+  const nested = rule.scope.exclude_nested === true;
+  let where = whereOf(prefix);
+  if (nested) {
+    where += prefix === '' ? ', not in its sub-buckets' : ', not in sub-buckets below it';
+  }
+  const parts = rule.name?.parts ?? (rule.pattern === undefined ? [] : patternPartsOf(rule.pattern));
+  const extension = rule.name?.extension ?? rule.pattern?.extension ?? 'required';
+  const target = rule.target.bucket === '' ? 'a target bucket not chosen yet' : rule.target.bucket;
+  const under = rule.target.sub_bucket === undefined || rule.target.sub_bucket === '' ? '' : `${rule.target.sub_bucket}/`;
+  const clauses: string[] = [];
+  if (rule.name?.item_from === 'folder') {
+    clauses.push('the item is the sub-bucket the object is in');
+  }
+  if (rule.numbered === true) {
+    clauses.push("each item's copies are numbered from 1");
+  }
+  const sentence = `Files ${where}${nested ? ',' : ''} whose names are ${partsWords(parts)}; ${extensionWords(extension)} are copied to ${target}/${under}${copyTailOf(rule, extension)}`;
+  return clauses.length === 0 ? `${sentence}.` : `${sentence} - ${clauses.join(', ')}.`;
+}
+
+/** Why a rule would not copy a name tried, in words, by the reasons of `TransformRuleTest`. */
+const MISS_REASONS: Record<string, string> = {
+  prefix: "the key is not under the rule's folder",
+  scope: 'the scope leaves it out - it is in a nested sub-bucket, or in no sub-bucket that could be the item',
+  pattern: 'the file name does not fit the name',
+};
+
+/** Why a rule would not copy a name tried, in words; a reason this console does not know, as it is. */
+export function missReasonOf(reason: string): string {
+  return Object.hasOwn(MISS_REASONS, reason) ? (MISS_REASONS[reason] ?? reason) : reason;
+}
+
+/** What may not go as hoped with a copy, in words, by the warnings of `TransformRuleTest`. */
+const WARNINGS: Record<string, string> = {
+  windows_reserved:
+    "a part of the copy's key is a name Windows reserves (such as aux or con): it cannot be exported to a share Windows reads",
+};
+
+/** What may not go as hoped with a copy, in words; a warning this console does not know, as it is. */
+export function warningOf(warning: string): string {
+  return Object.hasOwn(WARNINGS, warning) ? (WARNINGS[warning] ?? warning) : warning;
+}

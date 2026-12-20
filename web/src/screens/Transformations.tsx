@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import {
+  ApiError,
   api,
   isCsrfRefusal,
   unwrap,
-  type BucketTransformations,
   type NamePattern,
+  type TransformationRules,
   type TransformRule,
+  type TransformRuleTest,
+  type TransformRuleV2,
   type TransformStatus,
-  type TransformTest,
 } from '../api/client';
 import { countOf } from '../deletions/state';
 import { routeHref } from '../router';
@@ -16,6 +18,7 @@ import { ConfirmButton } from '../ui/ConfirmButton';
 import { formatTime } from '../ui/format';
 import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import { NameParts, namePartsOf, partDraftsOf, PART_LENGTH_RULE, type PartDraft } from '../ui/NameParts';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import {
   isSubBucketPath,
@@ -23,17 +26,25 @@ import {
   MAX_SUB_BUCKET_NAME_BYTES,
   MAX_SUB_BUCKET_PATH_BYTES,
   MAX_TARGET_SUB_BUCKET_DEPTH,
+  useDebounced,
   useSubBucketDepth,
 } from '../ui/subBucketPages';
 import { SubBucketTree } from '../ui/SubBucketTree';
 import { firstOf, Fold, LoadFailure, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
+import { TargetTemplate } from '../ui/TargetTemplate';
 import {
   exampleOf,
+  forSending,
+  legacyOf,
+  missReasonOf,
   MOST_ITEM_LENGTH,
   MOST_SEQUENCE_LENGTH,
   ownerOf,
+  patternPartsOf,
+  ruleSentenceOf,
   skipReasonOf,
-  transformSentenceOf,
+  usesVersion4,
+  warningOf,
 } from '../ui/transforms';
 
 const TRANSFORMS_ON_AN_OLDER_NODE = olderNode('Name transformations are');
@@ -123,13 +134,13 @@ export interface IgnoredTarget {
  * was sent: a node of a release before metadata level 12 ignores
  * `target_sub_bucket` and keeps the rule as one into the bucket itself.
  */
-function ignoredTargetsOf(sent: TransformRule[], answer: BucketTransformations): IgnoredTarget[] {
+function ignoredTargetsOf(sent: TransformRuleV2[], answer: TransformationRules): IgnoredTarget[] {
   const ignored: IgnoredTarget[] = [];
   sent.forEach((rule, index) => {
-    const wanted = rule.target_sub_bucket ?? '';
-    const kept = answer.rules[index]?.target_sub_bucket ?? '';
+    const wanted = rule.target.sub_bucket ?? '';
+    const kept = answer.rules[index]?.target.sub_bucket ?? '';
     if (wanted !== kept) {
-      ignored.push({ name: nameOf(rule, index), bucket: rule.target_bucket, sent: wanted, kept });
+      ignored.push({ name: nameOf(rule, index), bucket: rule.target.bucket, sent: wanted, kept });
     }
   });
   return ignored;
@@ -212,13 +223,13 @@ export interface IgnoredAround {
  * have as they were sent: a node of a release before them (0.11) ignores
  * `target_prefix` and `target_suffix`.
  */
-function ignoredAroundOf(sent: TransformRule[], answer: BucketTransformations): IgnoredAround[] {
+function ignoredAroundOf(sent: TransformRuleV2[], answer: TransformationRules): IgnoredAround[] {
   const ignored: IgnoredAround[] = [];
   sent.forEach((rule, index) => {
     const kept = answer.rules[index];
-    const before = rule.target_prefix ?? '';
-    const after = rule.target_suffix ?? '';
-    if (before !== (kept?.target_prefix ?? '') || after !== (kept?.target_suffix ?? '')) {
+    const before = rule.target.prefix ?? '';
+    const after = rule.target.suffix ?? '';
+    if (before !== (kept?.target.prefix ?? '') || after !== (kept?.target.suffix ?? '')) {
       const what = [before === '' ? '' : `${before} before the item`, after === '' ? '' : `${after} after it`].filter(
         (part) => part !== '',
       );
@@ -246,8 +257,34 @@ export const SEQUENCE_LENGTH_RULE = `A sequence has a whole number of digits fro
 /** Where the activities of the nodes are followed. */
 const ACTIVITIES_HREF = routeHref(['settings', 'activities']);
 
+/**
+ * What is said when a rule of name parts, a target template, the item from
+ * a folder or nested sub-buckets left out is refused with a 503 that names
+ * the metadata level: they need entry schema 15 (ADR-0049), which a cluster
+ * reaches once every node runs 0.13.0.
+ */
+export const BUILDER_NEEDS_LEVEL_15 =
+  'Name parts, a target template, the item from a folder and leaving nested sub-buckets out need every node to run release 0.13.0 or later, with the cluster at metadata level 15: the rules were not changed. Save the rule as a simple pattern without a template, or once every node is upgraded.';
+
+/** Whether a problem is a refusal below metadata level 15: a 503 that names the level and 15 as the level needed. */
+export function needsLevel15(problem: { status: number; detail?: string }): boolean {
+  return namesMetadataLevel(problem) && /\bfrom 15\b/.test(problem.detail ?? '');
+}
+
+/** How long the preview waits after the last change of the draft or the sample before it asks the API. */
+export const PREVIEW_DELAY_MS = 300;
+
+/** The presets of Albie's needs (Goal AS), by the words of their buttons. */
+export const FIRST_SIX_THE_ITEM = 'First 6 digits the item, the rest ignored';
+/** "The last 3 characters are a sub-bucket" (Goal AS, need 1). */
+export const LAST_THREE_A_SUB_BUCKET = 'Last 3 characters a sub-bucket';
+/** "The last 3 characters are a sequence that can be ignored" (Goal AS, need 1). */
+export const LAST_THREE_IGNORED = 'Last 3 characters ignored';
+/** "The sub-bucket is the item, numbered from 1" (Goal AS, need 4). */
+export const FOLDER_ITEM_NUMBERED = 'The sub-bucket is the item, copies numbered 1..N';
+
 /** What a rule is called in the list: its label, or its place in the list. */
-function nameOf(rule: TransformRule, index: number): string {
+function nameOf(rule: { label?: string }, index: number): string {
   return rule.label === undefined || rule.label === '' ? `Rule ${String(index + 1)}` : rule.label;
 }
 
@@ -273,13 +310,13 @@ type Editing = { kind: 'new' } | { kind: 'edit'; index: number } | null;
 function TransformationsBody({ bucket }: { bucket: string }) {
   const load = useCallback(
     (signal: AbortSignal) =>
-      unwrap(api.GET('/buckets/{bucket}/transformations', { params: { path: { bucket } }, signal })),
+      unwrap(api.GET('/buckets/{bucket}/transformation-rules', { params: { path: { bucket } }, signal })),
     [bucket],
   );
   const loaded = useLoad(load);
   const action = useAction();
   // The rules as the API answered the last change with them: as they are kept.
-  const [kept, setKept] = useState<BucketTransformations | undefined>(undefined);
+  const [kept, setKept] = useState<TransformationRules | undefined>(undefined);
   const [said, setSaid] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
   // Set once the API refused a change of the rules with 403: from then on
@@ -321,6 +358,7 @@ function TransformationsBody({ bucket }: { bucket: string }) {
   const shown = config.rules;
   const explain = firstOf(
     TRANSFORMS_ON_AN_OLDER_NODE,
+    (problem) => (needsLevel15(problem) ? BUILDER_NEEDS_LEVEL_15 : undefined),
     onCode(
       'AccessDenied',
       `You may not change the name transformations of bucket ${bucket}, or may not write to a target bucket of them.`,
@@ -348,10 +386,13 @@ function TransformationsBody({ bucket }: { bucket: string }) {
       throw error;
     }
   };
-  const send = async (list: TransformRule[], words: string) => {
+  const send = async (rules: TransformRuleV2[], words: string) => {
     setSaid(null);
+    // Each rule is sent as it was answered, but for what is only answered:
+    // a rule of a pattern stays one, and its document keeps its version.
+    const list = rules.map(forSending);
     const answer = await unwrap(
-      api.PUT('/buckets/{bucket}/transformations', { params: { path: { bucket } }, body: { rules: list } }),
+      api.PUT('/buckets/{bucket}/transformation-rules', { params: { path: { bucket } }, body: { rules: list } }),
     );
     setKept(answer);
     // A node of a release before metadata level 12 answers 200 and keeps a
@@ -369,16 +410,16 @@ function TransformationsBody({ bucket }: { bucket: string }) {
     }
     setSaid(words);
   };
-  const put = (list: TransformRule[], words: string) => guarded(() => send(list, words));
+  const put = (list: TransformRuleV2[], words: string) => guarded(() => send(list, words));
   const removeAll = (words: string) =>
     guarded(async () => {
       setSaid(null);
-      await unwrap(api.DELETE('/buckets/{bucket}/transformations', { params: { path: { bucket } } }));
-      setKept({ rules: [] });
+      await unwrap(api.DELETE('/buckets/{bucket}/transformation-rules', { params: { path: { bucket } } }));
+      setKept({ rules: [], version: config.version });
       setSaid(words);
     });
 
-  const save = async (rule: TransformRule) => {
+  const save = async (rule: TransformRuleV2) => {
     const list =
       editing?.kind === 'edit' ? shown.map((one, index) => (index === editing.index ? rule : one)) : [...shown, rule];
     await send(list, TRANSFORMS_SAVED);
@@ -433,9 +474,9 @@ function TransformationsBody({ bucket }: { bucket: string }) {
         />
       )}
       <p className="form-hint">
-        A transformation copies each new object whose file name fits a pattern into a sub-bucket of a target bucket,
-        named by a part of the file name; the copy is given a GUID for a name and keeps the extension. The source is
-        never changed.
+        A transformation copies each new object whose file name fits a pattern, or the name parts you build, into a
+        target bucket: by default into the sub-bucket named by the item, with a GUID for a name and the extension kept;
+        with a target template, wherever and named however the template says. The source is never changed.
       </p>
       <Said text={said} />
       {readOnly ? (
@@ -463,8 +504,18 @@ function TransformationsBody({ bucket }: { bucket: string }) {
                 className={rule.enabled ? 'lifecycle-rule' : 'lifecycle-rule lifecycle-rule-off'}
               >
                 <div className="lifecycle-rule-text">
-                  <span className="lifecycle-rule-name">{name}</span>
-                  <span className="lifecycle-rule-sentence">{transformSentenceOf(rule)}</span>
+                  <span className="lifecycle-rule-name">
+                    {name}
+                    {rule.numbered === true ? (
+                      <span
+                        className="badge transform-numbered"
+                        title="The copies of each item are numbered 1, 2, 3 and on, in the order the objects were written"
+                      >
+                        Numbered 1..N
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="lifecycle-rule-sentence">{ruleSentenceOf(rule)}</span>
                 </div>
                 <div className="lifecycle-rule-actions">
                   {readOnly ? (
@@ -545,6 +596,7 @@ function TransformationsBody({ bucket }: { bucket: string }) {
       ) : (
         <RuleForm
           key={editing.kind === 'edit' ? `edit-${String(editing.index)}` : 'new'}
+          bucket={bucket}
           initial={editedRule}
           action={action}
           explain={explain}
@@ -570,9 +622,13 @@ function TransformationsBody({ bucket }: { bucket: string }) {
 /** The most rules a bucket may have, as the contract says (`putBucketTransformations`). */
 const MOST_RULES = 100;
 
-type Scope = 'bucket' | 'folder';
+type Scope = 'bucket' | 'tree' | 'folder';
 type ItemClass = NamePattern['item_class'];
 type Extension = NamePattern['extension'];
+/** How the form reads a name: a pattern (item, then a sequence) or name parts (ADR-0049). */
+type NameMode = 'pattern' | 'parts';
+/** Where the item comes from: the name, or the sub-bucket the object is in. */
+type ItemFrom = 'name' | 'folder';
 
 /** The form as it is typed: every number as its text. */
 interface Draft {
@@ -580,9 +636,19 @@ interface Draft {
   enabled: boolean;
   scope: Scope;
   folder: string;
+  /** The path of the sub-bucket or folder chosen in the tree of the source bucket; "" for the bucket itself. */
+  tree: string;
+  /** Whether keys in sub-buckets below the scope are included; off sends `exclude_nested`. */
+  includeNested: boolean;
+  nameMode: NameMode;
+  itemFrom: ItemFrom;
   itemLength: string;
   itemClass: ItemClass;
   sequenceLength: string;
+  /** The name parts, a row each. */
+  parts: PartDraft[];
+  /** Whether the parts were changed: until they are, they follow the pattern. */
+  partsTouched: boolean;
   extension: Extension;
   target: string;
   /** The path of the target sub-bucket; "" for the target bucket itself. */
@@ -593,24 +659,38 @@ interface Draft {
   targetPrefix: string;
   /** The sub-buckets after the item, as typed (`target_suffix`); "" for none. */
   targetSuffix: string;
+  /** The target template, as typed; "" for none. */
+  template: string;
 }
 
-function draftOf(rule: TransformRule | undefined): Draft {
-  const prefix = rule?.prefix ?? '';
+function draftOf(rule: TransformRuleV2 | undefined): Draft {
+  const prefix = rule?.scope.prefix ?? '';
+  const pattern = rule?.pattern;
+  const name = rule?.name;
+  const itemLength = String(pattern?.item_length ?? 6);
+  const itemClass = pattern?.item_class ?? 'digits';
+  const sequenceLength = String(pattern?.sequence_length ?? 0);
   return {
     label: rule?.label ?? '',
     enabled: rule?.enabled ?? true,
     scope: prefix === '' ? 'bucket' : 'folder',
     folder: prefix,
-    itemLength: String(rule?.pattern.item_length ?? 6),
-    itemClass: rule?.pattern.item_class ?? 'digits',
-    sequenceLength: String(rule?.pattern.sequence_length ?? 0),
-    extension: rule?.pattern.extension ?? 'required',
-    target: rule?.target_bucket ?? '',
-    targetSubBucket: rule?.target_sub_bucket ?? '',
+    tree: '',
+    includeNested: rule?.scope.exclude_nested !== true,
+    nameMode: name === undefined ? 'pattern' : 'parts',
+    itemFrom: name?.item_from === 'folder' ? 'folder' : 'name',
+    itemLength,
+    itemClass,
+    sequenceLength,
+    parts: partDraftsOf(name?.parts ?? patternPartsOf(patternOf({ itemLength, itemClass, sequenceLength }))),
+    partsTouched: name !== undefined,
+    extension: name?.extension ?? pattern?.extension ?? 'required',
+    target: rule?.target.bucket ?? '',
+    targetSubBucket: rule?.target.sub_bucket ?? '',
     targetFolder: false,
-    targetPrefix: rule?.target_prefix ?? '',
-    targetSuffix: rule?.target_suffix ?? '',
+    targetPrefix: rule?.target.prefix ?? '',
+    targetSuffix: rule?.target.suffix ?? '',
+    template: rule?.target.template ?? '',
   };
 }
 
@@ -635,6 +715,34 @@ function wholeOf(text: string, least: number, most: number): number | undefined 
   return value >= least && value <= most ? value : undefined;
 }
 
+/** The pattern the fields of a draft say; a number not typed yet as the least it may be. */
+function patternOf(draft: Pick<Draft, 'itemLength' | 'itemClass' | 'sequenceLength'>, extension: Extension = 'required'): NamePattern {
+  return {
+    item_length: wholeOf(draft.itemLength, 1, MOST_ITEM_LENGTH) ?? 1,
+    item_class: draft.itemClass,
+    sequence_length: wholeOf(draft.sequenceLength, 0, MOST_SEQUENCE_LENGTH) ?? 0,
+    extension,
+  };
+}
+
+/**
+ * What is wrong with the numbers of a draft's name as typed, in words, or
+ * undefined: a pattern's lengths, or a part's. Only that a number is a
+ * number within the contract's bounds; what the parts say is the API's.
+ */
+function nameFault(draft: Draft): string | undefined {
+  if (draft.nameMode === 'parts') {
+    return namePartsOf(draft.parts) === undefined ? PART_LENGTH_RULE : undefined;
+  }
+  if (wholeOf(draft.itemLength, 1, MOST_ITEM_LENGTH) === undefined) {
+    return ITEM_LENGTH_RULE;
+  }
+  if (wholeOf(draft.sequenceLength, 0, MOST_SEQUENCE_LENGTH) === undefined) {
+    return SEQUENCE_LENGTH_RULE;
+  }
+  return undefined;
+}
+
 /**
  * What is wrong with a draft before it is sent, in words, or undefined. It
  * guides the typing and decides nothing: the API checks every rule again and
@@ -644,11 +752,9 @@ function faultOf(draft: Draft): string | undefined {
   if (draft.scope === 'folder' && draft.folder === '') {
     return 'Type the folder the rule is for, or choose the whole bucket.';
   }
-  if (wholeOf(draft.itemLength, 1, MOST_ITEM_LENGTH) === undefined) {
-    return ITEM_LENGTH_RULE;
-  }
-  if (wholeOf(draft.sequenceLength, 0, MOST_SEQUENCE_LENGTH) === undefined) {
-    return SEQUENCE_LENGTH_RULE;
+  const name = nameFault(draft);
+  if (name !== undefined) {
+    return name;
   }
   if (draft.target === '') {
     return 'Choose the bucket the copies go to.';
@@ -656,61 +762,191 @@ function faultOf(draft: Draft): string | undefined {
   return aroundFault(draft.targetPrefix, TARGET_PREFIX_RULE) ?? aroundFault(draft.targetSuffix, TARGET_SUFFIX_RULE);
 }
 
+/** The prefix a draft's scope says: none for the whole bucket, the path and a slash for a node of the tree. */
+function prefixOf(draft: Draft): string {
+  switch (draft.scope) {
+    case 'folder':
+      return draft.folder;
+    case 'tree':
+      return draft.tree === '' ? '' : `${draft.tree}/`;
+    default:
+      return '';
+  }
+}
+
 /**
  * The rule a draft says, with the ID of the rule it edits: kept, so that the
- * copies it makes keep their names. Sent only once the draft is checked.
+ * copies it makes keep their names. A rule of a pattern is sent with only
+ * what a pattern's rule has, unless a feature of version 4 is used: so a
+ * rule of an older release saved again stays what it was. Sent only once
+ * the draft is checked; tried as it is typed.
  */
-function ruleOf(draft: Draft, id: string | undefined): TransformRule {
-  const prefix = draft.scope === 'folder' ? draft.folder : '';
+function ruleOf(draft: Draft, id: string | undefined): TransformRuleV2 {
+  const prefix = prefixOf(draft);
   const label = draft.label.trim();
   const before = aroundOf(draft.targetPrefix);
   const after = aroundOf(draft.targetSuffix);
+  const template = draft.template.trim();
   return {
     ...(id === undefined ? {} : { id }),
     ...(label === '' ? {} : { label }),
     enabled: draft.enabled,
-    ...(prefix === '' ? {} : { prefix }),
-    pattern: {
-      item_length: wholeOf(draft.itemLength, 1, MOST_ITEM_LENGTH) ?? 1,
-      item_class: draft.itemClass,
-      sequence_length: wholeOf(draft.sequenceLength, 0, MOST_SEQUENCE_LENGTH) ?? 0,
-      extension: draft.extension,
+    scope: {
+      ...(prefix === '' ? {} : { prefix }),
+      ...(draft.includeNested ? {} : { exclude_nested: true }),
     },
-    target_bucket: draft.target,
-    ...(draft.targetSubBucket === '' ? {} : { target_sub_bucket: draft.targetSubBucket }),
-    ...(before === '' ? {} : { target_prefix: before }),
-    ...(after === '' ? {} : { target_suffix: after }),
+    ...(draft.nameMode === 'pattern'
+      ? { pattern: patternOf(draft, draft.extension) }
+      : {
+          name: {
+            parts: namePartsOf(draft.parts) ?? [],
+            extension: draft.extension,
+            ...(draft.itemFrom === 'folder' ? { item_from: 'folder' as const } : {}),
+          },
+        }),
+    target: {
+      bucket: draft.target,
+      ...(draft.targetSubBucket === '' ? {} : { sub_bucket: draft.targetSubBucket }),
+      ...(before === '' ? {} : { prefix: before }),
+      ...(after === '' ? {} : { suffix: after }),
+      ...(template === '' ? {} : { template }),
+    },
   };
 }
 
 /**
  * The breadcrumb's tail after the target sub-bucket: `<item>/<GUID>.<ext>`
  * as one step, or with sub-buckets around the item (PLAN Goal AQ) a step
- * each - `north`, `<item>`, `photos`, `<GUID>.<ext>`. A field that is not a
- * path of sub-buckets yet is shown as typed.
+ * each - `north`, `<item>`, `photos`, `<GUID>.<ext>`; with a target
+ * template, its steps as they are written - `{sub1}`, `{item}`,
+ * `{item}_{n:4}.{ext}`. A field that is not a path of sub-buckets yet is
+ * shown as typed.
  */
-function tailOf(rule: TransformRule): string | string[] {
-  const file = `<GUID>${rule.pattern.extension === 'none' ? '' : '.<ext>'}`;
-  const before = rule.target_prefix ?? '';
-  const after = rule.target_suffix ?? '';
+function tailOf(rule: TransformRuleV2): string | string[] {
+  const template = rule.target.template ?? '';
+  if (template !== '') {
+    const steps = template.split('/');
+    return steps.length === 1 ? template : steps;
+  }
+  const extension = rule.name?.extension ?? rule.pattern?.extension ?? 'required';
+  const file = `<GUID>${extension === 'none' ? '' : '.<ext>'}`;
+  const before = rule.target.prefix ?? '';
+  const after = rule.target.suffix ?? '';
   if (before === '' && after === '') {
     return `<item>/${file}`;
   }
   return [...(before === '' ? [] : before.split('/')), '<item>', ...(after === '' ? [] : after.split('/')), file];
 }
 
+/** A preset of the form: what its button says, its hint, and what it sets. */
+interface Preset {
+  words: string;
+  title: string;
+  set: Partial<Draft>;
+}
+
+/**
+ * What every preset starts from, before what it sets: the whole bucket with
+ * nested sub-buckets, no target template and no sub-buckets around the item.
+ * A preset says a whole rule but for its label, switch and target, so that
+ * nothing of the rule before stays behind it unseen.
+ */
+const PRESET_BASE: Partial<Draft> = {
+  scope: 'bucket',
+  folder: '',
+  tree: '',
+  includeNested: true,
+  template: '',
+  targetPrefix: '',
+  targetSuffix: '',
+};
+
+/**
+ * The presets of the form: Albie's example name as a pattern, and his
+ * needs of Goal AS as name parts - the first characters the item, the last
+ * ones a sub-bucket or ignored, the sub-bucket the item with numbered
+ * copies. Each fills the form; the API judges what it then says.
+ */
+const PRESETS: readonly Preset[] = [
+  {
+    words: ALBIES_EXAMPLE,
+    title: '0231231.jpg: the first 6 digits name the sub-bucket, the last digit is kept, the extension too',
+    set: { itemLength: '6', itemClass: 'digits', sequenceLength: '1', extension: 'required', nameMode: 'pattern', itemFrom: 'name' },
+  },
+  {
+    words: FIRST_SIX_THE_ITEM,
+    title: '023123-front.jpg: the first 6 digits are the item, whatever follows them is ignored',
+    set: {
+      nameMode: 'parts',
+      itemFrom: 'name',
+      partsTouched: true,
+      extension: 'required',
+      template: '',
+      parts: partDraftsOf([
+        { length: 6, class: 'digits', role: 'item' },
+        { rest: true, class: 'any', role: 'ignore' },
+      ]),
+    },
+  },
+  {
+    words: LAST_THREE_A_SUB_BUCKET,
+    title: 'chair01nth.jpg: the last 3 letters or digits name a sub-bucket, what comes before them is the item',
+    set: {
+      nameMode: 'parts',
+      itemFrom: 'name',
+      partsTouched: true,
+      extension: 'required',
+      template: '{sub1}/{item}/{uuid}.{ext}',
+      parts: partDraftsOf([
+        { rest: true, class: 'alnum', role: 'item' },
+        { length: 3, class: 'alnum', role: 'sub' },
+      ]),
+    },
+  },
+  {
+    words: LAST_THREE_IGNORED,
+    title: 'chair01_v2.jpg: the last 3 characters are ignored, what comes before them is the item',
+    set: {
+      nameMode: 'parts',
+      itemFrom: 'name',
+      partsTouched: true,
+      extension: 'required',
+      template: '',
+      parts: partDraftsOf([
+        { rest: true, class: 'alnum', role: 'item' },
+        { length: 3, class: 'any', role: 'ignore' },
+      ]),
+    },
+  },
+  {
+    words: FOLDER_ITEM_NUMBERED,
+    title: 'chair01/anything.jpg: the sub-bucket chair01 is the item; its copies are chair01_0001.jpg, chair01_0002.jpg and on',
+    set: {
+      nameMode: 'parts',
+      itemFrom: 'folder',
+      partsTouched: true,
+      extension: 'optional',
+      template: '{item}/{item}_{n:4}.{ext}',
+      parts: partDraftsOf([{ rest: true, class: 'any', role: 'ignore' }]),
+    },
+  },
+];
+
 interface RuleFormProps {
+  /** The bucket the rule is of: its tree offers the scope, and the preview asks it. */
+  bucket: string;
   /** The rule it begins with; undefined for a new one. */
-  initial: TransformRule | undefined;
+  initial: TransformRuleV2 | undefined;
   action: Action;
   explain: Explain;
-  onSave: (rule: TransformRule) => Promise<void>;
+  onSave: (rule: TransformRuleV2) => Promise<void>;
   onCancel: () => void;
 }
 
-/** One rule, built from parts, with the sentence it makes shown as it is built. */
-function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps) {
+/** One rule, built from parts, with the sentence it makes shown as it is built and a preview from the API. */
+function RuleForm({ bucket, initial, action, explain, onSave, onCancel }: RuleFormProps) {
   const folderHintId = useId();
+  const nestedHintId = useId();
   const patternHintId = useId();
   const summaryId = useId();
   const prefixHintId = useId();
@@ -726,6 +962,30 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
   }, []);
   const change = (part: Partial<Draft>) => {
     setDraft((previous) => ({ ...previous, ...part }));
+  };
+  // Name parts, until they are changed, are the pattern's: a rule of a
+  // pattern given parts starts from the same name.
+  const toParts = (previous: Draft): PartDraft[] =>
+    previous.partsTouched ? previous.parts : partDraftsOf(patternPartsOf(patternOf(previous)));
+  const chooseNameMode = (nameMode: NameMode) => {
+    setDraft((previous) => ({
+      ...previous,
+      nameMode,
+      parts: nameMode === 'parts' ? toParts(previous) : previous.parts,
+      // The item comes from a folder only with name parts.
+      itemFrom: nameMode === 'pattern' ? 'name' : previous.itemFrom,
+    }));
+  };
+  const chooseItemFrom = (itemFrom: ItemFrom) => {
+    setDraft((previous) => {
+      if (itemFrom === 'name') {
+        return { ...previous, itemFrom };
+      }
+      // With the item from the folder no part is the item: a part that was
+      // is offered as ignored, which the person may change.
+      const parts = toParts(previous).map((part) => (part.role === 'item' ? { ...part, role: 'ignore' as const } : part));
+      return { ...previous, itemFrom, nameMode: 'parts', parts, partsTouched: true };
+    });
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -763,30 +1023,38 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
     });
   };
   const busy = action.busy;
-  const numbersFault =
-    wholeOf(draft.itemLength, 1, MOST_ITEM_LENGTH) === undefined
-      ? ITEM_LENGTH_RULE
-      : wholeOf(draft.sequenceLength, 0, MOST_SEQUENCE_LENGTH) === undefined
-        ? SEQUENCE_LENGTH_RULE
-        : undefined;
+  const numbersFault = nameFault(draft);
   const rule = ruleOf(draft, initial?.id);
-  const example = exampleOf(rule.pattern);
+  const legacy = legacyOf(rule);
+  const example = exampleOf(patternOf(draft, draft.extension));
   const prefixFault = aroundFault(draft.targetPrefix, TARGET_PREFIX_RULE);
   const suffixFault = aroundFault(draft.targetSuffix, TARGET_SUFFIX_RULE);
-  const around = rule.target_prefix !== undefined || rule.target_suffix !== undefined;
+  const around = rule.target.prefix !== undefined || rule.target.suffix !== undefined;
   // How long the deepest path is, said only near the bound and only with
-  // sub-buckets around the item: without them the target is bounded by levels.
+  // sub-buckets around the item of a pattern's rule: without them the target
+  // is bounded by levels, and with name parts the API says it.
   const lengthWords =
-    around && prefixFault === undefined && suffixFault === undefined
-      ? deepestPathWords(deepestPathBytes(rule))
+    around && legacy !== undefined && prefixFault === undefined && suffixFault === undefined
+      ? deepestPathWords(deepestPathBytes(legacy))
       : undefined;
-  const ruleExplain = around
-    ? firstOf(
-        (problem) => (namesMetadataLevel(problem) ? AROUND_NEEDS_LEVEL_14 : undefined),
-        onCode('SubBucketTooDeep', AROUND_TOO_DEEP),
-        explain,
-      )
-    : explain;
+  const version4 = usesVersion4(rule);
+  const ruleExplain = firstOf(
+    (problem) => ((version4 && namesMetadataLevel(problem)) || needsLevel15(problem) ? BUILDER_NEEDS_LEVEL_15 : undefined),
+    around
+      ? firstOf(
+          (problem) => (namesMetadataLevel(problem) ? AROUND_NEEDS_LEVEL_14 : undefined),
+          onCode('SubBucketTooDeep', AROUND_TOO_DEEP),
+        )
+      : () => undefined,
+    explain,
+  );
+  const subParts = draft.nameMode === 'parts' ? draft.parts.filter((part) => part.role === 'sub').length : 0;
+  // The preview is asked with the draft as it is: without a target bucket
+  // yet, the source bucket stands in for it, which changes no key.
+  const preview =
+    numbersFault === undefined && !(draft.scope === 'folder' && draft.folder === '')
+      ? { ...rule, target: { ...rule.target, bucket: draft.target === '' ? bucket : draft.target } }
+      : undefined;
 
   return (
     <form
@@ -797,17 +1065,20 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
     >
       <div className="field-full lifecycle-presets" role="group" aria-label="Start from an example">
         <span className="form-hint">Start from:</span>
-        <button
-          type="button"
-          className="btn btn-outline-secondary btn-sm"
-          title="0231231.jpg: the first 6 digits name the sub-bucket, the last digit is kept, the extension too"
-          disabled={busy}
-          onClick={() => {
-            change({ itemLength: '6', itemClass: 'digits', sequenceLength: '1', extension: 'required' });
-          }}
-        >
-          <span className="btn-text">{ALBIES_EXAMPLE}</span>
-        </button>
+        {PRESETS.map((preset) => (
+          <button
+            key={preset.words}
+            type="button"
+            className="btn btn-outline-secondary btn-sm"
+            title={preset.title}
+            disabled={busy}
+            onClick={() => {
+              change({ ...PRESET_BASE, ...preset.set });
+            }}
+          >
+            <span className="btn-text">{preset.words}</span>
+          </button>
+        ))}
       </div>
       <label className="field">
         <span>Label (optional)</span>
@@ -843,6 +1114,7 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
           {(
             [
               ['bucket', 'Whole bucket'],
+              ['tree', 'A sub-bucket'],
               ['folder', 'A folder'],
             ] as const
           ).map(([value, label]) => (
@@ -862,6 +1134,25 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
             </label>
           ))}
         </div>
+        {draft.scope === 'tree' ? (
+          <div className="transform-source-tree">
+            <span className="form-hint">
+              The rule is about the objects in what is chosen: the bucket itself, or a sub-bucket or folder of it. Choose
+              one to see the sub-buckets inside it.
+            </span>
+            <SubBucketTree
+              bucket={bucket}
+              value={draft.tree}
+              disabled={busy}
+              label={`Where in bucket ${bucket} the rule looks`}
+              crumbsLabel="Where the rule looks"
+              offerFolders
+              onChange={(tree) => {
+                change({ tree });
+              }}
+            />
+          </div>
+        ) : null}
         {draft.scope === 'folder' ? (
           <>
             <label className="field">
@@ -889,55 +1180,135 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
             </p>
           </>
         ) : null}
+        <label className="form-check form-switch">
+          <input
+            className="form-check-input"
+            type="checkbox"
+            role="switch"
+            name="include_nested"
+            aria-describedby={nestedHintId}
+            checked={draft.includeNested}
+            disabled={busy}
+            onChange={(event) => {
+              change({ includeNested: event.target.checked });
+            }}
+          />
+          <span className="form-check-label">Include nested sub-buckets</span>
+        </label>
+        <p id={nestedHintId} className="form-hint">
+          {draft.includeNested
+            ? 'Objects in sub-buckets below the place chosen are included too.'
+            : "Only the objects directly in the place chosen - or directly in the item's sub-bucket - are copied; deeper ones are left out."}
+        </p>
       </fieldset>
       <fieldset className="field-full access-group">
-        <legend>Name pattern</legend>
+        <legend>Name</legend>
+        <div className="access-choices" role="radiogroup" aria-label="Item">
+          <span className="form-hint">Item:</span>
+          {(
+            [
+              ['name', 'From the file name'],
+              ['folder', 'The sub-bucket the object is in'],
+            ] as const
+          ).map(([value, label]) => (
+            <label className="check" key={value}>
+              <input
+                className="form-check-input"
+                type="radio"
+                name="item_from"
+                value={value}
+                checked={draft.itemFrom === value}
+                disabled={busy}
+                onChange={() => {
+                  chooseItemFrom(value);
+                }}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+        <div className="access-choices" role="radiogroup" aria-label="Read the name as">
+          <span className="form-hint">Read the name as:</span>
+          {(
+            [
+              ['pattern', 'A simple pattern'],
+              ['parts', 'Name parts'],
+            ] as const
+          ).map(([value, label]) => (
+            <label className="check" key={value}>
+              <input
+                className="form-check-input"
+                type="radio"
+                name="name_mode"
+                value={value}
+                checked={draft.nameMode === value}
+                disabled={busy}
+                onChange={() => {
+                  chooseNameMode(value);
+                }}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+        {draft.nameMode === 'pattern' ? (
+          <div className="transform-pattern">
+            <label className="field">
+              <span>Item: characters</span>
+              <input
+                className="form-control"
+                name="item_length"
+                inputMode="numeric"
+                autoComplete="off"
+                aria-describedby={patternHintId}
+                disabled={busy}
+                value={draft.itemLength}
+                onChange={(event) => {
+                  change({ itemLength: event.target.value });
+                }}
+              />
+            </label>
+            <label className="field">
+              <span>Item: made of</span>
+              <select
+                className="form-select"
+                name="item_class"
+                disabled={busy}
+                value={draft.itemClass}
+                onChange={(event) => {
+                  change({ itemClass: event.target.value === 'alnum' ? 'alnum' : 'digits' });
+                }}
+              >
+                <option value="digits">Digits</option>
+                <option value="alnum">Letters and digits</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Then a sequence of digits</span>
+              <input
+                className="form-control"
+                name="sequence_length"
+                inputMode="numeric"
+                autoComplete="off"
+                aria-describedby={patternHintId}
+                disabled={busy}
+                value={draft.sequenceLength}
+                onChange={(event) => {
+                  change({ sequenceLength: event.target.value });
+                }}
+              />
+            </label>
+          </div>
+        ) : (
+          <NameParts
+            parts={draft.parts}
+            disabled={busy}
+            onChange={(parts) => {
+              change({ parts, partsTouched: true });
+            }}
+          />
+        )}
         <div className="transform-pattern">
-          <label className="field">
-            <span>Item: characters</span>
-            <input
-              className="form-control"
-              name="item_length"
-              inputMode="numeric"
-              autoComplete="off"
-              aria-describedby={patternHintId}
-              disabled={busy}
-              value={draft.itemLength}
-              onChange={(event) => {
-                change({ itemLength: event.target.value });
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>Item: made of</span>
-            <select
-              className="form-select"
-              name="item_class"
-              disabled={busy}
-              value={draft.itemClass}
-              onChange={(event) => {
-                change({ itemClass: event.target.value === 'alnum' ? 'alnum' : 'digits' });
-              }}
-            >
-              <option value="digits">Digits</option>
-              <option value="alnum">Letters and digits</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Then a sequence of digits</span>
-            <input
-              className="form-control"
-              name="sequence_length"
-              inputMode="numeric"
-              autoComplete="off"
-              aria-describedby={patternHintId}
-              disabled={busy}
-              value={draft.sequenceLength}
-              onChange={(event) => {
-                change({ sequenceLength: event.target.value });
-              }}
-            />
-          </label>
           <label className="field">
             <span>Extension</span>
             <select
@@ -958,7 +1329,11 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
         </div>
         <p id={patternHintId} className="form-hint">
           {numbersFault ??
-            `A name fits when it is exactly the item, then the sequence, then the extension - as ${example.name} does. The item names the sub-bucket; letters are lower-cased. The sequence (0 for none) is kept in the copy's metadata.`}
+            (draft.nameMode === 'pattern'
+              ? `A name fits when it is exactly the item, then the sequence, then the extension - as ${example.name} does. The item names the sub-bucket; letters are lower-cased. The sequence (0 for none) is kept in the copy's metadata.`
+              : draft.itemFrom === 'folder'
+                ? 'The item is the sub-bucket below the place chosen that the object is in; the parts read the rest of the name. Try a name below to see what is read.'
+                : 'A name fits when it is exactly the parts, in order, then the extension. Try a name below to see what is read.')}
         </p>
       </fieldset>
       <TargetPicker
@@ -1041,11 +1416,31 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
           </div>
         </fieldset>
       )}
+      {draft.target === '' ? null : (
+        <fieldset className="field-full access-group transform-template">
+          <legend>Where and what the copies are called (optional)</legend>
+          <TargetTemplate
+            value={draft.template}
+            subs={subParts}
+            disabled={busy}
+            onChange={(template) => {
+              change({ template });
+            }}
+          />
+        </fieldset>
+      )}
       <div className="field-full lifecycle-summary" id={summaryId} aria-live="polite">
         <span className="form-hint">This rule says: </span>
-        {numbersFault ?? transformSentenceOf(rule)}
+        {numbersFault ?? ruleSentenceOf(rule)}
         {draft.enabled ? null : ' It is kept turned off.'}
       </div>
+      {version4 ? (
+        <p className="field-full form-hint transform-level-note">
+          This rule uses name parts, a target template, the item from a folder or leaves nested sub-buckets out: it is
+          kept only once every node runs release 0.13.0 or later (metadata level 15).
+        </p>
+      ) : null}
+      <RulePreview bucket={bucket} rule={preview} targetChosen={draft.target !== ''} />
       <div className="field-full">
         <ProblemNotice
           error={action.error}
@@ -1083,6 +1478,205 @@ function RuleForm({ initial, action, explain, onSave, onCancel }: RuleFormProps)
         </button>
       </div>
     </form>
+  );
+}
+
+/** What the preview was asked, as it was sent, and what the API answered it. */
+interface PreviewAnswer {
+  /** The request, as text: an answer is shown only while the draft and the sample are still what was asked. */
+  asked: string;
+  result?: TransformRuleTest | undefined;
+  error?: unknown;
+}
+
+/** What is said of a preview the API could not make. */
+function previewFaultOf(error: unknown): string {
+  if (error instanceof ApiError) {
+    const { status, title, detail } = error.problem;
+    const said = detail === undefined || detail === '' ? title : detail;
+    if (status === 400) {
+      return `The rule cannot be kept as it is: ${said}`;
+    }
+    return TRANSFORMS_ON_AN_OLDER_NODE(error.problem) ?? `The preview could not be made: ${said}`;
+  }
+  return `The preview could not be made: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+interface RulePreviewProps {
+  bucket: string;
+  /** The draft as it is tried, or undefined while a number of it is not one. */
+  rule: TransformRuleV2 | undefined;
+  /** Whether a target bucket is chosen: without one the key is shown without it. */
+  targetChosen: boolean;
+}
+
+/**
+ * A live preview of the draft (ADR-0049): a sample name typed is tried with
+ * the rule as it is built, by the API (`/transformation-rules/test` with the
+ * draft), a moment after the last change, and the latest answer wins - an
+ * earlier request is given up. It shows the item, the sub-buckets, the
+ * sequence, whether the copies are numbered, the copy's key and the
+ * warnings, or why the name is not copied or why the rule cannot be kept.
+ * Nothing is read or written; no rule is read anywhere but in the server.
+ */
+function RulePreview({ bucket, rule, targetChosen }: RulePreviewProps) {
+  const sampleHintId = useId();
+  const [sample, setSample] = useState('');
+  const asked = sample === '' || rule === undefined ? undefined : JSON.stringify({ name: sample, rule });
+  const settled = useDebounced(asked, PREVIEW_DELAY_MS);
+  const [answer, setAnswer] = useState<PreviewAnswer | null>(null);
+  // Asked again with Try again: the same draft and sample, a new request.
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (settled === undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    const body = JSON.parse(settled) as { name: string; rule: TransformRuleV2 };
+    unwrap(
+      api.POST('/buckets/{bucket}/transformation-rules/test', {
+        params: { path: { bucket } },
+        body,
+        signal: controller.signal,
+      }),
+    ).then(
+      (got) => {
+        if (!controller.signal.aborted) {
+          setAnswer({ asked: settled, result: got.results[0] });
+        }
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          setAnswer({ asked: settled, error });
+        }
+      },
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [bucket, settled, retry]);
+  const current = answer !== null && asked !== undefined && answer.asked === asked ? answer : null;
+  const waiting = sample !== '' && rule !== undefined && current === null;
+  // A refusal of the draft (400) changes only with the draft; any other
+  // failure - no answer, no leader, an older node - may pass when asked again.
+  const retryable =
+    current?.error !== undefined && !(current.error instanceof ApiError && current.error.problem.status === 400);
+
+  // Only what was answered is in the live region: "Trying" is not announced.
+  let body: ReactNode;
+  if (sample === '' || waiting) {
+    body = null;
+  } else if (rule === undefined) {
+    body = <p className="form-hint">The preview waits until every number of the name is one.</p>;
+  } else if (current === null) {
+    body = null;
+  } else if (current.error !== undefined) {
+    body = <p className="bucket-facts-note transform-preview-fault">{previewFaultOf(current.error)}</p>;
+  } else if (current.result === undefined) {
+    body = <p className="bucket-facts-note">The API said nothing of the rule.</p>;
+  } else {
+    body = <PreviewResult name={sample} result={current.result} targetChosen={targetChosen} />;
+  }
+  return (
+    <fieldset className="field-full access-group transform-preview">
+      <legend>Preview</legend>
+      <label className="field">
+        <span>Sample object name</span>
+        <input
+          className="form-control"
+          name="sample"
+          maxLength={1024}
+          placeholder="0231231.jpg"
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={sampleHintId}
+          value={sample}
+          onChange={(event) => {
+            setSample(event.target.value);
+          }}
+          onKeyDown={(event) => {
+            // Enter tries the name, as typing does; it does not save the rule.
+            if (event.key === 'Enter') {
+              event.preventDefault();
+            }
+          }}
+        />
+      </label>
+      <p id={sampleHintId} className="form-hint">
+        A key or a bare file name: the server says what this rule, as it is now, makes of it. Nothing is read or
+        written.
+      </p>
+      {waiting ? <p className="form-hint transform-preview-waiting">Trying {sample}…</p> : null}
+      <div className="notice-region" role="status" aria-label="Preview of the rule">
+        {body}
+      </div>
+      {retryable ? (
+        <button
+          type="button"
+          className="btn btn-outline-secondary btn-sm"
+          title="Ask the server again what this rule makes of the sample name"
+          onClick={() => {
+            setAnswer(null);
+            setRetry((count) => count + 1);
+          }}
+        >
+          <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Try again</span>
+        </button>
+      ) : null}
+    </fieldset>
+  );
+}
+
+/** What a draft made of a sample name: its parts and the copy's key, or why it is not copied. */
+function PreviewResult({ name, result, targetChosen }: { name: string; result: TransformRuleTest; targetChosen: boolean }) {
+  if (!result.matched) {
+    return (
+      <p className="transform-miss">
+        {name} is not copied: {result.reason === undefined ? 'no reason was given' : missReasonOf(result.reason)}.
+      </p>
+    );
+  }
+  const warnings = result.warnings ?? [];
+  const bucketShown = targetChosen ? result.target_bucket : '<target bucket>';
+  const facts: [string, string][] = [['Item', result.item ?? '']];
+  (result.subs ?? []).forEach((sub, index) => {
+    facts.push([`Sub-bucket ${String(index + 1)}`, sub]);
+  });
+  if (result.sequence !== undefined && result.sequence !== '') {
+    facts.push(['Sequence', result.sequence]);
+  }
+  facts.push(['Extension', result.extension === undefined || result.extension === '' ? 'none' : result.extension]);
+  facts.push(['Copied to', `${bucketShown}/${result.target_key ?? ''}`]);
+  return (
+    <>
+      <dl className="transform-preview-facts" aria-label={`What the rule makes of ${name}`}>
+        {facts.map(([term, value]) => (
+          <div key={term} className="transform-preview-fact">
+            <dt>{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {result.numbered ? (
+        <p className="form-hint">
+          <span className="badge transform-numbered">Numbered 1..N</span> The copies of each item are numbered 1, 2, 3
+          and on, in the order the objects were written; 0 stands for the number here, and the zeros of the UUID for
+          the one each copy is given.
+        </p>
+      ) : (
+        <p className="form-hint">Each copy is given its own UUID in place of the zeros.</p>
+      )}
+      {warnings.length === 0 ? null : (
+        <ul className="transform-results" aria-label="Warnings">
+          {warnings.map((warning) => (
+            <li key={warning} className="transform-warning">
+              Warning: {warningOf(warning)}.
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -1255,45 +1849,53 @@ function TargetPicker({ value, disabled, onChange }: TargetPickerProps) {
 }
 
 /** Why a rule would not copy a name, in words; a reason this console does not know, as it is. */
-function missOf(result: TransformTest, rule: TransformRule | undefined): string {
+function missOf(result: TransformRuleTest, rule: TransformRuleV2 | undefined): string {
+  const prefix = rule?.scope.prefix ?? '';
   switch (result.reason) {
     case 'prefix':
-      return rule?.prefix === undefined || rule.prefix === ''
-        ? "not copied: the key is not under the rule's folder"
-        : `not copied: the key is not under ${rule.prefix}`;
+      return prefix === '' ? "not copied: the key is not under the rule's folder" : `not copied: the key is not under ${prefix}`;
     case 'pattern':
-      return 'not copied: the name does not fit the pattern';
+      return rule?.name === undefined
+        ? 'not copied: the name does not fit the pattern'
+        : 'not copied: the name does not fit the name parts';
     case undefined:
       return 'not copied';
     default:
-      return `not copied: ${result.reason}`;
+      return `not copied: ${missReasonOf(result.reason)}`;
   }
 }
 
 /** What one rule makes of a name tried, in words. */
-function resultOf(result: TransformTest, rule: TransformRule | undefined): string {
+function resultOf(result: TransformRuleTest, rule: TransformRuleV2 | undefined): string {
   if (!result.matched) {
     return missOf(result, rule);
   }
   const parts = [`item ${result.item ?? ''}`];
+  (result.subs ?? []).forEach((sub, index) => {
+    parts.push(`sub-bucket ${String(index + 1)} ${sub}`);
+  });
   if (result.sequence !== undefined && result.sequence !== '') {
     parts.push(`sequence ${result.sequence}`);
   }
   parts.push(
     result.extension === undefined || result.extension === '' ? 'no extension' : `extension ${result.extension}`,
   );
-  return `copied to ${result.target_bucket}/${result.target_key ?? ''} - ${parts.join(', ')}`;
+  if (result.numbered) {
+    parts.push('numbered from 1 for each item');
+  }
+  const warnings = (result.warnings ?? []).map((warning) => `; warning: ${warningOf(warning)}`).join('');
+  return `copied to ${result.target_bucket}/${result.target_key ?? ''} - ${parts.join(', ')}${warnings}`;
 }
 
 /**
  * A box to try a name against the enabled rules: what each makes of it, or
  * why it would not copy it. It reads the rules only; nothing is written.
  */
-function TryAName({ bucket, rules }: { bucket: string; rules: TransformRule[] }) {
+function TryAName({ bucket, rules }: { bucket: string; rules: TransformRuleV2[] }) {
   const headingId = useId();
   const action = useAction();
   const [name, setName] = useState('');
-  const [answer, setAnswer] = useState<{ name: string; results: TransformTest[] } | null>(null);
+  const [answer, setAnswer] = useState<{ name: string; results: TransformRuleTest[] } | null>(null);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (name === '') {
@@ -1304,18 +1906,18 @@ function TryAName({ bucket, rules }: { bucket: string; rules: TransformRule[] })
     void action.run(async () => {
       setAnswer(null);
       const got = await unwrap(
-        api.POST('/buckets/{bucket}/transformations/test', { params: { path: { bucket } }, body: { name: tried } }),
+        api.POST('/buckets/{bucket}/transformation-rules/test', { params: { path: { bucket } }, body: { name: tried } }),
       );
       setAnswer({ name: tried, results: got.results });
     });
   };
-  const nameOfResult = (result: TransformTest): string => {
+  const nameOfResult = (result: TransformRuleTest): string => {
     const index = rules.findIndex((rule) => rule.id === result.rule_id);
     const rule = rules[index];
     if (result.label !== undefined && result.label !== '') {
       return result.label;
     }
-    return rule === undefined ? `Rule ${result.rule_id}` : nameOf(rule, index);
+    return rule === undefined ? `Rule ${result.rule_id ?? ''}` : nameOf(rule, index);
   };
   return (
     <section className="bucket-subsection" aria-labelledby={headingId}>
@@ -1355,8 +1957,8 @@ function TryAName({ bucket, rules }: { bucket: string; rules: TransformRule[] })
           <p className="bucket-facts-note">No rule is turned on: nothing would be copied.</p>
         ) : (
           <ul className="transform-results" aria-label={`What the rules make of ${answer.name}`}>
-            {answer.results.map((result) => (
-              <li key={result.rule_id} className={result.matched ? 'transform-result' : 'transform-result transform-miss'}>
+            {answer.results.map((result, index) => (
+              <li key={result.rule_id ?? String(index)} className={result.matched ? 'transform-result' : 'transform-result transform-miss'}>
                 <strong>{nameOfResult(result)}</strong>:{' '}
                 {resultOf(
                   result,

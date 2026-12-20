@@ -42,8 +42,8 @@ has them yet. A name and target builder for transformations, numbered copies and
 that leaves nested sub-buckets out, at entry schema 15 (ADR-0049), and `cactusfs
 export`, an S3 client that mirrors a staging bucket into a mounted file share
 (ADR-0050), are implemented (PLAN Goal AS; schema 15 in section 5, "Name
-transformations" in section 5, the binary in section 3); the console's builder is not
-yet (PLAN AS.14), and no published release has them. This tree is
+transformations" in section 5, the binary in section 3), with the console's builder on the Transformations screen
+(PLAN AS.14, through `/transformation-rules` only); no published release has them. This tree is
 0.11.0 (`internal/buildinfo/VERSION`, from 2026-12-18; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not

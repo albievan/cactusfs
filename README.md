@@ -1871,7 +1871,10 @@ From metadata level 15 a rule can say more than "an item of N characters, then a
 sequence" ([ADR-0049](docs/adr/0049-name-and-target-builder.md)). Such rules are set
 over the management API, under `/api/v1/buckets/{bucket}/transformation-rules` (`GET`,
 `PUT`, `DELETE`, and `POST .../test` to try a name against the rules or against a draft
-rule that is not stored); the console's editor for them is still to come. The old
+rule that is not stored), and in the console under **Transformations**, which edits a
+rule of a pattern in its simple form until you choose **Name parts**, the item from the
+sub-bucket, a target template or leaving nested sub-buckets out (PLAN AS.14); its
+preview asks the server with the draft rule, so nothing is matched in the browser. The old
 `/transformations` keeps working for rules of a pattern, and answers `409` once a
 bucket holds a rule it cannot show. Below level 15 such a rule is refused with `503`,
 the problem's `detail` naming the level.

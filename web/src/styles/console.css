@@ -4721,6 +4721,101 @@ details[open] > summary .node-card-mark {
   overflow-wrap: anywhere;
 }
 
+/* The name and target builder (PLAN AS.14): a row of fields a part, wrapping
+   on a phone; the template's placeholders as chips that insert, not drag;
+   the preview's facts as label and value pairs. */
+.name-parts-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.name-part-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  align-items: end;
+  gap: 0.5rem 1rem;
+  margin: 0;
+  padding: 0.5rem 0.75rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  min-width: 0;
+}
+
+.name-part-legend {
+  float: none;
+  width: auto;
+  margin: 0;
+  padding: 0 0.25rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.name-part-actions {
+  justify-content: flex-end;
+}
+
+.template-chips {
+  margin: 0.5rem 0;
+}
+
+.chip-insert {
+  cursor: pointer;
+}
+
+.chip-insert:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.template-number .field {
+  max-width: 12rem;
+}
+
+.badge.transform-numbered {
+  margin-left: 0.5rem;
+  background: var(--saguaro);
+  color: var(--paper);
+  font-weight: 600;
+}
+
+.transform-preview-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.25rem 1rem;
+  margin: 0.25rem 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.transform-preview-fact dt {
+  font-weight: 600;
+}
+
+.transform-preview-fact dd {
+  margin: 0;
+}
+
+.transform-preview-fault,
+.transform-warning {
+  color: var(--danger);
+}
+
+.transform-source-tree {
+  margin: 0.5rem 0;
+}
+
+@media (max-width: 575.98px) {
+  .name-part-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chip-insert {
+    min-height: 2.75rem;
+  }
+}
+
 .sub-bucket-filter {
   max-width: 24rem;
   margin-bottom: 0.5rem;

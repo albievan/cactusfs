@@ -175,6 +175,23 @@ export type TransformOwner = Schemas['TransformOwner'];
 export type BucketTransformations = Schemas['BucketTransformations'];
 /** What one enabled rule makes of a name tried against the transformations of a bucket. */
 export type TransformTest = Schemas['TransformTest'];
+/**
+ * One name transformation of any version (ADR-0044, ADR-0049): a scope, a
+ * pattern or a name builder, and a target with an optional template.
+ */
+export type TransformRuleV2 = Schemas['TransformRuleV2'];
+/** Which keys of a bucket a rule is about: a prefix, and whether nested sub-buckets are left out. */
+export type TransformScope = Schemas['TransformScope'];
+/** Where the copies of a rule go: a bucket, a sub-bucket, sub-buckets around the item, or a template. */
+export type TransformTarget = Schemas['TransformTarget'];
+/** What a file name must be for a rule to copy it, as ordered parts (ADR-0049). */
+export type NameBuilder = Schemas['NameBuilder'];
+/** One part of a file name's stem: a length or the rest, a class and a role. */
+export type NamePart = Schemas['NamePart'];
+/** The name transformations of a bucket, of every version, with who set them and when. */
+export type TransformationRules = Schemas['TransformationRules'];
+/** What one rule, or a draft, makes of a name tried (`/transformation-rules/test`). */
+export type TransformRuleTest = Schemas['TransformRuleTest'];
 /** How the name transformations of a bucket are getting on, as the node that leads has it. */
 export type TransformStatus = Schemas['TransformStatus'];
 /** How many objects a transformation did not copy, for one reason. */

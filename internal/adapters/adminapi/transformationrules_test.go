@@ -130,6 +130,7 @@ func TestTransformationRulesRoundTrip(t *testing.T) {
 // version 4, so it answers 409 to read them and to replace them - which
 // would drop them unseen - and nothing is changed; rules of a pattern are
 // read and set through it as before, and read through the new resource too.
+// Its status and Run now still answer for rules of version 4.
 func TestTheOldEndpointRefusesVersion4(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -159,6 +160,10 @@ func TestTheOldEndpointRefusesVersion4(t *testing.T) {
 	if after := f.must(http.StatusOK, call{method: "GET", path: path}); strings.TrimSpace(string(after.body)) != strings.TrimSpace(string(set.body)) {
 		t.Errorf("a refused PUT changed the rules: %s", after.body)
 	}
+	// The status and Run now have no form of their own: those of the old
+	// form answer for rules of version 4 too, as the console asks them.
+	f.must(http.StatusOK, call{method: "GET", path: old + "/status"})
+	f.must(http.StatusAccepted, call{method: "POST", path: old + "/runs", body: map[string]any{}})
 	// Removed through the old form, they can be set through it again.
 	f.must(http.StatusNoContent, call{method: "DELETE", path: old})
 	f.must(http.StatusOK, call{method: "PUT", path: old, body: map[string]any{"rules": []any{albiesRule("items")}}})

@@ -53,8 +53,9 @@ transformation's item, at entry schema 14 (ADR-0047), are built (PLAN Goals AP a
 91, the cost of a deep chain question 92. A name and target builder with numbered copies
 (ADR-0049, entry schema 15) and exports to file shares by an S3 client (ADR-0050) are
 built (PLAN Goal AS, AS.1 to AS.12, accepted 2026-12-20) and in no published release
-yet; the console's builder (AS.14) is not, so rules of version 4 are set over the
-management API. Their questions are 95 to 104; 95 and 96 are answered.
+yet; the console's builder (AS.14) sets them through the management API's
+`/transformation-rules`, and its preview asks the server, so no rule is judged in the
+browser. Their questions are 95 to 104; 95 and 96 are answered.
 
 ## 1. Assets
 
