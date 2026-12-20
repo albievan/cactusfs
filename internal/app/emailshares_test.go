@@ -102,6 +102,7 @@ type shareFixture struct {
 	shares     *porttest.MemEmailShares
 	mailer     *porttest.Mailer
 	sessions   *fakeSessions
+	hasher     *porttest.Hasher
 	auditor    *app.Auditor
 	mail       *app.MailSettingsService
 	svc        *app.EmailShareService
@@ -118,6 +119,7 @@ func newShareFixture(ctx context.Context, t *testing.T) *shareFixture {
 	t.Helper()
 	f := &shareFixture{
 		fixture: newFixture(t), users: porttest.NewMemIAM(), mailer: &porttest.Mailer{}, leader: true, logs: &syncBuffer{},
+		hasher: &porttest.Hasher{},
 		sessions: &fakeSessions{
 			users:     map[string]string{"alice-token": "alice", "carol-token": "carol", "dave-token": "dave"},
 			passwords: map[string]string{"alice": alicePassword, "carol": carolPassword, "dave": "dave-password"},
@@ -162,7 +164,7 @@ func newShareFixture(ctx context.Context, t *testing.T) *shareFixture {
 		t.Fatal(err)
 	}
 	f.svc, err = app.NewEmailShareService(app.EmailShareServiceConfig{
-		Shares: f.shares, Settings: f.shares, Objects: f.objects, Users: f.users, Sessions: f.sessions, Hasher: &porttest.Hasher{},
+		Shares: f.shares, Settings: f.shares, Objects: f.objects, Users: f.users, Sessions: f.sessions, Hasher: f.hasher,
 		Mail: f.mail, Mailer: f.mailer, Sealer: fakeSealer{}, Authz: f.authz, Auditor: f.auditor, Clock: f.clock,
 		Entropy: rand.Reader, Logger: logger, Brand: testBrand, Lifetime: t.Context(),
 	})
@@ -1473,12 +1475,42 @@ func TestARequestNotTheCallersIsTheOneAnswer(t *testing.T) {
 	}{
 		{"alice", alicePassword, "0123456789abcdef0123456789abcdef", "not there"},
 		{"carol", carolPassword, issued.RequestID, "of another user"},
+		// Dave may not send the object at all: the one answer all the
+		// same, not the authorizer's, which would say he may not.
+		{"dave", "dave-password", issued.RequestID, "of another user who may not send its object"},
 	} {
+		before := f.hasher.Verifications()
 		_, err := f.svc.Send(ctx, f.principal(t, c.user), c.user+"-token",
 			app.SendInput{RequestID: c.request, Destination: "bob@example.org", Password: c.password, Code: code})
 		if !errors.Is(err, domain.ErrAccessDenied) || !strings.Contains(err.Error(), "password or the security code") {
 			t.Errorf("a request %s = %v", c.reason, err)
 		}
+		// The password and the code are hashed against the decoy, as a
+		// wrong code would be.
+		if got := f.hasher.Verifications() - before; got != 2 {
+			t.Errorf("a request %s verified %d hashes, want 2 (the password and the code against the decoy)", c.reason, got)
+		}
+	}
+	// A locked session is told that it is locked, whoever's request it
+	// names, before the request is looked at (ADR-0027).
+	locked := f.principal(t, "carol")
+	locked.LockedSession = true
+	before := f.hasher.Verifications()
+	if _, err := f.svc.Send(ctx, locked, "carol-token",
+		app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: carolPassword, Code: code}); !errors.Is(err, domain.ErrSessionLocked) {
+		t.Errorf("another user's request by a locked session = %v, want ErrSessionLocked", err)
+	}
+	if got := f.hasher.Verifications() - before; got != 0 {
+		t.Errorf("a locked session's send verified %d hashes, want 0", got)
+	}
+	// Carol's attempt counted no wrong code against alice's request: it
+	// still sends, with alice's password and code.
+	if got, err := f.shares.GetShareCode(ctx, issued.RequestID); err != nil || got.Failures != 0 {
+		t.Errorf("alice's request after carol's attempt: %d failures, %v; want 0", got.Failures, err)
+	}
+	if _, err := f.svc.Send(ctx, f.principal(t, "alice"), "alice-token",
+		app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: alicePassword, Code: code}); err != nil {
+		t.Errorf("alice's request after carol's attempt = %v, want it sent", err)
 	}
 	f.auditor.Flush(ctx)
 	records, err := f.users.ListAudit(ctx, 0, 0)
@@ -1491,7 +1523,7 @@ func TestARequestNotTheCallersIsTheOneAnswer(t *testing.T) {
 			denied++
 		}
 	}
-	if denied != 2 {
-		t.Errorf("%d denials of a request not the caller's are audited, want 2", denied)
+	if denied != 3 {
+		t.Errorf("%d denials of a request not the caller's are audited, want 3", denied)
 	}
 }

@@ -44,6 +44,10 @@ type EmailShareService struct {
 	cfg    EmailShareServiceConfig
 	builds chan struct{}
 	wg     sync.WaitGroup
+	// decoy is the hash of a random value nobody knows, made once: a send
+	// naming a request that is not there, or not the caller's, is checked
+	// against it so that its answer takes about as long as a wrong code's.
+	decoy string
 
 	entropyMu sync.Mutex
 }
@@ -96,7 +100,27 @@ func NewEmailShareService(cfg EmailShareServiceConfig) (*EmailShareService, erro
 	if cfg.Builders < 1 {
 		return nil, fmt.Errorf("app.NewEmailShareService: %w: %d builders", domain.ErrInvalidArgument, cfg.Builders)
 	}
-	return &EmailShareService{cfg: cfg, builds: make(chan struct{}, cfg.Builders)}, nil
+	value, err := randomHex(cfg.Entropy, 32)
+	if err != nil {
+		return nil, fmt.Errorf("app.NewEmailShareService: %w", err)
+	}
+	decoy, err := cfg.Hasher.Hash(value)
+	if err != nil {
+		return nil, fmt.Errorf("app.NewEmailShareService: %w", err)
+	}
+	return &EmailShareService{cfg: cfg, builds: make(chan struct{}, cfg.Builders), decoy: decoy}, nil
+}
+
+// waste checks the password and the code of a send against the decoy hash,
+// as judge would check them, and forgets the outcome: a request that is
+// not there or not the caller's is answered after about as much work as a
+// wrong code, so the time of the answer does not tell them apart. Nothing
+// is counted - no wrong code, no failed password.
+func (s *EmailShareService) waste(in SendInput) {
+	_, _ = s.cfg.Hasher.Verify(s.decoy, in.Password)
+	if share.ValidateCode(in.Code) == nil {
+		_, _ = s.cfg.Hasher.Verify(s.decoy, in.Code)
+	}
 }
 
 // Wait returns once the work begun after answers - mails and builds - has
@@ -410,13 +434,18 @@ type SendInput struct {
 
 // Send sends the object version of a code request to a destination. The
 // caller must be the user of the console session of sessionToken, the user
-// the code was issued to, and still be allowed to send the object. The
-// password and the code are both judged, always; any refusal of either is
-// the one domain.ErrAccessDenied (shareRefusal) and the audit trail says
-// which. A wrong code is counted through the store (the fifth voids the
-// request). The password is judged by SessionService.Confirm: an address
-// that keeps failing gets domain.ErrTooManyAttempts and a session ended by
-// it domain.ErrCredentialNotFound, as at an unlock.
+// the code was issued to, and still be allowed to send the object. A
+// locked session is refused domain.ErrSessionLocked before the request is
+// looked at. On a request of the caller the password and the code are both judged; any
+// refusal of either is the one domain.ErrAccessDenied (shareRefusal) and
+// the audit trail says which. A request that is not there, or is another
+// user's, gets the same answer after as much hashing - the password and
+// the code checked against a decoy hash - and counts nothing: no wrong
+// code, no failed password. A wrong code is counted through the store (the
+// fifth voids the request). The password is judged by
+// SessionService.Confirm: an address that keeps failing gets
+// domain.ErrTooManyAttempts and a session ended by it
+// domain.ErrCredentialNotFound, as at an unlock.
 //
 // On success the share is recorded, preparing, consuming the code in the
 // same entry (domain.ErrCodeSpent when it cannot be used,
@@ -427,10 +456,15 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 	if err := iam.ValidateEmail(destination); err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}
+	if err := s.refuseLocked(ctx, p); err != nil {
+		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
+	}
 	code, err := s.cfg.Shares.GetShareCode(ctx, in.RequestID)
 	if errors.Is(err, domain.ErrEntityNotFound) {
 		// A request that is not there - never issued, or purged - is a
-		// wrong code all the same: the one answer, and a record.
+		// wrong code all the same: the one answer, after as much work,
+		// and a record.
+		s.waste(in)
 		s.cfg.Auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionShareByEmail, Resource: emailSharesResource()},
 			"a security code request that is not there")
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w: %s", domain.ErrAccessDenied, shareRefusal)
@@ -439,18 +473,21 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}
 	resource := iam.Resource{Bucket: code.Object.Bucket, Key: code.Object.Key}
+	if code.User != p.User {
+		// Another user's request is answered as a wrong code, after as
+		// much work, and recorded - before the authorizer is asked, so
+		// whether the caller may send its object is not told either. It
+		// counts no wrong code against its owner.
+		s.waste(in)
+		s.cfg.Auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionShareByEmail, Resource: resource},
+			"a security code request of another user")
+		return share.Share{}, fmt.Errorf("emailshare.Send: %w: %s", domain.ErrAccessDenied, shareRefusal)
+	}
 	if err := s.authorizeShare(ctx, p, code.Object); err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}
 	if !consoleUser(p, sessionToken) {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", s.refuseNonConsole(ctx, p, code.Object))
-	}
-	if code.User != p.User {
-		// Another user's request is answered as a wrong code, and
-		// recorded.
-		s.cfg.Auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionShareByEmail, Resource: resource},
-			"a security code request of another user")
-		return share.Share{}, fmt.Errorf("emailshare.Send: %w: %s", domain.ErrAccessDenied, shareRefusal)
 	}
 	settings, mailSettings, err := s.ready(ctx)
 	if err != nil {
@@ -484,6 +521,20 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 	}
 	s.later(func(ctx context.Context) { s.build(ctx, p, created, secrets, mailSettings) })
 	return created, nil
+}
+
+// refuseLocked returns the authorizer's refusal of a locked session
+// (domain.ErrSessionLocked, ADR-0027), asked about sending on no object in
+// particular, before anything of a code request is looked at: a locked
+// session is told that it is locked whatever request it names, and nothing
+// about the request or the object. Any other answer is nil here; the
+// object's own decision is asked later, of the caller's own request.
+func (s *EmailShareService) refuseLocked(ctx context.Context, p iam.Principal) error {
+	err := s.cfg.Authz.Authorize(ctx, iam.Request{Principal: p, Action: iam.ActionShareByEmail, Resource: emailSharesResource()})
+	if errors.Is(err, domain.ErrSessionLocked) {
+		return err
+	}
+	return nil
 }
 
 // judge checks the password and the code of a send, both always; a wrong

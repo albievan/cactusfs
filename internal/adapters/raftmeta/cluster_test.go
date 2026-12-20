@@ -213,7 +213,7 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The release of schema 15 first, then 14, 13, 12, 11, 10, 8, 7, 6, 5:
+	// The binary of schema 15 first, then 14, 13, 12, 11, 10, 8, 7, 6, 5:
 	// a node of one that is taken back further runs the older one.
 	if c.schema15[id] {
 		asSchema15Release(store)
@@ -410,13 +410,13 @@ func asSchema3Release(s *Store) {
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
 }
 
-// asSchema15Release makes a store behave like the binary of the release of
-// schema 15 (0.13.0), which applies entry schema 15 and nothing newer: it
-// announces 15, writes nothing above it - every command of files sent by
-// email is refused as unavailable - stops at an entry of schema 16 and does
-// not open a state of schema 16. It is an imitation by its supported schema
-// only, as asSchema14Release is: the real release has no field for the
-// commands at all.
+// asSchema15Release makes a store behave like the binary of schema 15
+// (eab4be3, never released), which applies entry schema 15 and nothing
+// newer: it announces 15, writes nothing above it - every command of files
+// sent by email is refused as unavailable - stops at an entry of schema 16
+// and does not open a state of schema 16. It is an imitation by its
+// supported schema only, as asSchema14Release is: the real binary has no
+// field for the commands at all.
 func asSchema15Release(s *Store) {
 	s.supported = entrySchema15
 	s.fsm.supported = entrySchema15

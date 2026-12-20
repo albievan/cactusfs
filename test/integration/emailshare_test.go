@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/testcontainers/testcontainers-go"
 
+	"github.com/albievan/cactusfs/internal/domain/share"
 	"github.com/albievan/cactusfs/test/clustertest"
 )
 
@@ -195,6 +196,43 @@ func sendShare(ctx context.Context, t *testing.T, c *clustertest.Cluster, sink *
 	return made.ID, mailedSecret(ctx, t, c, sink, skip, recipient, shareTokenInMail), mailedSecret(ctx, t, c, sink, skip, recipient, shareOTPInMail)
 }
 
+// startSharing makes a cluster of four nodes send files by email through a
+// STARTTLS sink run from bin (smtpsink), with the user "sender"
+// (bucket-admin, a password, sender@example.com) signed in through node1,
+// and the bucket "shared" holding objects. It returns the sink, the root's headers, the
+// sender's session and password.
+func startSharing(ctx context.Context, t *testing.T, c *clustertest.Cluster, bin string, objects map[string][]byte) (
+	sink *testcontainers.DockerContainer, root map[string]string, session consoleSession, password string,
+) {
+	t.Helper()
+	root = gridBearer(c.AccessKey, c.SecretKey)
+	ca := newNotifyCA(t)
+	relayPassword := "relay-" + c.SecretKey[:20]
+	sink = startSink(ctx, t, c.Network(), bin, ca, relayPassword)
+	status, _, body, err := gridCall(ctx, c, "node1", root, http.MethodPut, "/mail/settings", map[string]any{
+		"host": sinkHost, "port": 2525, "tls": "starttls", "username": "cactusfs", "password": relayPassword,
+		"from": "cactusfs@example.com", "console_url": "https://console.example.com", "ca_pem": string(ca.pem),
+	})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("PUT /mail/settings = %d %s (%v)", status, body, err)
+	}
+	password = "sender-" + c.SecretKey[:24]
+	if _, _, err := gridUser(ctx, c, "node1", root, "sender", map[string]any{
+		"roles": []string{"bucket-admin"}, "password": password, "email": "sender@example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body, err := gridCall(ctx, c, "node1", root, http.MethodPost, "/buckets", map[string]any{"name": "shared"}); err != nil || status != http.StatusCreated {
+		t.Fatalf("create the bucket = %d %s (%v)", status, body, err)
+	}
+	for key, data := range objects {
+		if _, err := c.S3("node4").PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("shared"), Key: aws.String(key), Body: bytes.NewReader(data)}); err != nil {
+			t.Fatalf("PutObject %s: %v", key, err)
+		}
+	}
+	return sink, root, shareSignIn(ctx, t, c, "node1", "sender", password), password
+}
+
 // TestSendingAFileByEmail (PLAN AT.15, ADR-0051): a code asked for through
 // node1, the file sent through node2 with the password and the code; the
 // recipient is mailed the link and, apart, the password; the link is
@@ -206,35 +244,10 @@ func sendShare(ctx context.Context, t *testing.T, c *clustertest.Cluster, sink *
 func TestSendingAFileByEmail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	defer cancel()
+	content := randomBytes(t, 3<<20)
 	bin := buildProgram(ctx, t, "smtpsink")
 	c := clustertest.Start(t, clustertest.Options{})
-	root := gridBearer(c.AccessKey, c.SecretKey)
-	ca := newNotifyCA(t)
-	relayPassword := "relay-" + c.SecretKey[:20]
-	sink := startSink(ctx, t, c.Network(), bin, ca, relayPassword)
-	status, _, body, err := gridCall(ctx, c, "node1", root, http.MethodPut, "/mail/settings", map[string]any{
-		"host": sinkHost, "port": 2525, "tls": "starttls", "username": "cactusfs", "password": relayPassword,
-		"from": "cactusfs@example.com", "console_url": "https://console.example.com", "ca_pem": string(ca.pem),
-	})
-	if err != nil || status != http.StatusOK {
-		t.Fatalf("PUT /mail/settings = %d %s (%v)", status, body, err)
-	}
-	password := "sender-" + c.SecretKey[:24]
-	if _, _, err := gridUser(ctx, c, "node1", root, "sender", map[string]any{
-		"roles": []string{"bucket-admin"}, "password": password, "email": "sender@example.com",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if status, _, body, err := gridCall(ctx, c, "node1", root, http.MethodPost, "/buckets", map[string]any{"name": "shared"}); err != nil || status != http.StatusCreated {
-		t.Fatalf("create the bucket = %d %s (%v)", status, body, err)
-	}
-	content := randomBytes(t, 3<<20)
-	for _, key := range []string{"docs/report.txt", "docs/other.txt"} {
-		if _, err := c.S3("node4").PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("shared"), Key: aws.String(key), Body: bytes.NewReader(content)}); err != nil {
-			t.Fatalf("PutObject %s: %v", key, err)
-		}
-	}
-	session := shareSignIn(ctx, t, c, "node1", "sender", password)
+	sink, root, session, password := startSharing(ctx, t, c, bin, map[string][]byte{"docs/report.txt": content, "docs/other.txt": content})
 
 	id, token, otp := sendShare(ctx, t, c, sink, session, password, "shared", "docs/report.txt", "bob@example.org")
 	status, header, body, err := gridCall(ctx, c, "node2", nil, http.MethodPost, "/email-shares/receive", map[string]any{"token": token})
@@ -297,4 +310,106 @@ func TestSendingAFileByEmail(t *testing.T) {
 		t.Errorf("twenty claims at once = %v, want one 200 and the rest 409", statuses)
 	}
 	t.Logf("claims at once: %v", statuses)
+}
+
+// TestADownloadOutlivesItsNode (PLAN AT.15, ADR-0051 item 7): a download
+// whose node is killed while it streams leaves the link usable. The link
+// is claimed through node1 and the package downloaded through node3, which
+// is killed after the first MiB; the claim still holds the share (409)
+// until its lease runs out (share.RenewLease after the download opened);
+// then a claim through another node gives a new ticket, the package is
+// downloaded once, complete, through node4 and opens to the object; and a
+// claim after it is 410.
+func TestADownloadOutlivesItsNode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+	defer cancel()
+	// Larger than every buffer between the node and the test, so that the
+	// node cannot have written its last byte when it is killed.
+	content := randomBytes(t, 48<<20)
+	bin := buildProgram(ctx, t, "smtpsink")
+	c := clustertest.Start(t, clustertest.Options{})
+	sink, _, session, password := startSharing(ctx, t, c, bin, map[string][]byte{"docs/large.bin": content})
+	id, token, otp := sendShare(ctx, t, c, sink, session, password, "shared", "docs/large.bin", "bob@example.org")
+
+	claim := func(node string) (int, string) {
+		t.Helper()
+		status, _, body, err := gridCall(ctx, c, node, nil, http.MethodPost, "/email-shares/receive/claim", map[string]any{"token": token, "otp": otp})
+		if err != nil {
+			return -1, err.Error()
+		}
+		var ticket struct {
+			Ticket string `json:"ticket"`
+		}
+		_ = json.Unmarshal(body, &ticket)
+		return status, ticket.Ticket
+	}
+	status, ticket := claim("node1")
+	if status != http.StatusOK || ticket == "" {
+		t.Fatalf("claim through node1 = %d", status)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://node3:9001/api/v1/email-shares/receive/download",
+		strings.NewReader(url.Values{"ticket": {ticket}}.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.Admin("node3").Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("the download through node3 = %v (%v)", resp, err)
+	}
+	first, err := io.ReadFull(resp.Body, make([]byte, 1<<20))
+	if err != nil {
+		t.Fatalf("the first MiB through node3: %d bytes, %v", first, err)
+	}
+	killed := time.Now()
+	c.Kill("node3")
+	_ = resp.Body.Close()
+
+	// The killed download holds the share until its lease runs out: a claim
+	// is refused, 409, and then given. The claims go round the nodes left,
+	// a few a minute, under the limit of attempts from one address.
+	survivors := []string{"node1", "node2", "node4"}
+	conflicts := 0
+	for i := 0; ; i++ {
+		if time.Since(killed) > share.RenewLease+2*time.Minute {
+			t.Fatalf("no claim was given %v after the node was killed (%d refused 409)", time.Since(killed), conflicts)
+		}
+		status, ticket = claim(survivors[i%len(survivors)])
+		if status == http.StatusOK {
+			break
+		}
+		switch status {
+		case http.StatusConflict:
+			conflicts++
+		case http.StatusGone:
+			t.Fatal("the link ended with a download that did not finish")
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(15 * time.Second):
+		}
+	}
+	if conflicts == 0 {
+		t.Error("the claim of the killed download did not hold the share: no claim was refused 409 while it lived")
+	}
+	t.Logf("a claim was given %v after node3 was killed, %d refused before", time.Since(killed).Round(time.Second), conflicts)
+
+	status, header, archive, err := formCall(ctx, c, "node4", "/email-shares/receive/download", url.Values{"ticket": {ticket}})
+	if err != nil || status != http.StatusOK || header.Get("Content-Type") != "application/zip" {
+		t.Fatalf("the second download through node4 = %d %v (%v)", status, header, err)
+	}
+	if first >= len(archive) {
+		t.Fatalf("the first download read %d bytes of a package of %d: it was not cut short", first, len(archive))
+	}
+	if !bytes.Equal(openShareArchive(t, archive, otp), content) {
+		t.Fatal("the package downloaded does not open to the object")
+	}
+	if status, _ := claim("node2"); status != http.StatusGone {
+		t.Errorf("a claim after the complete download = %d, want 410", status)
+	}
+	c.Eventually("the download to be recorded", time.Minute, func() bool {
+		status, _, body, err := gridCall(ctx, c, "node1", session.headers(), http.MethodGet, "/email-shares/"+id, nil)
+		return err == nil && status == http.StatusOK && bytes.Contains(body, []byte(`"status":"downloaded"`))
+	})
 }

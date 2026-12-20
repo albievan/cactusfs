@@ -151,9 +151,9 @@ linters:
       # by email in (ADR-0051): PBKDF2-HMAC-SHA1 derives the keys and
       # HMAC-SHA1 authenticates the data; neither needs SHA-1's collision
       # resistance. Confined to the file of the sealer that derives and
-      # authenticates, and to the tests' reader written from the
-      # specification.
-      - path: ^internal/adapters/aeszip/(ae2\.go|reader_test\.go)$
+      # authenticates, and to the tests' readers written from the
+      # specification (the cluster tests' opener of a downloaded package).
+      - path: ^(internal/adapters/aeszip/(ae2\.go|reader_test\.go)|test/integration/ae2open_test\.go)$
         linters:
           - gosec
         text: "G401:|G505:"

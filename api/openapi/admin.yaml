@@ -3890,9 +3890,11 @@ paths:
       summary: Send a file by email
       description: |
         The second step (ADR-0051): the destination, the caller's password and the security code mailed by
-        `requestEmailShareCode`, judged together. Both secrets are always checked, and any refusal of either is
-        the same 403 `AccessDenied`: "the password or the security code is not right"; the audit trail says
-        which. A `request_id` that names no request, or another user's, is answered the same. Five wrong codes void the request. The password is judged as at an unlock: too many attempts from
+        `requestEmailShareCode`, judged together. On the caller's own request both secrets are checked, and any
+        refusal of either is the same 403 `AccessDenied`: "the password or the security code is not right"; the
+        audit trail says which. A `request_id` that names no request, or another user's, is answered the same,
+        after the password and the code are hashed against a decoy so the answer takes about as long; it counts
+        no wrong code and no failed password. Five wrong codes void the request. The password is judged as at an unlock: too many attempts from
         one address answer 429 `TooManyAttempts`, and too many wrong passwords end the session (401). A code
         that is used, expired or voided answers 410 `SecurityCodeGone`.
 

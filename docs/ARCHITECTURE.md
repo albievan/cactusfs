@@ -50,9 +50,9 @@ under a one-time password, kept as an ownerless extent until one download throug
 one-time link - at entry schema 16 (ADR-0051), is implemented (PLAN Goal AT; schema 16 and
 "Sending a file by email" in section 5, the endpoints in section 6), with the console's
 Email button, the recipient's page, Settings › Sharing and the list of shares; no
-published release has it. AS and AT are to ship together as 0.13.0, whose upgrade is
-from 0.12.0 (schema 14) to schema 16. This tree is 0.12.0 (`internal/buildinfo/VERSION`,
-from 2026-12-19). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+published release has it. AS and AT ship together as 0.13.0, whose upgrade is from
+0.12.0 (schema 14) to schema 16. This tree is 0.13.0 (`internal/buildinfo/VERSION`,
+from 2026-12-20). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no
@@ -914,8 +914,8 @@ Below level 16 (`belowLevel16`) every mutation of sharing and every read of its
 settings or records is refused before anything is proposed (503, a
 `ports.BelowLevelError` naming "files are sent by email"), and `GET
 /email-shares/availability` answers `below-level`. The first entry of schema 16 a state
-applies makes it a state of 16 (`stateSchema16`), which the release of schema 15 refuses
-to open: one-way - copy the metadata before upgrading the last member. The entries are
+applies makes it a state of 16 (`stateSchema16`), which the binary of schema 15
+(`eab4be3`, never released) refuses to open: one-way - copy the metadata before upgrading the last member. The entries are
 pinned (`testdata/schema16.golden.txt`, `schema16Frozen`; the goldens of 7 to 15
 unchanged); the rise is tested in process (`Schema16Contract`, `BelowLevel16Contract`,
 `TestAClaimIsWonOnce`, `TestSharesAreTheSameOnEveryReplica`,
@@ -1551,9 +1551,12 @@ four at a time.
   digits, Argon2id, 10 minutes, one use, the fifth wrong one voids it; 3 per user in 15
   minutes) is issued through Raft and mailed by a worker to the sender's own address.
   `POST /email-shares` then judges the password (`SessionService.Confirm`) and the code
-  together, always both: a wrong password, a wrong code and a `request_id` that names no
-  request or another user's are the one 403, and the audit says which; the right code of
-  a used, expired or voided request is 410.
+  together, both on the caller's own request: a wrong password, a wrong code and a
+  `request_id` that names no request or another user's are the one 403, and the audit
+  says which. The last two are not judged - nothing is counted against the password or
+  the request - but the password and the code are hashed against a decoy made at start,
+  so the answer takes about as long as a wrong code's. The right code of a used, expired
+  or voided request is 410.
 - **The package.** A builder (`DefaultShareBuilders`, 2 per node) reads the pinned
   version as the sender, seals it with `ports.ArchiveSealer` (`internal/adapters/aeszip`:
   one ZIP entry, Deflate level 9, WinZip AE-2 with AES-256, streamed in 64 KiB blocks)

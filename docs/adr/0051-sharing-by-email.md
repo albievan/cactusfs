@@ -93,8 +93,11 @@ exists.
      - It works once, for `share.CodeLife` (10 minutes), for the version it was issued for.
      - 5 wrong codes void it, and a 15-minute cooldown follows.
      - At most 3 codes per user per 15 minutes, counted from replicated records.
-   - **One answer:** the password and the code are always both checked, and every refusal
-     gets the same answer; the audit records which failed.
+   - **One answer:** on the sender's own request the password and the code are both
+     checked, and every refusal gets the same answer; the audit records which failed. A
+     request that is not there, or another user's, gets the same answer after the
+     password and the code are hashed against a decoy (made once at start), so the time
+     of the answer does not tell them apart; nothing is counted.
    - **OIDC users** cannot share until a step-up ADR (open question 110).
 3. **The package: ZIP, Deflate level 9, WinZip AE-2 with AES-256**
    (`internal/adapters/aeszip`).
@@ -206,7 +209,7 @@ exists.
      download marks the claim opened: one ticket opens one download.
    - **Completion.** When the last byte is written, `share.complete` ends the link.
    - **A broken transfer** lets the claim lapse, and the link may be claimed again while
-     it lives (open question 114).
+     it lives (open question 114; `TestADownloadOutlivesItsNode` kills the serving node).
    - **Expiry.** A claim made before expiry may finish after it. The sweeper expires a sent
      share past its time that no claim holds, and takes a build older than an hour for
      failed.
@@ -403,6 +406,9 @@ proposes and reads it on one node.
 
 ## Upgrade and test
 
-The rolling test to schema 16, `make test-chaos`, the single-use cluster test
-(`TestAClaimIsWonOnceAcrossNodes`) and the archive opened by 7-Zip (`7z`) and `bsdtar` (PLAN
-AT.15).
+The rolling test to schema 16, `make test-chaos`, the single-use cluster test (twenty
+claims of one link at once across the four nodes, in `TestSendingAFileByEmail`: one
+ticket, nineteen 409), a download whose node is killed mid-stream
+(`TestADownloadOutlivesItsNode`: the claim lapses with its lease, the link is claimed
+again through another node, downloaded once, complete, and then 410) and the archive
+opened by 7-Zip (`7z`) and `bsdtar` (PLAN AT.15).

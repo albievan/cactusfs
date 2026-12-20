@@ -2397,9 +2397,10 @@ account included - as an encrypted ZIP behind a one-time link
   one-time password (any case, dashes optional) and **Download**. The link works for
   one complete download; a download that breaks can be tried again while the link
   lives. Five wrong one-time passwords void the link. Open the ZIP with a tool that
-  reads AES ZIP files - 7-Zip (Windows, Linux), Keka or The Unarchiver (macOS), WinZip,
-  WinRAR, PeaZip, or `bsdtar` - typing the same one-time password. Windows Explorer's
-  built-in ZIP support and Info-ZIP `unzip` cannot open it.
+  reads AES ZIP files, typing the same one-time password: 7-Zip and `bsdtar` are
+  verified by the tests; Keka, The Unarchiver, WinZip, WinRAR and PeaZip read AES ZIP
+  files and are expected to work, but are not tested. Windows Explorer's built-in ZIP
+  support and Info-ZIP `unzip` cannot open it.
 - **Settings › Sharing** (`GET`/`PUT /api/v1/settings/sharing`,
   `admin:GetSharingSettings`, `admin:PutSharingSettings`): on or off (on); how long a
   link lives, 5 minutes to 24 hours (60 minutes); the largest file (2 GiB, up to
