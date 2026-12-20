@@ -3,7 +3,7 @@
   "info": {
     "title": "CactusFS management API",
     "version": "1.0.0",
-    "description": "The management API of CactusFS: buckets and objects, users, groups, roles,\npolicies and API keys, the state of the cluster, and the audit trail; the\nquota of a bucket, the targets the deployment sends to, and the\nnotifications and the replication of a bucket; the tags of buckets and\nobjects, the tag rules of a bucket, and the deployment's catalogue of tags.\n\n**Authentication.** Every request is authenticated, except signing in and\nfetching this document. Send an API key as a bearer credential,\n`Authorization: Bearer <access key ID>:<secret key>`, or - from the\nconsole - the session cookie that signing in sets. A request made with a\nsession that changes something must also carry the CSRF token of that\nsession in `X-CSRF-Token`. One that does not is answered 403 with the\nproblem code `CSRFTokenInvalid` - not 401: the session is there, and\n`getSession` returns its CSRF token (`csrf_token`). The cookie belongs to\nthe browser and the token to one tab of it: a tab whose token is not that\nof the session the cookie stands for now - another tab signed in, say -\nasks `getSession` again.\n\n**Authorization.** Every request is decided by the same authorizer as the\nS3 API, from the policies of the user. What a request needs is named in\neach operation as `x-cactusfs-action`.\n\n**Errors** are `application/problem+json` (RFC 9457).\n\n**A path this document does not name.** A request whose path begins with\n`/api/v1/` and that is none of the operations of this document - a path\nit does not name, or a method that a path it names does not have - is\nanswered 404 `application/problem+json` with the problem code `NotFound`,\nwhatever its method, and whether or not it carries a credential: it is\nanswered before anybody is asked who sent it, and says nothing that this\ndocument does not. (`HEAD` of a path that has a `GET` is that `GET`\nwithout its body, as HTTP has it; the object and its preview answer it\n405 `MethodNotAllowed`.) `NotFound` is answered for nothing else: a\nbucket, object, version, user or other entity that is not there has a\ncode of its own (`NoSuchBucket`, `NoSuchObject`, `NoSuchVersion`,\n`NoSuchEntity`, `NoSuchSubBucket`), so a client answered `NotFound` for an\noperation of this document is talking to a node of a release that does\nnot have that operation yet.\n\n**A locked session.** A console session that reaches its timeout while its\nuser is uploading objects is not ended: it is locked. A locked session may\nstore objects (`putObject`), read its own state (`getSession`), unlock\n(`unlockSession`) and sign out (`signOut`). Every other operation answers\n423 with the problem code `SessionLocked` - not 401, which says that the\nsession is gone. The password of the session's user unlocks it. A session\nis locked no longer than the uploads last and a moment more, and no longer\nthan the deployment allows; then it has ended, and the answer is 401. An\nAPI key is never locked. What is wrong with a request whoever sent it is\nstill said first: 400, 404, 415 and 501 are answered to a locked session\nas to any other.\n\n**A changed password** ends every console session of the user, at once,\nthat of the user who changed it included: the next request answers 401.\n\n**Idempotency.** Every request that changes something accepts\n`Idempotency-Key`. A request repeated with the same key and the same\ncontent gets the answer the first one got, and changes nothing again; with\nthe same key and other content it is refused with 422; while the first is\nstill being carried out it is refused with 409. Keys are kept for 24 hours.\nA locked session is given no answer that was kept, and none of its\nanswers is: with a key or without, it is answered 423 - but for an upload,\nwhose repeat is answered as ever. A request whose body may hold a secret\n(`createUser`, `updateUser`, `putTarget`) is recognised again by a slow\nhash of the body, never by the body or a plain hash of it; when that hash\ncannot be made at once the request is answered 429 with `Retry-After`,\nand nothing is reserved.\n"
+    "description": "The management API of CactusFS: buckets and objects, users, groups, roles,\npolicies and API keys, the state of the cluster, and the audit trail; the\nquota of a bucket, the targets the deployment sends to, and the\nnotifications and the replication of a bucket; the tags of buckets and\nobjects, the tag rules of a bucket, and the deployment's catalogue of tags.\n\n**Authentication.** Every request is authenticated, except signing in and\nfetching this document. Send an API key as a bearer credential,\n`Authorization: Bearer <access key ID>:<secret key>`, or - from the\nconsole - the session cookie that signing in sets. A request made with a\nsession that changes something must also carry the CSRF token of that\nsession in `X-CSRF-Token`. One that does not is answered 403 with the\nproblem code `CSRFTokenInvalid` - not 401: the session is there, and\n`getSession` returns its CSRF token (`csrf_token`). The cookie belongs to\nthe browser and the token to one tab of it: a tab whose token is not that\nof the session the cookie stands for now - another tab signed in, say -\nasks `getSession` again.\n\n**Authorization.** Every request is decided by the same authorizer as the\nS3 API, from the policies of the user. What a request needs is named in\neach operation as `x-cactusfs-action`.\n\n**Errors** are `application/problem+json` (RFC 9457).\n\n**A path this document does not name.** A request whose path begins with\n`/api/v1/` and that is none of the operations of this document - a path\nit does not name, or a method that a path it names does not have - is\nanswered 404 `application/problem+json` with the problem code `NotFound`,\nwhatever its method, and whether or not it carries a credential: it is\nanswered before anybody is asked who sent it, and says nothing that this\ndocument does not. (`HEAD` of a path that has a `GET` is that `GET`\nwithout its body, as HTTP has it; the object and its preview answer it\n405 `MethodNotAllowed`.) `NotFound` is answered for nothing else: a\nbucket, object, version, user or other entity that is not there has a\ncode of its own (`NoSuchBucket`, `NoSuchObject`, `NoSuchVersion`,\n`NoSuchEntity`, `NoSuchSubBucket`), so a client answered `NotFound` for an\noperation of this document is talking to a node of a release that does\nnot have that operation yet.\n\n**A locked session.** A console session that reaches its timeout while its\nuser is uploading objects is not ended: it is locked. A locked session may\nstore objects (`putObject`), read its own state (`getSession`), unlock\n(`unlockSession`), sign out (`signOut`) and ask whether files can be sent by\nemail (`getEmailSharing`, which says nothing of any user). Every other operation answers\n423 with the problem code `SessionLocked` - not 401, which says that the\nsession is gone. The password of the session's user unlocks it. A session\nis locked no longer than the uploads last and a moment more, and no longer\nthan the deployment allows; then it has ended, and the answer is 401. An\nAPI key is never locked. What is wrong with a request whoever sent it is\nstill said first: 400, 404, 415 and 501 are answered to a locked session\nas to any other.\n\n**A changed password** ends every console session of the user, at once,\nthat of the user who changed it included: the next request answers 401.\n\n**Idempotency.** Every request that changes something accepts\n`Idempotency-Key`. A request repeated with the same key and the same\ncontent gets the answer the first one got, and changes nothing again; with\nthe same key and other content it is refused with 422; while the first is\nstill being carried out it is refused with 409. Keys are kept for 24 hours.\nA locked session is given no answer that was kept, and none of its\nanswers is: with a key or without, it is answered 423 - but for an upload,\nwhose repeat is answered as ever. A request whose body may hold a secret\n(`createUser`, `updateUser`, `putTarget`) is recognised again by a slow\nhash of the body, never by the body or a plain hash of it; when that hash\ncannot be made at once the request is answered 429 with `Retry-After`,\nand nothing is reserved.\n"
   },
   "servers": [
     {
@@ -71,6 +71,10 @@
     {
       "name": "updates",
       "description": "Which releases there are, which of them may be installed, and installing one."
+    },
+    {
+      "name": "sharing",
+      "description": "Sending a file by email with a one-time link and a one-time password (ADR-0051)."
     },
     {
       "name": "audit"
@@ -4876,6 +4880,655 @@
         }
       }
     },
+    "/email-shares/availability": {
+      "get": {
+        "operationId": "getEmailSharing",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Whether files can be sent by email",
+        "description": "Whether this deployment sends files by email (ADR-0051), for the console to show the Email button: sharing\nis on (Settings › Sharing), mail is configured, and every member of the cluster is at metadata level 16.\nIt says nothing of what the caller may send: that is decided for each object when a code is asked for.\nAny signed-in caller may ask.\n",
+        "responses": {
+          "200": {
+            "description": "Whether files can be sent by email, and the bounds a sender meets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailSharingAvailability"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/email-shares/codes": {
+      "post": {
+        "operationId": "requestEmailShareCode",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Mail the sender a security code to send a file",
+        "description": "The first step of sending a file by email (ADR-0051): a security code of 8 digits is mailed to the\nregistered email address of the caller, for the object version named. It works once, for 10 minutes,\nfor that version only. The version is pinned here: `version_id`, or the current version.\n\n**Who may.** A console session only - an API key or a presigned request is answered 403 - whose user is\nenabled, has a local password and an email address, and holds `s3:GetObjectVersion` and\n`s3:ShareByEmail` on the object: the version sent is pinned here and read by its ID from then on. To\npin the current version, without `version_id`, `s3:GetObject` is needed as well. A refusal is written\nto the audit trail.\n\n**Refused** with 400 for an object under SSE-C (the server cannot read it) or a user without an email\naddress or a password; 413 for a version over the largest size of Settings › Sharing; 429\n(`TooManyAttempts`) after three codes in 15 minutes, or for 15 minutes after five wrong codes; 503\nwhile sharing is off, mail is not configured or a member of the cluster is below metadata level 16.\n",
+        "x-cactusfs-action": "s3:ShareByEmail",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailShareCodeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The code is issued and on its way to the caller's address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailShareCodeIssued"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An object under SSE-C, or a caller without an email address or a password.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a console session, or the caller may not send the object. The refusal is written to the audit trail.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such bucket, object or version.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The version is larger than the largest object that can be sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many codes; `Retry-After` says when to ask again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sharing is off, mail is not configured, or a member of the cluster is below metadata level 16.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/email-shares": {
+      "get": {
+        "operationId": "listEmailShares",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "The files sent by email",
+        "description": "The table of files sent by email (ADR-0051 item 11), newest first: who sent what - the bucket, key and\nversion - to which address, when the code was asked for, when the download was completed and from which\naddress. The caller's own shares for every caller; every share for who holds `admin:ListEmailShares`\n(`cluster-admin`, `auditor`). No hash, package or claim is ever given. Records are purged a retention\nafter they end (Settings › Sharing); the audit trail keeps every step.\n",
+        "x-cactusfs-action": "admin:ListEmailShares",
+        "parameters": [
+          {
+            "name": "sender",
+            "in": "query",
+            "description": "Only the shares of this user. A caller without `admin:ListEmailShares` sees their own whatever it says.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/EmailShareStatus"
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 63
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Only the shares made at or after this time.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Only the shares made before this time.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` of the page before.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of shares.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailShareList"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A member of the cluster is below metadata level 16, or the metadata cannot be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "sendEmailShare",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Send a file by email",
+        "description": "The second step (ADR-0051): the destination, the caller's password and the security code mailed by\n`requestEmailShareCode`, judged together. Both secrets are always checked, and any refusal of either is\nthe same 403 `AccessDenied`: \"the password or the security code is not right\"; the audit trail says\nwhich. Five wrong codes void the request. The password is judged as at an unlock: too many attempts from\none address answer 429 `TooManyAttempts`, and too many wrong passwords end the session (401). A code\nthat is used, expired or voided answers 410 `SecurityCodeGone`.\n\nOn success the share is recorded (`preparing`) and the answer is given at once: the object version is\nthen packed - a ZIP of one entry, Deflate at level 9, encrypted with AES-256 (WinZip AE-2) under a\none-time password - and stored encrypted; then the destination is mailed a one-time link and, in a\nsecond message, the one-time password; then the share is `sent`. A share that cannot be packed or mailed\nis `failed`. Follow it with `getEmailShare`. At most `max_shares_per_day` shares a sender a day (429).\n\n`Idempotency-Key` is accepted and has no effect: nothing of a request that holds a password is kept.\n",
+        "x-cactusfs-action": "s3:ShareByEmail",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailShareSend"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The share is recorded and is being prepared.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailShare"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A destination that is not an email address.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The password or the security code is not right, or the caller may not send the object.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The security code is used, expired or voided (`SecurityCodeGone`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many attempts, or too many shares today; `Retry-After` says when to try again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sharing is off, mail is not configured, or a member of the cluster is below metadata level 16.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/email-shares/{id}": {
+      "get": {
+        "operationId": "getEmailShare",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "One file sent by email",
+        "description": "A share of the caller's own, or any share for who holds `admin:GetEmailShare` (`cluster-admin`,\n`auditor`). A share the caller may not read is answered 404 as one that is not there.\n",
+        "x-cactusfs-action": "admin:GetEmailShare",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EmailShareID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The share.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailShare"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such share, or not the caller's to read.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/email-shares/{id}/revoke": {
+      "post": {
+        "operationId": "revokeEmailShare",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "End a file sent by email",
+        "description": "Ends a share that is preparing or sent: its link stops working at once and its package is removed. The\nsender may revoke their own; `admin:RevokeEmailShare` (`cluster-admin`) any. A share that has ended\nanswers 410 `ShareGone`; a download in progress is cut off at its next renewal. The revocation and a\nrefusal are written to the audit trail.\n",
+        "x-cactusfs-action": "admin:RevokeEmailShare",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EmailShareID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The share, revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailShare"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such share, or not the caller's.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The share has ended (`ShareGone`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/email-shares/receive": {
+      "post": {
+        "operationId": "inspectEmailShare",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "What a link to a file is",
+        "description": "For the recipient's page (`#/receive`): the facts of the file a link's token stands for - already in the\nemail - and whether it can still be downloaded. Public: the token is the credential; no cookie is read.\nA token that names no share is answered 404 `NoSuchEntity`, whatever is wrong with it. 20 attempts per\naddress (IPv6 by /64) per 15 minutes per node, counted with the claims; then 429. Every attempt is\nwritten to the audit trail with the source address. `Idempotency-Key` is accepted and has no effect.\n",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiveInspect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiveFacts"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No share has this token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many attempts from this address; `Retry-After` says when to try again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/email-shares/receive/claim": {
+      "post": {
+        "operationId": "claimEmailShare",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Open the download of a file with its one-time password",
+        "description": "The token of the link and the one-time password of the second email together authenticate the\nrecipient for this one share (ADR-0051 item 6): the single authorizer allows such a principal\n`share:Receive` on its own share and nothing else. The password is read in any case, with or without\nits dashes. The answer is a download ticket that holds the download for two minutes, given to one\nclaim at a time across the cluster: a second claim while it is held answers 409 `ShareClaimed`.\n\nA wrong password answers 403 `AccessDenied`; the fifth voids the link. A link that is used, expired,\nvoided or revoked answers 410 `ShareGone`. The sender's right to send the object is judged again here:\na sender who was disabled or lost it voids the link (410). Public: no cookie is read. Limited and\naudited as `inspectEmailShare`.\n",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiveClaim"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ticket of the download.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiveTicket"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The one-time password is not right.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No share has this token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A download of the file is in progress (`ShareClaimed`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The link is used, expired, voided or revoked (`ShareGone`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many attempts from this address; `Retry-After` says when to try again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/email-shares/receive/download": {
+      "post": {
+        "operationId": "downloadEmailShare",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Download a file sent by email",
+        "description": "Streams the package - the ZIP the one-time password opens - to the holder of a ticket of\n`claimEmailShare`, posted as a form field so that no secret enters an address or a history. The\ntransfer holds the download while it lasts; when its last byte is written the link ends for good and\nthe table records when and from which address. A transfer that breaks leaves the link working: the\nticket lapses, and the recipient may claim again while the link lives. Ranges are not served.\nPublic: no cookie is read. Answers carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.\n",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiveDownloadForm"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The package.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "`attachment`, with the package's file name (RFC 6266 `filename*`).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ticket does not hold the download (`ShareClaimed`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The link has ended (`ShareGone`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many attempts from this address.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/settings": {
       "get": {
         "operationId": "getSettings",
@@ -5134,6 +5787,124 @@
           },
           "503": {
             "description": "A member of the cluster is of a release below metadata level 13, or the change could not be committed now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/settings/sharing": {
+      "get": {
+        "operationId": "getSharingSettings",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "The settings of sending files by email",
+        "description": "Settings › Sharing (ADR-0051 item 10): whether files can be sent by email, how long a link works (60\nminutes unless set), the largest object, how many files a user may send a day, and how long the record of\nan ended share is kept. Needs `admin:GetSharingSettings` (`cluster-admin`, `auditor`); a refusal is\nwritten to the audit trail. Needs metadata level 16 (503 below it).\n",
+        "x-cactusfs-action": "admin:GetSharingSettings",
+        "responses": {
+          "200": {
+            "description": "The settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed `admin:GetSharingSettings`. The refusal is written to the audit trail.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A member of the cluster is below metadata level 16, or the metadata cannot be read now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putSharingSettings",
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Change the settings of sending files by email",
+        "description": "Replaces Settings › Sharing for the whole deployment. A link's life is 5 to 1440 minutes; it applies to\nlinks sent from then on. Needs `admin:PutSharingSettings` (`cluster-admin`); the change and a refusal\nare written to the audit trail. Needs metadata level 16 (503 below it).\n",
+        "x-cactusfs-action": "admin:PutSharingSettings",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharingSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settings now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value out of its bounds (`InvalidArgument`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not allowed `admin:PutSharingSettings`. The refusal is written to the audit trail.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A member of the cluster is below metadata level 16, or the change could not be committed now.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5841,6 +6612,16 @@
       }
     },
     "parameters": {
+      "EmailShareID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "The ID of a share.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
       "ActivityID": {
         "name": "id",
         "in": "path",
@@ -5958,6 +6739,410 @@
       }
     },
     "schemas": {
+      "EmailSharingAvailability": {
+        "type": "object",
+        "description": "Whether files can be sent by email now (ADR-0051), and the bounds a sender meets. `enabled` is true only\nwhen sharing is on, mail is configured and every member of the cluster is at metadata level 16; `reason`\nthen is absent, and otherwise says which is missing.\n",
+        "required": [
+          "enabled",
+          "link_ttl_minutes",
+          "max_object_bytes"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "sharing-off",
+              "no-mail",
+              "below-level"
+            ]
+          },
+          "link_ttl_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "max_object_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "EmailShareCodeRequest": {
+        "type": "object",
+        "description": "The object version to send. Without `version_id` the current version is pinned.",
+        "required": [
+          "bucket",
+          "key"
+        ],
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "version_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "EmailShareCodeIssued": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "expires_at",
+          "sent_to"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "What `sendEmailShare` names the code by."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sent_to": {
+            "type": "string",
+            "description": "The caller's address, masked (`a***@example.com`)."
+          }
+        }
+      },
+      "EmailShareSend": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "destination_email",
+          "password",
+          "code"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "destination_email": {
+            "type": "string",
+            "description": "Any email address; it need not be a user's.",
+            "minLength": 3,
+            "maxLength": 254
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The password of the session's user, typed again.",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "code": {
+            "type": "string",
+            "format": "password",
+            "description": "The security code mailed to the caller, 8 digits.",
+            "minLength": 1,
+            "maxLength": 16
+          }
+        }
+      },
+      "EmailShareStatus": {
+        "type": "string",
+        "description": "Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time\npasswords, or a sender who may no longer send the object; `failed`: the package could not be made or\nthe emails could not be sent.\n",
+        "enum": [
+          "preparing",
+          "sent",
+          "downloaded",
+          "expired",
+          "voided",
+          "revoked",
+          "failed"
+        ]
+      },
+      "EmailShare": {
+        "type": "object",
+        "description": "A file sent by email: the record of ADR-0051 item 11. No hash of a secret, no package and no claim is\never part of it.\n",
+        "required": [
+          "id",
+          "sender",
+          "bucket",
+          "key",
+          "version_id",
+          "file_name",
+          "archive_name",
+          "size",
+          "destination_email",
+          "status",
+          "code_requested_at",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sender": {
+            "type": "string",
+            "description": "The user who sent it."
+          },
+          "sender_email": {
+            "type": "string",
+            "description": "The sender's address when they sent it."
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "version_id": {
+            "type": "string"
+          },
+          "file_name": {
+            "type": "string",
+            "description": "The name of the file in the package."
+          },
+          "archive_name": {
+            "type": "string",
+            "description": "The package's file name."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "archive_size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The package's size, once it is made."
+          },
+          "destination_email": {
+            "type": "string",
+            "description": "The recipient's email address."
+          },
+          "status": {
+            "$ref": "#/components/schemas/EmailShareStatus"
+          },
+          "void_reason": {
+            "type": "string",
+            "enum": [
+              "wrong-passwords",
+              "sender-not-allowed"
+            ]
+          },
+          "otp_failures": {
+            "type": "integer",
+            "description": "How many wrong one-time passwords were given."
+          },
+          "code_requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the sender's security code was asked for."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sent_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the link stops working."
+          },
+          "downloaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the one download was completed."
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recipient_ip": {
+            "type": "string",
+            "description": "The address the download was completed from - the client's behind a trusted proxy, else the TCP peer's."
+          }
+        }
+      },
+      "EmailShareList": {
+        "type": "object",
+        "required": [
+          "shares"
+        ],
+        "properties": {
+          "shares": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmailShare"
+            }
+          },
+          "next": {
+            "type": "string",
+            "description": "The `after` of the next page; absent after the last."
+          }
+        }
+      },
+      "SharingSettings": {
+        "type": "object",
+        "description": "Settings › Sharing (ADR-0051 item 10), the same on every node.",
+        "required": [
+          "enabled",
+          "link_ttl_minutes",
+          "max_object_bytes",
+          "max_shares_per_day",
+          "record_retention_days"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether files can be sent by email."
+          },
+          "link_ttl_minutes": {
+            "type": "integer",
+            "description": "How long a link works after the emails are sent.",
+            "minimum": 5,
+            "maximum": 1440
+          },
+          "max_object_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest object version that can be sent, 1 byte to 64 GiB.",
+            "minimum": 1,
+            "maximum": 68719476736
+          },
+          "max_shares_per_day": {
+            "type": "integer",
+            "description": "How many files one user may send in 24 hours.",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "record_retention_days": {
+            "type": "integer",
+            "description": "How long the record of an ended share is kept. The audit trail keeps every step for ever.",
+            "minimum": 1,
+            "maximum": 3650
+          }
+        }
+      },
+      "ReceiveInspect": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "format": "password",
+            "description": "The token of the link, from the address's fragment.",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "ReceiveFacts": {
+        "type": "object",
+        "description": "What the recipient's page shows; all of it is in the email already.",
+        "required": [
+          "file_name",
+          "archive_name",
+          "size",
+          "archive_size",
+          "sender",
+          "expires_at",
+          "status"
+        ],
+        "properties": {
+          "file_name": {
+            "type": "string"
+          },
+          "archive_name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "archive_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EmailShareStatus"
+          },
+          "downloading": {
+            "type": "boolean",
+            "description": "A download of the file is in progress."
+          }
+        }
+      },
+      "ReceiveClaim": {
+        "type": "object",
+        "required": [
+          "token",
+          "otp"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "format": "password",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "otp": {
+            "type": "string",
+            "format": "password",
+            "description": "The one-time password, in any case, with or without its dashes.",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
+      },
+      "ReceiveTicket": {
+        "type": "object",
+        "required": [
+          "ticket",
+          "expires_at"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "description": "Posted as the form field `ticket` of `downloadEmailShare`, once."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ReceiveDownloadForm": {
+        "type": "object",
+        "required": [
+          "ticket"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "format": "password",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      },
       "Name": {
         "type": "string",
         "description": "The name of a user, group, role or policy.",

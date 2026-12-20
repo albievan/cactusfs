@@ -151,8 +151,9 @@ const patternTestTransformations = "POST " + BasePath + "/buckets/{bucket}/trans
 const patternTestTransformationRules = "POST " + BasePath + "/buckets/{bucket}/transformation-rules/test"
 
 // keyIgnored are the operations that take Idempotency-Key and do nothing
-// with it, as signing in does: unlocking a session and starting an upgrade,
-// whose bodies hold a password (patternUnlock, patternUpgrade), and the
+// with it, as signing in does: unlocking a session, starting an upgrade and
+// sending a file by email, whose bodies hold a password (patternUnlock,
+// patternUpgrade, patternSendEmailShare), and the
 // validations of a policy, which change nothing and so have nothing to
 // keep an answer of (ADR-0032), and the test of a name against the name
 // transformations of a bucket, which changes nothing either (ADR-0044), nor
@@ -161,7 +162,7 @@ const patternTestTransformationRules = "POST " + BasePath + "/buckets/{bucket}/t
 // reserved.
 func keyIgnored(pattern string) bool {
 	switch pattern {
-	case patternUnlock, patternUpgrade, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy,
+	case patternUnlock, patternUpgrade, patternSendEmailShare, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy,
 		patternTestTransformations, patternTestTransformationRules:
 		return true
 	}
@@ -210,6 +211,12 @@ type Config struct {
 	// UploadSettings reads and changes the deployment's default upload
 	// limit (ADR-0046). Nil answers its operations 501.
 	UploadSettings *app.UploadSettingsService
+	// EmailShares sends files by email and lists, reads and revokes them;
+	// Receive is the recipient's side; SharingSettings Settings › Sharing
+	// (ADR-0051). Nil answers their operations 501.
+	EmailShares     *app.EmailShareService
+	Receive         *app.ReceiveService
+	SharingSettings *app.SharingSettingsService
 	// SubBucketSettings reads and changes how deep sub-buckets may nest
 	// (ADR-0039). It may be nil on a node that was not given the use case:
 	// its operations then answer 501.
@@ -451,7 +458,13 @@ func (h *Handler) pipeline(next http.Handler) http.Handler {
 		// the path looks like: a user can be named "object".
 		upload := r.Pattern == patternUpload
 		reads := r.Pattern == patternDownload || r.Pattern == patternPreview
-		download := reads && r.Method == http.MethodGet
+		download := reads && r.Method == http.MethodGet || r.Pattern == patternReceiveDownload
+		if receiving(r.Pattern) {
+			// A file sent by email (ADR-0051): the link's token, the
+			// one-time password and the ticket must reach no other site,
+			// as a Referer or otherwise.
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
 		if reads && r.Method != http.MethodGet {
 			// HEAD would fetch and decrypt an object to throw it away;
 			// what is known about an object has its own operation.
@@ -476,11 +489,17 @@ func (h *Handler) pipeline(next http.Handler) http.Handler {
 			}
 		}
 		if !upload {
+			want := "application/json"
+			if r.Pattern == patternReceiveDownload {
+				// A form, so that a browser posts the ticket without
+				// putting it in an address (ADR-0051 item 7).
+				want = "application/x-www-form-urlencoded"
+			}
 			if r.Method == http.MethodPost || r.Method == http.MethodPut {
-				if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
+				if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != want {
 					h.problem(w, r, problem{
 						status: http.StatusUnsupportedMediaType, code: "UnsupportedMediaType", title: "Unsupported media type",
-						detail: "the body of this request must be application/json",
+						detail: "the body of this request must be " + want,
 					})
 					return
 				}

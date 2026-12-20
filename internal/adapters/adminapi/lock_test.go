@@ -20,6 +20,7 @@ import (
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/share"
 	"github.com/albievan/cactusfs/internal/ports"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
 )
@@ -285,7 +286,9 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 	f.must(http.StatusCreated, call{method: "POST", path: "/policies", body: map[string]any{"name": "some-policy", "document": document}})
 	f.must(http.StatusCreated, call{method: "POST", path: "/roles", body: map[string]any{"name": "some-role", "policies": []string{"some-policy"}}})
 	f.must(http.StatusCreated, call{method: "POST", path: "/groups", body: map[string]any{"name": "some-group", "roles": []string{"some-role"}}})
-	return document, f.userKey("somebody", iam.RoleReadOnly)
+	somebody = f.userKey("somebody", iam.RoleReadOnly)
+	prepareShare(t, f, "somebody")
+	return document, somebody
 }
 
 // wellFormedCalls is a well-formed call of every operation of the contract,
@@ -401,11 +404,31 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"getSubBucketSettings":       {path: "/settings/sub-buckets"},
 		"putSubBucketSettings":       {path: "/settings/sub-buckets", body: map[string]any{"max_depth": 15}},
 		"getUploadSettings":          {path: "/settings/uploads"},
-		"putUploadSettings":          {path: "/settings/uploads", body: map[string]any{"default_max_upload_bytes": 8 << 20}},
-		"startDeletion":              {path: "/buckets/some-bucket/deletions", body: map[string]any{"keys": []string{"k"}}},
-		"listActivities":             {path: "/activities"},
-		"getActivity":                {path: "/activities/0123456789abcdef0123456789abcdef"},
-		"cancelActivity":             {path: "/activities/0123456789abcdef0123456789abcdef/cancel", headers: media},
+		// Sending files by email (ADR-0051), over the code request and the
+		// share of somebody's that prepareOperations makes.
+		"getEmailSharing":       {path: "/email-shares/availability"},
+		"requestEmailShareCode": {path: "/email-shares/codes", body: map[string]any{"bucket": "some-bucket", "key": "k"}},
+		"sendEmailShare": {path: "/email-shares", body: map[string]any{
+			"request_id": preparedCode, "destination_email": "bob@example.org", "password": "not-a-password-that-is-kept", "code": "00000000",
+		}},
+		"listEmailShares":    {path: "/email-shares"},
+		"getEmailShare":      {path: "/email-shares/" + preparedShare},
+		"revokeEmailShare":   {path: "/email-shares/" + preparedShare + "/revoke", headers: media},
+		"getSharingSettings": {path: "/settings/sharing"},
+		"putSharingSettings": {path: "/settings/sharing", body: map[string]any{
+			"enabled": true, "link_ttl_minutes": 60, "max_object_bytes": 1 << 30, "max_shares_per_day": 20, "record_retention_days": 90,
+		}},
+		"inspectEmailShare": {path: "/email-shares/receive", body: map[string]any{"token": strings.Repeat("ab", 32)}},
+		"claimEmailShare":   {path: "/email-shares/receive/claim", body: map[string]any{"token": strings.Repeat("ab", 32), "otp": "AAAAA-AAAAA-AAAAA-AAAAA"}},
+		"downloadEmailShare": {
+			path: "/email-shares/receive/download", raw: []byte("ticket=" + preparedShare + "." + strings.Repeat("0", 64)),
+			headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+		},
+		"putUploadSettings": {path: "/settings/uploads", body: map[string]any{"default_max_upload_bytes": 8 << 20}},
+		"startDeletion":     {path: "/buckets/some-bucket/deletions", body: map[string]any{"keys": []string{"k"}}},
+		"listActivities":    {path: "/activities"},
+		"getActivity":       {path: "/activities/0123456789abcdef0123456789abcdef"},
+		"cancelActivity":    {path: "/activities/0123456789abcdef0123456789abcdef/cancel", headers: media},
 		"putMailSettings": {path: "/mail/settings", body: map[string]any{
 			"host": "smtp.example.com", "port": 587, "tls": "starttls", "from": "cactusfs@example.com",
 			"console_url": "https://console.example.com", "password": "not-a-password-that-is-kept",
@@ -539,7 +562,7 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 	// validations of a policy change nothing (ADR-0032), nor does the test
 	// of a name against the name transformations of a bucket (ADR-0044).
 	keyIgnored := []string{
-		"startUpgrade", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations",
+		"startUpgrade", "sendEmailShare", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations",
 		"testBucketTransformationRules",
 	}
 	// The calls that are refused for another action than the contract
@@ -553,7 +576,9 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 		"/buckets/some-bucket/object/preview?key=k&version_id=null": "s3:GetObjectVersion",
 	}
 	// What a locked session is for.
-	allowed := []string{"getSession", "signOut", "unlockSession", "putObject"}
+	// Whether files can be sent by email says nothing of any user
+	// (ADR-0051): it is asked as the session is.
+	allowed := []string{"getSession", "signOut", "unlockSession", "putObject", "getEmailSharing"}
 
 	var doc struct {
 		Paths map[string]map[string]struct {
@@ -1184,5 +1209,32 @@ func TestAPasswordChangeEndsEverySession(t *testing.T) {
 	f.must(http.StatusOK, call{method: "GET", path: "/buckets", client: client})
 	if strings.Contains(f.logs.String(), changed) || strings.Contains(fmt.Sprint(f.trail()), changed) {
 		t.Fatal("a password is in the log or the audit trail")
+	}
+}
+
+// The code request and the share prepareShare makes, by their IDs.
+const (
+	preparedCode  = "0123456789abcdef0123456789abcde0"
+	preparedShare = "0123456789abcdef0123456789abcde1"
+)
+
+// prepareShare keeps, in the fixture's table, a code request and a share of
+// user's for some-bucket/k: what the calls of a code and of a share name.
+func prepareShare(t *testing.T, f *fixture, user string) {
+	t.Helper()
+	ctx := context.Background()
+	ref := share.ObjectRef{Bucket: "some-bucket", Key: "k", VersionID: "null"}
+	for _, id := range []string{preparedCode, "0123456789abcdef0123456789abcde2"} {
+		if _, err := f.shares.IssueShareCode(ctx, share.CodeRequest{
+			Version: share.RecordVersion, ID: id, User: user, Object: ref, CodeHash: "test-hash:12345678", State: share.CodePending,
+		}, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.shares.CreateShare(ctx, share.Share{
+		Version: share.RecordVersion, ID: preparedShare, SenderUser: user, Object: ref, ArchiveName: "k",
+		DestinationEmail: "bob@example.org", Status: share.StatusPreparing, OTPHash: "test-hash:x", TokenHash: "t",
+	}, "0123456789abcdef0123456789abcde2", audit.Record{}); err != nil {
+		t.Fatal(err)
 	}
 }

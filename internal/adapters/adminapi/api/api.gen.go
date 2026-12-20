@@ -213,6 +213,78 @@ func (e DriveState) Valid() bool {
 	}
 }
 
+// Defines values for EmailShareVoidReason.
+const (
+	SenderNotAllowed EmailShareVoidReason = "sender-not-allowed"
+	WrongPasswords   EmailShareVoidReason = "wrong-passwords"
+)
+
+// Valid indicates whether the value is a known member of the EmailShareVoidReason enum.
+func (e EmailShareVoidReason) Valid() bool {
+	switch e {
+	case SenderNotAllowed:
+		return true
+	case WrongPasswords:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailShareStatus.
+const (
+	EmailShareStatusDownloaded EmailShareStatus = "downloaded"
+	EmailShareStatusExpired    EmailShareStatus = "expired"
+	EmailShareStatusFailed     EmailShareStatus = "failed"
+	EmailShareStatusPreparing  EmailShareStatus = "preparing"
+	EmailShareStatusRevoked    EmailShareStatus = "revoked"
+	EmailShareStatusSent       EmailShareStatus = "sent"
+	EmailShareStatusVoided     EmailShareStatus = "voided"
+)
+
+// Valid indicates whether the value is a known member of the EmailShareStatus enum.
+func (e EmailShareStatus) Valid() bool {
+	switch e {
+	case EmailShareStatusDownloaded:
+		return true
+	case EmailShareStatusExpired:
+		return true
+	case EmailShareStatusFailed:
+		return true
+	case EmailShareStatusPreparing:
+		return true
+	case EmailShareStatusRevoked:
+		return true
+	case EmailShareStatusSent:
+		return true
+	case EmailShareStatusVoided:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailSharingAvailabilityReason.
+const (
+	BelowLevel EmailSharingAvailabilityReason = "below-level"
+	NoMail     EmailSharingAvailabilityReason = "no-mail"
+	SharingOff EmailSharingAvailabilityReason = "sharing-off"
+)
+
+// Valid indicates whether the value is a known member of the EmailSharingAvailabilityReason enum.
+func (e EmailSharingAvailabilityReason) Valid() bool {
+	switch e {
+	case BelowLevel:
+		return true
+	case NoMail:
+		return true
+	case SharingOff:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ExplainedSubjectKind.
 const (
 	ExplainedSubjectKindAccessKey ExplainedSubjectKind = "access_key"
@@ -1737,6 +1809,116 @@ type DriveSettings struct {
 	TotalBytes int64 `json:"total_bytes"`
 }
 
+// EmailShare A file sent by email: the record of ADR-0051 item 11. No hash of a secret, no package and no claim is
+// ever part of it.
+type EmailShare struct {
+	// ArchiveName The package's file name.
+	ArchiveName string `json:"archive_name"`
+
+	// ArchiveSize The package's size, once it is made.
+	ArchiveSize *int64 `json:"archive_size,omitempty"`
+	Bucket      string `json:"bucket"`
+
+	// CodeRequestedAt When the sender's security code was asked for.
+	CodeRequestedAt time.Time `json:"code_requested_at"`
+	CreatedAt       time.Time `json:"created_at"`
+
+	// DestinationEmail The recipient's email address.
+	DestinationEmail string `json:"destination_email"`
+
+	// DownloadedAt When the one download was completed.
+	DownloadedAt *time.Time `json:"downloaded_at,omitempty"`
+	EndedAt      *time.Time `json:"ended_at,omitempty"`
+
+	// ExpiresAt When the link stops working.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// FileName The name of the file in the package.
+	FileName string `json:"file_name"`
+	Id       string `json:"id"`
+	Key      string `json:"key"`
+
+	// OtpFailures How many wrong one-time passwords were given.
+	OtpFailures *int `json:"otp_failures,omitempty"`
+
+	// RecipientIp The address the download was completed from - the client's behind a trusted proxy, else the TCP peer's.
+	RecipientIp *string `json:"recipient_ip,omitempty"`
+
+	// Sender The user who sent it.
+	Sender string `json:"sender"`
+
+	// SenderEmail The sender's address when they sent it.
+	SenderEmail *string    `json:"sender_email,omitempty"`
+	SentAt      *time.Time `json:"sent_at,omitempty"`
+	Size        int64      `json:"size"`
+
+	// Status Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
+	// passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+	// the emails could not be sent.
+	Status     EmailShareStatus      `json:"status"`
+	VersionId  string                `json:"version_id"`
+	VoidReason *EmailShareVoidReason `json:"void_reason,omitempty"`
+}
+
+// EmailShareVoidReason defines model for EmailShare.VoidReason.
+type EmailShareVoidReason string
+
+// EmailShareCodeIssued defines model for EmailShareCodeIssued.
+type EmailShareCodeIssued struct {
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// RequestId What `sendEmailShare` names the code by.
+	RequestId string `json:"request_id"`
+
+	// SentTo The caller's address, masked (`a***@example.com`).
+	SentTo string `json:"sent_to"`
+}
+
+// EmailShareCodeRequest The object version to send. Without `version_id` the current version is pinned.
+type EmailShareCodeRequest struct {
+	Bucket    string  `json:"bucket"`
+	Key       string  `json:"key"`
+	VersionId *string `json:"version_id,omitempty"`
+}
+
+// EmailShareList defines model for EmailShareList.
+type EmailShareList struct {
+	// Next The `after` of the next page; absent after the last.
+	Next   *string      `json:"next,omitempty"`
+	Shares []EmailShare `json:"shares"`
+}
+
+// EmailShareSend defines model for EmailShareSend.
+type EmailShareSend struct {
+	// Code The security code mailed to the caller, 8 digits.
+	Code string `json:"code"`
+
+	// DestinationEmail Any email address; it need not be a user's.
+	DestinationEmail string `json:"destination_email"`
+
+	// Password The password of the session's user, typed again.
+	Password  string `json:"password"`
+	RequestId string `json:"request_id"`
+}
+
+// EmailShareStatus Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
+// passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+// the emails could not be sent.
+type EmailShareStatus string
+
+// EmailSharingAvailability Whether files can be sent by email now (ADR-0051), and the bounds a sender meets. `enabled` is true only
+// when sharing is on, mail is configured and every member of the cluster is at metadata level 16; `reason`
+// then is absent, and otherwise says which is missing.
+type EmailSharingAvailability struct {
+	Enabled        bool                            `json:"enabled"`
+	LinkTtlMinutes int                             `json:"link_ttl_minutes"`
+	MaxObjectBytes int64                           `json:"max_object_bytes"`
+	Reason         *EmailSharingAvailabilityReason `json:"reason,omitempty"`
+}
+
+// EmailSharingAvailabilityReason defines model for EmailSharingAvailability.Reason.
+type EmailSharingAvailabilityReason string
+
 // ErasureSet defines model for ErasureSet.
 type ErasureSet struct {
 	Drives []Drive `json:"drives"`
@@ -2519,6 +2701,50 @@ type Problem struct {
 	Type string `json:"type"`
 }
 
+// ReceiveClaim defines model for ReceiveClaim.
+type ReceiveClaim struct {
+	// Otp The one-time password, in any case, with or without its dashes.
+	Otp   string `json:"otp"`
+	Token string `json:"token"`
+}
+
+// ReceiveDownloadForm defines model for ReceiveDownloadForm.
+type ReceiveDownloadForm struct {
+	Ticket string `json:"ticket"`
+}
+
+// ReceiveFacts What the recipient's page shows; all of it is in the email already.
+type ReceiveFacts struct {
+	ArchiveName string `json:"archive_name"`
+	ArchiveSize int64  `json:"archive_size"`
+
+	// Downloading A download of the file is in progress.
+	Downloading *bool     `json:"downloading,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	FileName    string    `json:"file_name"`
+	Sender      string    `json:"sender"`
+	Size        int64     `json:"size"`
+
+	// Status Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
+	// passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+	// the emails could not be sent.
+	Status EmailShareStatus `json:"status"`
+}
+
+// ReceiveInspect defines model for ReceiveInspect.
+type ReceiveInspect struct {
+	// Token The token of the link, from the address's fragment.
+	Token string `json:"token"`
+}
+
+// ReceiveTicket defines model for ReceiveTicket.
+type ReceiveTicket struct {
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Ticket Posted as the form field `ticket` of `downloadEmailShare`, once.
+	Ticket string `json:"ticket"`
+}
+
 // ReplicationResync The walk that sends another deployment what it lacks of a bucket. Kept in the metadata, so it is the
 // same whichever node answers.
 type ReplicationResync struct {
@@ -2869,6 +3095,24 @@ type SettingsVolume struct {
 	// A newer release may add to the list.
 	Host       *SettingsHostLocation `json:"host,omitempty"`
 	TotalBytes int64                 `json:"total_bytes"`
+}
+
+// SharingSettings Settings › Sharing (ADR-0051 item 10), the same on every node.
+type SharingSettings struct {
+	// Enabled Whether files can be sent by email.
+	Enabled bool `json:"enabled"`
+
+	// LinkTtlMinutes How long a link works after the emails are sent.
+	LinkTtlMinutes int `json:"link_ttl_minutes"`
+
+	// MaxObjectBytes The largest object version that can be sent, 1 byte to 64 GiB.
+	MaxObjectBytes int64 `json:"max_object_bytes"`
+
+	// MaxSharesPerDay How many files one user may send in 24 hours.
+	MaxSharesPerDay int `json:"max_shares_per_day"`
+
+	// RecordRetentionDays How long the record of an ended share is kept. The audit trail keeps every step for ever.
+	RecordRetentionDays int `json:"record_retention_days"`
 }
 
 // SignInRequest defines model for SignInRequest.
@@ -3866,6 +4110,9 @@ type BucketName = string
 // CSRFToken defines model for CSRFToken.
 type CSRFToken = string
 
+// EmailShareID defines model for EmailShareID.
+type EmailShareID = string
+
 // EntityName The name of a user, group, role or policy.
 type EntityName = Name
 
@@ -4403,6 +4650,69 @@ type RecountBucketUsageParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// ListEmailSharesParams defines parameters for ListEmailShares.
+type ListEmailSharesParams struct {
+	// Sender Only the shares of this user. A caller without `admin:ListEmailShares` sees their own whatever it says.
+	Sender *string           `form:"sender,omitempty" json:"sender,omitempty"`
+	Status *EmailShareStatus `form:"status,omitempty" json:"status,omitempty"`
+	Bucket *string           `form:"bucket,omitempty" json:"bucket,omitempty"`
+
+	// From Only the shares made at or after this time.
+	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Only the shares made before this time.
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
+
+	// After The `next` of the page before.
+	After *string `form:"after,omitempty" json:"after,omitempty"`
+	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// SendEmailShareParams defines parameters for SendEmailShare.
+type SendEmailShareParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// RequestEmailShareCodeParams defines parameters for RequestEmailShareCode.
+type RequestEmailShareCodeParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// InspectEmailShareParams defines parameters for InspectEmailShare.
+type InspectEmailShareParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ClaimEmailShareParams defines parameters for ClaimEmailShare.
+type ClaimEmailShareParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// DownloadEmailShareParams defines parameters for DownloadEmailShare.
+type DownloadEmailShareParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// RevokeEmailShareParams defines parameters for RevokeEmailShare.
+type RevokeEmailShareParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // CreateGroupParams defines parameters for CreateGroup.
 type CreateGroupParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -4584,6 +4894,15 @@ type SignInParams struct {
 
 // UnlockSessionParams defines parameters for UnlockSession.
 type UnlockSessionParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// PutSharingSettingsParams defines parameters for PutSharingSettings.
+type PutSharingSettingsParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 
@@ -4779,6 +5098,21 @@ type StartBucketTransformationRunJSONRequestBody = TransformRunRequest
 // TestBucketTransformationsJSONRequestBody defines body for TestBucketTransformations for application/json ContentType.
 type TestBucketTransformationsJSONRequestBody = TransformTestRequest
 
+// SendEmailShareJSONRequestBody defines body for SendEmailShare for application/json ContentType.
+type SendEmailShareJSONRequestBody = EmailShareSend
+
+// RequestEmailShareCodeJSONRequestBody defines body for RequestEmailShareCode for application/json ContentType.
+type RequestEmailShareCodeJSONRequestBody = EmailShareCodeRequest
+
+// InspectEmailShareJSONRequestBody defines body for InspectEmailShare for application/json ContentType.
+type InspectEmailShareJSONRequestBody = ReceiveInspect
+
+// ClaimEmailShareJSONRequestBody defines body for ClaimEmailShare for application/json ContentType.
+type ClaimEmailShareJSONRequestBody = ReceiveClaim
+
+// DownloadEmailShareFormdataRequestBody defines body for DownloadEmailShare for application/x-www-form-urlencoded ContentType.
+type DownloadEmailShareFormdataRequestBody = ReceiveDownloadForm
+
 // CreateGroupJSONRequestBody defines body for CreateGroup for application/json ContentType.
 type CreateGroupJSONRequestBody = GroupCreate
 
@@ -4817,6 +5151,9 @@ type SignInJSONRequestBody = SignInRequest
 
 // UnlockSessionJSONRequestBody defines body for UnlockSession for application/json ContentType.
 type UnlockSessionJSONRequestBody = UnlockRequest
+
+// PutSharingSettingsJSONRequestBody defines body for PutSharingSettings for application/json ContentType.
+type PutSharingSettingsJSONRequestBody = SharingSettings
 
 // PutSubBucketSettingsJSONRequestBody defines body for PutSubBucketSettings for application/json ContentType.
 type PutSubBucketSettingsJSONRequestBody = SubBucketSettingsPut
@@ -5050,6 +5387,33 @@ type ServerInterface interface {
 	// GetMaintenance Scrubbing, healing and collection on this node
 	// (GET /cluster/maintenance)
 	GetMaintenance(w http.ResponseWriter, r *http.Request)
+	// ListEmailShares The files sent by email
+	// (GET /email-shares)
+	ListEmailShares(w http.ResponseWriter, r *http.Request, params ListEmailSharesParams)
+	// SendEmailShare Send a file by email
+	// (POST /email-shares)
+	SendEmailShare(w http.ResponseWriter, r *http.Request, params SendEmailShareParams)
+	// GetEmailSharing Whether files can be sent by email
+	// (GET /email-shares/availability)
+	GetEmailSharing(w http.ResponseWriter, r *http.Request)
+	// RequestEmailShareCode Mail the sender a security code to send a file
+	// (POST /email-shares/codes)
+	RequestEmailShareCode(w http.ResponseWriter, r *http.Request, params RequestEmailShareCodeParams)
+	// InspectEmailShare What a link to a file is
+	// (POST /email-shares/receive)
+	InspectEmailShare(w http.ResponseWriter, r *http.Request, params InspectEmailShareParams)
+	// ClaimEmailShare Open the download of a file with its one-time password
+	// (POST /email-shares/receive/claim)
+	ClaimEmailShare(w http.ResponseWriter, r *http.Request, params ClaimEmailShareParams)
+	// DownloadEmailShare Download a file sent by email
+	// (POST /email-shares/receive/download)
+	DownloadEmailShare(w http.ResponseWriter, r *http.Request, params DownloadEmailShareParams)
+	// GetEmailShare One file sent by email
+	// (GET /email-shares/{id})
+	GetEmailShare(w http.ResponseWriter, r *http.Request, id EmailShareID)
+	// RevokeEmailShare End a file sent by email
+	// (POST /email-shares/{id}/revoke)
+	RevokeEmailShare(w http.ResponseWriter, r *http.Request, id EmailShareID, params RevokeEmailShareParams)
 	// ListGroups List groups
 	// (GET /groups)
 	ListGroups(w http.ResponseWriter, r *http.Request)
@@ -5146,6 +5510,12 @@ type ServerInterface interface {
 	// GetSettings How every node of the deployment is configured
 	// (GET /settings)
 	GetSettings(w http.ResponseWriter, r *http.Request)
+	// GetSharingSettings The settings of sending files by email
+	// (GET /settings/sharing)
+	GetSharingSettings(w http.ResponseWriter, r *http.Request)
+	// PutSharingSettings Change the settings of sending files by email
+	// (PUT /settings/sharing)
+	PutSharingSettings(w http.ResponseWriter, r *http.Request, params PutSharingSettingsParams)
 	// GetSubBucketSettings How deep sub-buckets may nest
 	// (GET /settings/sub-buckets)
 	GetSubBucketSettings(w http.ResponseWriter, r *http.Request)
@@ -9558,6 +9928,508 @@ func (siw *ServerInterfaceWrapper) GetMaintenance(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListEmailShares operation middleware
+func (siw *ServerInterfaceWrapper) ListEmailShares(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListEmailSharesParams
+
+	// ------------- Optional query parameter "sender" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sender", r.URL.Query(), &params.Sender, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sender"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sender", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "bucket" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bucket", r.URL.Query(), &params.Bucket, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bucket"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "after" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "after", r.URL.Query(), &params.After, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "after"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "after", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListEmailShares(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SendEmailShare operation middleware
+func (siw *ServerInterfaceWrapper) SendEmailShare(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SendEmailShareParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SendEmailShare(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEmailSharing operation middleware
+func (siw *ServerInterfaceWrapper) GetEmailSharing(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEmailSharing(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RequestEmailShareCode operation middleware
+func (siw *ServerInterfaceWrapper) RequestEmailShareCode(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RequestEmailShareCodeParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RequestEmailShareCode(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// InspectEmailShare operation middleware
+func (siw *ServerInterfaceWrapper) InspectEmailShare(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params InspectEmailShareParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.InspectEmailShare(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ClaimEmailShare operation middleware
+func (siw *ServerInterfaceWrapper) ClaimEmailShare(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ClaimEmailShareParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ClaimEmailShare(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DownloadEmailShare operation middleware
+func (siw *ServerInterfaceWrapper) DownloadEmailShare(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DownloadEmailShareParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadEmailShare(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEmailShare operation middleware
+func (siw *ServerInterfaceWrapper) GetEmailShare(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id EmailShareID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEmailShare(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeEmailShare operation middleware
+func (siw *ServerInterfaceWrapper) RevokeEmailShare(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id EmailShareID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RevokeEmailShareParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeEmailShare(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListGroups operation middleware
 func (siw *ServerInterfaceWrapper) ListGroups(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -11202,6 +12074,94 @@ func (siw *ServerInterfaceWrapper) GetSettings(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// GetSharingSettings operation middleware
+func (siw *ServerInterfaceWrapper) GetSharingSettings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSharingSettings(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutSharingSettings operation middleware
+func (siw *ServerInterfaceWrapper) PutSharingSettings(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutSharingSettingsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutSharingSettings(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetSubBucketSettings operation middleware
 func (siw *ServerInterfaceWrapper) GetSubBucketSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -12770,11 +13730,22 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/password-reset", wrapper.GetPasswordReset)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/password-reset", wrapper.RequestPasswordReset)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/password-reset/confirm", wrapper.ConfirmPasswordReset)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/email-shares/availability", wrapper.GetEmailSharing)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/email-shares/codes", wrapper.RequestEmailShareCode)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/email-shares", wrapper.ListEmailShares)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/email-shares", wrapper.SendEmailShare)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/email-shares/{id}", wrapper.GetEmailShare)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/email-shares/{id}/revoke", wrapper.RevokeEmailShare)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/email-shares/receive", wrapper.InspectEmailShare)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/email-shares/receive/claim", wrapper.ClaimEmailShare)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/email-shares/receive/download", wrapper.DownloadEmailShare)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings/sub-buckets", wrapper.GetSubBucketSettings)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/settings/sub-buckets", wrapper.PutSubBucketSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings/uploads", wrapper.GetUploadSettings)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/settings/uploads", wrapper.PutUploadSettings)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings/sharing", wrapper.GetSharingSettings)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/settings/sharing", wrapper.PutSharingSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/updates", wrapper.GetUpdates)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/updates/check", wrapper.CheckForUpdates)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/upgrade", wrapper.GetUpgrade)
@@ -15965,6 +16936,682 @@ func (response GetMaintenancedefaultApplicationProblemPlusJSONResponse) VisitGet
 	return err
 }
 
+type ListEmailSharesRequestObject struct {
+	Params ListEmailSharesParams
+}
+
+type ListEmailSharesResponseObject interface {
+	VisitListEmailSharesResponse(w http.ResponseWriter) error
+}
+
+type ListEmailShares200JSONResponse EmailShareList
+
+func (response ListEmailShares200JSONResponse) VisitListEmailSharesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListEmailShares503ApplicationProblemPlusJSONResponse Problem
+
+func (response ListEmailShares503ApplicationProblemPlusJSONResponse) VisitListEmailSharesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListEmailSharesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListEmailSharesdefaultApplicationProblemPlusJSONResponse) VisitListEmailSharesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendEmailShareRequestObject struct {
+	Params SendEmailShareParams
+	Body   *SendEmailShareJSONRequestBody
+}
+
+type SendEmailShareResponseObject interface {
+	VisitSendEmailShareResponse(w http.ResponseWriter) error
+}
+
+type SendEmailShare202JSONResponse EmailShare
+
+func (response SendEmailShare202JSONResponse) VisitSendEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendEmailShare400ApplicationProblemPlusJSONResponse Problem
+
+func (response SendEmailShare400ApplicationProblemPlusJSONResponse) VisitSendEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendEmailShare403ApplicationProblemPlusJSONResponse Problem
+
+func (response SendEmailShare403ApplicationProblemPlusJSONResponse) VisitSendEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendEmailShare410ApplicationProblemPlusJSONResponse Problem
+
+func (response SendEmailShare410ApplicationProblemPlusJSONResponse) VisitSendEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(410)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendEmailShare429ApplicationProblemPlusJSONResponse Problem
+
+func (response SendEmailShare429ApplicationProblemPlusJSONResponse) VisitSendEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendEmailShare503ApplicationProblemPlusJSONResponse Problem
+
+func (response SendEmailShare503ApplicationProblemPlusJSONResponse) VisitSendEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendEmailSharedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response SendEmailSharedefaultApplicationProblemPlusJSONResponse) VisitSendEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEmailSharingRequestObject struct{}
+
+type GetEmailSharingResponseObject interface {
+	VisitGetEmailSharingResponse(w http.ResponseWriter) error
+}
+
+type GetEmailSharing200JSONResponse EmailSharingAvailability
+
+func (response GetEmailSharing200JSONResponse) VisitGetEmailSharingResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEmailSharingdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetEmailSharingdefaultApplicationProblemPlusJSONResponse) VisitGetEmailSharingResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCodeRequestObject struct {
+	Params RequestEmailShareCodeParams
+	Body   *RequestEmailShareCodeJSONRequestBody
+}
+
+type RequestEmailShareCodeResponseObject interface {
+	VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error
+}
+
+type RequestEmailShareCode202JSONResponse EmailShareCodeIssued
+
+func (response RequestEmailShareCode202JSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCode400ApplicationProblemPlusJSONResponse Problem
+
+func (response RequestEmailShareCode400ApplicationProblemPlusJSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCode403ApplicationProblemPlusJSONResponse Problem
+
+func (response RequestEmailShareCode403ApplicationProblemPlusJSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCode404ApplicationProblemPlusJSONResponse Problem
+
+func (response RequestEmailShareCode404ApplicationProblemPlusJSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCode413ApplicationProblemPlusJSONResponse Problem
+
+func (response RequestEmailShareCode413ApplicationProblemPlusJSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCode429ApplicationProblemPlusJSONResponse Problem
+
+func (response RequestEmailShareCode429ApplicationProblemPlusJSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCode503ApplicationProblemPlusJSONResponse Problem
+
+func (response RequestEmailShareCode503ApplicationProblemPlusJSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RequestEmailShareCodedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RequestEmailShareCodedefaultApplicationProblemPlusJSONResponse) VisitRequestEmailShareCodeResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type InspectEmailShareRequestObject struct {
+	Params InspectEmailShareParams
+	Body   *InspectEmailShareJSONRequestBody
+}
+
+type InspectEmailShareResponseObject interface {
+	VisitInspectEmailShareResponse(w http.ResponseWriter) error
+}
+
+type InspectEmailShare200JSONResponse ReceiveFacts
+
+func (response InspectEmailShare200JSONResponse) VisitInspectEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type InspectEmailShare404ApplicationProblemPlusJSONResponse Problem
+
+func (response InspectEmailShare404ApplicationProblemPlusJSONResponse) VisitInspectEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type InspectEmailShare429ApplicationProblemPlusJSONResponse Problem
+
+func (response InspectEmailShare429ApplicationProblemPlusJSONResponse) VisitInspectEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type InspectEmailSharedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response InspectEmailSharedefaultApplicationProblemPlusJSONResponse) VisitInspectEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClaimEmailShareRequestObject struct {
+	Params ClaimEmailShareParams
+	Body   *ClaimEmailShareJSONRequestBody
+}
+
+type ClaimEmailShareResponseObject interface {
+	VisitClaimEmailShareResponse(w http.ResponseWriter) error
+}
+
+type ClaimEmailShare200JSONResponse ReceiveTicket
+
+func (response ClaimEmailShare200JSONResponse) VisitClaimEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClaimEmailShare403ApplicationProblemPlusJSONResponse Problem
+
+func (response ClaimEmailShare403ApplicationProblemPlusJSONResponse) VisitClaimEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClaimEmailShare404ApplicationProblemPlusJSONResponse Problem
+
+func (response ClaimEmailShare404ApplicationProblemPlusJSONResponse) VisitClaimEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClaimEmailShare409ApplicationProblemPlusJSONResponse Problem
+
+func (response ClaimEmailShare409ApplicationProblemPlusJSONResponse) VisitClaimEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClaimEmailShare410ApplicationProblemPlusJSONResponse Problem
+
+func (response ClaimEmailShare410ApplicationProblemPlusJSONResponse) VisitClaimEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(410)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClaimEmailShare429ApplicationProblemPlusJSONResponse Problem
+
+func (response ClaimEmailShare429ApplicationProblemPlusJSONResponse) VisitClaimEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClaimEmailSharedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ClaimEmailSharedefaultApplicationProblemPlusJSONResponse) VisitClaimEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DownloadEmailShareRequestObject struct {
+	Params DownloadEmailShareParams
+	Body   *DownloadEmailShareFormdataRequestBody
+}
+
+type DownloadEmailShareResponseObject interface {
+	VisitDownloadEmailShareResponse(w http.ResponseWriter) error
+}
+
+type DownloadEmailShare200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type DownloadEmailShare200ApplicationzipResponse struct {
+	Body          io.Reader
+	Headers       DownloadEmailShare200ResponseHeaders
+	ContentLength int64
+}
+
+func (response DownloadEmailShare200ApplicationzipResponse) VisitDownloadEmailShareResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/zip")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type DownloadEmailShare409ApplicationProblemPlusJSONResponse Problem
+
+func (response DownloadEmailShare409ApplicationProblemPlusJSONResponse) VisitDownloadEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DownloadEmailShare410ApplicationProblemPlusJSONResponse Problem
+
+func (response DownloadEmailShare410ApplicationProblemPlusJSONResponse) VisitDownloadEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(410)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DownloadEmailShare429ApplicationProblemPlusJSONResponse Problem
+
+func (response DownloadEmailShare429ApplicationProblemPlusJSONResponse) VisitDownloadEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DownloadEmailSharedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DownloadEmailSharedefaultApplicationProblemPlusJSONResponse) VisitDownloadEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEmailShareRequestObject struct {
+	Id EmailShareID `json:"id"`
+}
+
+type GetEmailShareResponseObject interface {
+	VisitGetEmailShareResponse(w http.ResponseWriter) error
+}
+
+type GetEmailShare200JSONResponse EmailShare
+
+func (response GetEmailShare200JSONResponse) VisitGetEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEmailShare404ApplicationProblemPlusJSONResponse Problem
+
+func (response GetEmailShare404ApplicationProblemPlusJSONResponse) VisitGetEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEmailSharedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetEmailSharedefaultApplicationProblemPlusJSONResponse) VisitGetEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeEmailShareRequestObject struct {
+	Id     EmailShareID `json:"id"`
+	Params RevokeEmailShareParams
+}
+
+type RevokeEmailShareResponseObject interface {
+	VisitRevokeEmailShareResponse(w http.ResponseWriter) error
+}
+
+type RevokeEmailShare200JSONResponse EmailShare
+
+func (response RevokeEmailShare200JSONResponse) VisitRevokeEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeEmailShare404ApplicationProblemPlusJSONResponse Problem
+
+func (response RevokeEmailShare404ApplicationProblemPlusJSONResponse) VisitRevokeEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeEmailShare410ApplicationProblemPlusJSONResponse Problem
+
+func (response RevokeEmailShare410ApplicationProblemPlusJSONResponse) VisitRevokeEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(410)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeEmailSharedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RevokeEmailSharedefaultApplicationProblemPlusJSONResponse) VisitRevokeEmailShareResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListGroupsRequestObject struct{}
 
 type ListGroupsResponseObject interface {
@@ -17178,6 +18825,144 @@ type GetSettingsdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetSettingsdefaultApplicationProblemPlusJSONResponse) VisitGetSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSharingSettingsRequestObject struct{}
+
+type GetSharingSettingsResponseObject interface {
+	VisitGetSharingSettingsResponse(w http.ResponseWriter) error
+}
+
+type GetSharingSettings200JSONResponse SharingSettings
+
+func (response GetSharingSettings200JSONResponse) VisitGetSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSharingSettings403ApplicationProblemPlusJSONResponse Problem
+
+func (response GetSharingSettings403ApplicationProblemPlusJSONResponse) VisitGetSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSharingSettings503ApplicationProblemPlusJSONResponse Problem
+
+func (response GetSharingSettings503ApplicationProblemPlusJSONResponse) VisitGetSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSharingSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSharingSettingsdefaultApplicationProblemPlusJSONResponse) VisitGetSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSharingSettingsRequestObject struct {
+	Params PutSharingSettingsParams
+	Body   *PutSharingSettingsJSONRequestBody
+}
+
+type PutSharingSettingsResponseObject interface {
+	VisitPutSharingSettingsResponse(w http.ResponseWriter) error
+}
+
+type PutSharingSettings200JSONResponse SharingSettings
+
+func (response PutSharingSettings200JSONResponse) VisitPutSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSharingSettings400ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSharingSettings400ApplicationProblemPlusJSONResponse) VisitPutSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSharingSettings403ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSharingSettings403ApplicationProblemPlusJSONResponse) VisitPutSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSharingSettings503ApplicationProblemPlusJSONResponse Problem
+
+func (response PutSharingSettings503ApplicationProblemPlusJSONResponse) VisitPutSharingSettingsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSharingSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutSharingSettingsdefaultApplicationProblemPlusJSONResponse) VisitPutSharingSettingsResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -18816,6 +20601,33 @@ type StrictServerInterface interface {
 	// GetMaintenance Scrubbing, healing and collection on this node
 	// (GET /cluster/maintenance)
 	GetMaintenance(ctx context.Context, request GetMaintenanceRequestObject) (GetMaintenanceResponseObject, error)
+	// ListEmailShares The files sent by email
+	// (GET /email-shares)
+	ListEmailShares(ctx context.Context, request ListEmailSharesRequestObject) (ListEmailSharesResponseObject, error)
+	// SendEmailShare Send a file by email
+	// (POST /email-shares)
+	SendEmailShare(ctx context.Context, request SendEmailShareRequestObject) (SendEmailShareResponseObject, error)
+	// GetEmailSharing Whether files can be sent by email
+	// (GET /email-shares/availability)
+	GetEmailSharing(ctx context.Context, request GetEmailSharingRequestObject) (GetEmailSharingResponseObject, error)
+	// RequestEmailShareCode Mail the sender a security code to send a file
+	// (POST /email-shares/codes)
+	RequestEmailShareCode(ctx context.Context, request RequestEmailShareCodeRequestObject) (RequestEmailShareCodeResponseObject, error)
+	// InspectEmailShare What a link to a file is
+	// (POST /email-shares/receive)
+	InspectEmailShare(ctx context.Context, request InspectEmailShareRequestObject) (InspectEmailShareResponseObject, error)
+	// ClaimEmailShare Open the download of a file with its one-time password
+	// (POST /email-shares/receive/claim)
+	ClaimEmailShare(ctx context.Context, request ClaimEmailShareRequestObject) (ClaimEmailShareResponseObject, error)
+	// DownloadEmailShare Download a file sent by email
+	// (POST /email-shares/receive/download)
+	DownloadEmailShare(ctx context.Context, request DownloadEmailShareRequestObject) (DownloadEmailShareResponseObject, error)
+	// GetEmailShare One file sent by email
+	// (GET /email-shares/{id})
+	GetEmailShare(ctx context.Context, request GetEmailShareRequestObject) (GetEmailShareResponseObject, error)
+	// RevokeEmailShare End a file sent by email
+	// (POST /email-shares/{id}/revoke)
+	RevokeEmailShare(ctx context.Context, request RevokeEmailShareRequestObject) (RevokeEmailShareResponseObject, error)
 	// ListGroups List groups
 	// (GET /groups)
 	ListGroups(ctx context.Context, request ListGroupsRequestObject) (ListGroupsResponseObject, error)
@@ -18912,6 +20724,12 @@ type StrictServerInterface interface {
 	// GetSettings How every node of the deployment is configured
 	// (GET /settings)
 	GetSettings(ctx context.Context, request GetSettingsRequestObject) (GetSettingsResponseObject, error)
+	// GetSharingSettings The settings of sending files by email
+	// (GET /settings/sharing)
+	GetSharingSettings(ctx context.Context, request GetSharingSettingsRequestObject) (GetSharingSettingsResponseObject, error)
+	// PutSharingSettings Change the settings of sending files by email
+	// (PUT /settings/sharing)
+	PutSharingSettings(ctx context.Context, request PutSharingSettingsRequestObject) (PutSharingSettingsResponseObject, error)
 	// GetSubBucketSettings How deep sub-buckets may nest
 	// (GET /settings/sub-buckets)
 	GetSubBucketSettings(ctx context.Context, request GetSubBucketSettingsRequestObject) (GetSubBucketSettingsResponseObject, error)
@@ -20952,6 +22770,278 @@ func (sh *strictHandler) GetMaintenance(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+// ListEmailShares operation middleware
+func (sh *strictHandler) ListEmailShares(w http.ResponseWriter, r *http.Request, params ListEmailSharesParams) {
+	var request ListEmailSharesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListEmailShares(ctx, request.(ListEmailSharesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListEmailShares")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListEmailSharesResponseObject); ok {
+		if err := validResponse.VisitListEmailSharesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SendEmailShare operation middleware
+func (sh *strictHandler) SendEmailShare(w http.ResponseWriter, r *http.Request, params SendEmailShareParams) {
+	var request SendEmailShareRequestObject
+
+	request.Params = params
+
+	var body SendEmailShareJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.SendEmailShare(ctx, request.(SendEmailShareRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SendEmailShare")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SendEmailShareResponseObject); ok {
+		if err := validResponse.VisitSendEmailShareResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetEmailSharing operation middleware
+func (sh *strictHandler) GetEmailSharing(w http.ResponseWriter, r *http.Request) {
+	var request GetEmailSharingRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEmailSharing(ctx, request.(GetEmailSharingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEmailSharing")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEmailSharingResponseObject); ok {
+		if err := validResponse.VisitGetEmailSharingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RequestEmailShareCode operation middleware
+func (sh *strictHandler) RequestEmailShareCode(w http.ResponseWriter, r *http.Request, params RequestEmailShareCodeParams) {
+	var request RequestEmailShareCodeRequestObject
+
+	request.Params = params
+
+	var body RequestEmailShareCodeJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RequestEmailShareCode(ctx, request.(RequestEmailShareCodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RequestEmailShareCode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RequestEmailShareCodeResponseObject); ok {
+		if err := validResponse.VisitRequestEmailShareCodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// InspectEmailShare operation middleware
+func (sh *strictHandler) InspectEmailShare(w http.ResponseWriter, r *http.Request, params InspectEmailShareParams) {
+	var request InspectEmailShareRequestObject
+
+	request.Params = params
+
+	var body InspectEmailShareJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.InspectEmailShare(ctx, request.(InspectEmailShareRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "InspectEmailShare")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(InspectEmailShareResponseObject); ok {
+		if err := validResponse.VisitInspectEmailShareResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ClaimEmailShare operation middleware
+func (sh *strictHandler) ClaimEmailShare(w http.ResponseWriter, r *http.Request, params ClaimEmailShareParams) {
+	var request ClaimEmailShareRequestObject
+
+	request.Params = params
+
+	var body ClaimEmailShareJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ClaimEmailShare(ctx, request.(ClaimEmailShareRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ClaimEmailShare")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ClaimEmailShareResponseObject); ok {
+		if err := validResponse.VisitClaimEmailShareResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DownloadEmailShare operation middleware
+func (sh *strictHandler) DownloadEmailShare(w http.ResponseWriter, r *http.Request, params DownloadEmailShareParams) {
+	var request DownloadEmailShareRequestObject
+
+	request.Params = params
+
+	if err := r.ParseForm(); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode formdata: %w", err))
+		return
+	}
+	var body DownloadEmailShareFormdataRequestBody
+	if err := runtime.BindForm(&body, r.Form, nil, nil); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't bind formdata: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DownloadEmailShare(ctx, request.(DownloadEmailShareRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DownloadEmailShare")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DownloadEmailShareResponseObject); ok {
+		if err := validResponse.VisitDownloadEmailShareResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetEmailShare operation middleware
+func (sh *strictHandler) GetEmailShare(w http.ResponseWriter, r *http.Request, id EmailShareID) {
+	var request GetEmailShareRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEmailShare(ctx, request.(GetEmailShareRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEmailShare")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEmailShareResponseObject); ok {
+		if err := validResponse.VisitGetEmailShareResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeEmailShare operation middleware
+func (sh *strictHandler) RevokeEmailShare(w http.ResponseWriter, r *http.Request, id EmailShareID, params RevokeEmailShareParams) {
+	var request RevokeEmailShareRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RevokeEmailShare(ctx, request.(RevokeEmailShareRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeEmailShare")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeEmailShareResponseObject); ok {
+		if err := validResponse.VisitRevokeEmailShareResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListGroups operation middleware
 func (sh *strictHandler) ListGroups(w http.ResponseWriter, r *http.Request) {
 	var request ListGroupsRequestObject
@@ -21857,6 +23947,63 @@ func (sh *strictHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetSettingsResponseObject); ok {
 		if err := validResponse.VisitGetSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSharingSettings operation middleware
+func (sh *strictHandler) GetSharingSettings(w http.ResponseWriter, r *http.Request) {
+	var request GetSharingSettingsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetSharingSettings(ctx, request.(GetSharingSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSharingSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSharingSettingsResponseObject); ok {
+		if err := validResponse.VisitGetSharingSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutSharingSettings operation middleware
+func (sh *strictHandler) PutSharingSettings(w http.ResponseWriter, r *http.Request, params PutSharingSettingsParams) {
+	var request PutSharingSettingsRequestObject
+
+	request.Params = params
+
+	var body PutSharingSettingsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutSharingSettings(ctx, request.(PutSharingSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutSharingSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutSharingSettingsResponseObject); ok {
+		if err := validResponse.VisitPutSharingSettingsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

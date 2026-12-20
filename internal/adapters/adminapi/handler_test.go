@@ -78,6 +78,10 @@ func (v view) Nodes(context.Context) ([]cluster.Node, error) {
 // fixture is the management API over real use cases and in-memory stores.
 type fixture struct {
 	t *testing.T
+	// shares is the table of files sent by email, and emailShares the
+	// use case that sends them (ADR-0051).
+	shares      *porttest.MemEmailShares
+	emailShares *app.EmailShareService
 	// activities runs the bulk deletions (PLAN Goal AG).
 	activities *app.ActivityService
 	*httptest.Server
@@ -443,6 +447,26 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger, SessionsEnded: f.sessionsEnded,
 	})
 	config.PasswordResets = f.resets
+	// Sending files by email (ADR-0051), over a table of shares in memory
+	// and a sealer that writes what it is given.
+	f.shares = porttest.NewMemEmailShares(f.clock)
+	config.EmailShares, err = app.NewEmailShareService(app.EmailShareServiceConfig{
+		Shares: f.shares, Settings: f.shares, Objects: objects, Users: f.store, Sessions: sessions, Hasher: &porttest.Hasher{},
+		Mail: config.MailSettings, Mailer: f.mailer, Sealer: plainSealer{}, Authz: authz, Auditor: f.auditor, Clock: f.clock,
+		Entropy: rand.Reader, Logger: logger, Brand: testBrand, Lifetime: context.Background(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.emailShares = config.EmailShares
+	config.Receive, err = app.NewReceiveService(app.ReceiveServiceConfig{
+		Shares: f.shares, Objects: objects, Users: f.store, Hasher: &porttest.Hasher{}, Authz: authz, Auditor: f.auditor,
+		Clock: f.clock, Entropy: rand.Reader, Logger: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SharingSettings = app.NewSharingSettingsService(f.shares, authz, f.auditor)
 	config.Explain = app.NewExplainService(app.ExplainServiceConfig{
 		Store: f.store, Trail: f.explainTrail, Authz: authz, Explainer: app.NewExplainer(authz), Auditor: f.auditor,
 		Clock: f.clock, Logger: logger,
@@ -2372,6 +2396,10 @@ func TestWhatIsPublic(t *testing.T) {
 	want := map[string]bool{
 		"signIn": true, "getOpenAPIJSON": true, "getOpenAPIYAML": true,
 		"getPasswordReset": true, "requestPasswordReset": true, "confirmPasswordReset": true,
+		// The recipient of a file sent by email has no account: the link's
+		// token and the one-time password are the credential, judged by the
+		// use case through the single authorizer (ADR-0051 item 6).
+		"inspectEmailShare": true, "claimEmailShare": true, "downloadEmailShare": true,
 	}
 	if fmt.Sprint(public) != fmt.Sprint(want) {
 		t.Errorf("public operations = %v, want %v", public, want)

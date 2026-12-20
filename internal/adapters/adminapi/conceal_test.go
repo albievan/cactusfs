@@ -279,7 +279,11 @@ func TestEverySecretOfTheContractIsConcealed(t *testing.T) {
 	// Sign-in, unlocking, starting an upgrade and setting a password with a
 	// link carry a password, and keep no answer: their requests are carried
 	// out again whatever key they come with.
-	want := contractSecrets(t, openapi.AdminJSON(), "signIn", "unlockSession", "startUpgrade", "confirmPasswordReset")
+	// So does sending a file by email (ADR-0051), and the recipient's
+	// operations carry the link's token, the one-time password and the
+	// ticket: public, and never repeated from a kept answer.
+	want := contractSecrets(t, openapi.AdminJSON(), "signIn", "unlockSession", "startUpgrade", "confirmPasswordReset",
+		"sendEmailShare", "inspectEmailShare", "claimEmailShare", "downloadEmailShare")
 	got := map[string]bool{}
 	for pattern := range adminapi.ConcealedOperations() {
 		got[pattern] = true

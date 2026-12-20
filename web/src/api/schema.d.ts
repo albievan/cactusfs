@@ -1943,6 +1943,225 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/email-shares/availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether files can be sent by email
+         * @description Whether this deployment sends files by email (ADR-0051), for the console to show the Email button: sharing
+         *     is on (Settings › Sharing), mail is configured, and every member of the cluster is at metadata level 16.
+         *     It says nothing of what the caller may send: that is decided for each object when a code is asked for.
+         *     Any signed-in caller may ask.
+         */
+        get: operations["getEmailSharing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email-shares/codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mail the sender a security code to send a file
+         * @description The first step of sending a file by email (ADR-0051): a security code of 8 digits is mailed to the
+         *     registered email address of the caller, for the object version named. It works once, for 10 minutes,
+         *     for that version only. The version is pinned here: `version_id`, or the current version.
+         *
+         *     **Who may.** A console session only - an API key or a presigned request is answered 403 - whose user is
+         *     enabled, has a local password and an email address, and holds `s3:GetObjectVersion` and
+         *     `s3:ShareByEmail` on the object: the version sent is pinned here and read by its ID from then on. To
+         *     pin the current version, without `version_id`, `s3:GetObject` is needed as well. A refusal is written
+         *     to the audit trail.
+         *
+         *     **Refused** with 400 for an object under SSE-C (the server cannot read it) or a user without an email
+         *     address or a password; 413 for a version over the largest size of Settings › Sharing; 429
+         *     (`TooManyAttempts`) after three codes in 15 minutes, or for 15 minutes after five wrong codes; 503
+         *     while sharing is off, mail is not configured or a member of the cluster is below metadata level 16.
+         */
+        post: operations["requestEmailShareCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email-shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The files sent by email
+         * @description The table of files sent by email (ADR-0051 item 11), newest first: who sent what - the bucket, key and
+         *     version - to which address, when the code was asked for, when the download was completed and from which
+         *     address. The caller's own shares for every caller; every share for who holds `admin:ListEmailShares`
+         *     (`cluster-admin`, `auditor`). No hash, package or claim is ever given. Records are purged a retention
+         *     after they end (Settings › Sharing); the audit trail keeps every step.
+         */
+        get: operations["listEmailShares"];
+        put?: never;
+        /**
+         * Send a file by email
+         * @description The second step (ADR-0051): the destination, the caller's password and the security code mailed by
+         *     `requestEmailShareCode`, judged together. Both secrets are always checked, and any refusal of either is
+         *     the same 403 `AccessDenied`: "the password or the security code is not right"; the audit trail says
+         *     which. Five wrong codes void the request. The password is judged as at an unlock: too many attempts from
+         *     one address answer 429 `TooManyAttempts`, and too many wrong passwords end the session (401). A code
+         *     that is used, expired or voided answers 410 `SecurityCodeGone`.
+         *
+         *     On success the share is recorded (`preparing`) and the answer is given at once: the object version is
+         *     then packed - a ZIP of one entry, Deflate at level 9, encrypted with AES-256 (WinZip AE-2) under a
+         *     one-time password - and stored encrypted; then the destination is mailed a one-time link and, in a
+         *     second message, the one-time password; then the share is `sent`. A share that cannot be packed or mailed
+         *     is `failed`. Follow it with `getEmailShare`. At most `max_shares_per_day` shares a sender a day (429).
+         *
+         *     `Idempotency-Key` is accepted and has no effect: nothing of a request that holds a password is kept.
+         */
+        post: operations["sendEmailShare"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email-shares/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One file sent by email
+         * @description A share of the caller's own, or any share for who holds `admin:GetEmailShare` (`cluster-admin`,
+         *     `auditor`). A share the caller may not read is answered 404 as one that is not there.
+         */
+        get: operations["getEmailShare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email-shares/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End a file sent by email
+         * @description Ends a share that is preparing or sent: its link stops working at once and its package is removed. The
+         *     sender may revoke their own; `admin:RevokeEmailShare` (`cluster-admin`) any. A share that has ended
+         *     answers 410 `ShareGone`; a download in progress is cut off at its next renewal. The revocation and a
+         *     refusal are written to the audit trail.
+         */
+        post: operations["revokeEmailShare"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email-shares/receive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a link to a file is
+         * @description For the recipient's page (`#/receive`): the facts of the file a link's token stands for - already in the
+         *     email - and whether it can still be downloaded. Public: the token is the credential; no cookie is read.
+         *     A token that names no share is answered 404 `NoSuchEntity`, whatever is wrong with it. 20 attempts per
+         *     address (IPv6 by /64) per 15 minutes per node, counted with the claims; then 429. Every attempt is
+         *     written to the audit trail with the source address. `Idempotency-Key` is accepted and has no effect.
+         */
+        post: operations["inspectEmailShare"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email-shares/receive/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open the download of a file with its one-time password
+         * @description The token of the link and the one-time password of the second email together authenticate the
+         *     recipient for this one share (ADR-0051 item 6): the single authorizer allows such a principal
+         *     `share:Receive` on its own share and nothing else. The password is read in any case, with or without
+         *     its dashes. The answer is a download ticket that holds the download for two minutes, given to one
+         *     claim at a time across the cluster: a second claim while it is held answers 409 `ShareClaimed`.
+         *
+         *     A wrong password answers 403 `AccessDenied`; the fifth voids the link. A link that is used, expired,
+         *     voided or revoked answers 410 `ShareGone`. The sender's right to send the object is judged again here:
+         *     a sender who was disabled or lost it voids the link (410). Public: no cookie is read. Limited and
+         *     audited as `inspectEmailShare`.
+         */
+        post: operations["claimEmailShare"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email-shares/receive/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download a file sent by email
+         * @description Streams the package - the ZIP the one-time password opens - to the holder of a ticket of
+         *     `claimEmailShare`, posted as a form field so that no secret enters an address or a history. The
+         *     transfer holds the download while it lasts; when its last byte is written the link ends for good and
+         *     the table records when and from which address. A transfer that breaks leaves the link working: the
+         *     ticket lapses, and the recipient may claim again while the link lives. Ranges are not served.
+         *     Public: no cookie is read. Answers carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+         */
+        post: operations["downloadEmailShare"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings": {
         parameters: {
             query?: never;
@@ -2033,6 +2252,35 @@ export interface paths {
          *     release remains, it is refused with 503.
          */
         put: operations["putUploadSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/sharing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The settings of sending files by email
+         * @description Settings › Sharing (ADR-0051 item 10): whether files can be sent by email, how long a link works (60
+         *     minutes unless set), the largest object, how many files a user may send a day, and how long the record of
+         *     an ended share is kept. Needs `admin:GetSharingSettings` (`cluster-admin`, `auditor`); a refusal is
+         *     written to the audit trail. Needs metadata level 16 (503 below it).
+         */
+        get: operations["getSharingSettings"];
+        /**
+         * Change the settings of sending files by email
+         * @description Replaces Settings › Sharing for the whole deployment. A link's life is 5 to 1440 minutes; it applies to
+         *     links sent from then on. Needs `admin:PutSharingSettings` (`cluster-admin`); the change and a refusal
+         *     are written to the audit trail. Needs metadata level 16 (503 below it).
+         */
+        put: operations["putSharingSettings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2409,6 +2657,172 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description Whether files can be sent by email now (ADR-0051), and the bounds a sender meets. `enabled` is true only
+         *     when sharing is on, mail is configured and every member of the cluster is at metadata level 16; `reason`
+         *     then is absent, and otherwise says which is missing.
+         */
+        EmailSharingAvailability: {
+            enabled: boolean;
+            /** @enum {string} */
+            reason?: "sharing-off" | "no-mail" | "below-level";
+            link_ttl_minutes: number;
+            /** Format: int64 */
+            max_object_bytes: number;
+        };
+        /** @description The object version to send. Without `version_id` the current version is pinned. */
+        EmailShareCodeRequest: {
+            bucket: string;
+            key: string;
+            version_id?: string;
+        };
+        EmailShareCodeIssued: {
+            /** @description What `sendEmailShare` names the code by. */
+            request_id: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** @description The caller's address, masked (`a***@example.com`). */
+            sent_to: string;
+        };
+        EmailShareSend: {
+            request_id: string;
+            /** @description Any email address; it need not be a user's. */
+            destination_email: string;
+            /**
+             * Format: password
+             * @description The password of the session's user, typed again.
+             */
+            password: string;
+            /**
+             * Format: password
+             * @description The security code mailed to the caller, 8 digits.
+             */
+            code: string;
+        };
+        /**
+         * @description Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
+         *     passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+         *     the emails could not be sent.
+         * @enum {string}
+         */
+        EmailShareStatus: "preparing" | "sent" | "downloaded" | "expired" | "voided" | "revoked" | "failed";
+        /**
+         * @description A file sent by email: the record of ADR-0051 item 11. No hash of a secret, no package and no claim is
+         *     ever part of it.
+         */
+        EmailShare: {
+            id: string;
+            /** @description The user who sent it. */
+            sender: string;
+            /** @description The sender's address when they sent it. */
+            sender_email?: string;
+            bucket: string;
+            key: string;
+            version_id: string;
+            /** @description The name of the file in the package. */
+            file_name: string;
+            /** @description The package's file name. */
+            archive_name: string;
+            /** Format: int64 */
+            size: number;
+            /**
+             * Format: int64
+             * @description The package's size, once it is made.
+             */
+            archive_size?: number;
+            /** @description The recipient's email address. */
+            destination_email: string;
+            status: components["schemas"]["EmailShareStatus"];
+            /** @enum {string} */
+            void_reason?: "wrong-passwords" | "sender-not-allowed";
+            /** @description How many wrong one-time passwords were given. */
+            otp_failures?: number;
+            /**
+             * Format: date-time
+             * @description When the sender's security code was asked for.
+             */
+            code_requested_at: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            sent_at?: string;
+            /**
+             * Format: date-time
+             * @description When the link stops working.
+             */
+            expires_at?: string;
+            /**
+             * Format: date-time
+             * @description When the one download was completed.
+             */
+            downloaded_at?: string;
+            /** Format: date-time */
+            ended_at?: string;
+            /** @description The address the download was completed from - the client's behind a trusted proxy, else the TCP peer's. */
+            recipient_ip?: string;
+        };
+        EmailShareList: {
+            shares: components["schemas"]["EmailShare"][];
+            /** @description The `after` of the next page; absent after the last. */
+            next?: string;
+        };
+        /** @description Settings › Sharing (ADR-0051 item 10), the same on every node. */
+        SharingSettings: {
+            /** @description Whether files can be sent by email. */
+            enabled: boolean;
+            /** @description How long a link works after the emails are sent. */
+            link_ttl_minutes: number;
+            /**
+             * Format: int64
+             * @description The largest object version that can be sent, 1 byte to 64 GiB.
+             */
+            max_object_bytes: number;
+            /** @description How many files one user may send in 24 hours. */
+            max_shares_per_day: number;
+            /** @description How long the record of an ended share is kept. The audit trail keeps every step for ever. */
+            record_retention_days: number;
+        };
+        ReceiveInspect: {
+            /**
+             * Format: password
+             * @description The token of the link, from the address's fragment.
+             */
+            token: string;
+        };
+        /** @description What the recipient's page shows; all of it is in the email already. */
+        ReceiveFacts: {
+            file_name: string;
+            archive_name: string;
+            /** Format: int64 */
+            size: number;
+            /** Format: int64 */
+            archive_size: number;
+            sender: string;
+            /** Format: date-time */
+            expires_at: string;
+            status: components["schemas"]["EmailShareStatus"];
+            /** @description A download of the file is in progress. */
+            downloading?: boolean;
+        };
+        ReceiveClaim: {
+            /** Format: password */
+            token: string;
+            /**
+             * Format: password
+             * @description The one-time password, in any case, with or without its dashes.
+             */
+            otp: string;
+        };
+        ReceiveTicket: {
+            /** @description Posted as the form field `ticket` of `downloadEmailShare`, once. */
+            ticket: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        ReceiveDownloadForm: {
+            /** Format: password */
+            ticket: string;
+        };
         /** @description The name of a user, group, role or policy. */
         Name: string;
         /** @description Problem details (RFC 9457). */
@@ -4965,6 +5379,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description The ID of a share. */
+        EmailShareID: string;
         ActivityID: string;
         /**
          * @description The `version` the change is made from (PLAN Goal AA), quoted or not. The change is made only while
@@ -8687,6 +9103,484 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    getEmailSharing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether files can be sent by email, and the bounds a sender meets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailSharingAvailability"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    requestEmailShareCode: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailShareCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description The code is issued and on its way to the caller's address. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailShareCodeIssued"];
+                };
+            };
+            /** @description An object under SSE-C, or a caller without an email address or a password. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a console session, or the caller may not send the object. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such bucket, object or version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The version is larger than the largest object that can be sent. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many codes; `Retry-After` says when to ask again. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sharing is off, mail is not configured, or a member of the cluster is below metadata level 16. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listEmailShares: {
+        parameters: {
+            query?: {
+                /** @description Only the shares of this user. A caller without `admin:ListEmailShares` sees their own whatever it says. */
+                sender?: string;
+                status?: components["schemas"]["EmailShareStatus"];
+                bucket?: string;
+                /** @description Only the shares made at or after this time. */
+                from?: string;
+                /** @description Only the shares made before this time. */
+                to?: string;
+                /** @description The `next` of the page before. */
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of shares. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailShareList"];
+                };
+            };
+            /** @description A member of the cluster is below metadata level 16, or the metadata cannot be read now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    sendEmailShare: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailShareSend"];
+            };
+        };
+        responses: {
+            /** @description The share is recorded and is being prepared. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailShare"];
+                };
+            };
+            /** @description A destination that is not an email address. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The password or the security code is not right, or the caller may not send the object. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The security code is used, expired or voided (`SecurityCodeGone`). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many attempts, or too many shares today; `Retry-After` says when to try again. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sharing is off, mail is not configured, or a member of the cluster is below metadata level 16. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getEmailShare: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ID of a share. */
+                id: components["parameters"]["EmailShareID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The share. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailShare"];
+                };
+            };
+            /** @description No such share, or not the caller's to read. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    revokeEmailShare: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                /** @description The ID of a share. */
+                id: components["parameters"]["EmailShareID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The share, revoked. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailShare"];
+                };
+            };
+            /** @description No such share, or not the caller's. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The share has ended (`ShareGone`). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    inspectEmailShare: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReceiveInspect"];
+            };
+        };
+        responses: {
+            /** @description The file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiveFacts"];
+                };
+            };
+            /** @description No share has this token. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many attempts from this address; `Retry-After` says when to try again. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    claimEmailShare: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReceiveClaim"];
+            };
+        };
+        responses: {
+            /** @description The ticket of the download. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiveTicket"];
+                };
+            };
+            /** @description The one-time password is not right. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No share has this token. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A download of the file is in progress (`ShareClaimed`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The link is used, expired, voided or revoked (`ShareGone`). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many attempts from this address; `Retry-After` says when to try again. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    downloadEmailShare: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["ReceiveDownloadForm"];
+            };
+        };
+        responses: {
+            /** @description The package. */
+            200: {
+                headers: {
+                    /** @description `attachment`, with the package's file name (RFC 6266 `filename*`). */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description The ticket does not hold the download (`ShareClaimed`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The link has ended (`ShareGone`). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many attempts from this address. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     getSettings: {
         parameters: {
             query?: never;
@@ -8901,6 +9795,102 @@ export interface operations {
                 };
             };
             /** @description A member of the cluster is of a release below metadata level 13, or the change could not be committed now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getSharingSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharingSettings"];
+                };
+            };
+            /** @description The caller is not allowed `admin:GetSharingSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is below metadata level 16, or the metadata cannot be read now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putSharingSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SharingSettings"];
+            };
+        };
+        responses: {
+            /** @description The settings now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharingSettings"];
+                };
+            };
+            /** @description A value out of its bounds (`InvalidArgument`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller is not allowed `admin:PutSharingSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is below metadata level 16, or the change could not be committed now. */
             503: {
                 headers: {
                     [name: string]: unknown;
