@@ -180,6 +180,7 @@ type shareRecord struct {
 	DestinationEmail string            `json:"destination_email"`
 	CodeRequestedAt  time.Time         `json:"code_requested_at,omitzero"`
 	CreatedAt        time.Time         `json:"created_at,omitzero"`
+	BuildBy          time.Time         `json:"build_by,omitzero"`
 	SentAt           time.Time         `json:"sent_at,omitzero"`
 	ExpiresAt        time.Time         `json:"expires_at,omitzero"`
 	DownloadedAt     time.Time         `json:"downloaded_at,omitzero"`
@@ -212,7 +213,7 @@ func shareToRecord(s share.Share) *shareRecord {
 		Version: s.Version, ID: s.ID, SenderUser: s.SenderUser, SenderEmail: s.SenderEmail, SenderCreatedAt: s.SenderUserCreatedAt.UTC(),
 		Bucket: s.Object.Bucket, Key: s.Object.Key, VersionID: s.Object.VersionID, ArchiveName: s.ArchiveName,
 		Size: s.Size, ArchiveSize: s.ArchiveSize, DestinationEmail: s.DestinationEmail,
-		CodeRequestedAt: s.CodeRequestedAt.UTC(), CreatedAt: s.CreatedAt.UTC(), SentAt: s.SentAt.UTC(), ExpiresAt: s.ExpiresAt.UTC(),
+		CodeRequestedAt: s.CodeRequestedAt.UTC(), CreatedAt: s.CreatedAt.UTC(), BuildBy: s.BuildBy.UTC(), SentAt: s.SentAt.UTC(), ExpiresAt: s.ExpiresAt.UTC(),
 		DownloadedAt: s.DownloadedAt.UTC(), EndedAt: s.EndedAt.UTC(), Status: string(s.Status), VoidReason: s.VoidReason,
 		OTPFailures: s.OTPFailures, OTPHash: s.OTPHash, TokenHash: s.TokenHash,
 	}
@@ -243,7 +244,7 @@ func (r shareRecord) toDomain() (share.Share, error) {
 		Version: r.Version, ID: r.ID, SenderUser: r.SenderUser, SenderEmail: r.SenderEmail, SenderUserCreatedAt: r.SenderCreatedAt,
 		Object: share.ObjectRef{Bucket: r.Bucket, Key: r.Key, VersionID: r.VersionID}, ArchiveName: r.ArchiveName,
 		Size: r.Size, ArchiveSize: r.ArchiveSize, DestinationEmail: r.DestinationEmail,
-		CodeRequestedAt: r.CodeRequestedAt, CreatedAt: r.CreatedAt, SentAt: r.SentAt, ExpiresAt: r.ExpiresAt,
+		CodeRequestedAt: r.CodeRequestedAt, CreatedAt: r.CreatedAt, BuildBy: r.BuildBy, SentAt: r.SentAt, ExpiresAt: r.ExpiresAt,
 		DownloadedAt: r.DownloadedAt, EndedAt: r.EndedAt, Status: share.Status(r.Status), VoidReason: r.VoidReason,
 		OTPFailures: r.OTPFailures, OTPHash: r.OTPHash, TokenHash: r.TokenHash,
 	}
@@ -738,7 +739,7 @@ func applyCreateShare(tx *bbolt.Tx, record shareRecord, codeID string, at time.T
 	if sharesSince(tx, s.SenderUser, at.Add(-24*time.Hour).Add(time.Nanosecond)) >= settings.MaxSharesPerDay {
 		return refuse(domain.ErrTooManyAttempts, "%s sent %d files in 24 hours", s.SenderUser, settings.MaxSharesPerDay)
 	}
-	s.CreatedAt = at
+	s = s.Made(at)
 	if err := putShareCode(tx, consumed); err != nil {
 		return applyResult{}, err
 	}

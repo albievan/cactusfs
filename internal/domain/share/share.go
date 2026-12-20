@@ -164,9 +164,13 @@ type Share struct {
 	DestinationEmail string
 	CodeRequestedAt  time.Time
 	CreatedAt        time.Time
-	SentAt           time.Time
-	ExpiresAt        time.Time
-	DownloadedAt     time.Time
+	// BuildBy is when a share still preparing is taken for failed: set
+	// once, when it is made (Made), and stored with it, so that what the
+	// constants of a later release say never moves a share made before.
+	BuildBy      time.Time
+	SentAt       time.Time
+	ExpiresAt    time.Time
+	DownloadedAt time.Time
 	// EndedAt is when the share reached a final status; the record is
 	// purged a retention after it.
 	EndedAt time.Time
@@ -260,10 +264,23 @@ func (s Share) BuildFailed(now time.Time) (Share, error) {
 	return s.end(now, StatusFailed), nil
 }
 
-// BuildDeadline is when a share still preparing is taken for failed: an
-// hour after it was made, and the time its size takes at BuildRate.
+// BuildDeadline is when a share still preparing is taken for failed: the
+// stored BuildBy, fixed when it was made.
 func (s Share) BuildDeadline() time.Time {
-	return s.CreatedAt.Add(BuildTimeout + time.Duration(max(s.Size, 0)/BuildRate)*time.Second)
+	return s.BuildBy
+}
+
+// BuildDeadlineOf is the build's deadline of a share of size bytes made at
+// now: BuildTimeout, and the time its size takes at BuildRate.
+func BuildDeadlineOf(now time.Time, size int64) time.Time {
+	return now.Add(BuildTimeout + time.Duration(max(size, 0)/BuildRate)*time.Second)
+}
+
+// Made records that a new share was made at now: its time of making and
+// its build's deadline, both stored with it from then on.
+func (s Share) Made(now time.Time) Share {
+	s.CreatedAt, s.BuildBy = now, BuildDeadlineOf(now, s.Size)
+	return s
 }
 
 // Deadline is when the sweeper looks at a share that has not ended: the

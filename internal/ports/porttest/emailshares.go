@@ -292,7 +292,7 @@ func (m *MemEmailShares) CreateShare(_ context.Context, s share.Share, codeID st
 		if limit := m.settingsNow().MaxSharesPerDay; m.sharesSince(s.SenderUser, now.Add(-24*time.Hour).Add(time.Nanosecond)) >= limit {
 			return fmt.Errorf("%w: %s sent %d files in 24 hours", domain.ErrTooManyAttempts, s.SenderUser, limit)
 		}
-		s.CreatedAt = now
+		s = s.Made(now)
 		m.codes[codeID] = consumed
 		m.shares[s.ID], m.tokens[s.TokenHash] = cloneShare(s), s.ID
 		out = cloneShare(s)

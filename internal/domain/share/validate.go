@@ -26,7 +26,7 @@ func (s Share) ValidateNew() error {
 	case s.Status != StatusPreparing || s.OTPFailures != 0 || s.Lease != (Claim{}) || !s.SentAt.IsZero() ||
 		!s.ExpiresAt.IsZero() || !s.DownloadedAt.IsZero() || !s.EndedAt.IsZero() || s.RecipientIP.IsValid() || s.VoidReason != "":
 		return fmt.Errorf("%w: a new share is preparing, and nothing has happened to it", domain.ErrInvalidArgument)
-	case !s.CreatedAt.IsZero() || !s.Extent.DataID.IsZero() || len(s.Extent.Layout.Shards) != 0 || s.Extent.Layout.StoredSize != 0 ||
+	case !s.CreatedAt.IsZero() || !s.BuildBy.IsZero() || !s.Extent.DataID.IsZero() || len(s.Extent.Layout.Shards) != 0 || s.Extent.Layout.StoredSize != 0 ||
 		s.Encryption.Scheme != "" || len(s.Encryption.WrappedKey) != 0 || s.Encryption.KMSKeyID != "" || s.ArchiveSize != 0:
 		return fmt.Errorf("%w: a new share has no time of its making and no package: the store gives the one, share.pack the other", domain.ErrInvalidArgument)
 	case s.Size < 0:

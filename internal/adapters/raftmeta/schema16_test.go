@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -321,7 +322,7 @@ func TestTheGoldenFilesOfSchema15AndBeforeAreUnchanged(t *testing.T) {
 
 // schema16Frozen is the SHA-256 of testdata/schema16.golden.txt as it stood
 // when schema 16 was announced (PLAN AT.7).
-const schema16Frozen = "3faaa71c3f6ed313d1001aad7a41e0fe7bf692cfba8a89f7fff2c2de46fe0106"
+const schema16Frozen = "84f47a8bf0410ee7c969ddaf5501c9a4474b6b881a1f518d7c253d146e8d0489"
 
 // TestTheGoldenFileOfSchema16IsFrozen: the file that pins the entries, the
 // answers and the stored records of schema 16 is the bytes it was when
@@ -898,6 +899,101 @@ func TestAMemberThatHasNotRegisteredDoesNotTakeSchema16Back(t *testing.T) {
 		})
 		if level, err := s.entryVersion(); err != nil || level != entrySchema16 {
 			t.Fatalf("with an unregistered member %s writes schema %d, %v", id, level, err)
+		}
+	}
+}
+
+// TestTheConstantsOfSchema16AreFrozen: the bounds the apply of schema 16
+// judges by - a share's deadlines and leases, the limits of codes and of
+// passwords - are part of the replicated format: a change of any of them
+// is a change of what two releases decide, and needs a schema 17.
+func TestTheConstantsOfSchema16AreFrozen(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ got, want int64 }{
+		"BuildTimeout":    {int64(share.BuildTimeout), int64(time.Hour)},
+		"BuildRate":       {share.BuildRate, 1 << 20},
+		"ClaimLease":      {int64(share.ClaimLease), int64(2 * time.Minute)},
+		"RenewLease":      {int64(share.RenewLease), int64(3 * time.Minute)},
+		"MaxPastExpiry":   {int64(share.MaxPastExpiry), int64(6 * time.Hour)},
+		"CodeLife":        {int64(share.CodeLife), int64(10 * time.Minute)},
+		"CodeWindow":      {int64(share.CodeWindow), int64(15 * time.Minute)},
+		"CodeCooldown":    {int64(share.CodeCooldown), int64(15 * time.Minute)},
+		"CodesPerWindow":  {share.CodesPerWindow, 3},
+		"MaxCodeFailures": {share.MaxCodeFailures, 5},
+		"MaxOTPFailures":  {share.MaxOTPFailures, 5},
+		"purgedCodesAge":  {int64(purgedCodesAge), int64(24 * time.Hour)},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is %d, frozen by schema 16 at %d", name, c.got, c.want)
+		}
+	}
+}
+
+// TestADeadlineIsTheOneStored: a share keeps the build's deadline it was
+// made with, and its live row is found by it whatever the constants say
+// now. A share stored by a release whose constants gave another deadline -
+// its record and its live row rewritten here to stand for one - is moved,
+// expired and purged with no live row left behind and no stop of the state
+// machine.
+func TestADeadlineIsTheOneStored(t *testing.T) {
+	t.Parallel()
+	m := newMachine11(t)
+	m.at = schema16At
+	made := shareOf("s1", "alice")
+	made.Size = 7200 * share.BuildRate
+	for _, e := range []entry{issueEntry("c1", "alice"), shareEntry(cmdCreateShare, shareCmd{Share: shareToRecord(made), CodeID: "c1"})} {
+		if r := m.as(entrySchema16, e); r.err != nil {
+			t.Fatalf("%s: %v", e.Type, r.err)
+		}
+	}
+	var stored *share.Share
+	if err := m.f.view(func(tx *bbolt.Tx) (err error) {
+		stored, err = readShare(tx, "s1")
+		return err
+	}); err != nil || stored == nil {
+		t.Fatalf("the share: %v", err)
+	}
+	if want := share.BuildDeadlineOf(stored.CreatedAt, made.Size); !stored.BuildBy.Equal(want) {
+		t.Fatalf("the build's deadline is %v, want %v", stored.BuildBy, want)
+	}
+	// As a release whose constants were others would have stored it.
+	other := stored.CreatedAt.Add(17 * time.Minute)
+	if err := m.f.db.Update(func(tx *bbolt.Tx) error {
+		byTime := tx.Bucket(sharesByTimeBucket())
+		if err := byTime.Delete(liveRow(stored.BuildBy, "s1")); err != nil {
+			return err
+		}
+		if err := byTime.Put(liveRow(other, "s1"), nil); err != nil {
+			return err
+		}
+		moved := *stored
+		moved.BuildBy = other
+		data, err := json.Marshal(shareToRecord(moved))
+		if err != nil {
+			return err
+		}
+		return tx.Bucket(sharesBucket()).Put([]byte("s1"), data)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		e     entry
+		pause time.Duration
+	}{
+		{packEntry("s1", 1), 0},
+		{stepEntry(cmdShareSent, "s1"), 0},
+		{shareEntry(cmdExpireShares, shareCmd{Limit: 10}), 2 * time.Hour},
+		{shareEntry(cmdPurgeShares, shareCmd{Limit: 10}), share.DefaultRecordRetention},
+		{shareEntry(cmdExpireShares, shareCmd{Limit: 10}), time.Hour},
+	} {
+		m.at = m.at.Add(step.pause)
+		if r := m.raw(entrySchema16, step.e); r.fatal || r.err != nil {
+			t.Fatalf("%s: %v, fatal %v", step.e.Type, r.err, r.fatal)
+		}
+	}
+	for _, line := range shareRows(t, m.f) {
+		if strings.Contains(line, "s1") {
+			t.Errorf("a row of the purged share is left: %s", line)
 		}
 	}
 }

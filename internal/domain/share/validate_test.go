@@ -16,7 +16,7 @@ func TestValidateNew(t *testing.T) {
 	t.Parallel()
 	fresh := func() Share {
 		s := preparing()
-		s.CreatedAt = time.Time{}
+		s.CreatedAt, s.BuildBy = time.Time{}, time.Time{}
 		return s
 	}
 	if err := fresh().ValidateNew(); err != nil {
@@ -46,6 +46,7 @@ func TestValidateNew(t *testing.T) {
 		"a negative package": func(s *Share) { s.ArchiveSize = -1 },
 		"no sender's making": func(s *Share) { s.SenderUserCreatedAt = time.Time{} },
 		"a time of making":   func(s *Share) { s.CreatedAt = t0 },
+		"a build's deadline": func(s *Share) { s.BuildBy = t0 },
 		"a package":          func(s *Share) { s.Extent = pack },
 		"an encryption":      func(s *Share) { s.Encryption.WrappedKey = []byte{1} },
 		"a package's size":   func(s *Share) { s.ArchiveSize = 1 },

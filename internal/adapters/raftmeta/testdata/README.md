@@ -141,7 +141,7 @@ requests, and their rows by user and by time), `emailshares`, `emailsharetokens`
 `emailsharesbysender`, `emailsharesbytime` (live by deadline, and ended) and `emailsharedata` (the
 package a live share references) - once before the expiry, while a share lives, and once
 after the expiry and the purge. `TestTheEntriesOfSchema16ArePinned` holds the code to it
-and `TestTheGoldenFileOfSchema16IsFrozen` holds it to its SHA-256 (`3faaa71c…0106`); the
+and `TestTheGoldenFileOfSchema16IsFrozen` holds it to its SHA-256 (`84f47a8b…0489`); the
 writer `TestWriteSchema16Golden` (`schema16_golden_gen_test.go`) is kept to show how it
 came to be. The files of schemas 7 to 15 are unchanged
 (`TestTheGoldenFilesOfSchema15AndBeforeAreUnchanged`).

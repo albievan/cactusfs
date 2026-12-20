@@ -20,7 +20,7 @@ func preparing() Share {
 	return Share{
 		Version: RecordVersion, ID: "s1", SenderUser: "alice", SenderEmail: "alice@example.com", Object: ref,
 		ArchiveName: "report.pdf", DestinationEmail: "bob@example.org", CodeRequestedAt: t0.Add(-time.Minute),
-		SenderUserCreatedAt: t0.Add(-time.Hour), CreatedAt: t0, Status: StatusPreparing, OTPHash: "$argon2id$...", TokenHash: "ab",
+		SenderUserCreatedAt: t0.Add(-time.Hour), CreatedAt: t0, BuildBy: t0.Add(BuildTimeout), Status: StatusPreparing, OTPHash: "$argon2id$...", TokenHash: "ab",
 	}
 }
 
@@ -347,6 +347,7 @@ func TestDeadlines(t *testing.T) {
 	t.Parallel()
 	big := preparing()
 	big.Size = 3600 * BuildRate
+	big = big.Made(t0)
 	for name, c := range map[string]struct {
 		s    Share
 		want time.Time
@@ -362,5 +363,23 @@ func TestDeadlines(t *testing.T) {
 	}
 	if _, err := big.Expire(t0.Add(BuildTimeout)); !errors.Is(err, ErrNotDue) {
 		t.Errorf("a large build at an hour = %v", err)
+	}
+}
+
+// TestMadeFixesTheBuildsDeadline: the deadline of a build is fixed when the
+// share is made and read from the share from then on.
+func TestMadeFixesTheBuildsDeadline(t *testing.T) {
+	t.Parallel()
+	s := preparing()
+	s.Size = 7200 * BuildRate
+	made := s.Made(t0)
+	if !made.CreatedAt.Equal(t0) || !made.BuildBy.Equal(t0.Add(BuildTimeout+2*time.Hour)) || !made.Deadline().Equal(made.BuildBy) {
+		t.Errorf("made: %v, build by %v, deadline %v", made.CreatedAt, made.BuildBy, made.Deadline())
+	}
+	// A share whose stored deadline is another reads it, whatever the
+	// constants say now.
+	made.BuildBy = t0.Add(time.Minute)
+	if !made.Deadline().Equal(t0.Add(time.Minute)) || !made.Due(t0.Add(time.Minute)) {
+		t.Errorf("the stored deadline is not the one read: %v", made.Deadline())
 	}
 }
