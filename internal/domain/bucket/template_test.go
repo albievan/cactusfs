@@ -24,6 +24,9 @@ func TestParseTargetTemplate(t *testing.T) {
 	restItem := bucket.NameBuilder{Parts: []bucket.NamePart{{Rest: true, Class: bucket.CharAlnum, Role: bucket.RoleItem}}, Extension: bucket.ExtensionOptional}
 	shortItem := bucket.NameBuilder{Parts: []bucket.NamePart{{Length: 3, Class: bucket.CharAlnum, Role: bucket.RoleItem}}, Extension: bucket.ExtensionOptional}
 	fifteen := strings.Repeat("{item}/", 15)
+	oneDigitSub := bucket.NameBuilder{Parts: []bucket.NamePart{
+		{Rest: true, Class: bucket.CharAlnum, Role: bucket.RoleItem}, {Length: 1, Class: bucket.CharDigits, Role: bucket.RoleSub},
+	}, Extension: bucket.ExtensionOptional}
 	tests := []struct {
 		name     string
 		template string
@@ -62,6 +65,10 @@ func TestParseTargetTemplate(t *testing.T) {
 		{"{item} not alone", "x/{item}{n}.{ext}", firstSixTheItem, false, 0, false},
 		{"{uuid} not alone", "{item}/{seq}{uuid}", itemUnderscoreSeq, false, 0, false},
 		{"an upper-case directory", "Photos/{uuid}.{ext}", firstSixTheItem, false, 0, false},
+		{"a directory Windows reserves", "con/{item}_{n}.{ext}", firstSixTheItem, false, 0, false},
+		{"a directory Windows reserves, deeper", "{item}/nul/{uuid}", firstSixTheItem, false, 0, false},
+		{"a directory whose text and value could be reserved", "lpt{sub1}/{uuid}", oneDigitSub, false, 0, false},
+		{"a directory of a value alone that could be reserved", "{sub1}/{uuid}", oneDigitSub, false, 1, true},
 		{"a '_' in a directory", "my_photos/{uuid}.{ext}", firstSixTheItem, false, 0, false},
 		{"a directory beginning with '-'", "-x/{uuid}", firstSixTheItem, false, 0, false},
 		{"a directory ending with '-'", "{item}-/{uuid}", firstSixTheItem, false, 0, false},

@@ -375,7 +375,8 @@ func canRender(tokens []templateToken, name string) bool {
 // know, {seq} for a builder without a sequence and {subk} beyond its
 // sub-bucket parts; text a directory or a file name cannot have; .{ext}
 // anywhere but at the end of the file name; a directory that could begin or
-// end with '-' or pass 63 bytes; a file name that could begin or end with a
+// end with '-' or pass 63 bytes, or whose text of its own could make it a
+// name Windows reserves; a file name that could begin or end with a
 // dot, pass MaxPortableNameBytes or be a name Windows reserves; a file name
 // with neither {uuid} nor {n}, {n} without {item} in the template, or
 // either not alone between separators; and a template whose directories
@@ -423,6 +424,9 @@ func ParseTargetTemplate(s string, b NameBuilder) (TargetTemplate, error) {
 		case high > MaxItemLength:
 			return TargetTemplate{}, invalidTransformations("a directory of a target template can be %d bytes, and a sub-bucket's name is at most %d", high, MaxItemLength)
 		}
+		if err := checkDirectory(tokens); err != nil {
+			return TargetTemplate{}, err
+		}
 		t.dirs = append(t.dirs, tokens)
 		dirBytes += 1 + high
 	}
@@ -437,6 +441,28 @@ func ParseTargetTemplate(s string, b NameBuilder) (TargetTemplate, error) {
 		return TargetTemplate{}, invalidTransformations("a target template can make a key of %d bytes, and a key is at most %d", t.maxKey, MaxTargetKeyBytes)
 	}
 	return t, nil
+}
+
+// checkDirectory refuses a directory of a template with text of its own
+// that could render a name Windows reserves ("con", "com{sub1}"): a copy
+// under it could not be exported to Windows (ADR-0049 item 2). A directory
+// that is a placeholder alone - a folder's item named "aux" - is the
+// value's, not the template's: it is accepted, and trying a name warns of
+// it. A directory has no dot, so the whole of it is its base.
+func checkDirectory(tokens []templateToken) error {
+	literal := false
+	for _, token := range tokens {
+		literal = literal || token.kind == tokenLiteral
+	}
+	if !literal {
+		return nil
+	}
+	for _, name := range windowsReserved() {
+		if canRender(tokens, name) {
+			return invalidTransformations("a directory of a target template could be %s, which Windows reserves", strings.ToUpper(name))
+		}
+	}
+	return nil
 }
 
 // checkFile judges the file name of a parsed template: portable whatever

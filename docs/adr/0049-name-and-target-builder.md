@@ -1,11 +1,13 @@
 # ADR-0049: A name and target builder, numbered copies and a source tree (entry schema 15)
 
-- **Status:** proposed (2026-12-18, PLAN AS.0), before any code of entry schema 15. The
-  domain of items 1 and 2 is built (PLAN AS.1, AS.2: `internal/domain/bucket/namebuilder.go`,
-  `template.go`, `portable.go`), not yet used by `TransformRule`; what was decided while it
-  was built is written in below. Albie answered open question 96 on 2026-12-18 ("yes to
-  stable numbers", item 5); open questions 97 to 101 and 104 keep the defaults below until
-  he answers them.
+- **Status:** proposed (2026-12-18, PLAN AS.0). Built so far: the domain of items 1 to 4
+  (PLAN AS.1 to AS.3: `internal/domain/bucket/namebuilder.go`, `template.go`,
+  `portable.go`, and `TransformRule`, which uses the builder and the template in documents
+  of version 4), the port of numbers (AS.4) and entry schema 15 (AS.5,
+  `internal/adapters/raftmeta/schema15.go`, committed 2026-12-19, not yet released); what
+  was decided while it was built is written in below. Albie answered open question 96 on
+  2026-12-18 ("yes to stable numbers", item 5); open questions 97 to 101 and 104 keep the
+  defaults below until he answers them.
 - **Deciders:** Albie (the goal, PLAN Goal AS), Claude (the design).
 - **Builds on:** ADR-0006 (the single authorizer), ADR-0023 (the delivery outbox),
   ADR-0039 (nested sub-buckets), ADR-0043 (sub-buckets without a limit), ADR-0044 (name
@@ -101,6 +103,12 @@ Need 4's shared drive is ADR-0050.
      render `CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9` or `LPT0`-`LPT9` in any case is
      refused (`com{n}`, or `{item}.{n}` for a folder's item); the check runs over the
      template's tokens and those 24 names.
+     A directory with text of its own that could render one of them (`con`,
+     `lpt{sub1}` with a one-digit sub-bucket) is refused as well (review of AS.0 to
+     AS.5, 2026-12-19). A directory that is a placeholder alone is the value's, not the
+     template's: a folder's item named `aux` makes a directory `aux`, which S3 holds
+     but Windows cannot; it is accepted, and trying a name (Try a name, the draft
+     preview) warns of it.
 
    `DefaultTargetTemplate(prefix, suffix)` is the legacy layout
    `[<prefix>/]{item}[/<suffix>]/{uuid}.{ext}`; `TestDefaultTemplateIsTheLegacyKey`
@@ -120,7 +128,11 @@ Need 4's shared drive is ADR-0050.
    number. New objects are numbered in outbox (commit) order: the executor is split into
    Prepare, claim and Finish, and a wave claims in row order in one entry; existing
    objects in key order at their first Run now. A bounded sweep (at most 1000 rows an
-   entry) removes the rows of removed rules. The claim's apply checks only its shape (at
+   entry) removes the rows of removed rules; its apply keeps, beside the rules it names,
+   every rule of the bucket's transformations as they stand when it is applied, so a
+   sweep proposed before a rule was added - or before a bucket of the name was made
+   again - never removes the rows of a rule there is, and no number is given twice
+   (review of AS.0 to AS.5, 2026-12-19). The claim's apply checks only its shape (at
    most 100 claims), not the rules. "1 to the number of objects" cannot be kept dense
    without renaming files already exported.
 6. **A taken name.** `{n}` names can be predicted. A numbered copy whose key is taken

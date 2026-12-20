@@ -199,9 +199,13 @@ func applyTransformClaims(tx *bbolt.Tx, cmd transformClaimsCmd) (applyResult, er
 // applyTransformSweep is transform.numbers.sweep: refused for a sweep that
 // cannot be asked; otherwise at most its limit of the rows of the bucket's
 // rules not kept are removed, the counters first, each in key order, and
-// the answer says whether more are left. The rows of a rule that is kept are
-// skipped by one seek, so a sweep reads no more than it removes, and one row
-// more, besides a seek for each rule kept.
+// the answer says whether more are left. A rule is kept when the sweep
+// names it or when the bucket's transformations, as they stand when the
+// sweep is applied, have it: a sweep proposed before a rule was added - or
+// before the bucket was made again - never removes the numbers of a rule
+// there is, so a number is never given twice. The rows of a rule that is
+// kept are skipped by one seek, so a sweep reads no more than it removes,
+// and one row more, besides a seek for each rule kept.
 func applyTransformSweep(tx *bbolt.Tx, cmd transformSweepCmd) (applyResult, error) {
 	if err := bucket.ValidateTransformSweep(cmd.Keep, cmd.Limit); err != nil {
 		return applyResult{err: err}, nil
@@ -213,6 +217,20 @@ func applyTransformSweep(tx *bbolt.Tx, cmd transformSweepCmd) (applyResult, erro
 	for _, id := range cmd.Keep {
 		keep[id] = true
 	}
+	b, err := readBucket(tx, cmd.Bucket)
+	if err != nil {
+		return applyResult{}, err
+	}
+	if b != nil && len(b.Config[bucket.ConfigTransformations]) > 0 {
+		current, err := bucket.ParseTransformations(b.Config[bucket.ConfigTransformations])
+		if err != nil {
+			// Never stored so: nothing is swept that a rule there might own.
+			return refuse(domain.ErrIntegrity, "the stored transformations of a bucket cannot be read")
+		}
+		for _, rule := range current.Rules {
+			keep[rule.ID] = true
+		}
+	}
 	prefix := transformRowPrefix(cmd.Bucket)
 	left := cmd.Limit
 	more := false
@@ -222,7 +240,7 @@ func applyTransformSweep(tx *bbolt.Tx, cmd transformSweepCmd) (applyResult, erro
 			continue
 		}
 		var doomed [][]byte
-		doomed, more = sweptRows(holder, prefix, keep, left)
+		doomed, more = sweptRows(holder.Cursor(), prefix, keep, left)
 		for _, row := range doomed {
 			if err := holder.Delete(row); err != nil {
 				return applyResult{}, err
@@ -236,10 +254,15 @@ func applyTransformSweep(tx *bbolt.Tx, cmd transformSweepCmd) (applyResult, erro
 	return applyResult{more: more}, nil
 }
 
-// sweptRows returns at most limit rows of holder under prefix whose rule is
-// not kept, in key order, and whether more such rows follow.
-func sweptRows(holder *bbolt.Bucket, prefix []byte, keep map[string]bool, limit int) (doomed [][]byte, more bool) {
-	c := holder.Cursor()
+// rowCursor is what sweptRows walks the rows with: a *bbolt.Cursor.
+type rowCursor interface {
+	Seek(seek []byte) (key, value []byte)
+	Next() (key, value []byte)
+}
+
+// sweptRows returns at most limit rows under prefix whose rule is not kept,
+// in key order, read through c, and whether more such rows follow.
+func sweptRows(c rowCursor, prefix []byte, keep map[string]bool, limit int) (doomed [][]byte, more bool) {
 	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); {
 		rule, _, found := bytes.Cut(k[len(prefix):], []byte{0})
 		if found && keep[string(rule)] {

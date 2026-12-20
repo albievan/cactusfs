@@ -102,10 +102,22 @@ func (m *MemMetadata) SweepTransformNumbers(_ context.Context, sourceBucket stri
 	if sourceBucket == "" || len(sourceBucket) > bucket.MaxNameLength || strings.IndexByte(sourceBucket, 0) >= 0 {
 		return false, fmt.Errorf("%w: a sweep names a bucket", domain.ErrInvalidBucketName)
 	}
+	// The rules the bucket's transformations have now are kept as well,
+	// as the real store keeps them.
+	keep := slices.Clone(keepRuleIDs)
+	if document := m.config[sourceBucket][bucket.ConfigTransformations]; len(document) > 0 {
+		current, err := bucket.ParseTransformations(document)
+		if err != nil {
+			return false, fmt.Errorf("%w: the stored transformations of a bucket cannot be read", domain.ErrIntegrity)
+		}
+		for _, rule := range current.Rules {
+			keep = append(keep, rule.ID)
+		}
+	}
 	swept := func(row string) bool {
 		rest, found := strings.CutPrefix(row, sourceBucket+"\x00")
 		rule, _, _ := strings.Cut(rest, "\x00")
-		return found && !slices.Contains(keepRuleIDs, rule)
+		return found && !slices.Contains(keep, rule)
 	}
 	var rows []string
 	for row := range m.transformCounters {

@@ -44,7 +44,7 @@ const maxIdempotencyIDBytes = 128
 //     bytes (an ID, a sequence, an index) the state machine makes itself.
 //     The rows of transform.numbers.claim are the name of a bucket that
 //     exists, a rule's ID, and an item or an object key the claim's check
-//     holds to a sub-bucket name or object.ValidateKey: under 1100 bytes.
+//     holds to a sub-bucket name or object.ValidateKey: at most 1121 bytes.
 func admit(e entry) error {
 	switch {
 	case e.CreateBucket != nil:

@@ -723,3 +723,90 @@ func TestAMemberThatHasNotRegisteredDoesNotTakeSchema15Back(t *testing.T) {
 		}
 	}
 }
+
+// countingCursor counts what a sweep reads.
+type countingCursor struct {
+	c           *bbolt.Cursor
+	seeks, next int
+}
+
+func (c *countingCursor) Seek(seek []byte) ([]byte, []byte) {
+	c.seeks++
+	return c.c.Seek(seek)
+}
+
+func (c *countingCursor) Next() ([]byte, []byte) {
+	c.next++
+	return c.c.Next()
+}
+
+// TestSweptRowsSkipsKeptRulesBySeek: many rows of kept rules between the
+// rows of removed ones are passed by one seek for each kept rule, never
+// read one by one: a sweep reads what it removes, one row more, and a seek
+// for each rule kept.
+func TestSweptRowsSkipsKeptRulesBySeek(t *testing.T) {
+	t.Parallel()
+	f := newMachine11(t).f
+	kept := []string{"22222222222222222222222222222222", "44444444444444444444444444444444"}
+	doomed := []string{"11111111111111111111111111111111", "33333333333333333333333333333333", "55555555555555555555555555555555"}
+	const keptRows, doomedRows = 500, 3
+	if err := f.db.Update(func(tx *bbolt.Tx) error {
+		holder, err := tx.CreateBucketIfNotExists(transformNumbersBucket())
+		if err != nil {
+			return err
+		}
+		for _, rule := range kept {
+			for i := range keptRows {
+				if err := holder.Put(transformRow("photos", rule, fmt.Sprintf("k/%04d", i)), []byte("{}")); err != nil {
+					return err
+				}
+			}
+		}
+		for _, rule := range doomed {
+			for i := range doomedRows {
+				if err := holder.Put(transformRow("photos", rule, fmt.Sprintf("k/%04d", i)), []byte("{}")); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keep := map[string]bool{kept[0]: true, kept[1]: true}
+	for _, tt := range []struct {
+		limit    int
+		want     int
+		more     bool
+		maxReads int
+	}{
+		// Everything: 9 rows removed, every kept rule passed by a seek.
+		{limit: 100, want: 9, more: false, maxReads: 9 + 1 + len(kept) + 1},
+		// Four: the first rule's three, the kept rule passed, one of the
+		// next, and a row more to say there are more.
+		{limit: 4, want: 4, more: true, maxReads: 4 + 1 + 1 + 1},
+	} {
+		var got [][]byte
+		var more bool
+		var c *countingCursor
+		if err := f.db.View(func(tx *bbolt.Tx) error {
+			c = &countingCursor{c: tx.Bucket(transformNumbersBucket()).Cursor()}
+			got, more = sweptRows(c, transformRowPrefix("photos"), keep, tt.limit)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != tt.want || more != tt.more {
+			t.Errorf("limit %d: %d rows, more %v; want %d, %v", tt.limit, len(got), more, tt.want, tt.more)
+		}
+		if reads := c.seeks + c.next; reads > tt.maxReads {
+			t.Errorf("limit %d: %d seeks and %d steps for %d rows among %d kept: more than %d", tt.limit, c.seeks, c.next, len(got), keptRows*len(kept), tt.maxReads)
+		}
+		for _, row := range got {
+			rule, _, _ := bytes.Cut(row[len("photos")+1:], []byte{0})
+			if keep[string(rule)] {
+				t.Errorf("limit %d: a row of a kept rule %s", tt.limit, row)
+			}
+		}
+	}
+}

@@ -223,6 +223,23 @@ func Schema15Contract(t *testing.T, open func(t *testing.T) Schema15) {
 		if got := claim(t, s, "other", claimOf(ruleTwo, "box-1", "in/box-1/0", 1), claimOf(ruleTwo, "box-1", "in/box-1/1", 2)); !slices.Equal(got, []uint64{1, 2}) {
 			t.Errorf("the other bucket after the sweep = %v", got)
 		}
+		// A sweep never removes the numbers of a rule the bucket's
+		// transformations have, whatever it was told to keep: one proposed
+		// before the rule was added would otherwise let a number be given
+		// twice.
+		if err := s.SetBucketConfig(ctx, "photos", bucket.ConfigTransformations, sampleDocumentV4(t, "items")); err != nil {
+			t.Fatal(err)
+		}
+		sampleRule := SampleTransformationsV4("items").Rules[0].ID
+		if got := claim(t, s, "photos", claimOf(sampleRule, "box-1", "in/box-1/a", 1), claimOf(sampleRule, "box-1", "in/box-1/b", 2)); !slices.Equal(got, []uint64{1, 2}) {
+			t.Errorf("the rule of the document = %v", got)
+		}
+		if _, err := s.SweepTransformNumbers(ctx, "photos", nil, bucket.MaxTransformSweep); err != nil {
+			t.Fatalf("a stale sweep = %v", err)
+		}
+		if got := claim(t, s, "photos", claimOf(sampleRule, "box-1", "in/box-1/a", 1), claimOf(sampleRule, "box-1", "in/box-1/c", 3)); !slices.Equal(got, []uint64{1, 3}) {
+			t.Errorf("the rule of the document after a stale sweep = %v, want [1 3]", got)
+		}
 		// The numbers of a bucket that is gone are swept by keeping none.
 		if more, err := s.SweepTransformNumbers(ctx, "missing", nil, 10); err != nil || more {
 			t.Errorf("a sweep of a missing bucket = %v, %v", more, err)
