@@ -263,12 +263,20 @@ exists.
      - `emailsharecodes`: `code\x00id` to the request, with its rows `user\x00user\x00t\x00id`
        and `time\x00t\x00id`, and `cooldown\x00user`;
      - `emailsharesbytime`: `live\x00deadline\x00id` while a share lives - its deadline is the
-       build's (`share.Share.BuildDeadline`: an hour and the size at 1 MiB/s) while it
-       prepares, the link's expiry once sent - and `ended\x00ended\x00id` after; an expiry
-       walks the live rows in deadline order and stops at the first past its time;
+       build's while it prepares (`build_by`, stored in the record by `share.create`: an
+       hour and the size at 1 MiB/s from the entry's time), the link's expiry once sent -
+       and `ended\x00ended\x00id` after; an expiry walks the live rows in deadline order and
+       stops at the first past its time. Both deadlines are read from the record, never
+       recomputed, so a later release's constants cannot move a row;
      - `emailsharedata`: data ID to share ID while a share that has not ended names its
        package (what `IsDataReferenced` asks);
      - `emailsharesettings`.
+   - **Frozen constants.** What the apply judges by is part of the format, pinned by
+     `TestTheConstantsOfSchema16AreFrozen`: `BuildTimeout` (1 h), `BuildRate` (1 MiB/s),
+     `ClaimLease` (2 min), `RenewLease` (3 min), `MaxPastExpiry` (6 h), `CodeLife` (10 min),
+     `CodeWindow` and `CodeCooldown` (15 min), `CodesPerWindow` (3), `MaxCodeFailures` and
+     `MaxOTPFailures` (5), and the age at which code requests are purged (24 h). A change
+     of any needs a schema 17.
    - **Upgrade.** A golden file pins the schema, and below level 16 every mutation answers
      503. Raising the level is one-way, as every rise has been; the metadata is copied
      first.
