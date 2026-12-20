@@ -40,6 +40,15 @@ type TransformApplier interface {
 	Apply(ctx context.Context, in TransformApply) (TransformResult, error)
 }
 
+// TransformNumberer claims, in order, the numbers of the copies a batch of
+// applications will make (ADR-0049 item 5): a *TransformExecutor. An
+// applier that is one numbers each wave of the outbox in the order of its
+// rows, and each page of Run now in the order of its keys, before they are
+// applied; one that is not leaves each copy to claim its own number.
+type TransformNumberer interface {
+	NumberInOrder(ctx context.Context, sourceBucket string, ins []TransformApply) ([]TransformApply, error)
+}
+
 // TransformRules reads the configuration documents of a bucket: its
 // transformations (bucket.ConfigTransformations). A ports.BucketStore is
 // one.
@@ -61,6 +70,10 @@ type TransformDeliveryConfig struct {
 	// Every other outcome is told by the executor
 	// (TransformExecutorConfig.OnOutcome). It must not block.
 	OnGaveUp func()
+	// Numbers, when not nil, sweeps the numbers of numbered copies whose
+	// rules were removed (ADR-0049 item 5): at most one bounded sweep each
+	// refresh. Nil sweeps none.
+	Numbers ports.TransformNumbers
 }
 
 // The transformations of a bucket are an internal consumer of the outbox,
@@ -244,6 +257,9 @@ func (w *DeliveryWorker) refreshTransformsLocked(ctx context.Context, s *deliver
 		if !present[name] {
 			run.cancel()
 			delete(s.transforms, name)
+			// The rules were removed, or the bucket deleted: the numbers
+			// of its numbered rules are swept.
+			s.numberSweeps.due(name)
 		}
 	}
 }
@@ -255,6 +271,7 @@ func (s *deliverySession) forgetTransform(name string, run *transformRun) {
 	defer s.mu.Unlock()
 	if s.transforms[name] == run {
 		delete(s.transforms, name)
+		s.numberSweeps.due(name)
 	}
 }
 
@@ -270,10 +287,14 @@ func (w *DeliveryWorker) transformBatch(run *transformRun) func(ctx context.Cont
 		}
 		for len(items) > 0 {
 			wave := transformWave(items)
+			numbers, ok := w.transformNumbers(ctx, l, run, rules, wave)
+			if !ok {
+				return false
+			}
 			done := make([]bool, len(wave))
 			var running sync.WaitGroup
 			for i, item := range wave {
-				running.Go(func() { done[i] = w.transformRow(ctx, l, run, rules, item) })
+				running.Go(func() { done[i] = w.transformRow(ctx, l, run, rules, item, numbers[i]) })
 			}
 			running.Wait()
 			for _, ok := range done {
@@ -305,6 +326,71 @@ func transformWave(items []delivery.Item) []delivery.Item {
 		n++
 	}
 	return items[:n]
+}
+
+// transformNumbers claims the numbers of the copies a wave makes under its
+// numbered rules, in the order of its rows (ADR-0049 item 5), and returns
+// them by row and rule ID. A claim that fails holds the loop at the wave's
+// first row as a failed attempt does, and is asked again; a row that could
+// not be prepared claims its number when it is applied. It reports false
+// when the loop is to stop.
+func (w *DeliveryWorker) transformNumbers(ctx context.Context, l *targetLoop, run *transformRun, rules bucket.Transformations,
+	wave []delivery.Item,
+) ([]map[string]*TransformNumber, bool) {
+	numbers := make([]map[string]*TransformNumber, len(wave))
+	numberer, ok := w.transforms.Applier.(TransformNumberer)
+	if !ok {
+		return numbers, true
+	}
+	var ins []TransformApply
+	var rows []int
+	for i, item := range wave {
+		if !item.Transformed() || item.Bucket != run.bucket {
+			continue
+		}
+		for _, rule := range rules.Rules {
+			if rule.Enabled && rule.Numbered() {
+				version := item.Version
+				ins = append(ins, TransformApply{Bucket: item.Bucket, Key: item.Key, Version: &version, Rules: rules, Rule: rule})
+				rows = append(rows, i)
+			}
+		}
+	}
+	if len(ins) == 0 {
+		return numbers, true
+	}
+	for {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		if !w.isActive() {
+			if !pause(ctx, deliveryLook) {
+				return nil, false
+			}
+			continue
+		}
+		claimCtx, cancel := context.WithTimeout(ctx, w.AttemptTimeout(delivery.ConsumerTransform, wave[0]))
+		numbered, err := numberer.NumberInOrder(claimCtx, run.bucket, ins)
+		cancel()
+		if err == nil {
+			for j, in := range numbered {
+				if in.Number == nil {
+					continue
+				}
+				if numbers[rows[j]] == nil {
+					numbers[rows[j]] = map[string]*TransformNumber{}
+				}
+				numbers[rows[j]][in.Rule.ID] = in.Number
+			}
+			return numbers, true
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		if !w.transformFailed(ctx, l, run, wave[0], err) {
+			return nil, false
+		}
+	}
 }
 
 // transformRules reads the transformations of the bucket, for a batch whose
@@ -355,8 +441,11 @@ func (w *DeliveryWorker) transformRules(ctx context.Context, l *targetLoop, run 
 // one that changed - its target, its owner - is applied as it now is. A
 // row that is not for the transformations of its bucket passes. It reports
 // false when the loop is to stop: then the row is not passed, and whoever
-// applies it next finds the copies made.
-func (w *DeliveryWorker) transformRow(ctx context.Context, l *targetLoop, run *transformRun, rules bucket.Transformations, item delivery.Item) bool {
+// applies it next finds the copies made. numbers are those claimed for the
+// row's numbered rules, by rule ID (transformNumbers).
+func (w *DeliveryWorker) transformRow(ctx context.Context, l *targetLoop, run *transformRun, rules bucket.Transformations, item delivery.Item,
+	numbers map[string]*TransformNumber,
+) bool {
 	if !item.Transformed() || item.Bucket != run.bucket {
 		run.pace.succeeded(item.Seq, delivery.ClassNone, w.clock.Now(), "")
 		return true
@@ -384,7 +473,7 @@ func (w *DeliveryWorker) transformRow(ctx context.Context, l *targetLoop, run *t
 			if !rule.Enabled || done[rule.ID] {
 				continue
 			}
-			result, err := w.transformAttempt(ctx, rules, rule, item)
+			result, err := w.transformAttempt(ctx, rules, rule, item, numbers[rule.ID])
 			if ctx.Err() != nil {
 				return false
 			}
@@ -442,11 +531,13 @@ func (w *DeliveryWorker) transformGiveUp(ctx context.Context, run *transformRun,
 
 // transformAttempt is one attempt at one rule for one row, under the
 // deadline of an attempt at a row of its kind of consumer.
-func (w *DeliveryWorker) transformAttempt(ctx context.Context, rules bucket.Transformations, rule bucket.TransformRule, item delivery.Item) (TransformResult, error) {
+func (w *DeliveryWorker) transformAttempt(ctx context.Context, rules bucket.Transformations, rule bucket.TransformRule, item delivery.Item,
+	number *TransformNumber,
+) (TransformResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.AttemptTimeout(delivery.ConsumerTransform, item))
 	defer cancel()
 	version := item.Version
-	return w.transforms.Applier.Apply(ctx, TransformApply{Bucket: item.Bucket, Key: item.Key, Version: &version, Rules: rules, Rule: rule})
+	return w.transforms.Applier.Apply(ctx, TransformApply{Bucket: item.Bucket, Key: item.Key, Version: &version, Rules: rules, Rule: rule, Number: number})
 }
 
 // transformFailed records a failed attempt at the row item, acknowledges

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -82,7 +83,7 @@ func newTransformFixture(t *testing.T, level int) *transformFixture {
 		RootKey: func(context.Context) (string, error) {
 			return f.rootKey, nil
 		},
-		Governor: app.NewGovernor(0), Clock: f.clock, Digest: testDigest,
+		Governor: app.NewGovernor(0), Clock: f.clock, Digest: testDigest, Numbers: f.meta,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -738,7 +739,7 @@ func TestTryAName(t *testing.T) {
 			}
 			for i, want := range tt.want {
 				want.RuleID, want.Label, want.TargetBucket = enabled[i].ID, enabled[i].Label, enabled[i].TargetBucket
-				if got[i] != want {
+				if !reflect.DeepEqual(got[i], want) {
 					t.Errorf("rule %d: %+v, want %+v", i, got[i], want)
 				}
 			}

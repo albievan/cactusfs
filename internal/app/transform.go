@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
@@ -70,6 +72,42 @@ func (s *TransformService) Get(ctx context.Context, principal iam.Principal, buc
 	return current, nil
 }
 
+// GetLegacy is Get for the clients of the form of rules before version 4
+// (ADR-0049 item 8), which cannot show a name builder, a target template or
+// a scope that leaves nested sub-buckets out: when the bucket's rules are of
+// version 4 the error wraps domain.ErrConflict.
+func (s *TransformService) GetLegacy(ctx context.Context, principal iam.Principal, bucketName string) (bucket.Transformations, error) {
+	current, err := s.Get(ctx, principal, bucketName)
+	if err != nil {
+		return bucket.Transformations{}, err
+	}
+	if current.Version >= bucket.TransformationsVersion4 {
+		return bucket.Transformations{}, fmt.Errorf("transform.Get: %w: the rules are of version %d; read them as rules of every version", domain.ErrConflict, current.Version)
+	}
+	return current, nil
+}
+
+// PutLegacy is Put for the clients of the form of rules before version 4
+// (ADR-0049 item 8): when the bucket's rules are of version 4 - which such a
+// client could not have read, and would drop unseen - the error wraps
+// domain.ErrConflict and nothing is changed. The rules are read and then
+// written, as every change of a bucket's configuration is: rules of version
+// 4 set between the two are overwritten. Only who may set the rules learns
+// that they are of version 4.
+func (s *TransformService) PutLegacy(ctx context.Context, principal iam.Principal, bucketName string, rules []bucket.TransformRule) (bucket.Transformations, error) {
+	if err := s.cfg.Authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutBucketTransformation, bucketName)); err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+	}
+	current, err := s.current(ctx, bucketName)
+	if err != nil {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
+	}
+	if current.Version >= bucket.TransformationsVersion4 {
+		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w: the rules are of version %d; set them as rules of every version", domain.ErrConflict, current.Version)
+	}
+	return s.Put(ctx, principal, bucketName, rules)
+}
+
 // current reads the stored transformations of a bucket.
 func (s *TransformService) current(ctx context.Context, bucketName string) (bucket.Transformations, error) {
 	document, err := s.cfg.Buckets.GetBucketConfig(ctx, bucketName, bucket.ConfigTransformations)
@@ -104,7 +142,10 @@ func (s *TransformService) current(ctx context.Context, bucketName string) (buck
 // refuses with domain.ErrUnavailable, below 12 so does a rule into a
 // sub-bucket, and below 14 a rule with a target prefix or suffix (PLAN Goal
 // AQ), whose deepest level is the one judged against the deployment's
-// depth. The change is audited, naming each target as "<bucket>/<path>".
+// depth; below 15 a rule with a name builder, a target template or nested
+// sub-buckets left out - a document of version 4 (ADR-0049) - is refused
+// with a ports.BelowLevelError, which wraps domain.ErrUnavailable. The
+// change is audited, naming each target as "<bucket>/<path>".
 func (s *TransformService) Put(ctx context.Context, principal iam.Principal, bucketName string, rules []bucket.TransformRule) (bucket.Transformations, error) {
 	if err := s.cfg.Authz.Authorize(ctx, bucketRequest(principal, iam.ActionPutBucketTransformation, bucketName)); err != nil {
 		return bucket.Transformations{}, fmt.Errorf("transform.Put: %w", err)
@@ -199,10 +240,9 @@ func (t transformTarget) String() string {
 func transformTargets(rules []bucket.TransformRule) []transformTarget {
 	targets := make([]transformTarget, 0, len(rules))
 	for _, rule := range rules {
-		// Every item of a rule is as deep as any other: the pattern fixes
-		// its length, and it is one segment.
-		depth := bucket.Depth(rule.TargetSubBucketPath("item"))
-		targets = append(targets, transformTarget{bucket: rule.TargetBucket, path: rule.TargetSubBucket, depth: depth})
+		// Every copy of a rule is as deep as any other: an item is one
+		// segment, and a template's directories are fixed (ADR-0049).
+		targets = append(targets, transformTarget{bucket: rule.TargetBucket, path: rule.TargetSubBucket, depth: rule.TargetDepth()})
 	}
 	slices.SortFunc(targets, func(a, b transformTarget) int {
 		if c := strings.Compare(a.bucket, b.bucket); c != 0 {
@@ -221,8 +261,9 @@ func transformTargets(rules []bucket.TransformRule) []transformTarget {
 // its bucket exists. For a target sub-bucket it then asks whether that is
 // there - never making it - and whether the item's sub-bucket below it is
 // within the deployment's depth (ADR-0045) - and with a target prefix or
-// suffix, the deepest of the sub-buckets around the item (PLAN Goal AQ),
-// whose levels are made with the copies and need not be there. The settings
+// suffix, the deepest of the sub-buckets around the item (PLAN Goal AQ), or
+// with a target template the deepest of its directories (ADR-0049), whose
+// levels are made with the copies and need not be there. The settings
 // are read before the sub-bucket is looked up: below metadata level 12 a
 // rule into a sub-bucket is domain.ErrUnavailable, whatever the path.
 func (s *TransformService) admitTarget(ctx context.Context, principal iam.Principal, target transformTarget) error {
@@ -409,48 +450,81 @@ func (s *TransformService) audited(ctx context.Context, principal iam.Principal,
 // tried and no write was made: the UUID is made from the write (ADR-0044).
 const TransformPlaceholderUUID = "00000000-0000-8000-8000-000000000000"
 
+// TransformPlaceholderNumber stands for the number of a numbered copy where
+// a name is tried: a number is claimed only for a write (ADR-0049).
+const TransformPlaceholderNumber = 0
+
+// transformDraftID is the ID a draft rule is judged with: it has none, and
+// is given one only when it is stored.
+const transformDraftID = "00000000000000000000000000000000"
+
 // Why a rule does not match a name that is tried.
 const (
 	// TestNotUnderPrefix is a key that does not begin with the rule's
 	// prefix.
 	TestNotUnderPrefix = "prefix"
-	// TestNoPatternMatch is a file name that does not fit the pattern.
+	// TestOutOfScope is a key under the rule's prefix that its scope leaves
+	// out (ADR-0049): one in a nested sub-bucket when they are left out, or
+	// one with no sub-bucket below the prefix to take the item from.
+	TestOutOfScope = "scope"
+	// TestNoPatternMatch is a file name that does not fit the pattern or
+	// the name builder.
 	TestNoPatternMatch = "pattern"
 )
 
-// TransformTest is what one enabled rule makes of a name that is tried.
+// TransformTest is what one rule makes of a name that is tried.
 type TransformTest struct {
-	// RuleID, Label, TargetBucket, TargetSubBucket, TargetPrefix and
-	// TargetSuffix are the rule's.
+	// RuleID, Label, TargetBucket, TargetSubBucket, TargetPrefix,
+	// TargetSuffix and TargetTemplate are the rule's; RuleID is empty for a
+	// draft.
 	RuleID          string
 	Label           string
 	TargetBucket    string
 	TargetSubBucket string
 	TargetPrefix    string
 	TargetSuffix    string
+	TargetTemplate  string
 	// Matched says that the rule would copy an object of the name.
 	Matched bool
 	// Item, Sequence and Extension are the parts of the name, when it
-	// matched.
+	// matched; Subs the sub-buckets its name builder took, in order.
 	Item      string
 	Sequence  string
 	Extension string
+	Subs      []string
+	// Number is the number a numbered copy is shown with:
+	// TransformPlaceholderNumber, when the rule numbers its copies and the
+	// name matched.
+	Number uint64
+	// Numbered says that the rule numbers its copies.
+	Numbered bool
 	// TargetKey is the shape of the copy's key, with
-	// TransformPlaceholderUUID for its UUID, when it matched.
+	// TransformPlaceholderUUID for its UUID and TransformPlaceholderNumber
+	// for its number, when it matched.
 	TargetKey string
-	// Reason says why it did not match: TestNotUnderPrefix or
-	// TestNoPatternMatch.
+	// Reason says why it did not match: TestNotUnderPrefix, TestOutOfScope
+	// or TestNoPatternMatch.
 	Reason string
+	// Warnings say, in fixed words, what of a match may not go as hoped:
+	// TestWarnWindowsReserved.
+	Warnings []string
 }
+
+// TestWarnWindowsReserved warns that a segment of the copy's key is a name
+// Windows reserves (CON, AUX, NUL, COM1, ...): S3 holds it, but it cannot be
+// exported to a share Windows reads. Only a value - a folder's item, a
+// sub-bucket of the name - can make one; a template's own text never does
+// (ADR-0049 item 2).
+const TestWarnWindowsReserved = "windows_reserved"
 
 // Test says what each enabled rule of a bucket makes of a key - or a bare
 // file name, which is a key without a slash - reading nothing but the
 // rules: no object, and nothing is written. A rule into a sub-bucket
 // reports its path, and a key under it (ADR-0045); a rule with a target
 // prefix or suffix reports them, and a key with them around the item (PLAN
-// Goal AQ). The caller must hold s3:GetBucketTransformation on the bucket.
-// The error wraps domain.ErrInvalidObjectKey for a name that cannot be a
-// key.
+// Goal AQ); a rule with a template the key it renders (ADR-0049). The caller
+// must hold s3:GetBucketTransformation on the bucket. The error wraps
+// domain.ErrInvalidObjectKey for a name that cannot be a key.
 func (s *TransformService) Test(ctx context.Context, principal iam.Principal, bucketName, name string) ([]TransformTest, error) {
 	current, err := s.Get(ctx, principal, bucketName)
 	if err != nil {
@@ -461,29 +535,84 @@ func (s *TransformService) Test(ctx context.Context, principal iam.Principal, bu
 	}
 	tests := []TransformTest{}
 	for _, rule := range current.Rules {
-		if !rule.Enabled {
-			continue
+		if rule.Enabled {
+			tests = append(tests, tryRule(rule, name))
 		}
-		test := TransformTest{
-			RuleID: rule.ID, Label: rule.Label, TargetBucket: rule.TargetBucket, TargetSubBucket: rule.TargetSubBucket,
-			TargetPrefix: rule.TargetPrefix, TargetSuffix: rule.TargetSuffix,
-		}
-		item, seq, ext, ok := rule.MatchKey(name)
-		switch {
-		case ok:
-			test.Matched, test.Item, test.Sequence, test.Extension = true, item, seq, ext
-			test.TargetKey = rule.TargetSubBucketPath(item) + "/" + TransformPlaceholderUUID
-			if ext != "" {
-				test.TargetKey += "." + ext
-			}
-		case !strings.HasPrefix(name, rule.Prefix):
-			test.Reason = TestNotUnderPrefix
-		default:
-			test.Reason = TestNoPatternMatch
-		}
-		tests = append(tests, test)
 	}
 	return tests, nil
+}
+
+// TestDraft says what a draft rule - one that is not stored, as the console
+// builds it - makes of a key, as Test does for the rules of a bucket, and
+// stores nothing: the console's live preview, so that no matching lives in
+// the frontend (ADR-0049). The draft is judged as Put would judge it - but
+// not its target, which only Put asks about - with or without an ID, enabled
+// or not. The caller must hold s3:GetBucketTransformation on the bucket. The
+// error wraps domain.ErrBucketNotFound, domain.ErrInvalidArgument for a
+// draft that could not be stored, and domain.ErrInvalidObjectKey for a name
+// that cannot be a key.
+func (s *TransformService) TestDraft(ctx context.Context, principal iam.Principal, bucketName, name string, rule bucket.TransformRule) (TransformTest, error) {
+	if _, err := s.Get(ctx, principal, bucketName); err != nil {
+		return TransformTest{}, fmt.Errorf("transform.TestDraft: %w", err)
+	}
+	draft := rule
+	if draft.ID == "" {
+		draft.ID = transformDraftID
+	}
+	if err := draft.Validate(); err != nil {
+		return TransformTest{}, fmt.Errorf("transform.TestDraft: %w", err)
+	}
+	if err := object.ValidateKey(name); err != nil {
+		return TransformTest{}, fmt.Errorf("transform.TestDraft: %w", err)
+	}
+	test := tryRule(draft, name)
+	test.RuleID = rule.ID
+	return test, nil
+}
+
+// tryRule is what a rule makes of a name.
+func tryRule(rule bucket.TransformRule, name string) TransformTest {
+	test := TransformTest{
+		RuleID: rule.ID, Label: rule.Label, TargetBucket: rule.TargetBucket, TargetSubBucket: rule.TargetSubBucket,
+		TargetPrefix: rule.TargetPrefix, TargetSuffix: rule.TargetSuffix, TargetTemplate: rule.TargetTemplate,
+		Numbered: rule.Numbered(),
+	}
+	m, ok := rule.Match(name)
+	switch {
+	case ok:
+		test.Matched, test.Item, test.Sequence, test.Extension, test.Subs = true, m.Item, m.Seq, m.Ext, m.Subs
+		if test.Numbered {
+			test.Number = TransformPlaceholderNumber
+		}
+		test.TargetKey = rule.TargetNamed(m, TransformPlaceholderUUID, TransformPlaceholderNumber).Key
+		for segment := range strings.SplitSeq(test.TargetKey, "/") {
+			if bucket.ValidatePortableName(segment) != nil {
+				test.Warnings = append(test.Warnings, TestWarnWindowsReserved)
+				break
+			}
+		}
+	case !strings.HasPrefix(name, rule.Prefix):
+		test.Reason = TestNotUnderPrefix
+	case outOfScope(rule, name):
+		test.Reason = TestOutOfScope
+	default:
+		test.Reason = TestNoPatternMatch
+	}
+	return test
+}
+
+// outOfScope reports whether a key under a rule's prefix is one its scope
+// leaves out, whatever its file name (ADR-0049 items 3 and 4).
+func outOfScope(rule bucket.TransformRule, key string) bool {
+	rest := strings.TrimPrefix(key, rule.Prefix)
+	if rule.Name != nil && rule.Name.ItemFrom == bucket.ItemFromFolder {
+		folder, inside, found := strings.Cut(rest, "/")
+		if !found || bucket.ValidateSubBucketName(folder) != nil {
+			return true
+		}
+		rest = inside
+	}
+	return rule.ExcludeNested && strings.Contains(rest, "/")
 }
 
 // TransformOutcome is what applying a rule to an object came to.
@@ -553,6 +682,11 @@ const (
 	// copy's own - its metadata, its tags, the state of the bucket - that
 	// a retry would not change.
 	ReasonRejected TransformReason = "rejected"
+	// ReasonTargetTaken is a numbered copy whose key holds an object that
+	// is not this write's copy under this rule (ADR-0049 item 6): its name
+	// can be predicted, so somebody may have taken it before; it is never
+	// overwritten, nor counted as made.
+	ReasonTargetTaken TransformReason = "target_taken"
 )
 
 // TransformResult is what TransformExecutor.Apply did.
@@ -583,6 +717,23 @@ type TransformApply struct {
 	Rules bucket.Transformations
 	// Rule is the rule applied, one of Rules.
 	Rule bucket.TransformRule
+	// Number, when not nil, is the number claimed for the write before it
+	// was applied (TransformExecutor.NumberInOrder): a wave of the outbox,
+	// a page of Run now. It is used only for the write it was claimed for
+	// and only by a numbered rule; otherwise Apply claims the number
+	// itself.
+	Number *TransformNumber
+}
+
+// TransformNumber is the number a numbered rule gave a write (ADR-0049
+// item 5).
+type TransformNumber struct {
+	// DataID and Item are the data ID of the write and the item it was
+	// claimed for.
+	DataID string
+	Item   string
+	// N is the number, from 1.
+	N uint64
 }
 
 // TransformSubBuckets reads whether a bucket has a sub-bucket.
@@ -613,6 +764,10 @@ type TransformExecutorConfig struct {
 	// have all passed: what an entity tag is, is protocol, so the inbound
 	// adapter's (as for CopyInput.Digest).
 	Digest func(body io.Reader) (io.Reader, func() (string, error))
+	// Numbers claims the numbers of the copies of numbered rules
+	// (ADR-0049); nil is a node that numbers none: a numbered copy is then
+	// an error that may heal (domain.ErrUnavailable), tried again.
+	Numbers ports.TransformNumbers
 	// OnOutcome, when not nil, is told what every attempt came to - an
 	// outcome and, for TransformSkipped, its reason; TransformFailed for
 	// an error - whichever path made it: the outbox or Run now. It is
@@ -656,6 +811,12 @@ var errSuperseded = errors.New("the source was replaced while it was read")
 // integrity failure of the source, a KMS key that cannot be had - are among
 // them: healing or the KMS may mend them, and the outbox's consumer bounds
 // how often it tries.
+//
+// A numbered rule's copy (ADR-0049) uses the number in.Number holds for the
+// write, or claims one: the same write always has the same number. Its key
+// holding an object counts as already made only when that object is this
+// write's copy under this rule - its lineage says so - and is otherwise
+// ReasonTargetTaken.
 func (e *TransformExecutor) Apply(ctx context.Context, in TransformApply) (TransformResult, error) {
 	result, err := e.apply(ctx, in)
 	if e.cfg.OnOutcome != nil {
@@ -673,24 +834,80 @@ func (e *TransformExecutor) Apply(ctx context.Context, in TransformApply) (Trans
 
 // apply is Apply, before what it came to is told.
 func (e *TransformExecutor) apply(ctx context.Context, in TransformApply) (TransformResult, error) {
-	skipped := func(reason TransformReason) (TransformResult, error) {
-		return TransformResult{Outcome: TransformSkipped, Reason: reason}, nil
+	prepared, err := e.prepare(ctx, in)
+	if err != nil || prepared.final {
+		return prepared.result, err
+	}
+	var n uint64
+	if claim, ok := prepared.claim(); ok {
+		if in.Number != nil && in.Number.DataID == claim.DataID && in.Number.Item == claim.Item && in.Number.N > 0 {
+			n = in.Number.N
+		} else {
+			numbers, err := e.claimNumbers(ctx, in.Bucket, []bucket.TransformClaim{claim})
+			if err != nil {
+				return TransformResult{}, err
+			}
+			n = numbers[0]
+		}
+	}
+	return e.finish(ctx, prepared, n)
+}
+
+// transformPrepared is a rule's application to an object once what it needs
+// is known and before any copy is made (prepare): the match, the owner as
+// they are now, and the source's current version - or, when final, the
+// result, with no copy to make.
+type transformPrepared struct {
+	in        TransformApply
+	final     bool
+	result    TransformResult
+	match     bucket.TransformMatch
+	principal iam.Principal
+	current   object.Version
+	numbered  bool
+}
+
+// claim returns the claim of the number the copy needs, and false when it
+// needs none: a rule that does not number, or a result that is final.
+func (p transformPrepared) claim() (bucket.TransformClaim, bool) {
+	if p.final || !p.numbered {
+		return bucket.TransformClaim{}, false
+	}
+	return bucket.TransformClaim{RuleID: p.in.Rule.ID, Item: p.match.Item, Key: p.in.Key, DataID: p.current.DataID.String()}, true
+}
+
+// prepare finds what the application of a rule to an object needs: whether
+// the rule is about the key, who its owner now is, and whether the source's
+// current version is one a copy is made of. A reason not to copy is a final
+// result; an error is one that may heal.
+func (e *TransformExecutor) prepare(ctx context.Context, in TransformApply) (transformPrepared, error) {
+	p := transformPrepared{in: in}
+	skipped := func(reason TransformReason) (transformPrepared, error) {
+		p.final, p.result = true, TransformResult{Outcome: TransformSkipped, Reason: reason}
+		return p, nil
 	}
 	rule := in.Rule
-	item, seq, ext, ok := rule.MatchKey(in.Key)
+	m, ok := rule.Match(in.Key)
 	if !ok || !rule.Enabled {
 		return skipped(ReasonNoMatch)
 	}
+	p.match, p.numbered = m, rule.Numbered()
 	principal, err := e.owner(ctx, in.Rules)
 	switch {
 	case errors.Is(err, domain.ErrUnavailable):
-		return TransformResult{}, err
+		return transformPrepared{}, err
 	case err != nil:
 		return skipped(ReasonOwnerGone)
 	}
+	p.principal = principal
 	current, err := e.cfg.Objects.Head(ctx, principal, in.Bucket, in.Key)
 	if err != nil {
-		return e.refused(err, ReasonSourceGone)
+		result, err := e.refused(err, ReasonSourceGone)
+		if err != nil {
+			return transformPrepared{}, err
+		}
+		p.final, p.result = true, result
+		return p, nil
 	}
 	switch {
 	case in.Version != nil && !current.Is(*in.Version), current.DeleteMarker:
@@ -702,7 +919,101 @@ func (e *TransformExecutor) apply(ctx context.Context, in TransformApply) (Trans
 	case current.Replication == object.ReplicationReplica:
 		return skipped(ReasonReplica)
 	}
-	if reason, err := e.subBuckets(ctx, principal, rule, item); err != nil || reason != "" {
+	p.current = current
+	return p, nil
+}
+
+// claimNumbers claims the numbers of claims, in order, in changes of at most
+// bucket.MaxTransformClaims.
+func (e *TransformExecutor) claimNumbers(ctx context.Context, sourceBucket string, claims []bucket.TransformClaim) ([]uint64, error) {
+	if e.cfg.Numbers == nil {
+		return nil, fmt.Errorf("%w: this node numbers no copies", domain.ErrUnavailable)
+	}
+	numbers := make([]uint64, 0, len(claims))
+	for start := 0; start < len(claims); start += bucket.MaxTransformClaims {
+		end := min(start+bucket.MaxTransformClaims, len(claims))
+		claimed, err := e.cfg.Numbers.ClaimTransformNumbers(ctx, sourceBucket, claims[start:end])
+		if err != nil {
+			return nil, err
+		}
+		if len(claimed) != end-start {
+			return nil, fmt.Errorf("%w: %d numbers for %d claims", domain.ErrIntegrity, len(claimed), end-start)
+		}
+		numbers = append(numbers, claimed...)
+	}
+	return numbers, nil
+}
+
+// NumberInOrder claims the numbers of the copies the applications ins will
+// make, in the order of ins, and returns ins with each Number set that was
+// claimed: a wave of the outbox in the order of its rows, a page of Run now
+// in the order of its keys (ADR-0049 item 5). Each application is prepared
+// - matched, its owner found, its source looked up - TransformParallel at a
+// time; one that needs no number, or whose preparation failed, is returned
+// as it was, and Apply claims its number itself if it needs one. It tells
+// OnOutcome nothing: Apply does, when each is applied. ins are of the
+// source bucket sourceBucket. The error is the claim's: none is set then.
+func (e *TransformExecutor) NumberInOrder(ctx context.Context, sourceBucket string, ins []TransformApply) ([]TransformApply, error) {
+	out := slices.Clone(ins)
+	numbered := false
+	for _, in := range ins {
+		numbered = numbered || (in.Rule.Enabled && in.Rule.Numbered())
+	}
+	if !numbered {
+		return out, nil
+	}
+	prepared := make([]transformPrepared, len(ins))
+	ok := make([]bool, len(ins))
+	turns := make(chan struct{}, TransformParallel)
+	var running sync.WaitGroup
+	for i, in := range ins {
+		if !in.Rule.Enabled || !in.Rule.Numbered() {
+			continue
+		}
+		turns <- struct{}{}
+		running.Go(func() {
+			defer func() { <-turns }()
+			p, err := e.prepare(ctx, in)
+			prepared[i], ok[i] = p, err == nil
+		})
+	}
+	running.Wait()
+	var claims []bucket.TransformClaim
+	var at []int
+	for i := range ins {
+		if !ok[i] {
+			continue
+		}
+		if claim, needs := prepared[i].claim(); needs {
+			claims, at = append(claims, claim), append(at, i)
+		}
+	}
+	if len(claims) == 0 {
+		return out, nil
+	}
+	numbers, err := e.claimNumbers(ctx, sourceBucket, claims)
+	if err != nil {
+		return nil, fmt.Errorf("transform.NumberInOrder: %w", err)
+	}
+	for j, i := range at {
+		out[i].Number = &TransformNumber{DataID: claims[j].DataID, Item: claims[j].Item, N: numbers[j]}
+	}
+	return out, nil
+}
+
+// finish makes the copy of a prepared application, numbered n when its rule
+// numbers its copies.
+func (e *TransformExecutor) finish(ctx context.Context, p transformPrepared, n uint64) (TransformResult, error) {
+	skipped := func(reason TransformReason) (TransformResult, error) {
+		return TransformResult{Outcome: TransformSkipped, Reason: reason}, nil
+	}
+	in, rule, principal, current := p.in, p.in.Rule, p.principal, p.current
+	target := rule.Target(p.match, in.Bucket, in.Key, current.DataID.String(), n)
+	if target.Key == "" {
+		// A rule Validate accepts always has a target.
+		return TransformResult{}, fmt.Errorf("%w: the rule has no target", domain.ErrIntegrity)
+	}
+	if reason, err := e.subBuckets(ctx, principal, rule, target.SubBuckets); err != nil || reason != "" {
 		if err != nil {
 			return TransformResult{}, err
 		}
@@ -713,36 +1024,73 @@ func (e *TransformExecutor) apply(ctx context.Context, in TransformApply) (Trans
 		return TransformResult{}, err
 	}
 	defer release()
-	targetKey, read := "", false
+	read := false
 	out, err := e.cfg.Objects.copyIfAbsent(ctx, principal, GetInput{Bucket: in.Bucket, Key: in.Key}, e.cfg.Digest,
 		func(source object.Version) (PutInput, error) {
 			read = true
 			if source.DataID != current.DataID {
 				return PutInput{}, errSuperseded
 			}
-			targetKey = rule.TargetKey(item, ext, in.Bucket, in.Key, source.DataID.String())
 			metadata := lineageFree(source.UserMetadata)
 			metadata[bucket.MetaTransformRule] = rule.ID
 			metadata[bucket.MetaSourceVersion] = source.Ref().String()
 			metadata[bucket.MetaSourceName] = bucket.FileName(in.Key)
-			metadata[bucket.MetaSequence] = seq
+			metadata[bucket.MetaSequence] = p.match.Seq
+			if p.numbered {
+				metadata[bucket.MetaCopyID] = rule.CopyID(in.Bucket, in.Key, current.DataID.String())
+			}
 			return PutInput{
-				Bucket: rule.TargetBucket, Key: targetKey,
+				Bucket: rule.TargetBucket, Key: target.Key,
 				ContentType: source.ContentType, ContentEncoding: source.ContentEncoding, ContentDisposition: source.ContentDisposition,
 				ContentLanguage: source.ContentLanguage, CacheControl: source.CacheControl, UserMetadata: metadata,
 			}, nil
 		})
 	switch {
 	case err == nil:
-		return TransformResult{Outcome: TransformCopied, TargetBucket: rule.TargetBucket, TargetKey: targetKey, Copy: out.Version}, nil
+		return TransformResult{Outcome: TransformCopied, TargetBucket: rule.TargetBucket, TargetKey: target.Key, Copy: out.Version}, nil
 	case errors.Is(err, errSuperseded):
 		return skipped(ReasonSourceGone)
 	case !read:
 		return e.refused(err, ReasonSourceGone)
+	case errors.Is(err, domain.ErrPreconditionFailed) && p.numbered:
+		return e.taken(ctx, p, target.Key)
 	case errors.Is(err, domain.ErrPreconditionFailed):
-		return TransformResult{Outcome: TransformAlready, TargetBucket: rule.TargetBucket, TargetKey: targetKey}, nil
+		return TransformResult{Outcome: TransformAlready, TargetBucket: rule.TargetBucket, TargetKey: target.Key}, nil
 	}
 	return e.refused(err, ReasonNoTargetBucket)
+}
+
+// taken judges a numbered copy whose key holds an object (ADR-0049 item 6):
+// already made when that object's lineage names the rule, the source's
+// version and the write (bucket.MetaCopyID), and ReasonTargetTaken
+// otherwise. The object is read as the owner
+// of the rules: one they may not read is ReasonAccessDenied, and one gone
+// since is tried again.
+func (e *TransformExecutor) taken(ctx context.Context, p transformPrepared, key string) (TransformResult, error) {
+	rule := p.in.Rule
+	there, err := e.cfg.Objects.Head(ctx, p.principal, rule.TargetBucket, key)
+	switch {
+	case errors.Is(err, domain.ErrObjectNotFound), errors.Is(err, domain.ErrMethodNotAllowed):
+		return TransformResult{}, fmt.Errorf("%w: the copy's key was emptied while it was written", domain.ErrUnavailable)
+	case err != nil:
+		return e.refused(err, ReasonNoTargetBucket)
+	}
+	ruleID, version, copyID := "", "", ""
+	for key, value := range there.UserMetadata {
+		switch {
+		case strings.EqualFold(key, bucket.MetaTransformRule):
+			ruleID = value
+		case strings.EqualFold(key, bucket.MetaSourceVersion):
+			version = value
+		case strings.EqualFold(key, bucket.MetaCopyID):
+			copyID = value
+		}
+	}
+	want := rule.CopyID(p.in.Bucket, p.in.Key, p.current.DataID.String())
+	if ruleID != rule.ID || version != p.current.Ref().String() || subtle.ConstantTimeCompare([]byte(copyID), []byte(want)) != 1 {
+		return TransformResult{Outcome: TransformSkipped, Reason: ReasonTargetTaken}, nil
+	}
+	return TransformResult{Outcome: TransformAlready, TargetBucket: rule.TargetBucket, TargetKey: key}, nil
 }
 
 // lineageFree returns a copy of a source's user metadata without any key
@@ -752,7 +1100,7 @@ func lineageFree(source map[string]string) map[string]string {
 	metadata := make(map[string]string, len(source)+4)
 	for key, value := range source {
 		lineage := false
-		for _, own := range []string{bucket.MetaTransformRule, bucket.MetaSourceVersion, bucket.MetaSourceName, bucket.MetaSequence} {
+		for _, own := range []string{bucket.MetaTransformRule, bucket.MetaSourceVersion, bucket.MetaSourceName, bucket.MetaSequence, bucket.MetaCopyID} {
 			lineage = lineage || strings.EqualFold(key, own)
 		}
 		if !lineage {
@@ -762,21 +1110,29 @@ func lineageFree(source map[string]string) map[string]string {
 	return metadata
 }
 
-// subBuckets makes sure the target has the sub-buckets a copy of an item
-// goes into (bucket.TransformRule.TargetSubBuckets): the item's - the item,
-// or "<target sub-bucket>/<item>" (ADR-0045) - and with a target prefix or
-// suffix every level of them around it (PLAN Goal AQ). It asks first whether
-// the deepest is there - Albie's "check if the sub bucket exists before you
-// create it" - and uses it as it is, however deep. When it is not, it looks
-// up the rule's target sub-bucket, then each level outermost first down to
-// the first that is missing, and creates that one and every one below it as
-// the owner; one made in between is there all the same. The rule's target
-// sub-bucket is never made: one that is gone is ReasonNoTargetSubBucket. A
-// level deeper than the deployment now allows is ReasonSubBucketTooDeep, and
-// the levels above it, made by then, stay for the next copy. The reason is
-// why it cannot be.
-func (e *TransformExecutor) subBuckets(ctx context.Context, principal iam.Principal, rule bucket.TransformRule, item string) (TransformReason, error) {
-	target, levels := rule.TargetBucket, rule.TargetSubBuckets(item)
+// subBuckets makes sure the target has the sub-buckets a copy goes into
+// (bucket.TransformTarget.SubBuckets, outermost first): the item's - the
+// item, or "<target sub-bucket>/<item>" (ADR-0045) - with a target prefix or
+// suffix every level of them around it (PLAN Goal AQ), or the directories of
+// a template (ADR-0049); none for a template into the target itself. It asks
+// first whether the deepest is there - Albie's "check if the sub bucket
+// exists before you create it" - and uses it as it is, however deep. When it
+// is not, it looks up the rule's target sub-bucket, then each level
+// outermost first down to the first that is missing, and creates that one
+// and every one below it as the owner; one made in between is there all the
+// same. The rule's target sub-bucket is never made: one that is gone is
+// ReasonNoTargetSubBucket. A level deeper than the deployment now allows is
+// ReasonSubBucketTooDeep, and the levels above it, made by then, stay for
+// the next copy. The reason is why it cannot be.
+func (e *TransformExecutor) subBuckets(ctx context.Context, principal iam.Principal, rule bucket.TransformRule, levels []string) (TransformReason, error) {
+	target := rule.TargetBucket
+	if len(levels) == 0 {
+		if rule.TargetSubBucket == "" {
+			return "", nil
+		}
+		// A template into the target sub-bucket itself: it must be there.
+		levels = []string{rule.TargetSubBucket}
+	}
 	_, err := e.cfg.Lookup.GetSubBucket(ctx, target, levels[len(levels)-1])
 	switch {
 	case err == nil:

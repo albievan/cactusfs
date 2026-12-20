@@ -12,6 +12,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/telemetry"
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -168,6 +169,69 @@ func TestTransformStatusIsInstrumented(t *testing.T) {
 	}
 	if !contains(spanNames(recorder), "transform_status.TransformStatus") {
 		t.Errorf("no span transform_status.TransformStatus among %v", spanNames(recorder))
+	}
+	wantNothingOf(t, tel, recorder, "secret")
+}
+
+// numbersOf is a ports.TransformNumbers of functions.
+type numbersOf struct {
+	claim func(ctx context.Context, sourceBucket string, claims []bucket.TransformClaim) ([]uint64, error)
+}
+
+func (n numbersOf) ClaimTransformNumbers(ctx context.Context, sourceBucket string, claims []bucket.TransformClaim) ([]uint64, error) {
+	return n.claim(ctx, sourceBucket, claims)
+}
+
+func (numbersOf) SweepTransformNumbers(context.Context, string, []string, int) (bool, error) {
+	return false, nil
+}
+
+// TestTransformNumbersAreInstrumented (PLAN AS.7, ADR-0049): every claim
+// and sweep of numbers is a span and is counted by result, every number
+// claimed is counted, and neither a bucket, a key, an item nor a rule is a
+// label or an attribute.
+func TestTransformNumbersAreInstrumented(t *testing.T) {
+	t.Parallel()
+	recorder := tracetest.NewSpanRecorder()
+	tel := newTelemetry(t, recorder)
+	numbers := tel.InstrumentTransformNumbers(numbersOf{claim: func(_ context.Context, sourceBucket string, claims []bucket.TransformClaim) ([]uint64, error) {
+		if sourceBucket == "secret-bucket-b" {
+			return nil, fmt.Errorf("%w: secret-bucket-b", domain.ErrUnavailable)
+		}
+		out := make([]uint64, len(claims))
+		for i := range out {
+			out[i] = uint64(i + 1)
+		}
+		return out, nil
+	}})
+	if before := gauges(t, tel)["cactusfs_transform_numbers_claimed_total{}"]; before != 0 {
+		t.Errorf("before anything was claimed: %v", before)
+	}
+	claims := []bucket.TransformClaim{
+		{RuleID: "secret-rule", Item: "secret-item", Key: "secret-key/a", DataID: "x"},
+		{RuleID: "secret-rule", Item: "secret-item", Key: "secret-key/b", DataID: "y"},
+	}
+	if got, err := numbers.ClaimTransformNumbers(t.Context(), "secret-bucket-a", claims); err != nil || len(got) != 2 {
+		t.Fatalf("ClaimTransformNumbers = %v, %v", got, err)
+	}
+	if _, err := numbers.ClaimTransformNumbers(t.Context(), "secret-bucket-b", claims); !errors.Is(err, domain.ErrUnavailable) {
+		t.Fatalf("a claim that fails = %v", err)
+	}
+	if _, err := numbers.SweepTransformNumbers(t.Context(), "secret-bucket-a", []string{"secret-rule"}, 10); err != nil {
+		t.Fatal(err)
+	}
+	if got := gauges(t, tel)["cactusfs_transform_numbers_claimed_total{}"]; got != 2 {
+		t.Errorf("cactusfs_transform_numbers_claimed_total = %v, want 2", got)
+	}
+	metrics := scrape(t, tel)
+	wantEveryMethod(t, metrics, "transform_numbers", methodsOf[ports.TransformNumbers]())
+	for _, want := range []string{
+		"cactusfs_port_calls_total method=ClaimTransformNumbers port=transform_numbers result=ok",
+		"cactusfs_port_calls_total method=ClaimTransformNumbers port=transform_numbers result=error",
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Errorf("metrics lack %q", want)
+		}
 	}
 	wantNothingOf(t, tel, recorder, "secret")
 }

@@ -434,8 +434,16 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"deleteBucketTransformations":   {path: "/buckets/some-bucket/transformations"},
 		"testBucketTransformations":     {path: "/buckets/some-bucket/transformations/test", body: map[string]any{"name": "0231231.jpg"}},
 		"getBucketTransformationStatus": {path: "/buckets/some-bucket/transformations/status"},
-		"startBucketTransformationRun":  {path: "/buckets/some-bucket/transformations/runs", body: map[string]any{}},
-		"listSubBucketPages":            {path: "/buckets/some-bucket/subbucket-pages"},
+		// Name transformations of every version (PLAN AS.8).
+		"putBucketTransformationRules": {path: "/buckets/some-bucket/transformation-rules", body: map[string]any{"rules": []any{map[string]any{
+			"enabled": true, "scope": map[string]any{}, "target": map[string]any{"bucket": "some-bucket"},
+			"pattern": map[string]any{"item_length": 6, "item_class": "digits", "sequence_length": 1, "extension": "required"},
+		}}}},
+		"getBucketTransformationRules":    {path: "/buckets/some-bucket/transformation-rules"},
+		"deleteBucketTransformationRules": {path: "/buckets/some-bucket/transformation-rules"},
+		"testBucketTransformationRules":   {path: "/buckets/some-bucket/transformation-rules/test", body: map[string]any{"name": "0231231.jpg"}},
+		"startBucketTransformationRun":    {path: "/buckets/some-bucket/transformations/runs", body: map[string]any{}},
+		"listSubBucketPages":              {path: "/buckets/some-bucket/subbucket-pages"},
 	}
 }
 
@@ -530,7 +538,10 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 	// unlocking does: with a key they are asked as without one. The
 	// validations of a policy change nothing (ADR-0032), nor does the test
 	// of a name against the name transformations of a bucket (ADR-0044).
-	keyIgnored := []string{"startUpgrade", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations"}
+	keyIgnored := []string{
+		"startUpgrade", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations",
+		"testBucketTransformationRules",
+	}
 	// The calls that are refused for another action than the contract
 	// names for their operation: the first question the use case asks. A
 	// search of all buckets asks first whether the caller may list them.

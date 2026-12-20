@@ -88,7 +88,7 @@ func (o *operations) GetBucketTransformations(ctx context.Context, request api.G
 	if err != nil {
 		return nil, err
 	}
-	current, err := transforms.Get(ctx, who(ctx), request.Bucket)
+	current, err := transforms.GetLegacy(ctx, who(ctx), request.Bucket)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (o *operations) PutBucketTransformations(ctx context.Context, request api.P
 			return nil, fmt.Errorf("%w: target_sub_bucket is a path of 1 to %d segments", domain.ErrInvalidArgument, bucket.MaxSubBucketDepth-1)
 		}
 	}
-	kept, err := transforms.Put(ctx, who(ctx), request.Bucket, transformRulesOf(*request.Body))
+	kept, err := transforms.PutLegacy(ctx, who(ctx), request.Bucket, transformRulesOf(*request.Body))
 	if err != nil {
 		return nil, err
 	}

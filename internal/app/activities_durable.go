@@ -36,6 +36,9 @@ const sweepEvery = 10 * time.Second
 type item struct {
 	seq int
 	key string
+	// numbers are the numbers a Run now claimed for the copies of the
+	// key under its numbered rules, by rule ID (transformrun.go).
+	numbers map[string]*TransformNumber
 }
 
 // watermark follows which items have finished, and moves the cursor and the

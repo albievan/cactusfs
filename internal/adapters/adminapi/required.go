@@ -56,6 +56,10 @@ func requiredFields() map[string][]string {
 		// Name transformations (PLAN AJ.9).
 		"PUT " + BasePath + "/buckets/{bucket}/transformations": {"rules"},
 		patternTestTransformations:                              {"name"},
+
+		// Name transformations of every version (PLAN AS.8).
+		"PUT " + BasePath + "/buckets/{bucket}/transformation-rules": {"rules"},
+		patternTestTransformationRules:                               {"name"},
 	}
 }
 
@@ -82,6 +86,9 @@ func requiredItemFields() map[string]map[string][]string {
 		"PUT " + BasePath + "/buckets/{bucket}/lifecycle":   {"rules": {"enabled"}},
 
 		"PUT " + BasePath + "/buckets/{bucket}/transformations": {"rules": {"enabled", "pattern", "target_bucket"}},
+		// A rule without a scope would be about every key, and nobody would
+		// have said so (PLAN AS.8).
+		"PUT " + BasePath + "/buckets/{bucket}/transformation-rules": {"rules": {"enabled", "scope", "target"}},
 	}
 }
 

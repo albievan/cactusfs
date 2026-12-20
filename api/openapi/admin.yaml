@@ -1239,6 +1239,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketTransformations'
+        '409':
+          description: |
+            The bucket's rules are of version 4 (a name builder, a target template or nested sub-buckets left
+            out, ADR-0049), which this form cannot show: read them with `getBucketTransformationRules` (`code`
+            is `Conflict`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1315,6 +1324,14 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '409':
+          description: |
+            The bucket's rules are of version 4 (ADR-0049), which this form would drop unseen: set them with
+            `putBucketTransformationRules`, or remove them first (`code` is `Conflict`). Nothing was changed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '503':
           description: |
             A member of the cluster is of a release below metadata level 11 and could not apply the rules, or
@@ -1379,6 +1396,157 @@ paths:
                 $ref: '#/components/schemas/TransformTestResults'
         '400':
           description: The name cannot be a key (`code` is `InvalidArgument`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /buckets/{bucket}/transformation-rules:
+    get:
+      operationId: getBucketTransformationRules
+      tags: [buckets]
+      summary: Get the name transformations of a bucket, of every version
+      description: |
+        The bucket's name transformations (ADR-0044, ADR-0049) in the form that carries every rule: those of
+        a pattern (`/transformations`) and those of a name builder, a target template or a scope that leaves
+        nested sub-buckets out. In the order they were given, with who set them and when; a bucket without
+        rules is answered with none and no `owner`.
+      x-cactusfs-action: s3:GetBucketTransformation
+      parameters:
+        - $ref: '#/components/parameters/BucketName'
+      responses:
+        '200':
+          description: The rules, in the order they were given, or that there are none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransformationRules'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: putBucketTransformationRules
+      tags: [buckets]
+      summary: Set the name transformations of a bucket, of every version
+      description: |
+        Replaces the bucket's name transformations with 1 to 100 rules, as `putBucketTransformations` does
+        and with everything it says of IDs, owners, targets, target sub-buckets, target prefixes and
+        suffixes and the depth of sub-buckets. A rule has a `pattern` or a `name` (a name builder), not both.
+
+        **The name builder** (ADR-0049): 1 to 12 parts of the file name's stem, in order, each a fixed number
+        of characters or the rest (one part at most), with a class and a role: the item (once, unless the
+        item is the folder's), a sub-bucket (`{sub1}` to `{sub8}`), the sequence, text that is ignored, or
+        fixed text. "The first 6 characters" is a fixed part before the rest; "the last 3" a fixed part after
+        it. With `item_from` `folder` the item is the sub-bucket below `scope.prefix` the object is in, and
+        the prefix must be empty or end with `/`.
+
+        **The scope**: `scope.prefix` selects the keys; with `exclude_nested` those in sub-buckets below it -
+        or below the item's folder - are left out.
+
+        **The target template** (`target.template`): where below `target.sub_bucket` (or the bucket) a copy
+        goes and what it is called, such as `{sub1}/{item}/{item}_{n:4}.{ext}`. Placeholders: `{item}`,
+        `{seq}`, `{sub1}`..`{sub8}`, `{n}` and `{n:W}` (the copy's number, zero-padded to W digits, 1 to 9),
+        `{uuid}`, and `.{ext}` at the end. Each directory is a sub-bucket created when missing; its own text
+        is `[a-z0-9-]` and never a name Windows reserves. The file name holds `{uuid}`, or `{n}` with `{item}`
+        in the template, each alone between `/`, `_` or `.`. Not with `target.prefix` or `target.suffix`.
+        With `{n}` the copies of each item of the rule are numbered from 1, in the order the objects were
+        written, and those already there in the order of their keys at their first run; a write keeps its
+        number, a new write of a key takes the next, and a number is never given again. A numbered copy
+        whose key holds an object that is not that copy is skipped with `target_taken`.
+
+        A rule with a name builder, a target template or `exclude_nested` needs metadata level 15: while a
+        member of an older release remains, it is refused with 503 and nothing is changed. The change is
+        audited.
+      x-cactusfs-action: s3:PutBucketTransformation
+      parameters:
+        - $ref: '#/components/parameters/BucketName'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransformationRulesPut'
+      responses:
+        '200':
+          description: Set. The rules as they are kept, each with its ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransformationRules'
+        '400':
+          description: |
+            The rules cannot be kept (`code` is `InvalidArgument`, `detail` says why), or the sub-buckets of a
+            rule would be deeper than the deployment allows (`code` is `SubBucketTooDeep`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: |
+            A member of the cluster is of a release below the metadata level a rule needs (11, 12, 14 or 15),
+            or the metadata cannot be changed now (`code` is `ServiceUnavailable`). Nothing was changed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: deleteBucketTransformationRules
+      tags: [buckets]
+      summary: Remove the name transformations of a bucket
+      description: |
+        Removes every name transformation of the bucket, as `deleteBucketTransformations` does. The numbers of
+        its numbered rules are forgotten in the background. The change is audited.
+      x-cactusfs-action: s3:PutBucketTransformation
+      parameters:
+        - $ref: '#/components/parameters/BucketName'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Removed, or there were none.
+        default:
+          $ref: '#/components/responses/Problem'
+  /buckets/{bucket}/transformation-rules/test:
+    post:
+      operationId: testBucketTransformationRules
+      tags: [buckets]
+      summary: Try a name against the rules of a bucket, or against a draft rule
+      description: |
+        Without `rule`, says what each enabled rule of the bucket makes of `name`, as
+        `testBucketTransformations` does, for rules of every version. With `rule`, says what that draft - a
+        rule as it is being built, which is not stored - makes of `name`: the console's live preview, so that
+        no rule is read anywhere but in the server. The draft is judged as saving it would be, but for its
+        target (400 `InvalidArgument` when it could not be kept); it may be disabled and have no `id`.
+        `00000000-0000-8000-8000-000000000000` stands for a copy's UUID and `0` for its number. It reads the
+        rules only: no object is read, and nothing is written. It is authorized as reading the rules is,
+        `s3:GetBucketTransformation` on the bucket.
+
+        `Idempotency-Key` is accepted and has no effect, since nothing is changed. With a session the CSRF
+        token is required, as for every POST.
+      x-cactusfs-action: s3:GetBucketTransformation
+      parameters:
+        - $ref: '#/components/parameters/BucketName'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransformationRulesTestRequest'
+      responses:
+        '200':
+          description: What each enabled rule, or the draft, makes of the name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransformRuleTestResults'
+        '400':
+          description: The name cannot be a key, or the draft could not be kept (`code` is `InvalidArgument`).
           content:
             application/problem+json:
               schema:
@@ -5207,6 +5375,254 @@ components:
           maxItems: 100
           items:
             $ref: '#/components/schemas/TransformTest'
+    NamePart:
+      type: object
+      description: |
+        One part of a file name's stem (ADR-0049): `length` characters, or the rest of the stem with `rest`,
+        of `class`, used as `role`. A literal has `text` and no class.
+      required: [role]
+      properties:
+        length:
+          type: integer
+          minimum: 0
+          maximum: 255
+          description: How many characters the part has; left out, or 0, for the rest and for a literal.
+        rest:
+          type: boolean
+          description: The part takes what the fixed parts leave of the stem, at least one character. One part at most.
+        class:
+          type: string
+          enum: [digits, alnum, any]
+          description: |
+            `digits`; `alnum` - letters and digits, the letters lower-cased; `any` - every character but `/`
+            and control characters, only for a part that is ignored. Left out for a literal.
+        role:
+          type: string
+          enum: [item, sub, seq, ignore, literal]
+          description: |
+            `item` - the item (1 to 63 characters); `sub` - a sub-bucket, `{sub1}` for the first and so on (at
+            most 8); `seq` - the sequence (digits, 1 to 9, once); `ignore`; `literal` - `text`, as it is written.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 16
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: The fixed text of a literal; left out for every other role.
+    NameBuilder:
+      type: object
+      description: |
+        What a file name must be for a rule to copy it, as ordered parts (ADR-0049), in place of a `pattern`.
+        Read in one pass, never as a regular expression.
+      required: [parts, extension]
+      properties:
+        parts:
+          type: array
+          minItems: 1
+          maxItems: 12
+          items:
+            $ref: '#/components/schemas/NamePart'
+        extension:
+          type: string
+          enum: [required, optional, none]
+          description: As a pattern's `extension`.
+        item_from:
+          type: string
+          enum: [name, folder]
+          description: |
+            `name` (left out is the same) - the item is the name's `item` part; `folder` - the item is the
+            sub-bucket below the scope's prefix the object is in, and no part is the item.
+    TransformScope:
+      type: object
+      description: Which keys of the bucket a rule is about.
+      properties:
+        prefix:
+          type: string
+          maxLength: 1024
+          description: The keys the rule is about. Left out, or empty, every key of the bucket.
+        exclude_nested:
+          type: boolean
+          description: |
+            Leaves out the keys in sub-buckets below the prefix - or below the item's folder. Needs metadata
+            level 15.
+    TransformTarget:
+      type: object
+      description: Where the copies of a rule go.
+      required: [bucket]
+      properties:
+        bucket:
+          type: string
+          minLength: 3
+          maxLength: 63
+          description: The bucket the copies go to; it may be the bucket itself.
+        sub_bucket:
+          type: string
+          minLength: 1
+          maxLength: 895
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?){0,13}$'
+          description: The sub-bucket the copies go into, as `target_sub_bucket` (ADR-0045); never created.
+        prefix:
+          type: string
+          maxLength: 957
+          pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$'
+          description: Sub-buckets before the item, as `target_prefix` (PLAN Goal AQ); not with `template`.
+        suffix:
+          type: string
+          maxLength: 957
+          pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$'
+          description: Sub-buckets after the item, as `target_suffix` (PLAN Goal AQ); not with `template`.
+        template:
+          type: string
+          maxLength: 1024
+          description: |
+            Where below `sub_bucket` a copy goes and what it is called (ADR-0049), such as
+            `{sub1}/{item}/{item}_{n:4}.{ext}`; left out, `[<prefix>/]<item>[/<suffix>]/<uuid>.<extension>`.
+            Needs metadata level 15.
+    TransformRuleV2:
+      type: object
+      description: |
+        One name transformation of any version (ADR-0044, ADR-0049): each object of `scope` whose file name
+        fits `pattern` or `name` is copied into `target`.
+      required: [enabled, scope, target]
+      properties:
+        id:
+          $ref: '#/components/schemas/TransformRuleID'
+        label:
+          type: string
+          maxLength: 128
+          description: What the rule is called, for people - at most 128 bytes of text.
+        enabled:
+          type: boolean
+          description: Whether the rule is carried out.
+        scope:
+          $ref: '#/components/schemas/TransformScope'
+        pattern:
+          $ref: '#/components/schemas/NamePattern'
+        name:
+          $ref: '#/components/schemas/NameBuilder'
+        target:
+          $ref: '#/components/schemas/TransformTarget'
+        numbered:
+          type: boolean
+          readOnly: true
+          description: Whether the rule numbers its copies (its template holds `{n}`); in answers only.
+    TransformationRules:
+      type: object
+      description: |
+        The name transformations of a bucket, of every version, in the order they were given; none is an
+        empty list, without `owner` and `set_at`.
+      required: [rules, version]
+      properties:
+        version:
+          type: integer
+          readOnly: true
+          description: |
+            The version of the bucket's document of rules (1 to 4): 4 when a rule has a name builder, a target
+            template or `exclude_nested`, and the rules can then be read only here.
+        rules:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/TransformRuleV2'
+        owner:
+          $ref: '#/components/schemas/TransformOwner'
+        set_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: When the rules were set.
+    TransformationRulesPut:
+      type: object
+      description: What the name transformations of a bucket are to be. To have none, remove them.
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/TransformRuleV2'
+    TransformationRulesTestRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: A key, or a bare file name, to try.
+        rule:
+          $ref: '#/components/schemas/TransformRuleV2'
+    TransformRuleTest:
+      type: object
+      description: What one rule, or the draft, makes of the name tried.
+      required: [target_bucket, matched, numbered]
+      properties:
+        rule_id:
+          $ref: '#/components/schemas/TransformRuleID'
+        label:
+          type: string
+        target_bucket:
+          type: string
+        target_sub_bucket:
+          type: string
+        target_template:
+          type: string
+        numbered:
+          type: boolean
+          description: Whether the rule numbers its copies.
+        matched:
+          type: boolean
+          description: Whether the rule would copy an object of this name.
+        item:
+          type: string
+          description: When it matched, the item.
+        sequence:
+          type: string
+          description: When it matched, the sequence; empty for none.
+        extension:
+          type: string
+          description: When it matched, the extension, without its dot; empty for none.
+        subs:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+          description: When it matched, the sub-buckets the name builder took, `{sub1}` first.
+        number:
+          type: integer
+          format: int64
+          minimum: 0
+          description: When it matched and the rule numbers its copies, `0`, which stands for the copy's number.
+        target_key:
+          type: string
+          description: |
+            When it matched, the copy's key, with `00000000-0000-8000-8000-000000000000` for its UUID and `0`
+            for its number.
+        reason:
+          type: string
+          description: |
+            When it did not match, why: `prefix` - the key is not under the scope's prefix; `scope` - the scope
+            leaves it out (a nested sub-bucket, or no folder for the item); `pattern` - the file name does not
+            fit. More reasons may be added; a client shows one it does not know as it is.
+          x-extensible-enum: [prefix, scope, pattern]
+        warnings:
+          type: array
+          items:
+            type: string
+          description: |
+            When it matched, what may not go as hoped: `windows_reserved` - a segment of the copy's key is a
+            name Windows reserves (a folder's item named `aux`), which cannot be exported to a share Windows
+            reads. More may be added; a client shows one it does not know as it is.
+          x-extensible-enum: [windows_reserved]
+    TransformRuleTestResults:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/TransformRuleTest'
     TransformSkip:
       type: object
       required: [reason, count]
@@ -5227,9 +5643,10 @@ components:
             sub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's
             sub-bucket, or a level of the rule's target prefix or suffix, would be deeper than the deployment
             allows now; `too_large` - the object is larger than
-            the upload limit of the rules' owner (ADR-0046). More reasons may be added; a client shows one it
+            the upload limit of the rules' owner (ADR-0046); `target_taken` - a numbered copy's key holds an
+            object that is not that copy, which is never overwritten (ADR-0049). More reasons may be added; a client shows one it
             does not know as it is.
-          x-extensible-enum: [no_match, owner_gone, access_denied, no_target_bucket, quota, sse_c, transform_output, source_gone, replica, rejected, gave_up, no_target_sub_bucket, sub_bucket_too_deep, too_large]
+          x-extensible-enum: [no_match, owner_gone, access_denied, no_target_bucket, quota, sse_c, transform_output, source_gone, replica, rejected, gave_up, no_target_sub_bucket, sub_bucket_too_deep, too_large, target_taken]
         count:
           type: integer
           format: int64

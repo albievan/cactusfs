@@ -147,18 +147,23 @@ const (
 // name transformations of a bucket (ADR-0044): it changes nothing.
 const patternTestTransformations = "POST " + BasePath + "/buckets/{bucket}/transformations/test"
 
+// patternTestTransformationRules is the test of a name against the rules of
+// every version, or a draft rule (ADR-0049).
+const patternTestTransformationRules = "POST " + BasePath + "/buckets/{bucket}/transformation-rules/test"
+
 // keyIgnored are the operations that take Idempotency-Key and do nothing
 // with it, as signing in does: unlocking a session and starting an upgrade,
 // whose bodies hold a password (patternUnlock, patternUpgrade), and the
 // validations of a policy, which change nothing and so have nothing to
 // keep an answer of (ADR-0032), and the test of a name against the name
-// transformations of a bucket, which changes nothing either (ADR-0044).
+// transformations of a bucket, which changes nothing either (ADR-0044), nor
+// does that of the rules of every version or of a draft (ADR-0049).
 // Each is carried out again whatever key it comes with, and nothing of it is
 // reserved.
 func keyIgnored(pattern string) bool {
 	switch pattern {
 	case patternUnlock, patternUpgrade, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy,
-		patternTestTransformations:
+		patternTestTransformations, patternTestTransformationRules:
 		return true
 	}
 	return false

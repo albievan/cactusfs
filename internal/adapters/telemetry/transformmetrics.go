@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/albievan/cactusfs/internal/app"
+	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -32,15 +33,16 @@ func transformReasons() []string {
 		string(app.ReasonNoMatch), string(app.ReasonOwnerGone), string(app.ReasonAccessDenied), string(app.ReasonNoTargetBucket),
 		string(app.ReasonNoTargetSubBucket), string(app.ReasonSubBucketTooDeep), string(app.ReasonQuota), string(app.ReasonTooLarge),
 		string(app.ReasonSSEC), string(app.ReasonTransformOutput), string(app.ReasonReplica),
-		string(app.ReasonSourceGone), string(app.ReasonRejected), string(app.ReasonGaveUp),
+		string(app.ReasonSourceGone), string(app.ReasonRejected), string(app.ReasonGaveUp), string(app.ReasonTargetTaken),
 	}
 }
 
 // transformMetrics are the counter of the copies, every series there from
 // the start, and the gauge of the node that leads.
 type transformMetrics struct {
-	copies *prometheus.CounterVec
-	gauges *transformGauges
+	copies  *prometheus.CounterVec
+	claimed prometheus.Counter
+	gauges  *transformGauges
 }
 
 func newTransformMetrics(timeout time.Duration) *transformMetrics {
@@ -49,6 +51,10 @@ func newTransformMetrics(timeout time.Duration) *transformMetrics {
 			Name: "cactusfs_transform_copies_total",
 			Help: "What the name transformations this node applied came to, from the outbox while it led the metadata group and from the runs it ran, by outcome (copied, already, skipped, failed) and, of skipped, the reason; no bucket, key or rule is named.",
 		}, []string{"outcome", "reason"}),
+		claimed: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "cactusfs_transform_numbers_claimed_total",
+			Help: "Numbers this node claimed for the copies of numbered transformation rules (ADR-0049), each answer of a claim counted once, a number claimed again for the same write included; no bucket, key or rule is named.",
+		}),
 		gauges: newTransformGauges(timeout),
 	}
 	for _, outcome := range transformOutcomes() {
@@ -62,7 +68,7 @@ func newTransformMetrics(timeout time.Duration) *transformMetrics {
 
 // collectors returns what is registered.
 func (m *transformMetrics) collectors() []prometheus.Collector {
-	return []prometheus.Collector{m.copies, m.gauges}
+	return []prometheus.Collector{m.copies, m.claimed, m.gauges}
 }
 
 // ObserveTransform counts what an attempt at a rule came to
@@ -175,4 +181,41 @@ func (s *transformStatus) TransformStatus(ctx context.Context, bucketName string
 	status, err := s.next.TransformStatus(ctx, bucketName)
 	done(err)
 	return status, err
+}
+
+// InstrumentTransformNumbers returns next wrapped so that every claim and
+// sweep of the numbers of numbered copies is traced and counted, and every
+// number claimed is counted in cactusfs_transform_numbers_claimed_total.
+// Neither the bucket nor a key, an item or a rule is a label or an
+// attribute.
+func (t *Telemetry) InstrumentTransformNumbers(next ports.TransformNumbers) ports.TransformNumbers {
+	return &transformNumbers{t: t, next: next}
+}
+
+type transformNumbers struct {
+	t    *Telemetry
+	next ports.TransformNumbers
+}
+
+const portTransformNumbers = "transform_numbers"
+
+func (*transformNumbers) instrumented() {}
+
+// ClaimTransformNumbers implements ports.TransformNumbers.
+func (n *transformNumbers) ClaimTransformNumbers(ctx context.Context, sourceBucket string, claims []bucket.TransformClaim) ([]uint64, error) {
+	ctx, done := n.t.call(ctx, portTransformNumbers, "ClaimTransformNumbers")
+	numbers, err := n.next.ClaimTransformNumbers(ctx, sourceBucket, claims)
+	done(err)
+	if err == nil {
+		n.t.transform.claimed.Add(float64(len(numbers)))
+	}
+	return numbers, err
+}
+
+// SweepTransformNumbers implements ports.TransformNumbers.
+func (n *transformNumbers) SweepTransformNumbers(ctx context.Context, sourceBucket string, keepRuleIDs []string, limit int) (bool, error) {
+	ctx, done := n.t.call(ctx, portTransformNumbers, "SweepTransformNumbers")
+	more, err := n.next.SweepTransformNumbers(ctx, sourceBucket, keepRuleIDs, limit)
+	done(err)
+	return more, err
 }

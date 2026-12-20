@@ -13,6 +13,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/object"
 )
 
 // transformItemTimeout bounds the copies of one object of a Run now, by
@@ -235,7 +236,7 @@ func (s *ActivityService) transformOne(ctx context.Context, r *run, it item) {
 		}
 	}()
 	for _, rule := range job.apply {
-		result, err := s.cfg.Transforms.Apply(itemCtx, TransformApply{Bucket: r.a.Bucket, Key: it.key, Rules: job.rules, Rule: rule})
+		result, err := s.cfg.Transforms.Apply(itemCtx, TransformApply{Bucket: r.a.Bucket, Key: it.key, Rules: job.rules, Rule: rule, Number: it.numbers[rule.ID]})
 		switch {
 		case err != nil && r.ctx.Err() != nil:
 			// Stopped: neither dealt with nor refused.
@@ -268,6 +269,53 @@ func (s *ActivityService) transformOne(ctx context.Context, r *run, it item) {
 	if ownerGone {
 		r.stop(activity.StateFailed, "the owner of the rules can no longer make copies", "")
 	}
+}
+
+// transformNumbers claims, for a page of a Run now, the numbers of the
+// copies its numbered rules make, in the order of the page's keys
+// (ADR-0049 item 5), and returns them by object and rule ID: the objects
+// already there are numbered in key order at their first run, and a copy
+// numbered before keeps its number. A run that is not one of
+// transformations, or has no numbered rule, claims nothing. A claim that
+// fails stops the run - its copies would be numbered out of order - and
+// reports false; so does a run stopped meanwhile.
+func (s *ActivityService) transformNumbers(ctx context.Context, r *run, objects []object.Version) ([]map[string]*TransformNumber, bool) {
+	numbers := make([]map[string]*TransformNumber, len(objects))
+	job := r.transform
+	numberer, ok := s.cfg.Transforms.(TransformNumberer)
+	if r.a.Kind != activity.KindTransformRun || job == nil || !ok {
+		return numbers, true
+	}
+	var ins []TransformApply
+	var at []int
+	for i, v := range objects {
+		for _, rule := range job.apply {
+			if rule.Numbered() {
+				ins = append(ins, TransformApply{Bucket: r.a.Bucket, Key: v.Key, Rules: job.rules, Rule: rule})
+				at = append(at, i)
+			}
+		}
+	}
+	if len(ins) == 0 {
+		return numbers, true
+	}
+	numbered, err := numberer.NumberInOrder(ctx, r.a.Bucket, ins)
+	if err != nil {
+		if r.ctx.Err() == nil {
+			r.stop(activity.StateFailed, "the numbers of the copies could not be claimed: "+transformErrorKind(err), "")
+		}
+		return nil, false
+	}
+	for j, in := range numbered {
+		if in.Number == nil {
+			continue
+		}
+		if numbers[at[j]] == nil {
+			numbers[at[j]] = map[string]*TransformNumber{}
+		}
+		numbers[at[j]][in.Rule.ID] = in.Number
+	}
+	return numbers, true
 }
 
 // auditTransformRunEnd records the end of a Run now.

@@ -423,9 +423,13 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		// is there, and whose items are no deeper than the setting.
 		SubBuckets: subBucketStore, SubBucketSettings: subBucketSettingsStore,
 	})
+	// The numbers of numbered copies (ADR-0049) are claimed through Raft:
+	// the same write keeps its number under every leader.
+	transformNumbers := n.telemetry.InstrumentTransformNumbers(n.meta)
 	n.transformer, err = app.NewTransformExecutor(app.TransformExecutorConfig{
 		Objects: n.objects, SubBuckets: n.subBuckets, Lookup: subBucketStore, IAM: identities, Sessions: sessionStore,
 		RootKey: rootKey, Governor: n.governor, Clock: n.clock, Digest: s3api.ETagDigest, OnOutcome: n.telemetry.ObserveTransform,
+		Numbers: transformNumbers,
 	})
 	if err != nil {
 		return err
@@ -548,8 +552,9 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		AuditExport: app.NewAuditExporter(app.AuditExporterConfig{Trail: trail, Publishers: n.publishers}),
 		// The name transformations of buckets, applied to their new objects
 		// from the cursors t:<bucket> (ADR-0044).
+		// The numbers of rules removed are swept by the leader (ADR-0049).
 		Transforms: &app.TransformDeliveryConfig{
-			Rules: meta, Applier: n.transformer, OnGaveUp: n.telemetry.ObserveTransformGaveUp,
+			Rules: meta, Applier: n.transformer, OnGaveUp: n.telemetry.ObserveTransformGaveUp, Numbers: transformNumbers,
 		},
 	})
 	n.delivering.Store(n.delivery)

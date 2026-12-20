@@ -308,6 +308,46 @@ func TestTransformTarget(t *testing.T) {
 	if broken.Numbered() || !reflect.DeepEqual(broken.Target(bucket.TransformMatch{Item: "a"}, "photos", "k", dataID, 1), bucket.TransformTarget{}) {
 		t.Errorf("a broken template: numbered %v", broken.Numbered())
 	}
+	// CopyID is the UUID Target names the copy by.
+	if id := legacy.CopyID("photos", "incoming/0231231.jpg", dataID); !strings.HasSuffix(legacy.Target(m, "photos", "incoming/0231231.jpg", dataID, 0).Key, "/"+id+".jpg") {
+		t.Errorf("CopyID = %q", id)
+	}
+	// TargetNamed is Target with the UUID given.
+	fm, _ := flat.Match("in/023123ABC.png")
+	if got := flat.TargetNamed(fm, "00000000-0000-8000-8000-000000000000", 0); got.Key != "abc/00000000-0000-8000-8000-000000000000.png" {
+		t.Errorf("TargetNamed = %+v", got)
+	}
+}
+
+// TestTargetDepth: how deep the deepest sub-bucket a copy goes into is,
+// from the target bucket, for the layout of the rules before and for a
+// template.
+func TestTargetDepth(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		rule bucket.TransformRule
+		want int
+	}{
+		{"the item alone", bucket.TransformRule{ID: ruleID, Pattern: albie, TargetBucket: "items"}, 1},
+		{
+			"a target sub-bucket, prefix and suffix",
+			bucket.TransformRule{ID: ruleID, Pattern: albie, TargetBucket: "items", TargetSubBucket: "a/b", TargetPrefix: "north", TargetSuffix: "photos"},
+			5,
+		},
+		{"a template into the target itself", bucket.TransformRule{ID: ruleID, Pattern: albie, TargetBucket: "items", TargetTemplate: "{item}_{n}.{ext}"}, 0},
+		{
+			"a template of two directories under a target sub-bucket",
+			bucket.TransformRule{ID: ruleID, Name: &fromTheFolder, TargetBucket: "items", TargetSubBucket: "out", TargetTemplate: "x/{item}/{item}_{n}.{ext}"},
+			3,
+		},
+		{"a template that cannot be parsed", bucket.TransformRule{ID: ruleID, Pattern: albie, TargetBucket: "items", TargetSubBucket: "out", TargetTemplate: "{nope}"}, 1},
+	}
+	for _, tt := range tests {
+		if got := tt.rule.TargetDepth(); got != tt.want {
+			t.Errorf("%s: TargetDepth = %d, want %d", tt.name, got, tt.want)
+		}
+	}
 }
 
 func TestTransformClaimValidate(t *testing.T) {

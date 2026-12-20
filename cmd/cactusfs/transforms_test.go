@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -332,5 +333,70 @@ func TestANodeGivesTransformsTimeToCopyLargeObjects(t *testing.T) {
 	}
 	if got := n.delivery.AttemptTimeout(delivery.ConsumerNotification, delivery.Item{Size: 10 << 30}); got != base {
 		t.Errorf("an attempt at a notification of 10 GiB has %s, want %s", got, base)
+	}
+}
+
+// TestANodeWiresNumberedTransformations (PLAN AS.9, ADR-0049): a node gives
+// its executor and its delivery worker the numbers of the metadata, so new
+// objects are copied with numbers in the order they were written, the
+// numbers are counted in the metrics, and a run over the objects there are
+// finds every copy made.
+func TestANodeWiresNumberedTransformations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := nodeConfig(t.TempDir())
+	n := mustStart(t, cfg).node
+	root := rootOf(t, n)
+	for _, name := range []string{"photos", "items"} {
+		if err := n.buckets.Create(ctx, root, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rule := bucket.TransformRule{
+		Label: "numbered", Enabled: true, Prefix: "in/", TargetBucket: "items", TargetTemplate: "{item}/{item}_{n:3}.{ext}",
+		Name: &bucket.NameBuilder{
+			Parts:     []bucket.NamePart{{Rest: true, Class: bucket.CharAny, Role: bucket.RoleIgnore}},
+			Extension: bucket.ExtensionOptional, ItemFrom: bucket.ItemFromFolder,
+		},
+	}
+	if _, err := n.transforms.Put(ctx, root, "photos", []bucket.TransformRule{rule}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	n.startBackground(ctx, cfg)
+	for _, name := range []string{"z.jpg", "a.jpg", "m.jpg"} {
+		if _, err := n.objects.Put(ctx, root, app.PutInput{Bucket: "photos", Key: "in/box-1/" + name, Body: strings.NewReader(name), Size: int64(len(name))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := copiesIn(ctx, t, n, root, "items", 3)
+	want := []string{"box-1/box-1_001.jpg", "box-1/box-1_002.jpg", "box-1/box-1_003.jpg"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("the target holds %v, want %v", keys, want)
+	}
+	for i, name := range []string{"z.jpg", "a.jpg", "m.jpg"} {
+		v, err := n.objects.Head(ctx, root, "items", want[i])
+		if err != nil || v.UserMetadata[bucket.MetaSourceName] != name {
+			t.Errorf("%s holds the copy of %q, want %q (%v)", want[i], v.UserMetadata[bucket.MetaSourceName], name, err)
+		}
+	}
+	if got := samples(t, n.telemetry)["cactusfs_transform_numbers_claimed_total{}"]; got < 3 {
+		t.Errorf("cactusfs_transform_numbers_claimed_total = %v, want at least 3", got)
+	}
+	run, err := n.activities.StartTransformRun(ctx, root, app.TransformRunInput{Bucket: "photos"})
+	if err != nil {
+		t.Fatalf("StartTransformRun: %v", err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for !run.State.Final() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run is still %+v", run.Activity)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if run, err = n.activities.Get(ctx, root, run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if run.Copied != 0 || run.Already != 3 {
+		t.Errorf("the run copied %d and found %d copied, want 0 and 3", run.Copied, run.Already)
 	}
 }

@@ -136,8 +136,14 @@ Need 4's shared drive is ADR-0050.
    most 100 claims), not the rules. "1 to the number of objects" cannot be kept dense
    without renaming files already exported.
 6. **A taken name.** `{n}` names can be predicted. A numbered copy whose key is taken
-   counts `already` only when the object there carries the rule's ID and the source's
-   version in its lineage; otherwise it is skipped as `target_taken` (open question 100).
+   counts `already` only when the object there carries the rule's ID, the source's
+   version and the copy's ID in its lineage; otherwise it is skipped as `target_taken`
+   (open question 100). Decided while it was built (AS.7): a numbered copy carries
+   `cactusfs-copy-id`, the UUID the copy would have had (`TransformRule.CopyID`, made from
+   the write's data ID, which is never shown), compared in constant time - in a bucket that
+   keeps no versions every source version is `null`, and the rule's ID and the version
+   alone could be forged by whoever may write to the target. Copies of rules that do not
+   number keep their lineage as before.
 7. **Document version 4 and entry schema 15.** A rule with `name`, `target_template` or
    `exclude_nested` makes a transformations document of version 4, accepted only at
    metadata level 15 (503 `BelowLevelError` below it); without them documents stay at
@@ -150,7 +156,13 @@ Need 4's shared drive is ADR-0050.
    DELETE, `POST .../test` with a draft rule) carries rules of every version; the old
    `/transformations` keeps its schema - `pattern` stays required there - and answers 409
    for a set of version 4. The console's live preview asks the server with a draft rule,
-   so no matching lives in the frontend (open question 99).
+   so no matching lives in the frontend (open question 99). Built (AS.8): the old GET and
+   PUT answer 409 `Conflict` when the stored rules are of version 4 (the PUT, because a
+   client of the old form would drop them unseen); its DELETE and test are unchanged. The
+   test of the new resource answers `TransformRuleTest`, with `subs`, `number` (0, a
+   placeholder), `numbered`, the reason `scope` (a key under the prefix its scope leaves
+   out) and the warning `windows_reserved`; a draft is judged by `Validate` but for its
+   target, which only a PUT asks about.
 9. **What is unchanged:** the single authorizer, the owner as principal, `if_absent`, the
    write path, and the reasons of ADR-0044.
 10. **No new event, flag or port of the server** beyond `ports.TransformNumbers`.

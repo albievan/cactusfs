@@ -751,6 +751,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/buckets/{bucket}/transformation-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the name transformations of a bucket, of every version
+         * @description The bucket's name transformations (ADR-0044, ADR-0049) in the form that carries every rule: those of
+         *     a pattern (`/transformations`) and those of a name builder, a target template or a scope that leaves
+         *     nested sub-buckets out. In the order they were given, with who set them and when; a bucket without
+         *     rules is answered with none and no `owner`.
+         */
+        get: operations["getBucketTransformationRules"];
+        /**
+         * Set the name transformations of a bucket, of every version
+         * @description Replaces the bucket's name transformations with 1 to 100 rules, as `putBucketTransformations` does
+         *     and with everything it says of IDs, owners, targets, target sub-buckets, target prefixes and
+         *     suffixes and the depth of sub-buckets. A rule has a `pattern` or a `name` (a name builder), not both.
+         *
+         *     **The name builder** (ADR-0049): 1 to 12 parts of the file name's stem, in order, each a fixed number
+         *     of characters or the rest (one part at most), with a class and a role: the item (once, unless the
+         *     item is the folder's), a sub-bucket (`{sub1}` to `{sub8}`), the sequence, text that is ignored, or
+         *     fixed text. "The first 6 characters" is a fixed part before the rest; "the last 3" a fixed part after
+         *     it. With `item_from` `folder` the item is the sub-bucket below `scope.prefix` the object is in, and
+         *     the prefix must be empty or end with `/`.
+         *
+         *     **The scope**: `scope.prefix` selects the keys; with `exclude_nested` those in sub-buckets below it -
+         *     or below the item's folder - are left out.
+         *
+         *     **The target template** (`target.template`): where below `target.sub_bucket` (or the bucket) a copy
+         *     goes and what it is called, such as `{sub1}/{item}/{item}_{n:4}.{ext}`. Placeholders: `{item}`,
+         *     `{seq}`, `{sub1}`..`{sub8}`, `{n}` and `{n:W}` (the copy's number, zero-padded to W digits, 1 to 9),
+         *     `{uuid}`, and `.{ext}` at the end. Each directory is a sub-bucket created when missing; its own text
+         *     is `[a-z0-9-]` and never a name Windows reserves. The file name holds `{uuid}`, or `{n}` with `{item}`
+         *     in the template, each alone between `/`, `_` or `.`. Not with `target.prefix` or `target.suffix`.
+         *     With `{n}` the copies of each item of the rule are numbered from 1, in the order the objects were
+         *     written, and those already there in the order of their keys at their first run; a write keeps its
+         *     number, a new write of a key takes the next, and a number is never given again. A numbered copy
+         *     whose key holds an object that is not that copy is skipped with `target_taken`.
+         *
+         *     A rule with a name builder, a target template or `exclude_nested` needs metadata level 15: while a
+         *     member of an older release remains, it is refused with 503 and nothing is changed. The change is
+         *     audited.
+         */
+        put: operations["putBucketTransformationRules"];
+        post?: never;
+        /**
+         * Remove the name transformations of a bucket
+         * @description Removes every name transformation of the bucket, as `deleteBucketTransformations` does. The numbers of
+         *     its numbered rules are forgotten in the background. The change is audited.
+         */
+        delete: operations["deleteBucketTransformationRules"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/buckets/{bucket}/transformation-rules/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try a name against the rules of a bucket, or against a draft rule
+         * @description Without `rule`, says what each enabled rule of the bucket makes of `name`, as
+         *     `testBucketTransformations` does, for rules of every version. With `rule`, says what that draft - a
+         *     rule as it is being built, which is not stored - makes of `name`: the console's live preview, so that
+         *     no rule is read anywhere but in the server. The draft is judged as saving it would be, but for its
+         *     target (400 `InvalidArgument` when it could not be kept); it may be disabled and have no `id`.
+         *     `00000000-0000-8000-8000-000000000000` stands for a copy's UUID and `0` for its number. It reads the
+         *     rules only: no object is read, and nothing is written. It is authorized as reading the rules is,
+         *     `s3:GetBucketTransformation` on the bucket.
+         *
+         *     `Idempotency-Key` is accepted and has no effect, since nothing is changed. With a session the CSRF
+         *     token is required, as for every POST.
+         */
+        post: operations["testBucketTransformationRules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/buckets/{bucket}/transformations/status": {
         parameters: {
             query?: never;
@@ -2855,6 +2944,164 @@ export interface components {
         TransformTestResults: {
             results: components["schemas"]["TransformTest"][];
         };
+        /**
+         * @description One part of a file name's stem (ADR-0049): `length` characters, or the rest of the stem with `rest`,
+         *     of `class`, used as `role`. A literal has `text` and no class.
+         */
+        NamePart: {
+            /** @description How many characters the part has; left out, or 0, for the rest and for a literal. */
+            length?: number;
+            /** @description The part takes what the fixed parts leave of the stem, at least one character. One part at most. */
+            rest?: boolean;
+            /**
+             * @description `digits`; `alnum` - letters and digits, the letters lower-cased; `any` - every character but `/`
+             *     and control characters, only for a part that is ignored. Left out for a literal.
+             * @enum {string}
+             */
+            class?: "digits" | "alnum" | "any";
+            /**
+             * @description `item` - the item (1 to 63 characters); `sub` - a sub-bucket, `{sub1}` for the first and so on (at
+             *     most 8); `seq` - the sequence (digits, 1 to 9, once); `ignore`; `literal` - `text`, as it is written.
+             * @enum {string}
+             */
+            role: "item" | "sub" | "seq" | "ignore" | "literal";
+            /** @description The fixed text of a literal; left out for every other role. */
+            text?: string;
+        };
+        /**
+         * @description What a file name must be for a rule to copy it, as ordered parts (ADR-0049), in place of a `pattern`.
+         *     Read in one pass, never as a regular expression.
+         */
+        NameBuilder: {
+            parts: components["schemas"]["NamePart"][];
+            /**
+             * @description As a pattern's `extension`.
+             * @enum {string}
+             */
+            extension: "required" | "optional" | "none";
+            /**
+             * @description `name` (left out is the same) - the item is the name's `item` part; `folder` - the item is the
+             *     sub-bucket below the scope's prefix the object is in, and no part is the item.
+             * @enum {string}
+             */
+            item_from?: "name" | "folder";
+        };
+        /** @description Which keys of the bucket a rule is about. */
+        TransformScope: {
+            /** @description The keys the rule is about. Left out, or empty, every key of the bucket. */
+            prefix?: string;
+            /**
+             * @description Leaves out the keys in sub-buckets below the prefix - or below the item's folder. Needs metadata
+             *     level 15.
+             */
+            exclude_nested?: boolean;
+        };
+        /** @description Where the copies of a rule go. */
+        TransformTarget: {
+            /** @description The bucket the copies go to; it may be the bucket itself. */
+            bucket: string;
+            /** @description The sub-bucket the copies go into, as `target_sub_bucket` (ADR-0045); never created. */
+            sub_bucket?: string;
+            /** @description Sub-buckets before the item, as `target_prefix` (PLAN Goal AQ); not with `template`. */
+            prefix?: string;
+            /** @description Sub-buckets after the item, as `target_suffix` (PLAN Goal AQ); not with `template`. */
+            suffix?: string;
+            /**
+             * @description Where below `sub_bucket` a copy goes and what it is called (ADR-0049), such as
+             *     `{sub1}/{item}/{item}_{n:4}.{ext}`; left out, `[<prefix>/]<item>[/<suffix>]/<uuid>.<extension>`.
+             *     Needs metadata level 15.
+             */
+            template?: string;
+        };
+        /**
+         * @description One name transformation of any version (ADR-0044, ADR-0049): each object of `scope` whose file name
+         *     fits `pattern` or `name` is copied into `target`.
+         */
+        TransformRuleV2: {
+            id?: components["schemas"]["TransformRuleID"];
+            /** @description What the rule is called, for people - at most 128 bytes of text. */
+            label?: string;
+            /** @description Whether the rule is carried out. */
+            enabled: boolean;
+            scope: components["schemas"]["TransformScope"];
+            pattern?: components["schemas"]["NamePattern"];
+            name?: components["schemas"]["NameBuilder"];
+            target: components["schemas"]["TransformTarget"];
+            /** @description Whether the rule numbers its copies (its template holds `{n}`); in answers only. */
+            readonly numbered?: boolean;
+        };
+        /**
+         * @description The name transformations of a bucket, of every version, in the order they were given; none is an
+         *     empty list, without `owner` and `set_at`.
+         */
+        TransformationRules: {
+            /**
+             * @description The version of the bucket's document of rules (1 to 4): 4 when a rule has a name builder, a target
+             *     template or `exclude_nested`, and the rules can then be read only here.
+             */
+            readonly version: number;
+            rules: components["schemas"]["TransformRuleV2"][];
+            owner?: components["schemas"]["TransformOwner"];
+            /**
+             * Format: date-time
+             * @description When the rules were set.
+             */
+            readonly set_at?: string;
+        };
+        /** @description What the name transformations of a bucket are to be. To have none, remove them. */
+        TransformationRulesPut: {
+            rules: components["schemas"]["TransformRuleV2"][];
+        };
+        TransformationRulesTestRequest: {
+            /** @description A key, or a bare file name, to try. */
+            name: string;
+            rule?: components["schemas"]["TransformRuleV2"];
+        };
+        /** @description What one rule, or the draft, makes of the name tried. */
+        TransformRuleTest: {
+            rule_id?: components["schemas"]["TransformRuleID"];
+            label?: string;
+            target_bucket: string;
+            target_sub_bucket?: string;
+            target_template?: string;
+            /** @description Whether the rule numbers its copies. */
+            numbered: boolean;
+            /** @description Whether the rule would copy an object of this name. */
+            matched: boolean;
+            /** @description When it matched, the item. */
+            item?: string;
+            /** @description When it matched, the sequence; empty for none. */
+            sequence?: string;
+            /** @description When it matched, the extension, without its dot; empty for none. */
+            extension?: string;
+            /** @description When it matched, the sub-buckets the name builder took, `{sub1}` first. */
+            subs?: string[];
+            /**
+             * Format: int64
+             * @description When it matched and the rule numbers its copies, `0`, which stands for the copy's number.
+             */
+            number?: number;
+            /**
+             * @description When it matched, the copy's key, with `00000000-0000-8000-8000-000000000000` for its UUID and `0`
+             *     for its number.
+             */
+            target_key?: string;
+            /**
+             * @description When it did not match, why: `prefix` - the key is not under the scope's prefix; `scope` - the scope
+             *     leaves it out (a nested sub-bucket, or no folder for the item); `pattern` - the file name does not
+             *     fit. More reasons may be added; a client shows one it does not know as it is.
+             */
+            reason?: string;
+            /**
+             * @description When it matched, what may not go as hoped: `windows_reserved` - a segment of the copy's key is a
+             *     name Windows reserves (a folder's item named `aux`), which cannot be exported to a share Windows
+             *     reads. More may be added; a client shows one it does not know as it is.
+             */
+            warnings?: string[];
+        };
+        TransformRuleTestResults: {
+            results: components["schemas"]["TransformRuleTest"][];
+        };
         TransformSkip: {
             /**
              * @description Why objects were not copied, a reason that does not heal by itself, so the object is not tried
@@ -2870,7 +3117,8 @@ export interface components {
              *     sub-bucket is no longer there, and is not created again (ADR-0045); `sub_bucket_too_deep` - the item's
              *     sub-bucket, or a level of the rule's target prefix or suffix, would be deeper than the deployment
              *     allows now; `too_large` - the object is larger than
-             *     the upload limit of the rules' owner (ADR-0046). More reasons may be added; a client shows one it
+             *     the upload limit of the rules' owner (ADR-0046); `target_taken` - a numbered copy's key holds an
+             *     object that is not that copy, which is never overwritten (ADR-0049). More reasons may be added; a client shows one it
              *     does not know as it is.
              */
             reason: string;
@@ -5880,6 +6128,19 @@ export interface operations {
                     "application/json": components["schemas"]["BucketTransformations"];
                 };
             };
+            /**
+             * @description The bucket's rules are of version 4 (a name builder, a target template or nested sub-buckets left
+             *     out, ADR-0049), which this form cannot show: read them with `getBucketTransformationRules` (`code`
+             *     is `Conflict`).
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             default: components["responses"]["Problem"];
         };
     };
@@ -5920,6 +6181,18 @@ export interface operations {
              *     (`code` is `SubBucketTooDeep`).
              */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description The bucket's rules are of version 4 (ADR-0049), which this form would drop unseen: set them with
+             *     `putBucketTransformationRules`, or remove them first (`code` is `Conflict`). Nothing was changed.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6000,6 +6273,152 @@ export interface operations {
                 };
             };
             /** @description The name cannot be a key (`code` is `InvalidArgument`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBucketTransformationRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rules, in the order they were given, or that there are none. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformationRules"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putBucketTransformationRules: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransformationRulesPut"];
+            };
+        };
+        responses: {
+            /** @description Set. The rules as they are kept, each with its ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformationRules"];
+                };
+            };
+            /**
+             * @description The rules cannot be kept (`code` is `InvalidArgument`, `detail` says why), or the sub-buckets of a
+             *     rule would be deeper than the deployment allows (`code` is `SubBucketTooDeep`).
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description A member of the cluster is of a release below the metadata level a rule needs (11, 12, 14 or 15),
+             *     or the metadata cannot be changed now (`code` is `ServiceUnavailable`). Nothing was changed.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteBucketTransformationRules: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed, or there were none. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    testBucketTransformationRules: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransformationRulesTestRequest"];
+            };
+        };
+        responses: {
+            /** @description What each enabled rule, or the draft, makes of the name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformRuleTestResults"];
+                };
+            };
+            /** @description The name cannot be a key, or the draft could not be kept (`code` is `InvalidArgument`). */
             400: {
                 headers: {
                     [name: string]: unknown;

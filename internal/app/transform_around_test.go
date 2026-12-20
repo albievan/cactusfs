@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"errors"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -356,7 +357,7 @@ func TestTryANameAroundTheItem(t *testing.T) {
 		rule := stored.Rules[i]
 		want.RuleID, want.Label, want.TargetBucket = rule.ID, rule.Label, rule.TargetBucket
 		want.Matched, want.Item, want.Sequence, want.Extension = true, "023123", "1", "jpg"
-		if got[i] != want {
+		if !reflect.DeepEqual(got[i], want) {
 			t.Errorf("rule %d: %+v, want %+v", i, got[i], want)
 		}
 	}

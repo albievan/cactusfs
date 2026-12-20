@@ -445,8 +445,8 @@ func (s *ActivityService) execute(ctx context.Context, r *run) {
 // those a listing walks, a page at a time as the initiator.
 func (s *ActivityService) produce(ctx context.Context, r *run, items chan<- item) {
 	seq := r.mark.next
-	send := func(key string) bool {
-		it := item{seq: seq, key: key}
+	send := func(key string, numbers map[string]*TransformNumber) bool {
+		it := item{seq: seq, key: key, numbers: numbers}
 		r.mark.hand(it)
 		select {
 		case items <- it:
@@ -459,7 +459,7 @@ func (s *ActivityService) produce(ctx context.Context, r *run, items chan<- item
 	if r.a.Kind == activity.KindDeleteKeys {
 		for i := r.keysStart; i < len(r.keys); i++ {
 			seq = i
-			if !send(r.keys[i]) {
+			if !send(r.keys[i], nil) {
 				return
 			}
 		}
@@ -499,15 +499,21 @@ func (s *ActivityService) produce(ctx context.Context, r *run, items chan<- item
 			r.a.Total = r.a.Listed
 		}
 		r.mu.Unlock()
+		// A Run now numbers the copies of the page in the order of its
+		// keys before any of them is made (ADR-0049 item 5).
+		numbers, ok := s.transformNumbers(listCtx, r, page.Objects)
+		if !ok {
+			return
+		}
 		// A resumed walk deletes only what was there when the deletion
 		// started (ADR-0041): never what was written after it.
 		newer := int64(0)
-		for _, v := range page.Objects {
+		for i, v := range page.Objects {
 			if !r.notAfter.IsZero() && v.ModifiedAt.After(r.notAfter) {
 				newer++
 				continue
 			}
-			if !send(v.Key) {
+			if !send(v.Key, numbers[i]) {
 				return
 			}
 		}

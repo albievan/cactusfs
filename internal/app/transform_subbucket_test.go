@@ -3,6 +3,7 @@ package app_test
 import (
 	"crypto/rand"
 	"errors"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -332,7 +333,7 @@ func TestTryANameUnderASubBucket(t *testing.T) {
 			rule := stored.Rules[tt.rule]
 			want.RuleID, want.Label, want.TargetBucket = rule.ID, rule.Label, rule.TargetBucket
 			want.Matched, want.Item, want.Sequence, want.Extension = true, "023123", "1", "jpg"
-			if got[tt.rule] != want {
+			if !reflect.DeepEqual(got[tt.rule], want) {
 				t.Errorf("%+v, want %+v", got[tt.rule], want)
 			}
 			if !strings.HasPrefix(got[tt.rule].TargetKey, rule.TargetSubBucket) {

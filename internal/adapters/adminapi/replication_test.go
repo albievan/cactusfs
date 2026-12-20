@@ -203,7 +203,8 @@ func TestTheRequiredFieldsOfARuleAreTheContracts(t *testing.T) {
 		"PUT " + adminapi.BasePath + "/buckets/{bucket}/replication": "ReplicationRule",
 		"PUT " + adminapi.BasePath + "/buckets/{bucket}/lifecycle":   "LifecycleRule",
 
-		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformations": "TransformRule",
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformations":      "TransformRule",
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformation-rules": "TransformRuleV2",
 	}
 	items := adminapi.RequiredItemFields()
 	if len(items) != len(schemas) {

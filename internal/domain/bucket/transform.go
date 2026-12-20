@@ -88,6 +88,13 @@ const (
 	// MetaSequence is the sequence of the name that was matched; empty
 	// when the pattern has none.
 	MetaSequence = "cactusfs-sequence"
+	// MetaCopyID is what names the write a numbered copy was made of
+	// (TransformRule.CopyID): the UUID the copy would have had, which
+	// cannot be told without the write's data ID. A copy whose name can be
+	// predicted is known for its own by it (ADR-0049 item 6), also in a
+	// bucket that keeps no versions, where every source version is
+	// "null".
+	MetaCopyID = "cactusfs-copy-id"
 )
 
 // IsTransformOutput reports whether a version with this user metadata was
@@ -520,7 +527,13 @@ type TransformTarget struct {
 // The rule is one Validate accepts and m one of its matches; for a template
 // that cannot be parsed the target is the zero one.
 func (r TransformRule) Target(m TransformMatch, sourceBucket, key, dataID string, n uint64) TransformTarget {
-	uuid := transformUUID(r.ID, sourceBucket, key, dataID)
+	return r.TargetNamed(m, transformUUID(r.ID, sourceBucket, key, dataID), n)
+}
+
+// TargetNamed is Target with the copy's UUID given: what a name that is
+// tried (no write was made, so there is no UUID) is shown with. uuid is
+// one of RFC 9562's form, as Target makes them.
+func (r TransformRule) TargetNamed(m TransformMatch, uuid string, n uint64) TransformTarget {
 	if r.TargetTemplate == "" {
 		name := r.TargetSubBucketPath(m.Item) + "/" + uuid
 		if m.Ext != "" {
@@ -547,6 +560,32 @@ func (r TransformRule) Target(m TransformMatch, sourceBucket, key, dataID string
 	}
 	target.Key = path + file
 	return target
+}
+
+// TargetDepth returns how many levels deep the deepest sub-bucket a copy of
+// the rule goes into is, counted from the target bucket: the target
+// sub-bucket's levels and those below it - the item's and its target prefix
+// and suffix, or the directories of its template. Every copy of a rule is as
+// deep as any other. 0 is the target bucket itself, for a template without
+// a directory and no target sub-bucket. A rule Validate refuses is judged
+// as deep as its target sub-bucket.
+func (r TransformRule) TargetDepth() int {
+	if r.TargetTemplate == "" {
+		return Depth(r.TargetSubBucketPath("item"))
+	}
+	template, err := ParseTargetTemplate(r.TargetTemplate, r.builder())
+	if err != nil {
+		return Depth(r.TargetSubBucket)
+	}
+	return Depth(r.TargetSubBucket) + template.Levels()
+}
+
+// CopyID returns the UUID of the copy of a write under the rule: the write
+// of key in sourceBucket whose data is dataID. Target names a copy by it
+// when the rule's names hold {uuid} or have no template; a numbered copy
+// carries it in MetaCopyID.
+func (r TransformRule) CopyID(sourceBucket, key, dataID string) string {
+	return transformUUID(r.ID, sourceBucket, key, dataID)
 }
 
 // MatchKey reports whether the rule is about a key - the key begins with

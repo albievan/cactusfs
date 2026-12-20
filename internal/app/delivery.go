@@ -308,6 +308,7 @@ func (w *DeliveryWorker) Run(ctx context.Context) {
 		case active && s == nil:
 			s = w.begin(ctx)
 			w.refresh(ctx, s)
+			w.sweepTransformNumbers(ctx, s)
 			looks = 0
 		case !active && s != nil:
 			w.end(ctx)
@@ -315,6 +316,7 @@ func (w *DeliveryWorker) Run(ctx context.Context) {
 			looks++
 			if looks%int(deliveryRefresh/deliveryLook) == 0 {
 				w.refresh(ctx, s)
+				w.sweepTransformNumbers(ctx, s)
 			}
 		}
 		select {
@@ -342,6 +344,9 @@ type deliverySession struct {
 	// transforms are the runs of the transformations of buckets, by the
 	// name of the bucket (transform_delivery.go).
 	transforms map[string]*transformRun
+	// numberSweeps is what the session knows of the sweeps of the numbers
+	// of numbered copies (transform_delivery.go).
+	numberSweeps transformSweeps
 	// rows and dropped are the counts of the outbox; outboxKnown says
 	// whether they were read.
 	rows, dropped uint64
