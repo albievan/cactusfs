@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/app"
+	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
@@ -16,6 +17,8 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/mail"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/release"
+	"github.com/albievan/cactusfs/internal/domain/share"
+	"github.com/albievan/cactusfs/internal/ports"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
 )
 
@@ -115,6 +118,19 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 	if err := f.buckets.Create(ctx, root, "photos"); err != nil {
 		t.Fatal(err)
 	}
+	// Sending files by email (PLAN Goal AT), with a share of carol's that
+	// the walk's callers read and revoke.
+	shares := porttest.NewMemEmailShares(f.clock)
+	sharing := app.NewSharingSettingsService(shares, f.authz, auditor)
+	emailShares, err := app.NewEmailShareService(app.EmailShareServiceConfig{
+		Shares: shares, Settings: shares, Objects: f.objects, Users: identities, Sessions: &fakeSessions{}, Hasher: &porttest.Hasher{},
+		Mail: mailSettings, Mailer: &porttest.Mailer{}, Sealer: fakeSealer{}, Authz: f.authz, Auditor: auditor, Clock: f.clock,
+		Entropy: rand.Reader, Logger: logger, Lifetime: ctx,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carols := walkShare(t, shares)
 	// Bulk deletions (PLAN Goal AG), and one that is there to be seen and
 	// stopped by every caller of the walk.
 	activities := app.NewActivityService(app.ActivityServiceConfig{
@@ -304,6 +320,13 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		// The default upload limit (ADR-0046).
 		ignore(services.uploads.Get(ctx, p))
 		ignore(services.uploads.Put(ctx, p, object.UploadSettings{DefaultMaxBytes: 8 << 20}))
+		// Sending files by email (ADR-0051).
+		ignore(sharing.Get(ctx, p))
+		ignore(sharing.Put(ctx, p, share.DefaultSettings()))
+		ignore(emailShares.RequestCode(ctx, p, "a-session", app.ShareCodeInput{Bucket: "photos", Key: "team/a.png"}))
+		ignore(emailShares.List(ctx, p, ports.ShareFilter{}))
+		ignore(emailShares.Get(ctx, p, carols))
+		ignore(emailShares.Revoke(ctx, p, carols))
 		ignore(mailSettings.Put(ctx, p, app.MailSettingsInput{Settings: mail.Settings{
 			Host: "smtp.example.com", Port: 587, TLS: mail.TLSStartTLS, From: "cactusfs@example.com", ConsoleURL: "https://console.example.com",
 		}}))
@@ -409,16 +432,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 // domain's, written first (PLAN AC.1, AM.1), and the walk must not reach
 // them until the step that asks them takes them off this list.
 func askedLater() map[iam.Action]string {
-	// Sending a file by email (PLAN Goal AT): the catalogue is AT.3's, the
-	// use cases are AT.8's and AT.9's.
-	return map[iam.Action]string{
-		iam.ActionShareByEmail:       "PLAN AT.8 (EmailShareService.RequestCode and Send)",
-		iam.ActionGetSharingSettings: "PLAN AT.8 (SharingSettingsService.Get)",
-		iam.ActionPutSharingSettings: "PLAN AT.8 (SharingSettingsService.Put)",
-		iam.ActionListEmailShares:    "PLAN AT.9 (EmailShareService.List)",
-		iam.ActionGetEmailShare:      "PLAN AT.9 (EmailShareService.Get)",
-		iam.ActionRevokeEmailShare:   "PLAN AT.9 (EmailShareService.Revoke)",
-	}
+	return map[iam.Action]string{}
 }
 
 // askedByAdapters are the actions of the catalogue that no use case asks -
@@ -429,4 +443,24 @@ func askedByAdapters() map[iam.Action]string {
 		iam.ActionGetMetrics: "the scrape of /metrics, asked by the telemetry adapter (internal/adapters/telemetry/http.go); " +
 			"held to the catalogue by TestMetricsRequireAuthenticationAndAuthorization's check of its templates",
 	}
+}
+
+// walkShare keeps a share of carol's in shares and returns its ID.
+func walkShare(t *testing.T, shares *porttest.MemEmailShares) string {
+	t.Helper()
+	ctx := t.Context()
+	ref := share.ObjectRef{Bucket: "photos", Key: "team/a.png", VersionID: "null"}
+	if _, err := shares.IssueShareCode(ctx, share.CodeRequest{
+		Version: share.RecordVersion, ID: "walk-code", User: "carol", Object: ref, CodeHash: "h", State: share.CodePending,
+	}, audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	made, err := shares.CreateShare(ctx, share.Share{
+		Version: share.RecordVersion, ID: "walk-share", SenderUser: "carol", Object: ref, ArchiveName: "a.png",
+		DestinationEmail: "bob@example.org", Status: share.StatusPreparing, OTPHash: "h", TokenHash: "t",
+	}, "walk-code", audit.Record{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return made.ID
 }

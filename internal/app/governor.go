@@ -120,10 +120,11 @@ func budget(maxWorkers, uploads, downloads int) int {
 // Share is how many workers one of running activities may have now: the
 // budget split evenly, at least one.
 func (g *Governor) Share(running int) int {
-	return share(g.Budget(), running)
+	return budgetShare(g.Budget(), running)
 }
 
-func share(budget, running int) int {
+// budgetShare is the share of a budget each of running activities gets.
+func budgetShare(budget, running int) int {
 	if running < 1 {
 		running = 1
 	}
