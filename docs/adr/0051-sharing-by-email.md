@@ -188,7 +188,11 @@ exists.
    - **Claim.** `share.claim` gives the download to one ticket for `ClaimLease` (2
      minutes). Of two claims in one log the second is refused with
      `domain.ErrShareClaimed`.
-   - **Renewal.** The serving node renews every 60 s (`RenewLease`, 3 minutes).
+   - **Renewal.** The serving node renews every 60 s (`RenewLease`, 3 minutes), and only
+     when bytes were read since the last renewal: a download that stalls loses its claim.
+     The response is written under the stall deadline of previews. No renewal is taken
+     past `MaxPastExpiry` (6 hours) after the link's expiry. The renewal that opens a
+     download marks the claim opened: one ticket opens one download.
    - **Completion.** When the last byte is written, `share.complete` ends the link.
    - **A broken transfer** lets the claim lapse, and the link may be claimed again while
      it lives (open question 114).
@@ -202,6 +206,10 @@ exists.
    - **Proof.** `TestPropertyAtMostOneDownload` (2000 random sequences over two nodes)
      shows at most one completion, only by the holding ticket.
 8. **The emails (two to the recipient: Albie, open question 116, 2026-12-19).**
+   - **Order:** the package is committed (`share.pack`), then the share is marked sent,
+     which fixes the expiry the emails state, then the link and then the password are
+     mailed. Emails that fail mark the share failed (allowed of a sent share no download
+     holds). The Subject is folded, one encoded-word a line.
    - **Three messages:** the code to the sender; the link to the recipient; then the
      one-time password, with no link.
    - **Both recipient messages say** the same sentence (`mail.SamePasswordSentence`): "Use
@@ -254,8 +262,10 @@ exists.
      - `emailsharesbysender`: `user\x00created\x00id`;
      - `emailsharecodes`: `code\x00id` to the request, with its rows `user\x00user\x00t\x00id`
        and `time\x00t\x00id`, and `cooldown\x00user`;
-     - `emailsharesbytime`: `live\x00created\x00id` while a share lives, `ended\x00ended\x00id`
-       after (what the sweeper walks);
+     - `emailsharesbytime`: `live\x00deadline\x00id` while a share lives - its deadline is the
+       build's (`share.Share.BuildDeadline`: an hour and the size at 1 MiB/s) while it
+       prepares, the link's expiry once sent - and `ended\x00ended\x00id` after; an expiry
+       walks the live rows in deadline order and stops at the first past its time;
      - `emailsharedata`: data ID to share ID while a share that has not ended names its
        package (what `IsDataReferenced` asks);
      - `emailsharesettings`.
@@ -269,6 +279,12 @@ exists.
     - shares per user a day: 1 to 1000, default 20;
     - record retention: 1 to 3650 whole days, default 90.
 11. **The table and its readers.**
+    - **Ownership is the authorizer's** (review of 2026-12-20): a share records its sender's
+      name and when their user was made (`SenderUserCreatedAt`); the use case names the
+      sender on the request (`iam.Request.ShareSender`) only when the caller is that user,
+      made at that time, and `iam.Decide` gives the sender their own shares when no policy
+      speaks - an API key's own policy and a Deny still hold. A user made again under the
+      name owns none of them, and a claim of such a share voids it.
     - **Fields:** sender, sender email, the object's bucket, key and version (the full
       path), destination (the recipient's email), sizes, when the code was requested,
       created, sent, expires, downloaded, the recipient's IP, status and void reason.
