@@ -210,6 +210,18 @@ export type ReplicationResync = Schemas['ReplicationResync'];
 export type BucketReplicaMode = Schemas['BucketReplicaMode'];
 /** Where one version stands in replication, as `x-amz-replication-status` says it. */
 export type ReplicationStatus = NonNullable<ObjectMetadata['replication_status']>;
+/** Whether files can be sent by email now, and the bounds a sender meets (ADR-0051). */
+export type EmailSharingAvailability = Schemas['EmailSharingAvailability'];
+/** A security code mailed to the sender: what the send names it by, and the masked address it went to. */
+export type EmailShareCodeIssued = Schemas['EmailShareCodeIssued'];
+/** A file sent by email: the record of ADR-0051 item 11. */
+export type EmailShare = Schemas['EmailShare'];
+/** Where a file sent by email stands. */
+export type EmailShareStatus = Schemas['EmailShareStatus'];
+/** Settings › Sharing (ADR-0051 item 10). */
+export type SharingSettings = Schemas['SharingSettings'];
+/** What the recipient's page shows of a link. */
+export type ReceiveFacts = Schemas['ReceiveFacts'];
 
 /**
  * The header the API sets on an answer it did not make now but kept: the
@@ -424,6 +436,9 @@ export const UNLOCK_PATH = '/session/unlock';
 /** The path of installing a release, as the contract names it: `POST` asks for the password again. */
 export const UPGRADE_PATH = '/upgrade';
 
+/** The path of sending a file by email, as the contract names it: `POST` asks for the password again (ADR-0051). */
+export const EMAIL_SHARE_PATH = '/email-shares';
+
 /**
  * Whether a 401 answered a request that carried the session user's password
  * - an unlock, or installing a release - so that the session may have been
@@ -431,7 +446,11 @@ export const UPGRADE_PATH = '/upgrade';
  * (`Unauthenticated` either way); the count of wrong passwords tells.
  */
 export function answeredPassword(cause: Unauthorized): boolean {
-  return cause.path === UNLOCK_PATH || (cause.path === UPGRADE_PATH && cause.method === 'POST');
+  return (
+    cause.path === UNLOCK_PATH ||
+    (cause.path === UPGRADE_PATH && cause.method === 'POST') ||
+    (cause.path === EMAIL_SHARE_PATH && cause.method === 'POST')
+  );
 }
 
 /**
@@ -625,6 +644,25 @@ export function startUpgrade(version: string, password: string): Promise<Upgrade
     // also the answer to a caller who may not install - the API asks that
     // first, and then does not look at the password - and is counted all the
     // same: it is only ever said, never decided on.
+    if (error instanceof ApiError && error.problem.status === 403 && error.problem.code === 'AccessDenied') {
+      wrongPasswords += 1;
+    }
+    throw error;
+  });
+}
+
+/**
+ * Sends a file by email (`POST /email-shares`, ADR-0051): the destination,
+ * the password of the session's user typed again and the security code that
+ * was mailed to them, judged together by the SERVER. Resolves to the share,
+ * `preparing`. A refusal of the password or the code is one 403
+ * `AccessDenied`, which the API counts with the wrong passwords of unlocking
+ * when it was the password: so does the console's count, which only says
+ * why a session ended and decides nothing. The password and the code are
+ * sent once and kept nowhere.
+ */
+export function sendEmailShare(body: Schemas['EmailShareSend']): Promise<EmailShare> {
+  return unwrap(api.POST(EMAIL_SHARE_PATH, { body })).catch((error: unknown) => {
     if (error instanceof ApiError && error.problem.status === 403 && error.problem.code === 'AccessDenied') {
       wrongPasswords += 1;
     }

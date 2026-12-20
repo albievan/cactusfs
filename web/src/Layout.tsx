@@ -28,7 +28,7 @@ interface Section {
 /**
  * The places under Settings (Albie, 2026-12-12): how the deployment sends
  * email, how deep sub-buckets nest (ADR-0039), how large an upload may be
- * (ADR-0046), and - under Platform - what
+ * (ADR-0046), how files are sent by email (ADR-0051), and - under Platform - what
  * every node is configured with and the work the nodes do in the background
  * (PLAN Goal AG). The first is where Settings itself leads.
  */
@@ -36,6 +36,7 @@ export const SETTINGS_PAGES: SubSection[] = [
   { segment: 'email', label: 'Email', icon: 'bi-envelope' },
   { segment: 'sub-buckets', label: 'Sub-buckets', icon: 'bi-diagram-3' },
   { segment: 'uploads', label: 'Uploads', icon: 'bi-cloud-arrow-up' },
+  { segment: 'sharing', label: 'Sharing', icon: 'bi-send' },
   { segment: 'nodes', label: 'CactusFS Nodes', icon: 'bi-hdd-stack', group: 'Platform' },
   { segment: 'activities', label: 'Activities', icon: 'bi-activity', group: 'Platform' },
 ];
@@ -56,6 +57,7 @@ function groupsOf(pages: SubSection[]): { group?: string; pages: SubSection[] }[
 
 const SECTIONS: Section[] = [
   { segment: 'buckets', label: 'Buckets', icon: 'bi-bucket' },
+  { segment: 'email-shares', label: 'Email shares', icon: 'bi-envelope-paper' },
   { segment: 'users', label: 'Users', icon: 'bi-person' },
   { segment: 'groups', label: 'Groups', icon: 'bi-people' },
   { segment: 'roles', label: 'Roles', icon: 'bi-person-badge' },

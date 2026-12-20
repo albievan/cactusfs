@@ -21,6 +21,7 @@ import { DeletionsProvider } from './deletions/DeletionsProvider';
 import { Layout } from './Layout';
 import { NoticesProvider } from './notices/NoticesProvider';
 import { LockScreen } from './screens/LockScreen';
+import { Receive, receiveOf } from './screens/Receive';
 import { Screens } from './screens/Screens';
 import { SignIn, type SessionEnded, type SessionEndReason } from './screens/SignIn';
 import { askDelay, SESSION_POLL_MS } from './session/timing';
@@ -107,6 +108,36 @@ function endedWith(lastRun: UploadTotals | null, reason: SessionEndReason): Sess
   };
 }
 
+/**
+ * The page the address opens: the recipient's page of a file sent by email
+ * (`#/receive?token=`, PLAN AT.13) - public, before anybody signs in, and
+ * nothing of the console - or the console. The token of a link is taken
+ * from the address once, here, and kept in memory; the page takes it out of
+ * the address. Leaving the page for another place of the console opens the
+ * console.
+ */
+export function App() {
+  const [receiving, setReceiving] = useState(() => receiveOf(window.location.hash));
+
+  useEffect(() => {
+    const look = () => {
+      const now = receiveOf(window.location.hash);
+      // `#/receive` without a token is the page that took its token out of
+      // the address: it stays as it is.
+      setReceiving((before) => (now === null ? null : now.token === null && before !== null ? before : now));
+    };
+    window.addEventListener('hashchange', look);
+    return () => {
+      window.removeEventListener('hashchange', look);
+    };
+  }, []);
+
+  if (receiving !== null) {
+    return <Receive key={receiving.token ?? ''} token={receiving.token} />;
+  }
+  return <Console />;
+}
+
 // The CactusFS console. It holds no business or authorization logic: it asks
 // the management API who is signed in, shows the sign-in screen when the answer
 // is "nobody", and otherwise renders what the API returns - refusals included.
@@ -116,7 +147,7 @@ function endedWith(lastRun: UploadTotals | null, reason: SessionEndReason): Sess
 // console then shows the lock in place of its screens and keeps the uploads
 // going. Whether the session is locked is never decided here: the API says so
 // when it is asked who this is, and the timer below only chooses when to ask.
-export function App() {
+function Console() {
   const [session, setSession] = useState<SessionState>({ status: 'loading' });
   const [round, setRound] = useState(0);
   // Whether the console is shown: an answer that comes after it went away is

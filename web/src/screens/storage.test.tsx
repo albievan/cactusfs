@@ -1524,10 +1524,14 @@ describe('object browser', () => {
 
     // All of it came with the one listing: no question an object. The page's
     // other questions are of the bucket - its details, its usage and its
-    // sub-buckets (PLAN AO.1) - and of no object.
+    // sub-buckets (PLAN AO.1) - and of the deployment - whether files can be
+    // sent by email (PLAN AT.12) - and of no object.
     const ofObjects = api.calls.filter(
       (call) =>
-        call.path !== '/buckets' && call.path !== '/buckets/photos/usage' && call.path !== '/buckets/photos/subbucket-pages',
+        call.path !== '/buckets' &&
+        call.path !== '/buckets/photos/usage' &&
+        call.path !== '/buckets/photos/subbucket-pages' &&
+        call.path !== '/email-shares/availability',
     );
     expect(ofObjects).toHaveLength(1);
     expect(ofObjects[0]?.query.get('access')).toBe('true');

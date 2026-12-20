@@ -138,6 +138,7 @@ describe('session', () => {
     const links = sections.getAllByRole('link');
     expect(links.map((link) => link.textContent.trim())).toEqual([
       'Buckets',
+      'Email shares',
       'Users',
       'Groups',
       'Roles',
@@ -150,6 +151,7 @@ describe('session', () => {
       'Email',
       'Sub-buckets',
       'Uploads',
+      'Sharing',
       'CactusFS Nodes',
       'Activities',
       'Updates',

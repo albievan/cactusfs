@@ -5100,3 +5100,90 @@ details[open] > summary .node-card-mark {
 .upload-too-large {
   margin: 0.75rem 0 0;
 }
+
+/* Sending a file by email (PLAN AT.12 to AT.14, ADR-0051): the dialog of the
+   object browser, the recipient's page and the list of shares. */
+.email-share-dialog .field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.email-share-dialog .field > label {
+  font-weight: 600;
+}
+
+.email-share-sent-to,
+.email-share-state p {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.email-share-code,
+.receive-otp {
+  font-family: var(--bs-font-monospace);
+  letter-spacing: 0.15em;
+}
+
+.email-share-file {
+  overflow-wrap: anywhere;
+}
+
+.email-share-filters {
+  align-items: end;
+}
+
+/* The recipient's page: the lock screen's panel, a little wider for the facts. */
+.receive-panel {
+  max-width: 34rem;
+}
+
+.receive-panel .field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.receive-panel .field > label {
+  font-weight: 600;
+}
+
+.receive-facts {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.receive-facts > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, auto) 1fr;
+  gap: 0.75rem;
+}
+
+.receive-facts dt {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.receive-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.receive-same {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border-left: 4px solid var(--saguaro);
+  border-radius: 0.25rem;
+  background: var(--wash);
+  font-weight: 600;
+}
+
+.receive-state {
+  margin: 0;
+}
+
+@media (max-width: 575.98px) {
+  .receive-facts > div {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}

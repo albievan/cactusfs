@@ -17,6 +17,8 @@ import { offersPreview } from '../preview/kinds';
 import { PreviewButton } from '../preview/PreviewButton';
 import { routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
+import { useEmailSharing } from '../ui/emailShare';
+import { EmailShareDialog } from '../ui/EmailShareDialog';
 import { formatBytes, formatTime } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
@@ -263,6 +265,14 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   const deletions = useDeletions();
   const deleting = useDeleting(bucket);
   const facts = useBucketFacts(bucket);
+  // Whether files can be sent by email (PLAN AT.12): the API says so for the
+  // deployment; whether this caller may send a file is said when they try.
+  const sharing = useEmailSharing();
+  // The object whose Email dialog is open, if one is.
+  const [emailing, setEmailing] = useState<{ key: string; name: string; size: number } | null>(null);
+  const stopEmailing = useCallback(() => {
+    setEmailing(null);
+  }, []);
   // Whether the password of "Delete all" is being checked: nothing else is
   // deleted meanwhile from here.
   const [checkingPassword, setCheckingPassword] = useState(false);
@@ -837,6 +847,13 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                     onClose={closeDetails}
                     onKnown={remember}
                     onRemove={remove}
+                    onEmail={
+                      sharing?.enabled === true
+                        ? (objectKey, name, size) => {
+                            setEmailing({ key: objectKey, name, size });
+                          }
+                        : undefined
+                    }
                   />
                 ))}
               </tbody>
@@ -882,6 +899,17 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
           <span>Page {tokens.length + 1}</span>
         </div>
       </section>
+      {emailing !== null && sharing !== undefined ? (
+        <EmailShareDialog
+          bucket={bucket}
+          objectKey={emailing.key}
+          name={emailing.name}
+          size={emailing.size}
+          linkMinutes={sharing.link_ttl_minutes}
+          maxObjectBytes={sharing.max_object_bytes}
+          onClose={stopEmailing}
+        />
+      ) : null}
     </SubBucketsChanged.Provider>
   );
 }
@@ -1109,6 +1137,8 @@ interface ObjectRowProps {
   onKnown: (objectKey: string, stamp: string, metadata: ObjectMetadata) => void;
   /** Deletes it. */
   onRemove: (objectKey: string) => void;
+  /** Opens the dialog that sends it by email; undefined where files cannot be sent so (PLAN AT.12). */
+  onEmail?: (objectKey: string, name: string, size: number) => void;
 }
 
 /**
@@ -1134,6 +1164,7 @@ function ObjectRow({
   onClose,
   onKnown,
   onRemove,
+  onEmail,
 }: ObjectRowProps) {
   const nameButton = useRef<HTMLButtonElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -1204,6 +1235,20 @@ function ObjectRow({
             >
               <i className="bi bi-download" aria-hidden="true" /> <span className="btn-text">Download</span>
             </a>
+            {onEmail === undefined ? null : (
+              <button
+                type="button"
+                className="btn btn-outline-secondary"
+                aria-label={`Email ${name}`}
+                aria-haspopup="dialog"
+                title="Send this file by email: a one-time link and a one-time password"
+                onClick={() => {
+                  onEmail(object.key, name === '' ? object.key : name, object.size);
+                }}
+              >
+                <i className="bi bi-envelope" aria-hidden="true" /> <span className="btn-text">Email</span>
+              </button>
+            )}
             <button
               type="button"
               ref={detailsButton}

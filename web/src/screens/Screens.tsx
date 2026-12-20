@@ -5,6 +5,7 @@ import { ActivitiesScreen } from './ActivitiesScreen';
 import { AuditScreen } from './AuditScreen';
 import { BucketsScreen } from './BucketsScreen';
 import { ComposerScreen } from './ComposerScreen';
+import { EmailSharesScreen } from './EmailShares';
 import { ClusterScreen } from './ClusterScreen';
 import { GroupsScreen } from './GroupsScreen';
 import { ObjectsScreen } from './ObjectsScreen';
@@ -15,6 +16,7 @@ import { SearchScreen } from './SearchScreen';
 import { MailSettingsCard } from './MailSettings';
 import { NewUserScreen } from './NewUserScreen';
 import { SettingsScreen } from './SettingsScreen';
+import { SharingSettingsCard } from './SharingSettings';
 import { SubBucketSettingsCard } from './SubBucketSettings';
 import { TagsScreen } from './TagsScreen';
 import { UploadSettingsCard } from './UploadSettings';
@@ -49,6 +51,10 @@ export function Screens({ passwordSession = false }: ScreensProps) {
         <ObjectsScreen key={`${item}\n${prefix}`} bucket={item} prefix={prefix} passwordSession={passwordSession} />
       );
     }
+    case 'email-shares':
+      // The files sent by email (PLAN AT.14): the caller's own, or every
+      // user's for whoever may list them all - the API says which.
+      return <EmailSharesScreen />;
     case 'search': {
       const query = route.query.get('q') ?? '';
       // The key makes a fresh search, back on its first page, for every query.
@@ -84,7 +90,7 @@ export function Screens({ passwordSession = false }: ScreensProps) {
       return <ClusterScreen />;
     case 'settings':
       // Settings has places of its own (Albie, 2026-12-12): Email, where
-      // Settings itself leads, Sub-buckets, Uploads, and under Platform the nodes' settings.
+      // Settings itself leads, Sub-buckets, Uploads, Sharing (PLAN AT.14), and under Platform the nodes' settings.
       switch (item) {
         case undefined:
         case 'email':
@@ -106,6 +112,13 @@ export function Screens({ passwordSession = false }: ScreensProps) {
             <>
               <SettingsTabs current="uploads" />
               <UploadSettingsCard />
+            </>
+          );
+        case 'sharing':
+          return (
+            <>
+              <SettingsTabs current="sharing" />
+              <SharingSettingsCard />
             </>
           );
         case 'nodes':
