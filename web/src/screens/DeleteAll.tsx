@@ -71,8 +71,12 @@ interface DeleteAllProps {
   usage: Loaded<BucketUsage>;
   /** True while a deletion of the bucket is on its way. */
   disabled: boolean;
-  /** Begins the deletion of every object, once the server accepted the password. */
-  onConfirmed: (expected: Expected | undefined) => void;
+  /**
+   * Begins the deletion of every object, once the server accepted the
+   * password - with `withSubBuckets`, then the removal of every sub-bucket
+   * (PLAN Goal AW).
+   */
+  onConfirmed: (expected: Expected | undefined, withSubBuckets: boolean) => void;
   /** Told when the password goes off to be checked, and when its answer came: nothing else is to be deleted meanwhile. */
   onChecking?: (checking: boolean) => void;
 }
@@ -100,6 +104,10 @@ export function DeleteAll({ bucket, usage, disabled, onConfirmed, onChecking }: 
   const [checking, setChecking] = useState(false);
   const sending = useRef(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // Whether every sub-bucket is removed as well, once its objects are
+  // deleted (PLAN Goal AW): asked each time, and only when it is ticked -
+  // it cannot be undone either.
+  const [withSubBuckets, setWithSubBuckets] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -139,6 +147,7 @@ export function DeleteAll({ bucket, usage, disabled, onConfirmed, onChecking }: 
   const close = () => {
     setAsking(false);
     setRefusal(null);
+    setWithSubBuckets(false);
     opener.current?.focus();
   };
 
@@ -156,6 +165,7 @@ export function DeleteAll({ bucket, usage, disabled, onConfirmed, onChecking }: 
     onChecking?.(true);
     setRefusal(null);
     const expected = expectedOf(usage);
+    const subBucketsToo = withSubBuckets;
     unlock(password).then(
       () => {
         sending.current = false;
@@ -172,8 +182,9 @@ export function DeleteAll({ bucket, usage, disabled, onConfirmed, onChecking }: 
           return;
         }
         setAsking(false);
+        setWithSubBuckets(false);
         // Whoever begins it puts the keyboard on its progress.
-        onConfirmed(expected);
+        onConfirmed(expected, subBucketsToo);
       },
       (error: unknown) => {
         sending.current = false;
@@ -204,6 +215,7 @@ export function DeleteAll({ bucket, usage, disabled, onConfirmed, onChecking }: 
         className="btn btn-outline-danger"
         disabled={disabled}
         onClick={() => {
+          setWithSubBuckets(false);
           setAsking(true);
         }}
         title="Delete every object of this bucket, not only those on this page: it asks for your password first"
@@ -233,6 +245,11 @@ export function DeleteAll({ bucket, usage, disabled, onConfirmed, onChecking }: 
               </li>
               <li>Versions under Object Lock are not removed: such an object is counted as not deleted, and the rest go on.</li>
               <li>An object stored while the deletion runs may be left.</li>
+              <li>
+                With the sub-buckets: once the objects are deleted, every sub-bucket of the bucket is removed, those inside
+                others included. One that still holds something - an older version, a delete marker, an object under
+                Object Lock - stays, and so do those above it.
+              </li>
               <li>The deletion goes on when you open another screen; reloading or closing the page stops it.</li>
             </ul>
           </div>
@@ -244,6 +261,19 @@ export function DeleteAll({ bucket, usage, disabled, onConfirmed, onChecking }: 
                 </div>
               )}
             </div>
+            <label className="check">
+              <input
+                className="form-check-input"
+                type="checkbox"
+                name="with_sub_buckets"
+                checked={withSubBuckets}
+                disabled={checking}
+                onChange={(event) => {
+                  setWithSubBuckets(event.target.checked);
+                }}
+              />{' '}
+              Remove every sub-bucket too
+            </label>
             <label className="field">
               <span>Your password</span>
               <input

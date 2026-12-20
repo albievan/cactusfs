@@ -2447,6 +2447,63 @@
         }
       }
     },
+    "/buckets/{bucket}/subbucket-removals": {
+      "post": {
+        "operationId": "removeSubBuckets",
+        "tags": [
+          "buckets"
+        ],
+        "summary": "Remove sub-buckets with the sub-buckets inside them",
+        "description": "Removes the sub-buckets named in `paths` (1 to 1000), or with `all` every sub-bucket of the bucket,\neach with every sub-bucket inside it, the deepest first (PLAN Goal AW). Nothing stored is deleted:\neach sub-bucket is removed as `DELETE /buckets/{bucket}/subbuckets/{name}` removes it - by whoever\nmay, audited, and only once the bucket holds no object, no older version, no delete marker and no\nupload in progress under it - so its objects are deleted first (`POST /buckets/{bucket}/deletions`\nwith `all` and the sub-bucket's `prefix`). One that stays keeps every sub-bucket above it. In a bucket\nthat keeps versions, a sub-bucket whose objects were deleted holds their versions and delete markers\nand stays (`not_empty`).\n\nA caller who may not remove a tree - by `s3:DeleteSubBucket` on the bucket, or `s3:DeleteObject` on\nits keys - is refused once, audited, and the tree is `kept` as `access_denied`. With `all`, nothing\nof the bucket is read until the caller is known to may list its sub-buckets (as\n`GET /buckets/{bucket}/subbucket-pages` decides it) or remove them by `s3:DeleteSubBucket`: any\nother caller is answered 403, audited once, and told nothing of the bucket. The results name the\nsub-buckets of the first level only to a caller who may list them; to one who may only remove them,\nthe counts say what was done. One call tries at most 1000 removals and runs at most 10 seconds:\n`truncated` says that it stopped, and the same call goes on.\n",
+        "x-cactusfs-action": "s3:DeleteSubBucket",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubBucketRemovalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What became of the sub-buckets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubBucketRemoval"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Neither or both of `paths` and `all`, too many paths, or a path no sub-bucket can have.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/buckets/{bucket}/object": {
       "get": {
         "operationId": "getObject",
@@ -12236,6 +12293,94 @@
             "type": "string",
             "maxLength": 1024,
             "description": "With `all`, only the keys that begin with it."
+          }
+        }
+      },
+      "SubBucketRemovalRequest": {
+        "type": "object",
+        "description": "Exactly one of `paths` and `all`.",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "description": "The paths of the sub-buckets, `a/b` for the sub-bucket `b` of `a`; one inside another is part of that one's tree.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 959
+            }
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Every sub-bucket of the bucket."
+          }
+        }
+      },
+      "SubBucketRemovalResult": {
+        "type": "object",
+        "required": [
+          "path",
+          "outcome",
+          "removed"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`removed` with every sub-bucket inside it (or gone already), `kept` for `reason`, `not_found` when the\nbucket has no sub-bucket of this path. More outcomes may be added; a client shows one it does not know\nas it is.\n",
+            "x-extensible-enum": [
+              "removed",
+              "kept",
+              "not_found"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it stays: `not_empty` (an object, a version, a delete marker or an upload is under it),\n`inner_kept` (a sub-bucket inside it stays), `own_policy` (it has a policy of its own, which only\n`s3:DeleteSubBucket` removes), `access_denied`, `not_reached` (the call stopped first),\n`unavailable` (its tree could not be walked now; the call stopped there). More reasons may be added.\n",
+            "x-extensible-enum": [
+              "not_empty",
+              "inner_kept",
+              "own_policy",
+              "access_denied",
+              "not_reached",
+              "unavailable"
+            ]
+          },
+          "removed": {
+            "type": "integer",
+            "description": "How many sub-buckets of its tree were removed, itself included."
+          }
+        }
+      },
+      "SubBucketRemoval": {
+        "type": "object",
+        "required": [
+          "results",
+          "removed",
+          "kept",
+          "truncated"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubBucketRemovalResult"
+            }
+          },
+          "removed": {
+            "type": "integer",
+            "description": "How many sub-buckets were removed, nested ones included."
+          },
+          "kept": {
+            "type": "integer",
+            "description": "How many of the trees asked for stay."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The call stopped - at 1000 removals, after 10 seconds, or at a tree it could not walk now; made\nagain, it goes on.\n"
           }
         }
       },

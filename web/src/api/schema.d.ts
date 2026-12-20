@@ -1112,6 +1112,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/buckets/{bucket}/subbucket-removals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove sub-buckets with the sub-buckets inside them
+         * @description Removes the sub-buckets named in `paths` (1 to 1000), or with `all` every sub-bucket of the bucket,
+         *     each with every sub-bucket inside it, the deepest first (PLAN Goal AW). Nothing stored is deleted:
+         *     each sub-bucket is removed as `DELETE /buckets/{bucket}/subbuckets/{name}` removes it - by whoever
+         *     may, audited, and only once the bucket holds no object, no older version, no delete marker and no
+         *     upload in progress under it - so its objects are deleted first (`POST /buckets/{bucket}/deletions`
+         *     with `all` and the sub-bucket's `prefix`). One that stays keeps every sub-bucket above it. In a bucket
+         *     that keeps versions, a sub-bucket whose objects were deleted holds their versions and delete markers
+         *     and stays (`not_empty`).
+         *
+         *     A caller who may not remove a tree - by `s3:DeleteSubBucket` on the bucket, or `s3:DeleteObject` on
+         *     its keys - is refused once, audited, and the tree is `kept` as `access_denied`. With `all`, nothing
+         *     of the bucket is read until the caller is known to may list its sub-buckets (as
+         *     `GET /buckets/{bucket}/subbucket-pages` decides it) or remove them by `s3:DeleteSubBucket`: any
+         *     other caller is answered 403, audited once, and told nothing of the bucket. The results name the
+         *     sub-buckets of the first level only to a caller who may list them; to one who may only remove them,
+         *     the counts say what was done. One call tries at most 1000 removals and runs at most 10 seconds:
+         *     `truncated` says that it stopped, and the same call goes on.
+         */
+        post: operations["removeSubBuckets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/buckets/{bucket}/object": {
         parameters: {
             query?: never;
@@ -5268,6 +5304,43 @@ export interface components {
             /** @description With `all`, only the keys that begin with it. */
             prefix?: string;
         };
+        /** @description Exactly one of `paths` and `all`. */
+        SubBucketRemovalRequest: {
+            /** @description The paths of the sub-buckets, `a/b` for the sub-bucket `b` of `a`; one inside another is part of that one's tree. */
+            paths?: string[];
+            /** @description Every sub-bucket of the bucket. */
+            all?: boolean;
+        };
+        SubBucketRemovalResult: {
+            path: string;
+            /**
+             * @description `removed` with every sub-bucket inside it (or gone already), `kept` for `reason`, `not_found` when the
+             *     bucket has no sub-bucket of this path. More outcomes may be added; a client shows one it does not know
+             *     as it is.
+             */
+            outcome: string;
+            /**
+             * @description Why it stays: `not_empty` (an object, a version, a delete marker or an upload is under it),
+             *     `inner_kept` (a sub-bucket inside it stays), `own_policy` (it has a policy of its own, which only
+             *     `s3:DeleteSubBucket` removes), `access_denied`, `not_reached` (the call stopped first),
+             *     `unavailable` (its tree could not be walked now; the call stopped there). More reasons may be added.
+             */
+            reason?: string;
+            /** @description How many sub-buckets of its tree were removed, itself included. */
+            removed: number;
+        };
+        SubBucketRemoval: {
+            results: components["schemas"]["SubBucketRemovalResult"][];
+            /** @description How many sub-buckets were removed, nested ones included. */
+            removed: number;
+            /** @description How many of the trees asked for stay. */
+            kept: number;
+            /**
+             * @description The call stopped - at 1000 removals, after 10 seconds, or at a tree it could not walk now; made
+             *     again, it goes on.
+             */
+            truncated: boolean;
+        };
         ActivityInitiator: {
             /** @description The user who started it; absent for the root key and the node's own work. */
             user?: string;
@@ -7266,6 +7339,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Activity"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    removeSubBuckets: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubBucketRemovalRequest"];
+            };
+        };
+        responses: {
+            /** @description What became of the sub-buckets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubBucketRemoval"];
+                };
+            };
+            /** @description Neither or both of `paths` and `all`, too many paths, or a path no sub-bucket can have. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             default: components["responses"]["Problem"];

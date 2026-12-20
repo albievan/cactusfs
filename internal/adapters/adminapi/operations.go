@@ -1994,6 +1994,38 @@ func (o *operations) DeleteSubBucket(ctx context.Context, request api.DeleteSubB
 	return api.DeleteSubBucket204Response{}, nil
 }
 
+// RemoveSubBuckets implements api.StrictServerInterface (PLAN Goal AW).
+func (o *operations) RemoveSubBuckets(ctx context.Context, request api.RemoveSubBucketsRequestObject) (api.RemoveSubBucketsResponseObject, error) {
+	subBuckets, err := o.subBuckets()
+	if err != nil {
+		return nil, err
+	}
+	if request.Body == nil {
+		return nil, fmt.Errorf("%w: the request has no body", domain.ErrInvalidArgument)
+	}
+	var paths []string
+	if request.Body.Paths != nil {
+		paths = *request.Body.Paths
+	}
+	out, err := subBuckets.RemoveTrees(ctx, who(ctx), request.Bucket, paths, optional(request.Body.All))
+	if err != nil {
+		return nil, err
+	}
+	answer := api.RemoveSubBuckets200JSONResponse{
+		Results: make([]api.SubBucketRemovalResult, 0, len(out.Results)),
+		Removed: out.Removed, Kept: out.Kept, Truncated: out.Truncated,
+	}
+	for _, result := range out.Results {
+		one := api.SubBucketRemovalResult{Path: result.Path, Outcome: string(result.Outcome), Removed: result.Removed}
+		if result.Reason != "" {
+			reason := string(result.Reason)
+			one.Reason = &reason
+		}
+		answer.Results = append(answer.Results, one)
+	}
+	return answer, nil
+}
+
 // --- tags, tag rules and the catalogue of tags (ADR-0018) ---
 //
 // What may be tagged by whom, how the bucket's rules keep tags and which

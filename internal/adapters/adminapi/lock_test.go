@@ -426,6 +426,7 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		},
 		"putUploadSettings": {path: "/settings/uploads", body: map[string]any{"default_max_upload_bytes": 8 << 20}},
 		"startDeletion":     {path: "/buckets/some-bucket/deletions", body: map[string]any{"keys": []string{"k"}}},
+		"removeSubBuckets":  {path: "/buckets/some-bucket/subbucket-removals", body: map[string]any{"paths": []string{"reports"}}},
 		"listActivities":    {path: "/activities"},
 		"getActivity":       {path: "/activities/0123456789abcdef0123456789abcdef"},
 		"cancelActivity":    {path: "/activities/0123456789abcdef0123456789abcdef/cancel", headers: media},

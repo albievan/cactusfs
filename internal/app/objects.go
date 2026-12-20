@@ -1827,8 +1827,9 @@ func (s *ObjectService) Copy(ctx context.Context, principal iam.Principal, in Co
 
 // copyIfAbsent is the copy a transformation makes (ADR-0044): the source
 // is read as Copy reads it, as principal, and dest says from the version
-// that was read what the copy is - its key, its metadata - or why there is
-// none; the copy keeps the source's tags and is committed only if its key
+// that was read what the copy is - its key, its metadata, tags of its own -
+// or why there is none; the copy keeps the source's tags, with those dest
+// gives in place of any of the same key in any case, and is committed only if its key
 // holds no live object (domain.ErrPreconditionFailed otherwise), under a
 // data ID of its own each time. It is not counted as an upload: the caller
 // counts it as background work (Governor.Background).
@@ -1845,14 +1846,45 @@ func (s *ObjectService) copyIfAbsent(
 	if err != nil {
 		return CopyOutput{}, fmt.Errorf("object.copyIfAbsent: %w", err)
 	}
+	tags := out.Version.Tags
+	if len(in.Tags) > 0 {
+		if tags, err = withTags(out.Version.Tags, in.Tags); err != nil {
+			return CopyOutput{}, fmt.Errorf("object.copyIfAbsent: %w", err)
+		}
+	}
 	body, verify := digest(out.Body)
 	in.Body, in.Size, in.Verify, in.ifAbsent, in.Replica = body, out.Range.Length, verify, true, nil
-	version, err := s.put(ctx, principal, in, out.Version.Tags)
+	version, err := s.put(ctx, principal, in, tags)
 	if err != nil {
 		return CopyOutput{}, fmt.Errorf("object.copyIfAbsent: %w", err)
 	}
 	s.access.Copy(principal, out.Version)
 	return CopyOutput{Source: out.Version, Version: version}, nil
+}
+
+// withTags returns the tags of a source with those given in place of any of
+// the same key, whatever its case. A key given twice is refused, as TagMap
+// refuses it; whether the result can be kept - at most object.MaxObjectTags
+// - is for the put to say.
+func withTags(source map[string]string, own []object.Tag) (map[string]string, error) {
+	given, err := object.TagMap(own)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(source)+len(given))
+	for key, value := range source {
+		replaced := false
+		for ownKey := range given {
+			replaced = replaced || strings.EqualFold(key, ownKey)
+		}
+		if !replaced {
+			out[key] = value
+		}
+	}
+	for key, value := range given {
+		out[key] = value
+	}
+	return out, nil
 }
 
 // copySource opens what a copy reads. Tags that travel with the copy are

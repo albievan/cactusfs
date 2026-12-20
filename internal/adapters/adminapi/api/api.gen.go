@@ -3232,6 +3232,47 @@ type SubBucketPut struct {
 	Policy *PolicyDocument `json:"policy,omitempty"`
 }
 
+// SubBucketRemoval defines model for SubBucketRemoval.
+type SubBucketRemoval struct {
+	// Kept How many of the trees asked for stay.
+	Kept int `json:"kept"`
+
+	// Removed How many sub-buckets were removed, nested ones included.
+	Removed int                      `json:"removed"`
+	Results []SubBucketRemovalResult `json:"results"`
+
+	// Truncated The call stopped - at 1000 removals, after 10 seconds, or at a tree it could not walk now; made
+	// again, it goes on.
+	Truncated bool `json:"truncated"`
+}
+
+// SubBucketRemovalRequest Exactly one of `paths` and `all`.
+type SubBucketRemovalRequest struct {
+	// All Every sub-bucket of the bucket.
+	All *bool `json:"all,omitempty"`
+
+	// Paths The paths of the sub-buckets, `a/b` for the sub-bucket `b` of `a`; one inside another is part of that one's tree.
+	Paths *[]string `json:"paths,omitempty"`
+}
+
+// SubBucketRemovalResult defines model for SubBucketRemovalResult.
+type SubBucketRemovalResult struct {
+	// Outcome `removed` with every sub-bucket inside it (or gone already), `kept` for `reason`, `not_found` when the
+	// bucket has no sub-bucket of this path. More outcomes may be added; a client shows one it does not know
+	// as it is.
+	Outcome string `json:"outcome"`
+	Path    string `json:"path"`
+
+	// Reason Why it stays: `not_empty` (an object, a version, a delete marker or an upload is under it),
+	// `inner_kept` (a sub-bucket inside it stays), `own_policy` (it has a policy of its own, which only
+	// `s3:DeleteSubBucket` removes), `access_denied`, `not_reached` (the call stopped first),
+	// `unavailable` (its tree could not be walked now; the call stopped there). More reasons may be added.
+	Reason *string `json:"reason,omitempty"`
+
+	// Removed How many sub-buckets of its tree were removed, itself included.
+	Removed int `json:"removed"`
+}
+
 // SubBucketSettings The deployment's settings of sub-buckets (ADR-0039, ADR-0047), the same on every node. `max_depth` is how
 // many levels a sub-bucket may be made at: 1 to 15, and 15 while none was set. `unlimited` true says that
 // 0 was set - no deployment limit, a path of at most 959 bytes - and `max_depth` then reads 15, the deepest
@@ -4522,6 +4563,15 @@ type ListSubBucketPagesParams struct {
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// RemoveSubBucketsParams defines parameters for RemoveSubBuckets.
+type RemoveSubBucketsParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // DeleteSubBucketParams defines parameters for DeleteSubBucket.
 type DeleteSubBucketParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -5084,6 +5134,9 @@ type PutBucketReplicaModeJSONRequestBody = BucketReplicaModePut
 // PutBucketReplicationJSONRequestBody defines body for PutBucketReplication for application/json ContentType.
 type PutBucketReplicationJSONRequestBody = BucketReplicationPut
 
+// RemoveSubBucketsJSONRequestBody defines body for RemoveSubBuckets for application/json ContentType.
+type RemoveSubBucketsJSONRequestBody = SubBucketRemovalRequest
+
 // PutSubBucketJSONRequestBody defines body for PutSubBucket for application/json ContentType.
 type PutSubBucketJSONRequestBody = SubBucketPut
 
@@ -5323,6 +5376,9 @@ type ServerInterface interface {
 	// ListSubBucketPages List the sub-buckets of a bucket, a page at a time
 	// (GET /buckets/{bucket}/subbucket-pages)
 	ListSubBucketPages(w http.ResponseWriter, r *http.Request, bucket BucketName, params ListSubBucketPagesParams)
+	// RemoveSubBuckets Remove sub-buckets with the sub-buckets inside them
+	// (POST /buckets/{bucket}/subbucket-removals)
+	RemoveSubBuckets(w http.ResponseWriter, r *http.Request, bucket BucketName, params RemoveSubBucketsParams)
 	// ListSubBuckets List the first sub-buckets of a bucket
 	// (GET /buckets/{bucket}/subbuckets)
 	//
@@ -8431,6 +8487,82 @@ func (siw *ServerInterfaceWrapper) ListSubBucketPages(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListSubBucketPages(w, r, bucket, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RemoveSubBuckets operation middleware
+func (siw *ServerInterfaceWrapper) RemoveSubBuckets(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RemoveSubBucketsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RemoveSubBuckets(w, r, bucket, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -13691,6 +13823,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/replica", wrapper.PutBucketReplicaMode)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/objects", wrapper.ListObjects)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/deletions", wrapper.StartDeletion)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/subbucket-removals", wrapper.RemoveSubBuckets)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/object", wrapper.DeleteObject)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/object", wrapper.GetObject)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/object", wrapper.PutObject)
@@ -15769,6 +15902,58 @@ type ListSubBucketPagesdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListSubBucketPagesdefaultApplicationProblemPlusJSONResponse) VisitListSubBucketPagesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSubBucketsRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params RemoveSubBucketsParams
+	Body   *RemoveSubBucketsJSONRequestBody
+}
+
+type RemoveSubBucketsResponseObject interface {
+	VisitRemoveSubBucketsResponse(w http.ResponseWriter) error
+}
+
+type RemoveSubBuckets200JSONResponse SubBucketRemoval
+
+func (response RemoveSubBuckets200JSONResponse) VisitRemoveSubBucketsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSubBuckets400ApplicationProblemPlusJSONResponse Problem
+
+func (response RemoveSubBuckets400ApplicationProblemPlusJSONResponse) VisitRemoveSubBucketsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSubBucketsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RemoveSubBucketsdefaultApplicationProblemPlusJSONResponse) VisitRemoveSubBucketsResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -20537,6 +20722,9 @@ type StrictServerInterface interface {
 	// ListSubBucketPages List the sub-buckets of a bucket, a page at a time
 	// (GET /buckets/{bucket}/subbucket-pages)
 	ListSubBucketPages(ctx context.Context, request ListSubBucketPagesRequestObject) (ListSubBucketPagesResponseObject, error)
+	// RemoveSubBuckets Remove sub-buckets with the sub-buckets inside them
+	// (POST /buckets/{bucket}/subbucket-removals)
+	RemoveSubBuckets(ctx context.Context, request RemoveSubBucketsRequestObject) (RemoveSubBucketsResponseObject, error)
 	// ListSubBuckets List the first sub-buckets of a bucket
 	// (GET /buckets/{bucket}/subbuckets)
 	//
@@ -22048,6 +22236,40 @@ func (sh *strictHandler) ListSubBucketPages(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListSubBucketPagesResponseObject); ok {
 		if err := validResponse.VisitListSubBucketPagesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RemoveSubBuckets operation middleware
+func (sh *strictHandler) RemoveSubBuckets(w http.ResponseWriter, r *http.Request, bucket BucketName, params RemoveSubBucketsParams) {
+	var request RemoveSubBucketsRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	var body RemoveSubBucketsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RemoveSubBuckets(ctx, request.(RemoveSubBucketsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RemoveSubBuckets")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RemoveSubBucketsResponseObject); ok {
+		if err := validResponse.VisitRemoveSubBucketsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

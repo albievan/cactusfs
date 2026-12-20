@@ -349,6 +349,13 @@ func TestTransformationsAcrossTheCluster(t *testing.T) {
 		if err != nil || !bytes.Equal(got, content[name]) {
 			t.Errorf("the bytes of %s are not those of %s (%v)", copied.Key, name, err)
 		}
+		// The name before the transformation, as a tag (PLAN Goal AW).
+		tagging, err := c.S3("node2").GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String("catalogue"), Key: aws.String(copied.Key)})
+		if err != nil {
+			t.Errorf("GetObjectTagging catalogue/%s: %v", copied.Key, err)
+		} else if len(tagging.TagSet) != 1 || aws.ToString(tagging.TagSet[0].Key) != "original_filename" || aws.ToString(tagging.TagSet[0].Value) != name {
+			t.Errorf("the tags of %s = %+v, want original_filename = %s", copied.Key, tagging.TagSet, name)
+		}
 	}
 	if want := map[string]int{"023123": 2, "024999": 1}; fmt.Sprint(items) != fmt.Sprint(want) {
 		t.Errorf("copies by item = %v, want %v", items, want)

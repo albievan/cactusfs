@@ -1652,6 +1652,22 @@ build it runs are shown under the logo.
   they go on when the tab is closed or you sign out, with their progress in the bar at
   the top while the console is open, can be cancelled, and end with a notice of what
   was deleted and what was not, and why.
+- **Sub-buckets too** ([ADR-0052](docs/adr/0052-sub-bucket-removal-and-original-filename.md)).
+  Sub-bucket rows have a tick as objects do; "Select all on this page" ticks only the
+  objects, so each sub-bucket is ticked on purpose.
+  "Delete selected" deletes the ticked objects, then every object under each ticked
+  sub-bucket, then removes those sub-buckets with the sub-buckets inside them, the
+  deepest first. "Delete all" does the same for every sub-bucket of the bucket when
+  **Remove every sub-bucket too** is ticked (it is not, to begin with). A sub-bucket is
+  only ever removed once it is empty, by whoever may remove it, and audited. One that
+  still holds something stays, and so do those above it, and the notice says why. In a
+  bucket that keeps versions, the deleted objects' versions and delete markers stay,
+  and so do their sub-buckets. The API is
+  `POST /api/v1/buckets/{bucket}/subbucket-removals` with `paths` (1 to 1000) or `all`.
+  It removes nothing that holds data, tries at most 1000 removals or 10 seconds a call,
+  and says `truncated` when it stopped. With `all`, a caller who may neither list nor
+  remove the sub-buckets is refused and told nothing. A console closed before the objects are deleted leaves
+  the sub-buckets: delete them again.
 
 ### Lifecycle
 
@@ -1817,7 +1833,13 @@ copy is an ordinary write: encrypted, erasure-coded, committed through Raft, wit
 target's quota, with the source's tags. It carries its lineage in user metadata:
 `cactusfs-transform-rule` (the rule's ID), `cactusfs-source-version`,
 `cactusfs-source-name` (`0231231.jpg`) and `cactusfs-sequence` (`1`) - visible to
-whoever may read the copy. A copy, or an object that arrived by replication, is never
+whoever may read the copy. It also carries the **tag `original_filename`** with the
+name of the file before the transformation (`CD26980001.webp`), beside the source's
+own tags and in place of one of that key. A character no tag may hold becomes `_`, and
+the value is cut at 256 characters. Because the copy is written with a tag, the rules'
+owner needs `s3:PutObjectTagging` on the target, and the target's tag rules apply. A
+source with ten tags of its own is not copied (`rejected`): a copy may have at most
+ten. Copies made before 0.15.0 are not tagged after the fact. A copy, or an object that arrived by replication, is never
 copied by a rule, so a rule into its own bucket does not loop; an object under SSE-C is
 not copied.
 

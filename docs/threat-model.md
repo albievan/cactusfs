@@ -512,6 +512,18 @@ Each row names the category it answers.
 | *Repudiation.* The recorded address is a proxy's | `--trusted-proxies` and `--client-ip-header`, off by default: a header is believed only from a TCP peer in a trusted range, X-Forwarded-For read from the right (Albie, open question 119) | **implemented** for the admin listener (`TestClientAddressBehindATrustedProxy`, `TestTheAuditRecordsTheClientBehindATrustedProxy`); `/metrics` records the peer |
 | *Denial of service.* Building packages | The size limit; two builders per node; the daily limit; a download that stalls loses its claim; the governor's share of downloads for reading a package; bounded expiries and purges | **implemented** (`TestSendShare`, `TestAStalledDownloadLosesItsClaim`, `TestBatchesOfSchema16AreBounded`) |
 
+### Removing sub-buckets with what is in them, and the original file name (ADR-0052)
+
+Built in PLAN Goal AW (2026-12-20). No metadata level: nothing stored changes.
+
+| Threat | Control | Status |
+|---|---|---|
+| *Information disclosure.* `subbucket-removals` with `all` tells an outsider whether a bucket is there, or how many sub-buckets it has | Nothing of the bucket is read before the caller is known to may list its sub-buckets or remove them by `s3:DeleteSubBucket`; anyone else gets one audited 403. Names of the first level only to who may list them; nested names never | **implemented** (`TestRemoveTreesTellsAnOutsiderNothing`, `TestRemoveTrees`) |
+| *Denial of service.* One request floods the audit trail or the metadata | A tree the caller may not remove is refused once, not once a sub-bucket; at most 1000 removals and 10 seconds a call, nothing listed or authorized after it stops | **implemented** (`TestRemoveTrees`, `TestRemoveTreesWalksNoMoreOnceStopped`, `TestRemoveTreesGoesOnWhereItStopped`) |
+| *Tampering.* Versions or locked objects removed with a sub-bucket | A sub-bucket is removed only once empty - no object, version, delete marker or upload under it - through the authorized, audited `Delete`; its objects are deleted by the ordinary deletion, as their initiator | **implemented** (`TestRemoveTrees`, `TestRemovingSubBucketsWithTheirTrees`) |
+| *Elevation of privilege.* A mistaken click deletes a subtree | "Select all" ticks objects only; a sub-bucket is ticked one at a time and the question says "with everything in it"; "Remove every sub-bucket too" is unticked each time "Delete all" asks. **Residual:** a ticked sub-bucket is deleted after one confirmation, without the password (open question 120) | **implemented**, open question 120 |
+| *Elevation of privilege.* The tag `original_filename` is set past the authorizer or the target's tag rules | The copy is written with it as any write with tags is: `s3:PutObjectTagging` on the target and the target's tag rules | **implemented** (`TestCopiesCarryTheirOriginalFilename`); open question 121 |
+
 ## 5. Open questions for the owner
 
 Answered since this list was begun, and so no longer here: the module path
@@ -1227,3 +1239,9 @@ none of them is answered by the owner, and each stays open:
      Cloudflare or Traefik (ADR-0051 item 12). **Answered 2026-12-19:** Albie said to
      build it, off by default: `--trusted-proxies` and `--client-ip-header` (built: PLAN
      AT.10a). It answers open question 29 for the admin listener.
+120. **A ticked sub-bucket and the password** (ADR-0052). Default: "Delete selected"
+     deletes everything under a ticked sub-bucket after one confirmation; "Select all"
+     never ticks one. The stricter alternative: ask for the password, as "Delete all" does.
+121. **`original_filename` without `s3:PutObjectTagging`** (ADR-0052). Default: the rules'
+     owner needs it on the target, or no copy is made (`access_denied`). The alternative:
+     the tag is lineage, set as the metadata `cactusfs-source-name` is.

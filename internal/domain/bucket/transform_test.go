@@ -732,3 +732,40 @@ func FuzzTransformConsumer(f *testing.F) {
 		}
 	})
 }
+
+// TestOriginalFilenameTag: the tag of a copy is the file name of its
+// source, with what no tag may hold made '_' and cut at 256 characters
+// (PLAN Goal AW).
+func TestOriginalFilenameTag(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ key, want string }{
+		{"CD26980001.webp", "CD26980001.webp"},
+		{"in/box-1/CD26980001.webp", "CD26980001.webp"},
+		{"in/IMG (1)#2.jpg", "IMG _1__2.jpg"},
+		{"Grüße 写真+a=b:c@d.png", "Grüße 写真+a=b:c@d.png"},
+		{"tab\there.jpg", "tab_here.jpg"},
+		{"a/" + strings.Repeat("é", 300), strings.Repeat("é", 256)},
+		{"folder/", ""},
+	}
+	for _, tt := range tests {
+		got := bucket.OriginalFilenameTag(tt.key)
+		if got != tt.want {
+			t.Errorf("OriginalFilenameTag(%q) = %q, want %q", tt.key, got, tt.want)
+		}
+		if err := object.ValidateTagValue(got); err != nil {
+			t.Errorf("OriginalFilenameTag(%q) = %q, not a tag value: %v", tt.key, got, err)
+		}
+	}
+}
+
+// FuzzOriginalFilenameTag: whatever the key, the value is one a tag may hold.
+func FuzzOriginalFilenameTag(f *testing.F) {
+	for _, seed := range []string{"CD26980001.webp", "a/b (1).jpg", "\x00\xff", strings.Repeat("x", 400)} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, key string) {
+		if err := object.ValidateTagValue(bucket.OriginalFilenameTag(key)); err != nil {
+			t.Fatalf("OriginalFilenameTag(%q): %v", key, err)
+		}
+	})
+}

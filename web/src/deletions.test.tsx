@@ -780,6 +780,46 @@ describe('"Delete all"', () => {
     expect(api.callsTo('DELETE', '/buckets/photos/object')).toHaveLength(0);
   });
 
+  it('removes every sub-bucket too once every object is deleted, only when that is ticked (PLAN Goal AW)', async () => {
+    const keys = keysOf(12);
+    const photos = fakeBucket('photos', keys);
+    const removals: unknown[] = [];
+    signedIn({
+      ...bucketList('photos'),
+      ...photos.routes,
+      ...passwordCheck(),
+      'POST /buckets/photos/subbucket-removals': (call) => {
+        removals.push(JSON.parse(call.body));
+        return json(200, {
+          results: [{ path: 'north', outcome: 'kept', reason: 'not_empty', removed: 1 }],
+          removed: 3,
+          kept: 1,
+          truncated: false,
+        });
+      },
+    });
+    await openBucket();
+    await waitFor(() => {
+      expect(facts().Objects).toBe('12');
+    });
+    // Ticked and put aside, it is not ticked when asked again.
+    let dialog = await askDeleteAll();
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Remove every sub-bucket too' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    dialog = await askDeleteAll();
+    const box = within(dialog).getByRole('checkbox', { name: 'Remove every sub-bucket too' }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    deleteAllWith(PASSWORD);
+
+    await waitFor(() => {
+      expect(noticeTitles().some((title) => title.endsWith('Deleted every object of photos: 12 objects, and 3 sub-buckets'))).toBe(true);
+    });
+    expect(removals).toEqual([{ all: true }]);
+    expect(photos.started).toEqual([{ all: true }]);
+    expect(openNotices().getByText(/3 sub-buckets removed; 1 kept: it still holds objects/)).toBeDefined();
+  });
+
   it('counts a refusal with the reason the server gives', async () => {
     const keys = keysOf(10);
     const photos = fakeBucket('photos', keys);

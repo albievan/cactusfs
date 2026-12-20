@@ -60,6 +60,8 @@ export type ObjectAccess = Schemas['ObjectAccess'];
 export type ObjectAccessSummary = Schemas['ObjectAccessSummary'];
 /** Background work - a bulk deletion - that runs on a node after the request that started it (PLAN Goal AG). */
 export type Activity = Schemas['Activity'];
+/** What became of sub-buckets asked to be removed (PLAN Goal AW). */
+export type SubBucketRemoval = Schemas['SubBucketRemoval'];
 /** The activities of every node, with each node's load. */
 export type ActivityList = Schemas['ActivityList'];
 /** How busy a node is: what its background work gives way to. */

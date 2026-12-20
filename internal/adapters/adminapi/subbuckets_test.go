@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -901,5 +902,43 @@ func TestBucketLinksOverHTTP(t *testing.T) {
 	}
 	if p := f.must(http.StatusNotFound, call{method: "GET", path: "/buckets/no-such-bucket/links"}).problem(t); p["code"] != "NoSuchBucket" {
 		t.Errorf("links of a bucket that is not there: %v", p)
+	}
+}
+
+// TestRemovingSubBucketsWithTheirTrees (PLAN Goal AW): POST
+// /subbucket-removals removes the sub-buckets named, with those inside
+// them, or every one with all, each audited as a DELETE is, and answers
+// what became of each; neither or both of paths and all is a 400.
+func TestRemovingSubBucketsWithTheirTrees(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "some-bucket"}})
+	for _, name := range []string{"reports", "reports%2F2026", "reports%2F2026%2Fq1", "archive"} {
+		f.must(http.StatusOK, call{method: "PUT", path: "/buckets/some-bucket/subbuckets/" + name, body: map[string]any{}})
+	}
+	start := len(f.trail())
+	removals := "/buckets/some-bucket/subbucket-removals"
+	r := f.must(http.StatusOK, call{method: "POST", path: removals, body: map[string]any{"paths": []string{"reports", "absent"}}})
+	var got map[string]any
+	r.decode(t, &got)
+	want := map[string]any{
+		"results": []any{
+			map[string]any{"path": "reports", "outcome": "removed", "removed": float64(3)},
+			map[string]any{"path": "absent", "outcome": "not_found", "removed": float64(0)},
+		},
+		"removed": float64(3), "kept": float64(0), "truncated": false,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the removal = %s", r.body)
+	}
+	if n := succeeded(f, start, "s3:DeleteSubBucket", "some-bucket"); n != 3 {
+		t.Errorf("%d removals recorded, want 3", n)
+	}
+	r = f.must(http.StatusOK, call{method: "POST", path: removals, body: map[string]any{"all": true}})
+	if !bytes.Contains(r.body, []byte(`"results":[{"outcome":"removed","path":"archive","removed":1}]`)) {
+		t.Errorf("the removal of all = %s", r.body)
+	}
+	for _, body := range []map[string]any{{}, {"all": true, "paths": []string{"archive"}}, {"paths": []string{}}} {
+		f.must(http.StatusBadRequest, call{method: "POST", path: removals, body: body})
 	}
 }

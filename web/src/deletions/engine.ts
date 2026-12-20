@@ -1,4 +1,4 @@
-import { api, ApiError, SESSION_LOCKED, unwrap, type Activity } from '../api/client';
+import { api, ApiError, SESSION_LOCKED, unwrap, type Activity, type SubBucketRemoval } from '../api/client';
 import type { NoticeInput } from '../notices/state';
 import { routeHref } from '../router';
 import { reasonOf } from '../ui/reason';
@@ -21,6 +21,13 @@ export const POLL_MS = 1000;
 
 /** How many keys one request to the server names: the API's bound. */
 export const KEYS_PER_REQUEST = 1000;
+
+/**
+ * How many times one deletion asks the server to remove its sub-buckets:
+ * a call removes at most 1000 and says when it stopped, and is made again
+ * while it removes some.
+ */
+export const MOST_REMOVAL_CALLS = 100;
 
 /** What a deletions engine can be made with. */
 export interface DeletionsOptions {
@@ -51,19 +58,26 @@ export type DeletionEvent =
       refused: number;
       /** The keys asked for, of "Delete selected" of which none was left: they are gone. */
       keys?: readonly string[];
+      /** The sub-buckets it was to remove: their paths, or 'all'. */
+      subBuckets?: readonly string[] | 'all';
     };
 
 /** What the console can do with deletions. None of it changes between renders. */
 export interface DeletionsActions {
-  /** Deletes these keys of a bucket, on the server; returns the deletion. */
-  deleteKeys: (bucket: string, keys: readonly string[]) => string;
+  /**
+   * Deletes these keys of a bucket, on the server; returns the deletion.
+   * With `subBuckets` (PLAN Goal AW) it deletes every object under each of
+   * them as well, one after the other, and then asks the server to remove
+   * them with the sub-buckets inside them.
+   */
+  deleteKeys: (bucket: string, keys: readonly string[], subBuckets?: readonly string[]) => string;
   /**
    * Deletes every object of a bucket, on the server, which walks its
    * listing. `expected` is what the bucket's usage said, for the progress.
    * The password, where one is asked for, is checked before this is
    * called: this starts the deletion and nothing else.
    */
-  deleteAll: (bucket: string, expected?: Expected) => string;
+  deleteAll: (bucket: string, expected?: Expected, withSubBuckets?: boolean) => string;
   /** Stops a deletion on the server: what has not begun is not; what is on its way finishes and is counted. */
   cancel: (id: string) => void;
   /** Stops every deletion that is on its way. */
@@ -90,12 +104,20 @@ export interface DeletionsEngine extends DeletionsActions {
   dispose: () => void;
 }
 
+/** A request of a deletion to the server: keys, or every object - under a prefix, that of a sub-bucket. */
+type DeletionBody = { keys: string[] } | { all: true; prefix?: string };
+
+/** What a deletion asks the server to remove once its objects are deleted. */
+type RemovalBody = { paths: string[] } | { all: true };
+
 // What following a deletion needs and its state does not show.
 interface Job {
   id: string;
   bucket: string;
-  /** The keys of "Delete selected", in requests of at most KEYS_PER_REQUEST not yet sent. */
-  waiting: string[][];
+  /** The requests not yet sent: the keys of "Delete selected", at most KEYS_PER_REQUEST a request, then the sub-buckets' objects. */
+  waiting: DeletionBody[];
+  /** The sub-buckets removed once every request is done, where some are. */
+  removal?: RemovalBody;
   /** Every key of "Delete selected". */
   keys?: readonly string[];
   /** The activities of the server it is, newest last, as they were last answered. */
@@ -203,10 +225,13 @@ export function createDeletions(
       }
     }
     if (job.keys !== undefined) {
-      listed = job.keys.length;
-      listedAll = true;
+      // The keys are known from the start; the objects of sub-buckets as
+      // their listings are walked.
+      const walked = job.activities.filter((a) => a.kind === 'delete-all');
+      listed = job.keys.length + walked.reduce((n, a) => n + a.listed, 0);
+      listedAll = !job.waiting.some((body) => 'all' in body) && walked.every((a) => a.total >= 0);
       if (job.stopping) {
-        notBegun += job.waiting.reduce((n, keys) => n + keys.length, 0);
+        notBegun += job.waiting.reduce((n, body) => n + ('keys' in body ? body.keys.length : 0), 0);
       }
     }
     apply({
@@ -256,12 +281,13 @@ export function createDeletions(
       deleted: deletion.deleted,
       refused: deletion.refused,
       keys: job.keys !== undefined && deletion.refused === 0 && deletion.notBegun === 0 ? job.keys : undefined,
+      subBuckets: job.removal === undefined ? undefined : 'all' in job.removal ? 'all' : job.removal.paths,
     });
   };
 
   // Starts the next request of a job's keys, or its walk; false when it
   // could not be started, and the job has stopped.
-  const start = async (job: Job, body: { keys: string[] } | { all: true }): Promise<boolean> => {
+  const start = async (job: Job, body: DeletionBody): Promise<boolean> => {
     try {
       const activity = await withFreshTokens(() =>
         unwrap(api.POST('/buckets/{bucket}/deletions', { params: { path: { bucket: job.bucket } }, body })),
@@ -304,11 +330,15 @@ export function createDeletions(
       const next = job.waiting.shift();
       if (next !== undefined && last.state === 'done' && !job.stopping) {
         report(job);
-        if (!(await start(job, { keys: next }))) {
+        if (!(await start(job, next))) {
           settle(job);
           return;
         }
       } else {
+        if (job.removal !== undefined && next === undefined && last.state === 'done' && !job.stopping) {
+          report(job);
+          await removeSubBuckets(job, job.removal);
+        }
         settle(job);
         return;
       }
@@ -317,12 +347,67 @@ export function createDeletions(
     job.timer = setTimeout(() => void poll(job), pollMs);
   };
 
-  const begin = (bucket: string, deletion: Omit<NewDeletion, 'id' | 'bucket'>, keys?: readonly string[]): Job => {
+  // Asks the server to remove the sub-buckets of a job, as often as it
+  // says it stopped and removed some, and keeps what it answered.
+  const removeSubBuckets = async (job: Job, body: RemovalBody) => {
+    let removed = 0;
+    let last: SubBucketRemoval | undefined;
+    try {
+      for (let call = 0; call < MOST_REMOVAL_CALLS; call++) {
+        last = await withFreshTokens(() =>
+          unwrap(api.POST('/buckets/{bucket}/subbucket-removals', { params: { path: { bucket: job.bucket } }, body })),
+        );
+        removed += last.removed;
+        // Cancelled, it stops here: what is left stays.
+        if (!last.truncated || last.removed === 0 || disposed || job.stopping) {
+          break;
+        }
+      }
+    } catch (error) {
+      apply({
+        type: 'notRemoved',
+        id: job.id,
+        reason:
+          // A node without the endpoint answers that it has no such endpoint.
+          error instanceof ApiError && error.problem.status === 404 && error.problem.code === 'NotFound'
+            ? 'the node that answered is of a release that cannot remove them yet.'
+            : `${reasonOf(error, 'the request failed')}.`,
+      });
+      return;
+    }
+    const keptWhy = new Map<string, number>();
+    for (const result of last?.results ?? []) {
+      if (result.outcome === 'kept') {
+        const reason = result.reason ?? 'kept';
+        keptWhy.set(reason, (keptWhy.get(reason) ?? 0) + 1);
+      }
+    }
+    apply({
+      type: 'removed',
+      id: job.id,
+      removed,
+      kept: last?.kept ?? 0,
+      keptWhy: [...keptWhy].map(([reason, count]) => ({ reason, count })),
+    });
+  };
+
+  const begin = (
+    bucket: string,
+    deletion: Omit<NewDeletion, 'id' | 'bucket'>,
+    keys?: readonly string[],
+    subBuckets?: readonly string[],
+  ): Job => {
     const job: Job = { id: crypto.randomUUID(), bucket, waiting: [], keys, activities: [], stopping: false };
     if (keys !== undefined) {
       for (let i = 0; i < keys.length; i += KEYS_PER_REQUEST) {
-        job.waiting.push(keys.slice(i, i + KEYS_PER_REQUEST));
+        job.waiting.push({ keys: keys.slice(i, i + KEYS_PER_REQUEST) });
       }
+    }
+    if (subBuckets !== undefined && subBuckets.length > 0) {
+      for (const path of subBuckets) {
+        job.waiting.push({ all: true, prefix: `${path}/` });
+      }
+      job.removal = { paths: [...subBuckets] };
     }
     jobs.set(job.id, job);
     apply({ type: 'begun', deletion: { id: job.id, bucket, ...deletion } });
@@ -349,7 +434,7 @@ export function createDeletions(
     }
   };
 
-  const run = (job: Job, body: { keys: string[] } | { all: true }) => {
+  const run = (job: Job, body: DeletionBody) => {
     void start(job, body).then((started) => {
       if (!started) {
         settle(job);
@@ -363,15 +448,24 @@ export function createDeletions(
     });
   };
 
-  const deleteKeys = (bucket: string, keys: readonly string[]): string => {
-    const job = begin(bucket, { kind: 'selected', keys: keys.length }, keys);
-    const first = job.waiting.shift() ?? [];
-    run(job, { keys: first });
+  const deleteKeys = (bucket: string, keys: readonly string[], subBuckets?: readonly string[]): string => {
+    const withSubs = subBuckets !== undefined && subBuckets.length > 0;
+    const job = begin(
+      bucket,
+      { kind: 'selected', keys: keys.length, ...(withSubs ? { subBuckets: subBuckets.length } : {}) },
+      keys,
+      subBuckets,
+    );
+    const first = job.waiting.shift() ?? { keys: [] };
+    run(job, first);
     return job.id;
   };
 
-  const deleteAll = (bucket: string, expected?: Expected): string => {
-    const job = begin(bucket, { kind: 'all', expected });
+  const deleteAll = (bucket: string, expected?: Expected, withSubBuckets = false): string => {
+    const job = begin(bucket, { kind: 'all', expected, ...(withSubBuckets ? { subBuckets: 'all' as const } : {}) });
+    if (withSubBuckets) {
+      job.removal = { all: true };
+    }
     run(job, { all: true });
     return job.id;
   };

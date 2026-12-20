@@ -181,4 +181,126 @@ describe('the deletions engine', () => {
     expect(api.calls.length).toBeLessThanOrEqual(asked + 1);
     expect(api.calls.some((call) => call.path.endsWith('/cancel'))).toBe(false);
   });
+
+  describe('sub-buckets (PLAN Goal AW)', () => {
+    /** The server of server(), which also removes sub-buckets as it is told to answer. */
+    function serverWithRemovals(answers: unknown[]) {
+      const base = server();
+      const removals: unknown[] = [];
+      const api = fakeApi({
+        'POST /buckets/photos/deletions': (call: Call) => {
+          const body = JSON.parse(call.body) as { keys?: string[]; all?: boolean; prefix?: string };
+          base.started.push(body);
+          const n = body.keys?.length ?? 4;
+          const a = activityOf(`a${String(base.started.length)}`, {
+            kind: body.all === true ? 'delete-all' : 'delete-keys',
+            total: n,
+            listed: n,
+          });
+          base.activities.set(a.id, a);
+          return json(202, a);
+        },
+        'GET /activities/*': (call: Call) => {
+          const a = base.activities.get(call.path.split('/')[2] ?? '');
+          if (a === undefined) {
+            return problem(404, 'No such entity');
+          }
+          if (a.state === 'running') {
+            a.state = 'done';
+            a.deleted = a.listed;
+          }
+          return json(200, a);
+        },
+        'POST /buckets/photos/subbucket-removals': (call: Call) => {
+          removals.push(JSON.parse(call.body));
+          const answer = answers.shift();
+          if (answer instanceof Response) {
+            return answer;
+          }
+          return answer === undefined ? problem(500, 'no answer left') : json(200, answer);
+        },
+      });
+      return { api, started: base.started, removals };
+    }
+
+    it('deletes the keys, then the objects of each sub-bucket one after the other, then removes the sub-buckets', async () => {
+      const { started, removals } = serverWithRemovals([
+        { results: [], removed: 1000, kept: 1, truncated: true },
+        {
+          results: [
+            { path: 'north', outcome: 'removed', removed: 3 },
+            { path: 'south', outcome: 'kept', reason: 'not_empty', removed: 0 },
+          ],
+          removed: 3,
+          kept: 1,
+          truncated: false,
+        },
+      ]);
+      const notices: NoticeInput[] = [];
+      engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+      engine.deleteKeys('photos', ['a.jpg', 'b.jpg'], ['north', 'south']);
+      await until(() => notices.length === 1, 'the notice');
+
+      expect(started).toEqual([{ keys: ['a.jpg', 'b.jpg'] }, { all: true, prefix: 'north/' }, { all: true, prefix: 'south/' }]);
+      // Asked again while it stopped and removed some.
+      expect(removals).toEqual([{ paths: ['north', 'south'] }, { paths: ['north', 'south'] }]);
+      expect(notices[0]?.kind).toBe('error');
+      expect(notices[0]?.title).toBe('Deleted 10 objects and 1 003 sub-buckets from photos');
+      expect(notices[0]?.detail).toContain(
+        '1 003 sub-buckets removed; 1 kept: it still holds objects, older versions or delete markers - a bucket that keeps versions keeps them.',
+      );
+    });
+
+    it('removes every sub-bucket after every object, when asked to', async () => {
+      const { started, removals } = serverWithRemovals([{ results: [], removed: 7, kept: 0, truncated: false }]);
+      const notices: NoticeInput[] = [];
+      engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+      engine.deleteAll('photos', undefined, true);
+      await until(() => notices.length === 1, 'the notice');
+      expect(started).toEqual([{ all: true }]);
+      expect(removals).toEqual([{ all: true }]);
+      expect(notices[0]).toMatchObject({ kind: 'success', title: 'Deleted every object of photos: 4 objects, and 7 sub-buckets' });
+    });
+
+    it('removes no sub-bucket when it is not asked to, nor once the deletion was cancelled', async () => {
+      const { removals } = serverWithRemovals([]);
+      const notices: NoticeInput[] = [];
+      engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+      engine.deleteAll('photos');
+      await until(() => notices.length === 1, 'the first notice');
+      const id = engine.deleteKeys('photos', [], ['north']);
+      engine.cancel(id);
+      await until(() => notices.length === 2, 'the second notice');
+      expect(removals).toEqual([]);
+      expect(notices[1]?.detail).toContain('The sub-buckets were not removed: the deletion of their objects did not end.');
+    });
+
+    it('says that a node of an older release cannot remove them, and only of its own answer', async () => {
+      const notFound = (code: string) =>
+        new Response(JSON.stringify({ type: 'about:blank', title: 'Not found', status: 404, code }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      serverWithRemovals([notFound('NotFound'), notFound('NoSuchSubBucket')]);
+      const notices: NoticeInput[] = [];
+      engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+      engine.deleteKeys('photos', [], ['north']);
+      await until(() => notices.length === 1, 'the first notice');
+      expect(notices[0]?.detail).toContain('the node that answered is of a release that cannot remove them yet.');
+      engine.deleteKeys('photos', [], ['north']);
+      await until(() => notices.length === 2, 'the second notice');
+      expect(notices[1]?.detail).not.toContain('a release that cannot remove them');
+    });
+
+    it('says why the sub-buckets could not be removed', async () => {
+      serverWithRemovals([]);
+      const notices: NoticeInput[] = [];
+      engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+      engine.deleteKeys('photos', [], ['north']);
+      await until(() => notices.length === 1, 'the notice');
+      expect(notices[0]?.kind).toBe('error');
+      expect(notices[0]?.detail).toContain('The sub-buckets were not removed:');
+    });
+  });
 });
+

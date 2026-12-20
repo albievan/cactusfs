@@ -240,6 +240,38 @@ func FileName(key string) string {
 	return key[strings.LastIndexByte(key, '/')+1:]
 }
 
+// TagOriginalFilename is the tag every copy of a transformation carries
+// (Albie, 2026-12-20, PLAN Goal AW): the file name of the object it was
+// copied from, before the transformation renamed it - "CD26980001.webp".
+const TagOriginalFilename = "original_filename"
+
+// maxOriginalFilenameTag is the most characters the tag's value may have:
+// those of the value of any tag (Amazon S3's 256).
+const maxOriginalFilenameTag = 256
+
+// OriginalFilenameTag returns the value of TagOriginalFilename for a copy of
+// the object at key: its file name, which a tag can hold as it is unless it
+// has a character no tag may - one but letters, digits, spaces and
+// + - = . _ : / @ - each of which becomes '_', and at most 256 characters,
+// the rest cut. The exact name is kept, as it always was, in the copy's
+// MetaSourceName.
+func OriginalFilenameTag(key string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range FileName(key) {
+		if n == maxOriginalFilenameTag {
+			break
+		}
+		if r == utf8.RuneError || unicode.IsControl(r) ||
+			(!unicode.IsLetter(r) && !unicode.IsDigit(r) && r != ' ' && !strings.ContainsRune("+-=._:/@", r)) {
+			r = '_'
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
 // TransformRule copies each object of the bucket whose key begins with
 // Prefix and whose file name fits Pattern into TargetBucket, as
 // "<item>/<uuid>[.<ext>]" (TargetKey): into the sub-bucket named by the

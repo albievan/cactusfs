@@ -1043,6 +1043,9 @@ func (e *TransformExecutor) finish(ctx context.Context, p transformPrepared, n u
 				Bucket: rule.TargetBucket, Key: target.Key,
 				ContentType: source.ContentType, ContentEncoding: source.ContentEncoding, ContentDisposition: source.ContentDisposition,
 				ContentLanguage: source.ContentLanguage, CacheControl: source.CacheControl, UserMetadata: metadata,
+				// The name before the transformation renamed it (Albie,
+				// 2026-12-20, PLAN Goal AW), beside the source's own tags.
+				Tags: []object.Tag{{Key: bucket.TagOriginalFilename, Value: bucket.OriginalFilenameTag(in.Key)}},
 			}, nil
 		})
 	switch {

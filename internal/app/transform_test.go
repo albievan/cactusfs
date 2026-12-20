@@ -7,8 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"reflect"
 	"regexp"
 	"strings"
@@ -786,5 +788,80 @@ func TestTheGovernorCountsACopyAsBackground(t *testing.T) {
 		t.Errorf("a nil governor: %v", err)
 	} else {
 		release()
+	}
+}
+
+// TestCopiesCarryTheirOriginalFilename (Albie, 2026-12-20, PLAN Goal AW):
+// every copy carries the tag original_filename with the name of the file it
+// was copied from, beside the source's own tags - in place of one of the
+// same key in any case - and a source whose tags leave no room for it is
+// not copied.
+func TestCopiesCarryTheirOriginalFilename(t *testing.T) {
+	t.Parallel()
+	tenTags := make([]object.Tag, 0, object.MaxObjectTags)
+	for i := range object.MaxObjectTags {
+		tenTags = append(tenTags, object.Tag{Key: fmt.Sprintf("t%d", i), Value: "v"})
+	}
+	tests := []struct {
+		name    string
+		tags    []object.Tag
+		outcome app.TransformOutcome
+		reason  app.TransformReason
+		want    map[string]string
+		owner   []iam.Document
+	}{
+		{"without tags", nil, app.TransformCopied, "", map[string]string{bucket.TagOriginalFilename: "0231231.jpg"}, nil},
+		{
+			"beside the source's",
+			[]object.Tag{{Key: "shoot", Value: "spring"}},
+			app.TransformCopied, "",
+			map[string]string{"shoot": "spring", bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+		},
+		{
+			"in place of the source's of any case",
+			[]object.Tag{{Key: "Original_Filename", Value: "older.jpg"}, {Key: "shoot", Value: "spring"}},
+			app.TransformCopied, "",
+			map[string]string{"shoot": "spring", bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+		},
+		{"no room left for it", tenTags, app.TransformSkipped, app.ReasonRejected, nil, nil},
+		{
+			// The tag is written as any tag is: an owner who may not tag
+			// the target gets no copy, of a source without tags too.
+			"an owner who may not tag the target", nil, app.TransformSkipped, app.ReasonAccessDenied, nil,
+			[]iam.Document{{Version: iam.PolicyVersion, Statements: []iam.Statement{{
+				Effect: iam.Deny, Actions: []string{"s3:PutObjectTagging"}, Resources: []string{"arn:aws:s3:::catalogue/*"},
+			}}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTransformFixture(t, 0)
+			rules := f.set(t, alice(), albiesRule())
+			// The owner is who they are in the store when the copy is made.
+			f.users.set(func() {
+				id := f.users.users["alice"]
+				id.Policies = append(id.Policies, tt.owner...)
+				f.users.users["alice"] = id
+			})
+			source := f.putObject(t, app.PutInput{Key: "0231231.jpg", Tags: tt.tags})
+			ref := source.Ref()
+			result := f.apply(t, rules, "0231231.jpg", &ref)
+			if result.Outcome != tt.outcome || result.Reason != tt.reason {
+				t.Fatalf("Apply = %+v, want %s %s", result, tt.outcome, tt.reason)
+			}
+			if tt.outcome != app.TransformCopied {
+				return
+			}
+			_, out, err := f.get("catalogue", result.TargetKey, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(out.Version.Tags, tt.want) {
+				t.Errorf("the copy's tags = %v, want %v", out.Version.Tags, tt.want)
+			}
+		})
 	}
 }

@@ -24,6 +24,24 @@ export interface Refusal {
   count: number;
 }
 
+/**
+ * The sub-buckets a deletion removes once their objects are deleted (PLAN
+ * Goal AW): how many were asked for - or every one of the bucket - and,
+ * once the server answered, how many were removed and why some stay.
+ */
+export interface SubBucketsOfDeletion {
+  /** How many were ticked, or `all` for every sub-bucket of the bucket. */
+  asked: number | 'all';
+  /** Removed, nested ones included, as the server counted them; undefined until it answered. */
+  removed?: number;
+  /** The trees asked for that stay. */
+  kept?: number;
+  /** Why they stay, in the words of the API, and of how many. */
+  keptWhy?: Refusal[];
+  /** Why they could not be asked to be removed at all, where they could not. */
+  failed?: string;
+}
+
 /** One deletion of several objects of a bucket, and how far it is. */
 export interface Deletion {
   /** Which deletion this is, among all of the visit. */
@@ -50,6 +68,8 @@ export interface Deletion {
   cancelled: boolean;
   /** Why it stopped before it was over, where it did: the listing failed, the session was locked. */
   stopped?: string;
+  /** The sub-buckets it removes as well, where it does. */
+  subBuckets?: SubBucketsOfDeletion;
 }
 
 /** The deletions of the visit that were not dismissed, in the order they were asked for. */
@@ -65,6 +85,8 @@ export interface NewDeletion {
   expected?: Expected;
   /** The keys of `selected`, which are known from the start. */
   keys?: number;
+  /** The sub-buckets it removes as well: how many were ticked, or `all`. */
+  subBuckets?: number | 'all';
 }
 
 export type DeletionsAction =
@@ -86,6 +108,15 @@ export type DeletionsAction =
   | { type: 'skipped'; id: string; keys: number }
   | { type: 'cancelled'; id: string }
   | { type: 'stopped'; id: string; reason: string }
+  | {
+      /** What the server answered of the removal of the sub-buckets. */
+      type: 'removed';
+      id: string;
+      removed: number;
+      kept: number;
+      keptWhy: Refusal[];
+    }
+  | { type: 'notRemoved'; id: string; reason: string }
   | { type: 'over'; id: string }
   | { type: 'dismissed'; ids: readonly string[] };
 
@@ -110,7 +141,7 @@ function changeOne(state: DeletionsState, id: string, each: (deletion: Deletion)
 export function deletionsReducer(state: DeletionsState, action: DeletionsAction): DeletionsState {
   switch (action.type) {
     case 'begun': {
-      const { id, bucket, kind, expected, keys } = action.deletion;
+      const { id, bucket, kind, expected, keys, subBuckets } = action.deletion;
       return {
         deletions: [
           ...state.deletions,
@@ -127,6 +158,7 @@ export function deletionsReducer(state: DeletionsState, action: DeletionsAction)
             notBegun: 0,
             running: true,
             cancelled: false,
+            ...(subBuckets === undefined ? {} : { subBuckets: { asked: subBuckets } }),
           },
         ],
       };
@@ -160,6 +192,16 @@ export function deletionsReducer(state: DeletionsState, action: DeletionsAction)
       return changeOne(state, action.id, (d) => (d.running && !d.cancelled ? { ...d, cancelled: true } : d));
     case 'stopped':
       return changeOne(state, action.id, (d) => (d.stopped === undefined ? { ...d, stopped: action.reason } : d));
+    case 'removed':
+      return changeOne(state, action.id, (d) =>
+        d.subBuckets === undefined
+          ? d
+          : { ...d, subBuckets: { ...d.subBuckets, removed: action.removed, kept: action.kept, keptWhy: action.keptWhy } },
+      );
+    case 'notRemoved':
+      return changeOne(state, action.id, (d) =>
+        d.subBuckets === undefined ? d : { ...d, subBuckets: { ...d.subBuckets, failed: action.reason } },
+      );
     case 'over':
       return changeOne(state, action.id, (d) => (d.running ? { ...d, running: false } : d));
     case 'dismissed': {
@@ -180,6 +222,57 @@ export function countOf(n: number): string {
 /** "1 object", "1 200 objects". */
 export function objectsOf(n: number): string {
   return n === 1 ? '1 object' : `${countOf(n)} objects`;
+}
+
+/** "1 sub-bucket", "12 sub-buckets". */
+export function subBucketsOf(n: number): string {
+  return n === 1 ? '1 sub-bucket' : `${countOf(n)} sub-buckets`;
+}
+
+/** Why a sub-bucket stays, in words, by the reasons of the API (`SubBucketRemovalResult.reason`). */
+const KEPT_WHY: Record<string, string> = {
+  not_empty: 'it still holds objects, older versions or delete markers - a bucket that keeps versions keeps them',
+  inner_kept: 'a sub-bucket inside it stays',
+  own_policy: 'it has a policy of its own, which only whoever may delete sub-buckets removes',
+  access_denied: 'you may not remove it',
+  not_reached: 'it was not reached - delete again to go on',
+  unavailable: 'it could not be reached just now - delete again to go on',
+};
+
+/** Why a sub-bucket stays, in words; a reason this console does not know, as it is. */
+export function keptWhyOf(reason: string): string {
+  return Object.hasOwn(KEPT_WHY, reason) ? (KEPT_WHY[reason] ?? reason) : reason;
+}
+
+/**
+ * What became of the sub-buckets of a deletion, in a sentence, or undefined
+ * for one without them: "2 sub-buckets removed; 1 kept: it still holds
+ * objects...". Nothing is said of them when the objects were not all
+ * deleted and nothing was asked of the server.
+ */
+export function subBucketsLineOf(deletion: Deletion): string | undefined {
+  const subs = deletion.subBuckets;
+  if (subs === undefined) {
+    return undefined;
+  }
+  if (subs.failed !== undefined) {
+    return `The sub-buckets were not removed: ${subs.failed}`;
+  }
+  if (subs.removed === undefined) {
+    return deletion.running ? undefined : 'The sub-buckets were not removed: the deletion of their objects did not end.';
+  }
+  const parts = [`${subBucketsOf(subs.removed)} removed`];
+  if ((subs.kept ?? 0) > 0) {
+    const why = (subs.keptWhy ?? []).map((one) => (one.count === 1 ? keptWhyOf(one.reason) : `${keptWhyOf(one.reason)} (${countOf(one.count)})`));
+    parts.push(`${countOf(subs.kept ?? 0)} kept${why.length === 0 ? '' : `: ${why.join('; ')}`}`);
+  }
+  return `${parts.join('; ')}.`;
+}
+
+/** Whether some sub-buckets of a deletion were not removed. */
+function subBucketsLeft(deletion: Deletion): boolean {
+  const subs = deletion.subBuckets;
+  return subs !== undefined && (subs.failed !== undefined || subs.removed === undefined || (subs.kept ?? 0) > 0);
 }
 
 /** How many have been answered: deleted or refused. */
@@ -250,6 +343,10 @@ export function outcomeOf(deletion: Deletion): Outcome {
   if (refused > 0) {
     details.push(`Not deleted: ${reasonsOf(deletion)}`);
   }
+  const subLine = subBucketsLineOf(deletion);
+  if (subLine !== undefined) {
+    details.push(subLine);
+  }
   if (deletion.kind === 'all') {
     details.push('An object stored in the bucket while the deletion ran may be left.');
   }
@@ -274,6 +371,18 @@ export function outcomeOf(deletion: Deletion): Outcome {
     return {
       kind: 'error',
       title: `Deleted ${countOf(deleted)} of ${objectsOf(deleted + refused)} from ${bucket}: ${countOf(refused)} not deleted`,
+      detail,
+    };
+  }
+  const subs = deletion.subBuckets;
+  if (subs !== undefined) {
+    const removed = subs.removed ?? 0;
+    return {
+      kind: subBucketsLeft(deletion) ? 'error' : 'success',
+      title:
+        deletion.kind === 'all'
+          ? `Deleted every object of ${bucket}: ${objectsOf(deleted)}, and ${subBucketsOf(removed)}`
+          : `Deleted ${objectsOf(deleted)} and ${subBucketsOf(removed)} from ${bucket}`,
       detail,
     };
   }

@@ -245,6 +245,12 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // not asked about.
   const level = parentOfPrefix(prefix);
   const subBuckets = useSubBucketPages(bucket, '', SUB_BUCKET_PAGE_SIZE, level ?? '', level !== undefined);
+  // How the sub-buckets of the level are read again, for what the deletions
+  // tell, which are listened to once.
+  const reloadSubBuckets = useRef(subBuckets.reload);
+  useEffect(() => {
+    reloadSubBuckets.current = subBuckets.reload;
+  });
   // A search the API would not run - a regular expression it cannot read -
   // is said under the field, and what was shown before is not shown with it.
   const searchRefused =
@@ -311,6 +317,9 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   );
   // The keys ticked for deletion, of this page.
   const [chosen, setChosen] = useState<string[]>([]);
+  // The sub-buckets ticked (PLAN Goal AW), by their paths: deleted with
+  // everything in them, and then removed.
+  const [chosenSubs, setChosenSubs] = useState<string[]>([]);
 
   const several = files.length > 1;
   const { reload } = listing;
@@ -429,6 +438,14 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
         later ??= setTimeout(catchUp, RELOAD_EVERY_MS);
         return;
       }
+      // Its sub-buckets were removed, or some stay: the sub-buckets of the
+      // level are read again, and those it was asked to remove are no
+      // longer ticked - others ticked meanwhile stay ticked.
+      const asked = event.subBuckets;
+      if (asked !== undefined) {
+        setChosenSubs((left) => (asked === 'all' ? [] : left.filter((path) => !asked.includes(path))));
+        reloadSubBuckets.current();
+      }
       const gone = event.keys;
       if (gone !== undefined) {
         setChosen((left) => left.filter((k) => !gone.includes(k)));
@@ -494,6 +511,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // were open on it.
   const turnTo = (pages: string[]) => {
     setChosen([]);
+    setChosenSubs([]);
     setOpen([]);
     setKnown(new Map());
     setTokens(pages);
@@ -508,8 +526,12 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // several at once through the console's deletions. A refusal is counted
   // with its reason and the others go on. It goes on when another screen is
   // shown, and how it ended is said as a notice, here or not.
-  const removeChosen = (keys: string[]) => {
-    deletions.deleteKeys(bucket, keys);
+  const removeChosen = (keys: string[], subs: string[]) => {
+    deletions.deleteKeys(bucket, keys, subs);
+  };
+
+  const chooseSub = (path: string, on: boolean) => {
+    setChosenSubs((paths) => (on ? [...paths.filter((p) => p !== path), path] : paths.filter((p) => p !== path)));
   };
 
   const toggleDetails = useCallback((objectKey: string) => {
@@ -570,6 +592,12 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   const pageKeys = page?.objects.map((object) => object.key) ?? [];
   // Only what is still on the page counts as chosen.
   const selected = chosen.filter((k) => pageKeys.includes(k));
+  const subPaths = subBucketRows.map(pathOf);
+  const selectedSubs = chosenSubs.filter((path) => subPaths.includes(path));
+  const choices = pageKeys.length + subPaths.length;
+  const selectedCount = selected.length + selectedSubs.length;
+  // "Select all on this page" ticks the objects; a sub-bucket, deleted
+  // with everything in it, is ticked one at a time (PLAN Goal AW).
   const allChosen = pageKeys.length > 0 && selected.length === pageKeys.length;
   // Whether the listing says who uploaded its objects and how often they were
   // downloaded. Whether the caller may see that is for the API to decide:
@@ -744,15 +772,16 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
           focusId={focusDeletion}
           onFocused={focused}
         />
-        {page !== undefined && (pageKeys.length > 0 || withDeleteAll) ? (
+        {page !== undefined && (choices > 0 || withDeleteAll) ? (
           <div className="toolbar">
-            {pageKeys.length > 0 ? (
+            {choices > 0 ? (
               <>
                 <label className="check">
                   <input
                     className="form-check-input"
                     type="checkbox"
                     checked={allChosen}
+                    disabled={pageKeys.length === 0}
                     onChange={(event) => {
                       setChosen(event.target.checked ? pageKeys : []);
                     }}
@@ -760,14 +789,14 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                   <span>Select all on this page</span>
                 </label>
                 <span className="toolbar-count" aria-live="polite">
-                  {selected.length} selected
+                  {selectedCount} selected
                 </span>
                 <ConfirmButton
                   label="Delete selected"
-                  question={`Delete ${String(selected.length)} ${selected.length === 1 ? 'object' : 'objects'}?`}
-                  disabled={action.busy || deleting || checkingPassword || selected.length === 0}
+                  question={deleteQuestionOf(selected.length, selectedSubs.length)}
+                  disabled={action.busy || deleting || checkingPassword || selectedCount === 0}
                   onConfirm={() => {
-                    removeChosen(selected);
+                    removeChosen(selected, selectedSubs);
                   }}
                 />
               </>
@@ -780,8 +809,8 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                 usage={facts.usage}
                 disabled={deleting}
                 onChecking={setCheckingPassword}
-                onConfirmed={(expected) => {
-                  setFocusDeletion(deletions.deleteAll(bucket, expected));
+                onConfirmed={(expected, withSubBuckets) => {
+                  setFocusDeletion(deletions.deleteAll(bucket, expected, withSubBuckets));
                 }}
               />
             ) : null}
@@ -807,6 +836,8 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                     path={pathOf(sub)}
                     name={sub.name}
                     withAccess={withAccess}
+                    chosen={selectedSubs.includes(pathOf(sub))}
+                    onChoose={chooseSub}
                   />
                 ))}
                 {withSubBuckets && subBuckets.error === null ? <MoreSubBuckets pages={subBuckets} columns={columns.length} /> : null}
@@ -1564,6 +1595,23 @@ function ObjectAccessFacts({ bucket, objectKey }: { bucket: string; objectKey: s
   );
 }
 
+/**
+ * The question of "Delete selected": "Delete 3 objects?", "Delete 2
+ * sub-buckets with everything in them?", or both (PLAN Goal AW).
+ */
+export function deleteQuestionOf(objects: number, subBuckets: number): string {
+  const parts: string[] = [];
+  if (objects > 0 || subBuckets === 0) {
+    parts.push(`${String(objects)} ${objects === 1 ? 'object' : 'objects'}`);
+  }
+  if (subBuckets > 0) {
+    parts.push(
+      `${String(subBuckets)} ${subBuckets === 1 ? 'sub-bucket' : 'sub-buckets'} with everything in ${subBuckets === 1 ? 'it' : 'them'} - the sub-buckets inside included`,
+    );
+  }
+  return `Delete ${parts.join(' and ')}?`;
+}
+
 interface SubBucketRowProps {
   /** The bucket it is a sub-bucket of. */
   bucket: string;
@@ -1573,19 +1621,33 @@ interface SubBucketRowProps {
   name: string;
   /** Whether the grid has the columns of who uploaded and downloaded. */
   withAccess: boolean;
+  /** Whether it is ticked. */
+  chosen: boolean;
+  /** Ticks it, or not, by its path. */
+  onChoose: (path: string, on: boolean) => void;
 }
 
 /**
  * The row of a sub-bucket of the level shown (PLAN AO.1): a folder that is
  * there whether anything was stored under it or not, marked as a
- * sub-bucket. Opening it walks into its prefix as a folder's link does. It
- * has no tick: it is no object, and a sub-bucket is deleted in Bucket
- * details › Sub-buckets.
+ * sub-bucket. Opening it walks into its prefix as a folder's link does.
+ * Ticked, "Delete selected" deletes everything in it and then removes it,
+ * with the sub-buckets inside it (PLAN Goal AW).
  */
-function SubBucketRow({ bucket, path, name, withAccess }: SubBucketRowProps) {
+function SubBucketRow({ bucket, path, name, withAccess, chosen, onChoose }: SubBucketRowProps) {
   return (
     <tr className="grid-sub-bucket">
-      <td className="grid-check" />
+      <td className="grid-check">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          aria-label={`Select sub-bucket ${name}`}
+          checked={chosen}
+          onChange={(event) => {
+            onChoose(path, event.target.checked);
+          }}
+        />
+      </td>
       <td data-label="Name">
         <a
           className="btn btn-link-row"
@@ -1598,7 +1660,7 @@ function SubBucketRow({ bucket, path, name, withAccess }: SubBucketRowProps) {
         </a>{' '}
         <span
           className="badge text-bg-light"
-          title="A registered prefix with a policy of its own, listed even while nothing is stored in it. It is deleted, once empty, in Bucket details › Sub-buckets."
+          title="A registered prefix with a policy of its own, listed even while nothing is stored in it. Tick it and Delete selected to delete everything in it and remove it."
         >
           sub-bucket
         </span>

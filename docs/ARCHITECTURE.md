@@ -1498,7 +1498,9 @@ four at a time.
   (one there is reused), and writes the copy - its tags kept (`s3:PutObjectTagging`),
   the lineage `cactusfs-transform-rule`, `cactusfs-source-version`,
   `cactusfs-source-name`, `cactusfs-sequence` in its user metadata - as an ordinary
-  write with `IfAbsent`, under a fresh data ID each attempt. The outcome is `copied`,
+  write with `IfAbsent`, under a fresh data ID each attempt. It also carries the tag
+  `original_filename` (`bucket.OriginalFilenameTag`, PLAN Goal AW, ADR-0052), beside
+  the source's tags. The outcome is `copied`,
   `already` (the key holds an object) or `skipped` with a fixed reason (`no_match`,
   `owner_gone`, `access_denied`, `no_target_bucket`, `no_target_sub_bucket`,
   `sub_bucket_too_deep`, `quota`, `too_large` (over the owner's upload limit,
@@ -2389,6 +2391,13 @@ The full analysis is in `docs/threat-model.md`. In brief:
   its client is still there), and every pass of the scrubber, healer, lifecycle worker,
   garbage collector and replication resync is one of the node, which yields to uploads
   and downloads before each object (`Governor.Yield`).
+- Sub-buckets are deleted with what is in them **(implemented, ADR-0052, PLAN Goal AW)**:
+  the console's deletion deletes each one's objects as a deletion with `all` and its
+  prefix, then `POST /buckets/{bucket}/subbucket-removals` has
+  `SubBucketService.RemoveTrees` remove the trees from their deepest sub-buckets up -
+  each through `Delete`, authorized, audited and only when empty, at most 1000 a call -
+  so a sub-bucket holding a version, a delete marker or a locked object stays, with
+  those above it. A tree the caller may not remove is refused once.
 - Versioning and Object Lock for ransomware resistance **(implemented, ADR-0008, 0009)**.
 - Replication between sites **(implemented, ADR-0026)**: the source is an S3 client of
   the other site over verified TLS, through the egress client, with a key of that site

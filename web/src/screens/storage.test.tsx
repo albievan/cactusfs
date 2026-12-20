@@ -9,7 +9,7 @@ import { DeletionsProvider } from '../deletions/DeletionsProvider';
 import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn, type FakeApi, type Handler } from '../test/fakeApi';
 import { UploadsProvider } from '../uploads/UploadsProvider';
 import { BucketsScreen } from './BucketsScreen';
-import { ObjectsScreen } from './ObjectsScreen';
+import { deleteQuestionOf, ObjectsScreen } from './ObjectsScreen';
 
 const CREATED = '2026-10-01T00:00:00Z';
 
@@ -2052,7 +2052,9 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').at(-1)?.query.get('parent')).toBe('videos');
   });
 
-  it('offers no tick for a sub-bucket: what is selected and deleted are objects only', async () => {
+  // A sub-bucket has a tick of its own (PLAN Goal AW), which "Select all"
+  // leaves alone: what it selects and deletes are the objects only.
+  it('ticks no sub-bucket with "Select all": what it selects and deletes are objects only', async () => {
     const server = serverDeletions('photos', () => noContent());
     fakeApi({
       'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
@@ -2062,11 +2064,12 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
     const row = (await screen.findByRole('link', { name: 'videos/' })).closest('tr') as HTMLTableRowElement;
-    expect(within(row).queryByRole('checkbox')).toBeNull();
+    const tick = within(row).getByRole('checkbox', { name: 'Select sub-bucket videos' }) as HTMLInputElement;
     expect(within(row).queryByRole('button')).toBeNull();
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
     expect(screen.getByText('1 selected')).toBeDefined();
+    expect(tick.checked).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
     expect(screen.getByRole('group', { name: 'Delete 1 object?' })).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
@@ -2409,5 +2412,76 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
       expect(screen.queryByRole('link', { name: 'old/' })).toBeNull();
     });
     expect(screen.getByRole('link', { name: '2026/' })).toBeDefined();
+  });
+
+  it('deletes ticked sub-buckets with everything in them, after the objects ticked, and removes them (PLAN Goal AW)', async () => {
+    const server = serverDeletions('photos', () => noContent());
+    const started: unknown[] = [];
+    const removals: unknown[] = [];
+    let subs = [sub('north'), sub('south')];
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: subs }),
+      ...server.routes,
+      'POST /buckets/photos/deletions': (call) => {
+        started.push(JSON.parse(call.body));
+        const route = server.routes['POST /buckets/photos/deletions'];
+        if (route === undefined) {
+          throw new Error('no route of deletions');
+        }
+        return route(call);
+      },
+      'POST /buckets/photos/subbucket-removals': (call) => {
+        removals.push(JSON.parse(call.body));
+        subs = subs.filter((one) => one.path !== 'north');
+        return json(200, { results: [{ path: 'north', outcome: 'removed', removed: 2 }], removed: 2, kept: 0, truncated: false });
+      },
+    });
+    // The deletions are followed every millisecond: there are two, one after
+    // the other, before the removal.
+    render(
+      <UploadsProvider>
+        <DeletionsProvider pollMs={1}>
+          <ObjectsScreen bucket="photos" prefix="" />
+        </DeletionsProvider>
+      </UploadsProvider>,
+    );
+
+    // Every row can be ticked, sub-buckets too; "Select all" ticks the
+    // objects only - a sub-bucket is ticked one at a time.
+    const selectAll = await screen.findByLabelText('Select all on this page');
+    await screen.findByLabelText('Select sub-bucket north');
+    fireEvent.click(selectAll);
+    expect(screen.getByText('1 selected')).toBeDefined();
+    expect((screen.getByLabelText('Select sub-bucket north') as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(selectAll);
+    expect(screen.getByText('0 selected')).toBeDefined();
+
+    fireEvent.click(screen.getByLabelText('Select sub-bucket north'));
+    fireEvent.click(screen.getByLabelText('Select a.txt'));
+    expect(screen.getByText('2 selected')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    expect(
+      screen.getByRole('group', { name: 'Delete 1 object and 1 sub-bucket with everything in it - the sub-buckets inside included?' }),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
+
+    await waitFor(() => {
+      expect(removals).toEqual([{ paths: ['north'] }]);
+    });
+    expect(started).toEqual([{ keys: ['a.txt'] }, { all: true, prefix: 'north/' }]);
+    // The sub-buckets of the level are read again: north is gone, south stays unticked.
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Select sub-bucket north')).toBeNull();
+    });
+    expect((screen.getByLabelText('Select sub-bucket south') as HTMLInputElement).checked).toBe(false);
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').length).toBeGreaterThan(1);
+  });
+
+  it('asks about objects, sub-buckets or both, in words', () => {
+    expect(deleteQuestionOf(2, 0)).toBe('Delete 2 objects?');
+    expect(deleteQuestionOf(0, 0)).toBe('Delete 0 objects?');
+    expect(deleteQuestionOf(0, 2)).toBe('Delete 2 sub-buckets with everything in them - the sub-buckets inside included?');
+    expect(deleteQuestionOf(1, 1)).toBe('Delete 1 object and 1 sub-bucket with everything in it - the sub-buckets inside included?');
   });
 });
