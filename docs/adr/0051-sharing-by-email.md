@@ -75,8 +75,11 @@ exists.
    7. `share.complete` records when the download completed and from which address.
 2. **Sender verification.**
    - **Who:** console sessions only; an API key or a presigned request gets 403.
-   - **The right:** the single authorizer judges `s3:GetObject` (or
-     `s3:GetObjectVersion`) and the new `s3:ShareByEmail` on the object.
+   - **The right:** the single authorizer judges `s3:GetObjectVersion` and the new
+     `s3:ShareByEmail` on the object: the version is pinned when the code is issued and
+     read by its ID from then on; pinning the current version (no `version_id`) reads it
+     as `s3:GetObject` besides (PLAN AT.8, 2026-12-20). The authorizer is asked before
+     anything else is judged, so that a locked session meets it first.
    - **The password:** judged by `SessionService.Confirm` - Argon2id, the per-address
      limiter and the audit; the fifth wrong password ends the session.
    - **The code** (`share.NewCode`, `share.CodeRequest`):
@@ -234,16 +237,27 @@ exists.
      embedded and held equal by a test (open question 118).
 9. **Entry schema 16.**
    - **Commands:** `share.settings.put`, `share.code.issue`, `share.code.fail`,
-     `share.create` (which consumes the code in the same entry), `share.sent`,
-     `share.failed`, `share.otp.fail`, `share.claim`, `share.claim.renew`,
-     `share.complete`, `share.revoke`, `share.expire` (at most 100), `share.purge` (at most
-     1000). Each carries its audit record and is judged by the domain's transitions at the
-     entry's time.
-   - **bbolt buckets:**
+     `share.create` (which consumes the code in the same entry), `share.pack` (the stored
+     package recorded on a share still preparing: the commit of the package, before any
+     email names the link), `share.sent` (needs the package), `share.failed`,
+     `share.otp.fail`, `share.claim`, `share.claim.renew`, `share.complete`,
+     `share.revoke`, `share.void` (a sender who may no longer send), `share.expire` (at
+     most 100), `share.purge` (at most 1000 shares, as many code requests and cooldowns).
+     All ride one entry field, `email_share`. Each carries its audit record and is judged
+     by the domain's transitions at the entry's time; the limits (3 codes in 15 minutes,
+     the cooldown, shares a day) are counted from the rows. The code is consumed when the
+     sender sends, not after the build, which may outlast the code's ten minutes (PLAN
+     AT.7, 2026-12-20).
+   - **bbolt buckets** (times are 8 bytes of Unix nanoseconds, big-endian):
      - `emailshares`: id to record;
      - `emailsharetokens`: token hash to id;
      - `emailsharesbysender`: `user\x00created\x00id`;
-     - `emailsharecodes`;
+     - `emailsharecodes`: `code\x00id` to the request, with its rows `user\x00user\x00t\x00id`
+       and `time\x00t\x00id`, and `cooldown\x00user`;
+     - `emailsharesbytime`: `live\x00created\x00id` while a share lives, `ended\x00ended\x00id`
+       after (what the sweeper walks);
+     - `emailsharedata`: data ID to share ID while a share that has not ended names its
+       package (what `IsDataReferenced` asks);
      - `emailsharesettings`.
    - **Upgrade.** A golden file pins the schema, and below level 16 every mutation answers
      503. Raising the level is one-way, as every rise has been; the metadata is copied
@@ -267,7 +281,11 @@ exists.
 12. **Public endpoints and the client's address.**
     - **The endpoints:** `POST /email-shares/receive` (inspect), `.../receive/claim` and
       `.../receive/download`. They are `security: []` in the contract and judged through
-      the capability, without a cookie, Idempotency-Key or CSRF.
+      the capability, without a cookie or CSRF; they take `Idempotency-Key` and do
+      nothing with it, as every public operation that changes something.
+    - **Availability.** `GET /email-shares/availability` tells any signed-in caller - a
+      locked session too, as `getSession` - whether files can be sent (sharing on, mail
+      configured, level 16), for the console's Email button. It says nothing of any user.
     - **Answers** carry `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and
       `X-Content-Type-Options: nosniff`.
     - **Limits.** 20 attempts per source address (IPv6 by /64) per 15 minutes per node;
@@ -297,14 +315,16 @@ exists.
 
 ## Errors
 
-Three sentinels are added to `internal/domain/errors.go`, with wire names, as their
-refusals are made in the apply of an entry and cross a node boundary:
+Three sentinels are added to `internal/domain/errors.go`, with wire names, and an
+existing one is given a wire name, as their refusals are made in the apply of an entry
+and cross a node boundary:
 
 | Sentinel | Wire name | Management API | S3 API |
 |---|---|---|---|
 | `ErrShareGone` | `share_gone` | 410 `ShareGone` | 500 (never met) |
 | `ErrShareClaimed` | `share_claimed` | 409 `ShareClaimed` | 500 (never met) |
 | `ErrCodeSpent` | `code_spent` | 410 `SecurityCodeGone` | 500 (never met) |
+| `ErrTooManyAttempts` (existing, made a wire name, PLAN AT.7) | `too_many_attempts` | 429 `TooManyAttempts` (unchanged) | 500 (unchanged) |
 
 `share.ErrNotDue`, an expiry asked too early, stays in the package: the leader's sweeper
 proposes and reads it on one node.
