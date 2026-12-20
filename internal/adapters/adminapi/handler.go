@@ -479,12 +479,14 @@ func (h *Handler) pipeline(next http.Handler) http.Handler {
 			transfer := http.NewResponseController(w)
 			_ = transfer.SetReadDeadline(time.Time{})
 			_ = transfer.SetWriteDeadline(time.Time{})
-			if r.Pattern == patternPreview {
+			if r.Pattern == patternPreview || r.Pattern == patternReceiveDownload {
 				// But a preview holds one of the few places a node has for
 				// previews until its body is closed: a client that stops
-				// taking the bytes would keep it for ever. Each write must
-				// be taken within the stall; one that is not ends the
-				// transfer, which closes the body and gives the place back.
+				// taking the bytes would keep it for ever. So does the
+				// download of a file sent by email hold its claim (ADR-0051).
+				// Each write must be taken within the stall; one that is not
+				// ends the transfer, which closes the body and gives the
+				// place - and the claim - back.
 				w = newProgressWriter(w, transfer, h.previewStall())
 			}
 		}
@@ -856,6 +858,7 @@ func problemOf(err error) problem {
 	is := func(target error) bool { return errors.Is(err, target) }
 	var tooLarge *http.MaxBytesError
 	var overLimit *object.TooLargeError
+	var shareRefused *app.ShareCodeRefusal
 	switch {
 	case onlyOwnedNotStopped(err):
 		// Before every other: the change was made, and is not to be taken
@@ -993,6 +996,10 @@ func problemOf(err error) problem {
 		// Before the argument error it is one of: the contract names the
 		// policies a bucket and a sub-bucket cannot keep apart.
 		return problem{status: http.StatusBadRequest, code: "InvalidPolicy", title: "Invalid policy"}
+	case errors.As(err, &shareRefused):
+		// Why a code of a file sent by email cannot be issued (ADR-0051),
+		// each told apart for the console.
+		return problem{status: http.StatusBadRequest, code: shareRefusalCodes[shareRefused.Reason], title: "This file cannot be sent by email"}
 	case is(domain.ErrInvalidArgument), is(domain.ErrIncompleteBody), is(domain.ErrBadDigest), is(domain.ErrInvalidRange),
 		is(domain.ErrCustomerKeyRequired):
 		return problem{status: http.StatusBadRequest, code: "InvalidArgument", title: "Invalid request"}

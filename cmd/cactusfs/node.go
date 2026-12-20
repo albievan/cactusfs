@@ -112,6 +112,9 @@ type node struct {
 	receive         *app.ReceiveService
 	sharingSettings *app.SharingSettingsService
 	shareSweeper    *app.ShareSweeper
+	// stopEmailShares ends the work of sending begun after answers -
+	// the mails of codes, the builds - which Close then waits for.
+	stopEmailShares context.CancelFunc
 	// cluster, idempotency and maintenance serve the management API.
 	cluster *app.ClusterService
 	// local is how this node was configured, as it says it when asked;
@@ -1102,6 +1105,13 @@ func (n *node) Close() error {
 		n.stopBackground()
 		n.background.Wait()
 		n.stopBackground = nil
+	}
+	// The builds and mails of files sent by email end, and record how
+	// they ended, while the store and the auditor are open.
+	if n.stopEmailShares != nil {
+		n.stopEmailShares()
+		n.emailShares.Wait()
+		n.stopEmailShares = nil
 	}
 	// The retries of stopping a user's transformations end before the
 	// auditor and the store they use.

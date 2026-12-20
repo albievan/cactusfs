@@ -108,7 +108,7 @@ func (m branded) write() (Message, error) {
 	headers := []string{
 		"From: CactusFS <" + m.from + ">",
 		"To: <" + m.to + ">",
-		"Subject: " + mime.QEncoding.Encode("utf-8", m.subject),
+		"Subject: " + foldEncodedWords(mime.QEncoding.Encode("utf-8", m.subject)),
 		"Date: " + m.now.UTC().Format(time.RFC1123Z),
 		"Message-ID: <" + m.messageID + "@" + host + ">",
 		"MIME-Version: 1.0",
@@ -120,6 +120,15 @@ func (m branded) write() (Message, error) {
 	}
 	data := append([]byte(strings.Join(headers, "\r\n")), body.Bytes()...)
 	return Message{From: m.from, To: m.to, Data: data}, nil
+}
+
+// foldEncodedWords folds a header value of RFC 2047 encoded-words, each at
+// most 75 characters and joined by spaces, into one line for each word
+// (RFC 5322 folding), so that no line of the header is longer than RFC
+// 5322's 998 octets, however long the name it carries. The white space
+// between two encoded-words is not part of the text.
+func foldEncodedWords(value string) string {
+	return strings.ReplaceAll(value, "?= =?", "?=\r\n =?")
 }
 
 // base64Lines is data in base64, in lines of base64Line ending in CRLF.

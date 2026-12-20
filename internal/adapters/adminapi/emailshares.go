@@ -38,6 +38,14 @@ const (
 // is kept, as for an unlock.
 const patternSendEmailShare = "POST " + BasePath + "/email-shares"
 
+// shareRefusalCodes are the problem codes of the reasons a code of a file
+// sent by email cannot be issued (app.ShareCodeRefusal).
+var shareRefusalCodes = map[string]string{
+	app.RefusedSSEC:       "ShareSseCNotSupported",
+	app.RefusedNoEmail:    "NoEmailAddress",
+	app.RefusedNoPassword: "NoLocalPassword",
+}
+
 // receiving reports whether an operation is one of the recipient's.
 func receiving(pattern string) bool {
 	switch pattern {
@@ -126,7 +134,7 @@ func (o *operations) GetEmailSharing(ctx context.Context, _ api.GetEmailSharingR
 	if err != nil {
 		return nil, err
 	}
-	available, err := svc.Availability(ctx)
+	available, err := svc.Availability(ctx, who(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +145,9 @@ func (o *operations) GetEmailSharing(ctx context.Context, _ api.GetEmailSharingR
 	if available.Reason != "" {
 		reason := api.EmailSharingAvailabilityReason(available.Reason)
 		out.Reason = &reason
+	}
+	if available.SenderEmailMasked != "" {
+		out.SenderEmailMasked = &available.SenderEmailMasked
 	}
 	return out, nil
 }
@@ -303,10 +314,15 @@ func (o *operations) InspectEmailShare(ctx context.Context, request api.InspectE
 		return nil, err
 	}
 	downloading := found.Claimed(o.h.cfg.Clock.Now())
-	return api.InspectEmailShare200JSONResponse{
+	out := api.InspectEmailShare200JSONResponse{
 		FileName: found.ArchiveName, ArchiveName: share.ArchiveFileName(found.Object.Key), Size: found.Size, ArchiveSize: found.ArchiveSize,
 		Sender: found.SenderUser, ExpiresAt: found.ExpiresAt, Status: api.EmailShareStatus(found.Status), Downloading: &downloading,
-	}, nil
+	}
+	if downloading {
+		until := found.Lease.Until
+		out.ClaimExpiresAt = &until
+	}
+	return out, nil
 }
 
 // ClaimEmailShare implements api.StrictServerInterface.

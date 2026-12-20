@@ -4944,7 +4944,7 @@
             }
           },
           "400": {
-            "description": "An object under SSE-C, or a caller without an email address or a password.",
+            "description": "The problem code says why: `ShareSseCNotSupported` for an object under SSE-C, which the server cannot\nread; `NoEmailAddress` for a caller without an email address; `NoLocalPassword` for a caller without a\npassword of this deployment. `InvalidArgument` for a request that is not well formed.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6768,6 +6768,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "sender_email_masked": {
+            "type": "string",
+            "description": "The caller's own email address, masked (`a***@example.com`): where a security code would be\nmailed. Absent when the caller has none.\n"
           }
         }
       },
@@ -7087,6 +7091,11 @@
           "downloading": {
             "type": "boolean",
             "description": "A download of the file is in progress."
+          },
+          "claim_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "While `downloading`, when the download in progress lets go of the file unless it moves on."
           }
         }
       },

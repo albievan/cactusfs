@@ -238,6 +238,14 @@ func (s *ReceiveService) checkOTP(ctx context.Context, found share.Share, otp st
 	}
 	record := s.cfg.Auditor.Record(principal, ActionClaimShare, resource, audit.Failed, map[string]string{"reason": "a wrong one-time password"})
 	after, err := s.cfg.Shares.FailShareOTP(ctx, found.ID, record)
+	if errors.Is(err, domain.ErrShareGone) {
+		// The link ended between the look and the count - another wrong
+		// password, an expiry, a download - and the entry wrote nothing:
+		// the attempt is audited here.
+		s.cfg.Auditor.Succeeded(ctx, s.cfg.Auditor.Record(principal, ActionClaimShare, resource, audit.Failed,
+			map[string]string{"reason": "a wrong one-time password for a link that no longer works"}))
+		return fmt.Errorf("%w: the link no longer works", domain.ErrShareGone)
+	}
 	if err != nil {
 		return err
 	}
@@ -262,7 +270,8 @@ func (s *ReceiveService) senderMaySend(ctx context.Context, found share.Share) e
 	if err != nil {
 		return err
 	}
-	if identity.User.Disabled {
+	if identity.User.Disabled || !identity.User.CreatedAt.Equal(found.SenderUserCreatedAt) {
+		// Disabled, or another user made under the name since.
 		return errSenderMayNot
 	}
 	sender := iam.Principal{User: found.SenderUser, UserCreatedAt: identity.User.CreatedAt, Policies: identity.Policies, PolicyNames: identity.PolicyNames}
@@ -332,7 +341,7 @@ func (s *ReceiveService) Download(ctx context.Context, ticket string, session ia
 	if err := s.cfg.Authz.Authorize(ctx, iam.Request{Principal: principal, Action: iam.ActionReceiveShare, Resource: resource}); err != nil {
 		return nil, fmt.Errorf("receive.Download: %w", err)
 	}
-	held, err := s.cfg.Shares.RenewShareClaim(ctx, id, ticketHash, s.cfg.Auditor.Record(principal, iam.ActionReceiveShare, resource,
+	held, err := s.cfg.Shares.RenewShareClaim(ctx, id, ticketHash, true, s.cfg.Auditor.Record(principal, iam.ActionReceiveShare, resource,
 		audit.Succeeded, map[string]string{"step": "download begun"}))
 	if err != nil {
 		return nil, fmt.Errorf("receive.Download: %w", err)
@@ -350,19 +359,40 @@ func (s *ReceiveService) Download(ctx context.Context, ticket string, session ia
 	return d, nil
 }
 
-// renew holds the claim while the download lasts. A renewal that is refused
-// - revoked, voided, or the lease lost - stops the download.
+// errStalled is why a download that took no byte for a whole renewal
+// period is stopped.
+var errStalled = errors.New("the download took no byte for a whole renewal period")
+
+// renew holds the claim while the download moves: at each tick it renews
+// only when bytes were read since the tick before. A download that stalls
+// is stopped and its claim left to lapse; a renewal that is refused -
+// revoked, voided, past the longest download, or the lease lost - stops it
+// too.
 func (d *Download) renew(ctx context.Context) {
 	defer close(d.renewed)
 	ticker := time.NewTicker(d.svc.cfg.RenewEvery)
 	defer ticker.Stop()
+	var last int64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		if _, err := d.svc.cfg.Shares.RenewShareClaim(ctx, d.Share.ID, d.ticketHash, audit.Record{}); err != nil {
+		d.mu.Lock()
+		read, done := d.read, d.eof
+		d.mu.Unlock()
+		if done {
+			continue
+		}
+		var err error
+		if read == last {
+			err = errStalled
+		} else {
+			_, err = d.svc.cfg.Shares.RenewShareClaim(ctx, d.Share.ID, d.ticketHash, false, audit.Record{})
+		}
+		last = read
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}

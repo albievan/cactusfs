@@ -138,10 +138,10 @@ record, `share.void`, `share.expire` and `share.purge`), in one log; what each a
 (the code or the share it left, the shares the expiry ended, how many records the purge
 removed); and the rows of the buckets `emailsharesettings`, `emailsharecodes` (the
 requests, and their rows by user and by time), `emailshares`, `emailsharetokens`,
-`emailsharesbysender`, `emailsharesbytime` (live and ended) and `emailsharedata` (the
+`emailsharesbysender`, `emailsharesbytime` (live by deadline, and ended) and `emailsharedata` (the
 package a live share references) - once before the expiry, while a share lives, and once
 after the expiry and the purge. `TestTheEntriesOfSchema16ArePinned` holds the code to it
-and `TestTheGoldenFileOfSchema16IsFrozen` holds it to its SHA-256 (`5641175a…3227`); the
+and `TestTheGoldenFileOfSchema16IsFrozen` holds it to its SHA-256 (`3faaa71c…0106`); the
 writer `TestWriteSchema16Golden` (`schema16_golden_gen_test.go`) is kept to show how it
 came to be. The files of schemas 7 to 15 are unchanged
 (`TestTheGoldenFilesOfSchema15AndBeforeAreUnchanged`).

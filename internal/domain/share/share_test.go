@@ -20,7 +20,7 @@ func preparing() Share {
 	return Share{
 		Version: RecordVersion, ID: "s1", SenderUser: "alice", SenderEmail: "alice@example.com", Object: ref,
 		ArchiveName: "report.pdf", DestinationEmail: "bob@example.org", CodeRequestedAt: t0.Add(-time.Minute),
-		CreatedAt: t0, Status: StatusPreparing, OTPHash: "$argon2id$...", TokenHash: "ab",
+		SenderUserCreatedAt: t0.Add(-time.Hour), CreatedAt: t0, Status: StatusPreparing, OTPHash: "$argon2id$...", TokenHash: "ab",
 	}
 }
 
@@ -87,7 +87,29 @@ func TestShareTransitions(t *testing.T) {
 		{"a link of a minute", func(*testing.T) (Share, error) { return packed().Sent(t0, time.Minute) }, result{"", domain.ErrInvalidArgument}},
 		{"a link of two days", func(*testing.T) (Share, error) { return packed().Sent(t0, 48*time.Hour) }, result{"", domain.ErrInvalidArgument}},
 		{"a build fails", func(*testing.T) (Share, error) { return preparing().BuildFailed(t0) }, result{StatusFailed, nil}},
-		{"a sent share's build cannot fail", func(t *testing.T) (Share, error) { return sent(t).BuildFailed(t0) }, result{"", domain.ErrShareGone}},
+		{"a sent share's emails fail", func(t *testing.T) (Share, error) { return sent(t).BuildFailed(t0) }, result{StatusFailed, nil}},
+		{"a claimed share's emails cannot fail", func(t *testing.T) (Share, error) {
+			return claimed(t).BuildFailed(t0.Add(2 * time.Minute))
+		}, result{"", domain.ErrShareGone}},
+		{"a downloaded share's build cannot fail", func(*testing.T) (Share, error) { return ended(StatusDownloaded).BuildFailed(t0) }, result{"", domain.ErrShareGone}},
+		{"a download opened", func(t *testing.T) (Share, error) {
+			return claimed(t).Renew(t0.Add(2*time.Minute), "ticket-a", RenewLease, true)
+		}, result{StatusSent, nil}},
+		{"a second download of one ticket", func(t *testing.T) (Share, error) {
+			s := must(t)(claimed(t).Renew(t0.Add(2*time.Minute), "ticket-a", RenewLease, true))
+			return s.Renew(t0.Add(3*time.Minute), "ticket-a", RenewLease, true)
+		}, result{"", domain.ErrShareClaimed}},
+		{"a renewal past the longest download", func(t *testing.T) (Share, error) {
+			s := must(t)(sent(t).Claim(t0.Add(59*time.Minute), "ticket-a", ClaimLease))
+			for at := t0.Add(60 * time.Minute); at.Before(t0.Add(time.Hour + MaxPastExpiry)); at = at.Add(time.Minute) {
+				s = must(t)(s.Renew(at, "ticket-a", RenewLease, false))
+			}
+			// The last renewal held it to the longest download, and no more.
+			if !s.Lease.Until.Equal(t0.Add(time.Hour + MaxPastExpiry)) {
+				t.Fatalf("the lease runs to %v", s.Lease.Until)
+			}
+			return s.Renew(t0.Add(time.Hour+MaxPastExpiry), "ticket-a", RenewLease, false)
+		}, result{"", domain.ErrShareClaimed}},
 		{"a wrong password is counted", func(t *testing.T) (Share, error) { return sent(t).FailOTP(t0) }, result{StatusSent, nil}},
 		{"a wrong password after expiry", func(t *testing.T) (Share, error) { return sent(t).FailOTP(t0.Add(time.Hour)) }, result{"", domain.ErrShareGone}},
 		{"a wrong password while preparing", func(*testing.T) (Share, error) { return preparing().FailOTP(t0) }, result{"", domain.ErrShareGone}},
@@ -103,20 +125,20 @@ func TestShareTransitions(t *testing.T) {
 			return claimed(t).Claim(t0.Add(4*time.Minute), "ticket-b", ClaimLease)
 		}, result{StatusSent, nil}},
 		{"a renewal", func(t *testing.T) (Share, error) {
-			return claimed(t).Renew(t0.Add(2*time.Minute), "ticket-a", RenewLease)
+			return claimed(t).Renew(t0.Add(2*time.Minute), "ticket-a", RenewLease, false)
 		}, result{StatusSent, nil}},
 		{"a renewal after the link's expiry", func(t *testing.T) (Share, error) {
 			s := must(t)(sent(t).Claim(t0.Add(59*time.Minute), "ticket-a", ClaimLease))
-			return s.Renew(t0.Add(60*time.Minute), "ticket-a", RenewLease)
+			return s.Renew(t0.Add(60*time.Minute), "ticket-a", RenewLease, false)
 		}, result{StatusSent, nil}},
 		{"a renewal by another ticket", func(t *testing.T) (Share, error) {
-			return claimed(t).Renew(t0.Add(2*time.Minute), "ticket-b", RenewLease)
+			return claimed(t).Renew(t0.Add(2*time.Minute), "ticket-b", RenewLease, false)
 		}, result{"", domain.ErrShareClaimed}},
 		{"a renewal of a lapsed claim", func(t *testing.T) (Share, error) {
-			return claimed(t).Renew(t0.Add(3*time.Minute), "ticket-a", RenewLease)
+			return claimed(t).Renew(t0.Add(3*time.Minute), "ticket-a", RenewLease, false)
 		}, result{"", domain.ErrShareClaimed}},
 		{"a renewal without a lease", func(t *testing.T) (Share, error) {
-			return claimed(t).Renew(t0.Add(2*time.Minute), "ticket-a", 0)
+			return claimed(t).Renew(t0.Add(2*time.Minute), "ticket-a", 0, false)
 		}, result{"", domain.ErrInvalidArgument}},
 		{"a download completes", func(t *testing.T) (Share, error) {
 			return claimed(t).Complete(t0.Add(2*time.Minute), "ticket-a", ip)
@@ -181,7 +203,7 @@ func TestShareFacts(t *testing.T) {
 	if !s.Claimed(t0) || s.Claimed(t0.Add(ClaimLease)) || !s.Lease.Until.Equal(t0.Add(ClaimLease)) {
 		t.Errorf("claimed: %+v", s.Lease)
 	}
-	s = must(t)(s.Renew(t0.Add(time.Minute), "t", RenewLease))
+	s = must(t)(s.Renew(t0.Add(time.Minute), "t", RenewLease, false))
 	if !s.Lease.Until.Equal(t0.Add(time.Minute + RenewLease)) {
 		t.Errorf("renewed until %v", s.Lease.Until)
 	}
@@ -315,5 +337,30 @@ func TestSettingsValidate(t *testing.T) {
 		if c.ok != (err == nil) || (err != nil && !errors.Is(err, domain.ErrInvalidArgument)) {
 			t.Errorf("%s: Validate = %v", name, err)
 		}
+	}
+}
+
+// TestDeadlines: a build has an hour and the time its size takes at
+// BuildRate; a sent share is looked at when its link expires; an ended one
+// never.
+func TestDeadlines(t *testing.T) {
+	t.Parallel()
+	big := preparing()
+	big.Size = 3600 * BuildRate
+	for name, c := range map[string]struct {
+		s    Share
+		want time.Time
+	}{
+		"an empty build": {preparing(), t0.Add(BuildTimeout)},
+		"a large build":  {big, t0.Add(BuildTimeout + time.Hour)},
+		"a sent share":   {sent(t), t0.Add(time.Hour)},
+		"an ended share": {must(t)(sent(t).Revoke(t0)), time.Time{}},
+	} {
+		if got := c.s.Deadline(); !got.Equal(c.want) {
+			t.Errorf("%s: deadline %v, want %v", name, got, c.want)
+		}
+	}
+	if _, err := big.Expire(t0.Add(BuildTimeout)); !errors.Is(err, ErrNotDue) {
+		t.Errorf("a large build at an hour = %v", err)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
+	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/mail"
 	"github.com/albievan/cactusfs/internal/domain/object"
@@ -95,25 +96,26 @@ func (s fakeSealer) Seal(_ context.Context, w io.Writer, entry ports.ArchiveEntr
 // may send (bucket-admin), carol may send, dave may only read.
 type shareFixture struct {
 	*fixture
-	users    *porttest.MemIAM
-	shares   *porttest.MemEmailShares
-	mailer   *porttest.Mailer
-	sessions *fakeSessions
-	auditor  *app.Auditor
-	mail     *app.MailSettingsService
-	svc      *app.EmailShareService
-	receive  *app.ReceiveService
-	sweeper  *app.ShareSweeper
-	settings *app.SharingSettingsService
-	leader   bool
-	logs     *syncBuffer
+	users *porttest.MemIAM
+	// principals are the fixture's users as their sessions began.
+	principals map[string]iam.Principal
+	shares     *porttest.MemEmailShares
+	mailer     *porttest.Mailer
+	sessions   *fakeSessions
+	auditor    *app.Auditor
+	mail       *app.MailSettingsService
+	svc        *app.EmailShareService
+	receive    *app.ReceiveService
+	sweeper    *app.ShareSweeper
+	settings   *app.SharingSettingsService
+	leader     bool
+	logs       *syncBuffer
 }
 
 var recipientAddr = netip.MustParseAddr("198.51.100.23")
 
-func newShareFixture(t *testing.T) *shareFixture {
+func newShareFixture(ctx context.Context, t *testing.T) *shareFixture {
 	t.Helper()
-	ctx := context.Background()
 	f := &shareFixture{
 		fixture: newFixture(t), users: porttest.NewMemIAM(), mailer: &porttest.Mailer{}, leader: true, logs: &syncBuffer{},
 		sessions: &fakeSessions{
@@ -146,8 +148,19 @@ func newShareFixture(t *testing.T) *shareFixture {
 			t.Fatal(err)
 		}
 	}
-	f.createBucket(t, "photos")
-	f.put(t, "photos", "2026/report.pdf", []byte("the report of the year"))
+	f.principals = map[string]iam.Principal{}
+	for _, name := range []string{"alice", "carol", "dave", "erin", "frank"} {
+		f.principals[name] = f.resolve(ctx, t, name)
+	}
+	if err := f.meta.CreateBucket(ctx, bucket.Bucket{Name: "photos", CreatedAt: testNow}); err != nil {
+		t.Fatal(err)
+	}
+	report := []byte("the report of the year")
+	if _, err := f.objects.Put(ctx, porttest.Root(), app.PutInput{
+		Bucket: "photos", Key: "2026/report.pdf", Body: bytes.NewReader(report), Size: int64(len(report)),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.svc, err = app.NewEmailShareService(app.EmailShareServiceConfig{
 		Shares: f.shares, Settings: f.shares, Objects: f.objects, Users: f.users, Sessions: f.sessions, Hasher: &porttest.Hasher{},
 		Mail: f.mail, Mailer: f.mailer, Sealer: fakeSealer{}, Authz: f.authz, Auditor: f.auditor, Clock: f.clock,
@@ -158,23 +171,34 @@ func newShareFixture(t *testing.T) *shareFixture {
 	}
 	f.receive, err = app.NewReceiveService(app.ReceiveServiceConfig{
 		Shares: f.shares, Objects: f.objects, Users: f.users, Hasher: &porttest.Hasher{}, Authz: f.authz, Auditor: f.auditor,
-		Clock: f.clock, Entropy: rand.Reader, Logger: logger, RenewEvery: 5 * time.Millisecond,
+		Clock: f.clock, Entropy: rand.Reader, Logger: logger, RenewEvery: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.sweeper = app.NewShareSweeper(app.ShareSweeperConfig{
-		Shares: f.shares, Objects: f.objects, Auditor: f.auditor, Logger: logger, Active: func() bool { return f.leader },
+		Shares: f.shares, Objects: f.objects, Auditor: f.auditor, Logger: logger, Active: func() bool { return f.leader }, Clock: f.clock,
 	})
 	f.settings = app.NewSharingSettingsService(f.shares, f.authz, f.auditor)
 	return f
 }
 
-// principal is a console user of the fixture, as a session authenticates
-// them: their resolved policies and the address they came from.
+// principal is a console user of the fixture, as a session
+// authenticates them: their policies as the fixture began, and the address
+// they came from.
 func (f *shareFixture) principal(t *testing.T, name string) iam.Principal {
 	t.Helper()
-	identity, err := f.users.ResolveUser(context.Background(), name)
+	p, ok := f.principals[name]
+	if !ok {
+		t.Fatalf("no user %s in the fixture", name)
+	}
+	return p
+}
+
+// resolve is a console user of the fixture as their record stands now.
+func (f *shareFixture) resolve(ctx context.Context, t *testing.T, name string) iam.Principal {
+	t.Helper()
+	identity, err := f.users.ResolveUser(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,9 +276,9 @@ func (f *shareFixture) codeMailed(t *testing.T, to string) string {
 }
 
 // requestCode asks for a code as alice, for the report.
-func (f *shareFixture) requestCode(t *testing.T, user string) (app.ShareCodeIssued, string) {
+func (f *shareFixture) requestCode(ctx context.Context, t *testing.T, user string) (app.ShareCodeIssued, string) {
 	t.Helper()
-	issued, err := f.svc.RequestCode(context.Background(), f.principal(t, user), user+"-token", app.ShareCodeInput{Bucket: "photos", Key: "2026/report.pdf"})
+	issued, err := f.svc.RequestCode(ctx, f.principal(t, user), user+"-token", app.ShareCodeInput{Bucket: "photos", Key: "2026/report.pdf"})
 	if err != nil {
 		t.Fatalf("RequestCode: %v", err)
 	}
@@ -269,17 +293,17 @@ type sentShare struct {
 	otp   string
 }
 
-func (f *shareFixture) send(t *testing.T, user string) sentShare {
+func (f *shareFixture) send(ctx context.Context, t *testing.T, user string) sentShare {
 	t.Helper()
-	issued, code := f.requestCode(t, user)
+	issued, code := f.requestCode(ctx, t, user)
 	password := map[string]string{"alice": alicePassword, "carol": carolPassword}[user]
-	made, err := f.svc.Send(context.Background(), f.principal(t, user), user+"-token",
+	made, err := f.svc.Send(ctx, f.principal(t, user), user+"-token",
 		app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: password, Code: code})
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	f.svc.Wait()
-	got, err := f.shares.GetShare(context.Background(), made.ID)
+	got, err := f.shares.GetShare(ctx, made.ID)
 	if err != nil || got.Status != share.StatusSent {
 		t.Fatalf("the share after its build: %s, %v", got.Status, err)
 	}
@@ -404,7 +428,7 @@ func TestRequestShareCode(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := newShareFixture(t)
+			f := newShareFixture(ctx, t)
 			p, token, in := c.setup(t, f)
 			issued, err := f.svc.RequestCode(ctx, p, token, in)
 			if c.want != nil {
@@ -510,7 +534,7 @@ func TestSendShare(t *testing.T) {
 			}
 			f.svc.Wait()
 			f.clock.Advance(share.CodeWindow)
-			issued, code := f.requestCode(t, "alice")
+			issued, code := f.requestCode(ctx, t, "alice")
 			ok.in.RequestID, ok.in.Code = issued.RequestID, code
 			return ok
 		}, domain.ErrTooManyAttempts, 0},
@@ -523,8 +547,8 @@ func TestSendShare(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := newShareFixture(t)
-			issued, code := f.requestCode(t, "alice")
+			f := newShareFixture(ctx, t)
+			issued, code := f.requestCode(ctx, t, "alice")
 			ok := sent{
 				p: f.principal(t, "alice"), token: "alice-token",
 				in: app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: alicePassword, Code: code},
@@ -556,8 +580,8 @@ func TestSendShare(t *testing.T) {
 func TestSendBuildsAndMails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
-	s := f.send(t, "alice")
+	f := newShareFixture(ctx, t)
+	s := f.send(ctx, t, "alice")
 	sent := f.mailer.Sent()
 	if len(sent) != 3 || sent[0].To != "alice@example.com" || sent[1].To != "bob@example.org" || sent[2].To != "bob@example.org" {
 		t.Fatalf("the messages went to %v", sent)
@@ -623,8 +647,8 @@ func TestAFailedBuildFailsTheShare(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newShareFixture(t)
-			issued, code := f.requestCode(t, "alice")
+			f := newShareFixture(ctx, t)
+			issued, code := f.requestCode(ctx, t, "alice")
 			breakIt(t, f)
 			made, err := f.svc.Send(ctx, f.principal(t, "alice"), "alice-token",
 				app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: alicePassword, Code: code})
@@ -734,8 +758,8 @@ func TestClaim(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := newShareFixture(t)
-			s := f.send(t, "alice")
+			f := newShareFixture(ctx, t)
+			s := f.send(ctx, t, "alice")
 			token, otp := c.setup(t, f, s)
 			ticket, err := f.receive.Claim(ctx, token, otp, visitor())
 			if c.want == nil {
@@ -762,8 +786,8 @@ func TestClaim(t *testing.T) {
 func TestABrokenDownloadCanBeRetried(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
-	s := f.send(t, "alice")
+	f := newShareFixture(ctx, t)
+	s := f.send(ctx, t, "alice")
 	ticket, err := f.receive.Claim(ctx, s.token, s.otp, visitor())
 	if err != nil {
 		t.Fatal(err)
@@ -823,8 +847,9 @@ func TestABrokenDownloadCanBeRetried(t *testing.T) {
 func TestARevokedShareStopsItsDownload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
-	s := f.send(t, "alice")
+	f := newShareFixture(ctx, t)
+	f.receive = f.fastReceive(t)
+	s := f.send(ctx, t, "alice")
 	ticket, err := f.receive.Claim(ctx, s.token, s.otp, visitor())
 	if err != nil {
 		t.Fatal(err)
@@ -855,10 +880,10 @@ func TestARevokedShareStopsItsDownload(t *testing.T) {
 func TestListSharesByOwnershipAndRight(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
-	mine := f.send(t, "alice")
+	f := newShareFixture(ctx, t)
+	mine := f.send(ctx, t, "alice")
 	f.clock.Advance(time.Minute)
-	theirs := f.send(t, "carol")
+	theirs := f.send(ctx, t, "carol")
 	auditor := iam.Principal{User: "ivan", Policies: []iam.Document{iam.BuiltInPolicies()[iam.RoleAuditor]}}
 	admin := iam.Principal{User: "root-like", Policies: []iam.Document{iam.BuiltInPolicies()[iam.RoleClusterAdmin]}}
 	ids := func(list []share.Share) string {
@@ -925,8 +950,8 @@ func TestListSharesByOwnershipAndRight(t *testing.T) {
 func TestSweeperExpiresAndPurges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
-	s := f.send(t, "alice")
+	f := newShareFixture(ctx, t)
+	s := f.send(ctx, t, "alice")
 	f.clock.Advance(share.DefaultLinkTTL)
 	f.leader = false
 	f.sweeper.Sweep(ctx)
@@ -954,7 +979,7 @@ func TestSweeperExpiresAndPurges(t *testing.T) {
 	stop, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
-		app.NewShareSweeper(app.ShareSweeperConfig{Shares: f.shares, Every: time.Millisecond}).Run(stop)
+		app.NewShareSweeper(app.ShareSweeperConfig{Shares: f.shares, Every: time.Millisecond, Active: func() bool { return false }}).Run(stop)
 		close(done)
 	}()
 	cancel()
@@ -967,8 +992,8 @@ func TestSweeperExpiresAndPurges(t *testing.T) {
 func TestEveryAttemptIsAudited(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
-	s := f.send(t, "alice")
+	f := newShareFixture(ctx, t)
+	s := f.send(ctx, t, "alice")
 	if _, err := f.receive.Inspect(ctx, s.token, visitor()); err != nil {
 		t.Fatal(err)
 	}
@@ -1027,13 +1052,13 @@ func TestEveryAttemptIsAudited(t *testing.T) {
 func TestNothingSecretIsLoggedOrAudited(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
-	issued, code := f.requestCode(t, "alice")
+	f := newShareFixture(ctx, t)
+	issued, code := f.requestCode(ctx, t, "alice")
 	if _, err := f.svc.Send(ctx, f.principal(t, "alice"), "alice-token",
 		app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: "wrong-" + alicePassword, Code: "00000000"}); err == nil {
 		t.Fatal("a wrong send was taken")
 	}
-	s := f.send(t, "alice")
+	s := f.send(ctx, t, "alice")
 	ticket, err := f.receive.Claim(ctx, s.token, s.otp, visitor())
 	if err != nil {
 		t.Fatal(err)
@@ -1067,7 +1092,7 @@ func TestNothingSecretIsLoggedOrAudited(t *testing.T) {
 func TestReceiveIsRateLimited(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
+	f := newShareFixture(ctx, t)
 	token := strings.Repeat("ef", 32)
 	var err error
 	for range 20 {
@@ -1103,7 +1128,7 @@ func TestReceiveIsRateLimited(t *testing.T) {
 func TestSharingSettingsService(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newShareFixture(t)
+	f := newShareFixture(ctx, t)
 	auditor := iam.Principal{User: "ivan", Policies: []iam.Document{iam.BuiltInPolicies()[iam.RoleAuditor]}}
 	if got, err := f.settings.Get(ctx, auditor); err != nil || got != share.DefaultSettings() {
 		t.Fatalf("Get = %+v, %v", got, err)
@@ -1167,11 +1192,14 @@ func TestEmailSharingAvailability(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := newShareFixture(t)
+			f := newShareFixture(ctx, t)
 			c.setup(t, f)
-			got, err := f.svc.Availability(ctx)
-			if err != nil || got.Reason != c.reason || got.Enabled != (c.reason == "") {
+			got, err := f.svc.Availability(ctx, f.principal(t, "alice"))
+			if err != nil || got.Reason != c.reason || got.Enabled != (c.reason == "") || got.SenderEmailMasked != "a***@example.com" {
 				t.Errorf("Availability = %+v, %v", got, err)
+			}
+			if got, err := f.svc.Availability(ctx, f.principal(t, "erin")); err != nil || got.SenderEmailMasked != "" {
+				t.Errorf("Availability of a user without an address = %+v, %v", got, err)
 			}
 		})
 	}
@@ -1185,7 +1213,7 @@ func TestNewEmailShareServiceNeedsItsDependencies(t *testing.T) {
 	if _, err := app.NewReceiveService(app.ReceiveServiceConfig{}); !errors.Is(err, domain.ErrInvalidArgument) {
 		t.Errorf("NewReceiveService of nothing = %v", err)
 	}
-	f := newShareFixture(t)
+	f := newShareFixture(t.Context(), t)
 	if _, err := app.NewReceiveService(app.ReceiveServiceConfig{
 		Shares: f.shares, Objects: f.objects, Users: f.users, Hasher: &porttest.Hasher{}, Authz: f.authz, Auditor: f.auditor,
 		Clock: f.clock, Entropy: rand.Reader, Logger: slog.New(slog.DiscardHandler), RenewEvery: share.RenewLease,
@@ -1199,5 +1227,192 @@ func TestNewEmailShareServiceNeedsItsDependencies(t *testing.T) {
 	}
 	if _, err := app.NewEmailShareService(cfg); !errors.Is(err, domain.ErrInvalidArgument) {
 		t.Errorf("-1 builders = %v", err)
+	}
+}
+
+// fastReceive is the fixture's ReceiveService renewing every 5 ms.
+func (f *shareFixture) fastReceive(t *testing.T) *app.ReceiveService {
+	t.Helper()
+	r, err := app.NewReceiveService(app.ReceiveServiceConfig{
+		Shares: f.shares, Objects: f.objects, Users: f.users, Hasher: &porttest.Hasher{}, Authz: f.authz, Auditor: f.auditor,
+		Clock: f.clock, Entropy: rand.Reader, Logger: slog.New(slog.NewJSONHandler(f.logs, nil)), RenewEvery: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestAStalledDownloadLosesItsClaim: a download that takes no byte for a
+// whole renewal period is not renewed: its next read fails, it cannot be
+// completed, and once its lease lapses the link is claimed again.
+func TestAStalledDownloadLosesItsClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	f.receive = f.fastReceive(t)
+	s := f.send(ctx, t, "alice")
+	ticket, err := f.receive.Claim(ctx, s.token, s.otp, visitor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.receive.Download(ctx, ticket.Value, visitor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	renewals := func() int {
+		n := 0
+		for _, line := range strings.Split(f.logs.String(), "\n") {
+			if strings.Contains(line, "lost its claim") {
+				n++
+			}
+		}
+		return n
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for renewals() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("a stalled download kept its claim")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := d.Read(make([]byte, 1)); !errors.Is(err, domain.ErrShareClaimed) {
+		t.Errorf("a read of a stalled download = %v", err)
+	}
+	if err := d.Complete(ctx); err == nil {
+		t.Error("a stalled download completed")
+	}
+	f.clock.Advance(share.RenewLease)
+	if _, err := f.receive.Claim(ctx, s.token, s.otp, visitor()); err != nil {
+		t.Errorf("a claim once the stalled one lapsed = %v", err)
+	}
+}
+
+// TestATicketOpensOneDownload: a second download with the ticket that
+// opened one is refused while the claim holds.
+func TestATicketOpensOneDownload(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	s := f.send(ctx, t, "alice")
+	ticket, err := f.receive.Claim(ctx, s.token, s.otp, visitor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.receive.Download(ctx, ticket.Value, visitor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if _, err := f.receive.Download(ctx, ticket.Value, visitor()); !errors.Is(err, domain.ErrShareClaimed) {
+		t.Errorf("a second download of one ticket = %v", err)
+	}
+}
+
+// TestOwnershipIsTheAuthorizers: the sender's own shares are theirs by
+// the authorizer's word - an API key whose own policy allows only reading
+// objects may neither list, read nor revoke them - and a user made again
+// under the sender's name owns none of them.
+func TestOwnershipIsTheAuthorizers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	mine := f.send(ctx, t, "alice")
+	scope := iam.Document{Version: iam.PolicyVersion, Statements: []iam.Statement{{
+		Effect: iam.Allow, Actions: []string{"s3:GetObject"}, Resources: []string{"arn:aws:s3:::photos/*"},
+	}}}
+	key := f.principal(t, "alice")
+	key.AccessKeyID, key.Boundary = "AKIAALICESCOPED", &scope
+	if _, err := f.svc.Get(ctx, key, mine.share.ID); !errors.Is(err, domain.ErrEntityNotFound) {
+		t.Errorf("a scoped key reads the share = %v", err)
+	}
+	if _, _, err := f.svc.List(ctx, key, ports.ShareFilter{}); !errors.Is(err, domain.ErrAccessDenied) {
+		t.Errorf("a scoped key lists the shares = %v", err)
+	}
+	if _, err := f.svc.Revoke(ctx, key, mine.share.ID); !errors.Is(err, domain.ErrEntityNotFound) {
+		t.Errorf("a scoped key revokes the share = %v", err)
+	}
+	// The same key, unscoped, is alice's own.
+	key.Boundary = nil
+	if _, err := f.svc.Get(ctx, key, mine.share.ID); err != nil {
+		t.Errorf("alice's key reads her share = %v", err)
+	}
+	// alice deleted and made again.
+	if err := f.users.DeleteUser(ctx, "alice", audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.users.PutUser(ctx, iam.User{
+		Name: "alice", Roles: []string{iam.RoleBucketAdmin}, Email: "alice@example.com", PasswordHash: "x", CreatedAt: testNow.Add(time.Hour),
+	}, true, audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	again := f.resolve(ctx, t, "alice")
+	if _, err := f.svc.Get(ctx, again, mine.share.ID); !errors.Is(err, domain.ErrEntityNotFound) {
+		t.Errorf("a new alice reads the old alice's share = %v", err)
+	}
+	if list, _, err := f.svc.List(ctx, again, ports.ShareFilter{}); err != nil || len(list) != 0 {
+		t.Errorf("a new alice lists %d shares, %v", len(list), err)
+	}
+	if _, err := f.svc.Revoke(ctx, again, mine.share.ID); !errors.Is(err, domain.ErrEntityNotFound) {
+		t.Errorf("a new alice revokes the old alice's share = %v", err)
+	}
+	// And the link of the old alice's share is voided at its claim.
+	if _, err := f.receive.Claim(ctx, mine.token, mine.otp, visitor()); !errors.Is(err, domain.ErrShareGone) {
+		t.Errorf("a claim of the old alice's share = %v", err)
+	}
+}
+
+// TestAWrongCodeOnASpentRequestIsTheOneAnswer: a wrong code on a request
+// that is expired is answered as any wrong code, and audited, though no
+// entry counts it.
+func TestAWrongCodeOnASpentRequestIsTheOneAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	issued, _ := f.requestCode(ctx, t, "alice")
+	f.clock.Advance(share.CodeLife)
+	_, err := f.svc.Send(ctx, f.principal(t, "alice"), "alice-token",
+		app.SendInput{RequestID: issued.RequestID, Destination: "bob@example.org", Password: alicePassword, Code: "00000000"})
+	if !errors.Is(err, domain.ErrAccessDenied) || !strings.Contains(err.Error(), "password or the security code") {
+		t.Fatalf("a wrong code on an expired request = %v", err)
+	}
+	f.auditor.Flush(ctx)
+	records, err := f.users.ListAudit(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range records {
+		found = found || r.Outcome == audit.Denied && strings.Contains(r.Details["reason"], "used, expired or void")
+	}
+	if !found {
+		t.Errorf("the wrong code is not audited: %+v", records)
+	}
+}
+
+// TestTheRefusalsOfACodeAreToldApart: the three reasons a code cannot be
+// issued are each a ShareCodeRefusal of its own, and invalid arguments all.
+func TestTheRefusalsOfACodeAreToldApart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	if _, err := f.objects.Put(ctx, porttest.Root(), app.PutInput{
+		Bucket: "photos", Key: "sealed", Body: strings.NewReader("x"), Size: 1, SSE: object.SSE{Mode: object.SSEC, CustomerKey: customerKey(3)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for user, c := range map[string]struct {
+		key, reason string
+	}{
+		"alice": {"sealed", app.RefusedSSEC},
+		"erin":  {"2026/report.pdf", app.RefusedNoEmail},
+		"frank": {"2026/report.pdf", app.RefusedNoPassword},
+	} {
+		_, err := f.svc.RequestCode(ctx, f.principal(t, user), user+"-token", app.ShareCodeInput{Bucket: "photos", Key: c.key})
+		var refused *app.ShareCodeRefusal
+		if !errors.As(err, &refused) || refused.Reason != c.reason || !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("%s: %v, want the refusal %s", user, err, c.reason)
+		}
 	}
 }

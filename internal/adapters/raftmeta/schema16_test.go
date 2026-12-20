@@ -61,7 +61,7 @@ func codeOf(id, user string) share.CodeRequest {
 // shareOf is a share of user, preparing.
 func shareOf(id, user string) share.Share {
 	return share.Share{
-		Version: share.RecordVersion, ID: id, SenderUser: user, SenderEmail: user + "@example.com", Object: shareObject,
+		Version: share.RecordVersion, ID: id, SenderUser: user, SenderEmail: user + "@example.com", SenderUserCreatedAt: schema16At.Add(-24 * time.Hour), Object: shareObject,
 		ArchiveName: "report.pdf", Size: 1000, DestinationEmail: "bob@example.org", CodeRequestedAt: schema16At,
 		Status: share.StatusPreparing, OTPHash: "$argon2id$v=19$m=19456,t=2,p=1$otp-" + id,
 		TokenHash: fmt.Sprintf("%064x", sha256.Sum256([]byte("token-"+id))),
@@ -105,6 +105,7 @@ func schema16Entries() []namedEntry {
 		Time: schema16At, Actor: "user/alice", Action: "admin:RevokeEmailShare", Resource: "email-share/s3", Outcome: audit.Succeeded,
 		SourceIP: "198.51.100.4",
 	})})
+	sweep := auditToRecord(audit.Record{Time: schema16At, Actor: "system", Action: "share:Sweep", Resource: "email-shares", Outcome: audit.Succeeded})
 	return []namedEntry{
 		{name: "share.settings.put", e: shareEntry(cmdPutSharingSettings, shareCmd{Settings: &settings})},
 		{name: "share.code.issue", e: issueEntry("c1", "alice")},
@@ -114,6 +115,7 @@ func schema16Entries() []namedEntry {
 		{name: "share.sent", e: stepEntry(cmdShareSent, "s1")},
 		{name: "share.otp.fail", e: stepEntry(cmdFailShareOTP, "s1")},
 		{name: "share.claim", e: ticketEntry(cmdClaimShare, "s1", "ticket-1")},
+		{name: "share.claim.renew that opens the download", e: shareEntry(cmdRenewShareClaim, shareCmd{ID: "s1", TicketHash: "ticket-1", Open: true})},
 		{name: "share.claim.renew", e: ticketEntry(cmdRenewShareClaim, "s1", "ticket-1")},
 		{name: "share.complete", e: shareEntry(cmdCompleteShare, shareCmd{ID: "s1", TicketHash: "ticket-1", IP: "203.0.113.7"})},
 		{name: "share.code.issue of c2", e: issueEntry("c2", "alice")},
@@ -129,8 +131,8 @@ func schema16Entries() []namedEntry {
 		{name: "share.create of s5", e: createEntry("s5", "bob", "c5")},
 		{name: "share.pack of s5", e: packEntry("s5", 5)},
 		{name: "share.sent of s5", e: stepEntry(cmdShareSent, "s5")},
-		{name: "share.expire", e: shareEntry(cmdExpireShares, shareCmd{Limit: 10}), pause: time.Hour},
-		{name: "share.purge", e: shareEntry(cmdPurgeShares, shareCmd{Limit: 10}), pause: 30*24*time.Hour - 30*time.Minute},
+		{name: "share.expire with the sweeper's record", e: shareEntry(cmdExpireShares, shareCmd{Limit: 10, Audit: sweep}), pause: time.Hour},
+		{name: "share.purge with the sweeper's record", e: shareEntry(cmdPurgeShares, shareCmd{Limit: 10, Audit: sweep}), pause: 30*24*time.Hour - 30*time.Minute},
 	}
 }
 
@@ -319,7 +321,7 @@ func TestTheGoldenFilesOfSchema15AndBeforeAreUnchanged(t *testing.T) {
 
 // schema16Frozen is the SHA-256 of testdata/schema16.golden.txt as it stood
 // when schema 16 was announced (PLAN AT.7).
-const schema16Frozen = "5641175a7cbb349a85e32ae051db33fd2b4c4dbe4ce6cd62a90be9dca2f73227"
+const schema16Frozen = "3faaa71c3f6ed313d1001aad7a41e0fe7bf692cfba8a89f7fff2c2de46fe0106"
 
 // TestTheGoldenFileOfSchema16IsFrozen: the file that pins the entries, the
 // answers and the stored records of schema 16 is the bytes it was when

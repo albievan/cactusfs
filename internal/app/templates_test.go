@@ -456,7 +456,7 @@ func walkShare(t *testing.T, shares *porttest.MemEmailShares) string {
 		t.Fatal(err)
 	}
 	made, err := shares.CreateShare(ctx, share.Share{
-		Version: share.RecordVersion, ID: "walk-share", SenderUser: "carol", Object: ref, ArchiveName: "a.png",
+		Version: share.RecordVersion, ID: "walk-share", SenderUser: "carol", SenderUserCreatedAt: time.Unix(1, 0), Object: ref, ArchiveName: "a.png",
 		DestinationEmail: "bob@example.org", Status: share.StatusPreparing, OTPHash: "h", TokenHash: "t",
 	}, "walk-code", audit.Record{})
 	if err != nil {

@@ -151,3 +151,43 @@ func TestShareCapabilityIsNarrow(t *testing.T) {
 		t.Error("share:Receive is in the catalogue")
 	}
 }
+
+// TestASenderOwnsTheirShares: a user with no policy that names the
+// actions of shares may list, read and revoke the shares the use case says
+// they sent; nobody else is given them by that; a policy's Deny and an API
+// key's own policy still hold.
+func TestASenderOwnsTheirShares(t *testing.T) {
+	t.Parallel()
+	readOnly := []iam.Document{iam.BuiltInPolicies()[iam.RoleReadOnly]}
+	scoped := mustPolicy(t, `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::photos/*"}]}`)
+	deny := mustPolicy(t, `{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"admin:*EmailShare*","Resource":"*"}]}`)
+	one := iam.Resource{Admin: "email-share/0123"}
+	list := iam.Resource{Admin: "email-shares"}
+	for _, c := range []struct {
+		name    string
+		p       iam.Principal
+		action  iam.Action
+		res     iam.Resource
+		sender  string
+		allowed bool
+	}{
+		{"the sender reads", iam.Principal{User: "alice", Policies: readOnly}, iam.ActionGetEmailShare, one, "user/alice", true},
+		{"the sender revokes", iam.Principal{User: "alice", Policies: readOnly}, iam.ActionRevokeEmailShare, one, "user/alice", true},
+		{"the sender lists their own", iam.Principal{User: "alice", Policies: readOnly}, iam.ActionListEmailShares, list, "user/alice", true},
+		{"another user's share", iam.Principal{User: "alice", Policies: readOnly}, iam.ActionGetEmailShare, one, "user/bob", false},
+		{"no sender named", iam.Principal{User: "alice", Policies: readOnly}, iam.ActionGetEmailShare, one, "", false},
+		{"another action", iam.Principal{User: "alice", Policies: readOnly}, iam.ActionGetActivity, iam.Resource{Admin: "activity/x"}, "user/alice", false},
+		{"a key scoped to reading objects", iam.Principal{User: "alice", AccessKeyID: "AKIA", Policies: readOnly, Boundary: &scoped}, iam.ActionGetEmailShare, one, "user/alice", false},
+		{"a key scoped to reading objects revokes", iam.Principal{User: "alice", AccessKeyID: "AKIA", Policies: readOnly, Boundary: &scoped}, iam.ActionRevokeEmailShare, one, "user/alice", false},
+		{"a Deny of the sender's", iam.Principal{User: "alice", Policies: []iam.Document{deny}}, iam.ActionGetEmailShare, one, "user/alice", false},
+		{"a locked session", iam.Principal{User: "alice", Policies: readOnly, LockedSession: true}, iam.ActionGetEmailShare, one, "user/alice", false},
+	} {
+		err := iam.Decide(iam.Request{Principal: c.p, Action: c.action, Resource: c.res, ShareSender: c.sender, Now: time.Now()})
+		if (err == nil) != c.allowed {
+			t.Errorf("%s: %v, want allowed %v", c.name, err, c.allowed)
+		}
+		if err != nil && !errors.Is(err, domain.ErrAccessDenied) && !errors.Is(err, domain.ErrSessionLocked) {
+			t.Errorf("%s: %v is no refusal", c.name, err)
+		}
+	}
+}

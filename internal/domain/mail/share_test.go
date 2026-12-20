@@ -381,6 +381,9 @@ func FuzzShareMessageHeaders(f *testing.F) {
 	} {
 		f.Add(name, "alice")
 	}
+	// The longest names there are: a user name of 64 and a file name of
+	// 254 bytes that are none of them ASCII.
+	f.Add(strings.Repeat("é", 127), strings.Repeat("u", 64))
 	f.Fuzz(func(t *testing.T, fileName, sender string) {
 		facts := shareOf
 		facts.FileName, facts.Sender = fileName, sender
@@ -400,6 +403,11 @@ func FuzzShareMessageHeaders(f *testing.F) {
 		}
 		if got := slices.Sorted(maps.Keys(p.header)); !slices.Equal(got, want) {
 			t.Fatalf("headers %v, want %v", got, want)
+		}
+		for _, line := range strings.Split(string(m.Data), "\r\n") {
+			if len(line) > 998 {
+				t.Fatalf("a line of %d octets: %.60q", len(line), line)
+			}
 		}
 		wantSubject := strings.ReplaceAll(sender+" sent you "+fileName+" with CactusFS", "=?", "= ?")
 		if p.subject != wantSubject {
@@ -423,4 +431,36 @@ func FuzzShareMessageHeaders(f *testing.F) {
 			t.Fatalf("the HTML has %d '<', the message of a plain name %d", got, want)
 		}
 	})
+}
+
+// TestALongSubjectIsFolded: the Subject of the longest names is folded
+// into encoded-words of a line each - a line is at most "Subject: " and one
+// encoded-word of 75 characters, far within RFC 5322's 998 octets - and
+// reads back whole.
+func TestALongSubjectIsFolded(t *testing.T) {
+	t.Parallel()
+	facts := shareOf
+	facts.FileName, facts.Sender = strings.Repeat("é", 127), strings.Repeat("u", 64)
+	m, err := ShareLinkMessage(settings, brand, "bob@example.org", token, facts, "ab", sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, _ := strings.Cut(string(m.Data), "\r\n\r\n")
+	subject := 0
+	for _, line := range strings.Split(head, "\r\n") {
+		if strings.HasPrefix(line, "Subject: ") || subject > 0 && strings.HasPrefix(line, " ") {
+			subject++
+			if len(line) > len("Subject: ")+75 {
+				t.Errorf("a line of the Subject of %d octets: %q", len(line), line)
+			}
+		} else if subject > 0 {
+			break
+		}
+	}
+	if subject < 2 {
+		t.Errorf("the Subject is %d lines, not folded", subject)
+	}
+	if got := parse(t, m.Data).subject; got != facts.Sender+" sent you "+facts.FileName+" with CactusFS" {
+		t.Errorf("the Subject reads %q", got)
+	}
 }

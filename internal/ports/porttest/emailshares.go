@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -109,14 +110,36 @@ func (m *MemEmailShares) change(record audit.Record, fn func(now time.Time) erro
 	if err := fn(m.clock.Now()); err != nil {
 		return err
 	}
-	if record.Actor != "" {
-		var previous audit.Record
-		if len(m.trail) > 0 {
-			previous = m.trail[len(m.trail)-1]
-		}
-		m.trail = append(m.trail, record.Seal(previous))
-	}
+	m.appendLocked(record)
 	return nil
+}
+
+// appendLocked appends a record with an actor to the trail; the caller
+// holds mu.
+func (m *MemEmailShares) appendLocked(record audit.Record) {
+	if record.Actor == "" {
+		return
+	}
+	var previous audit.Record
+	if len(m.trail) > 0 {
+		previous = m.trail[len(m.trail)-1]
+	}
+	m.trail = append(m.trail, record.Seal(previous))
+}
+
+// batchRecord is the record of a batch for one thing it did: its resource
+// and details, the rest of record.
+func batchRecord(record audit.Record, resource string, details map[string]string) audit.Record {
+	record.Resource = resource
+	merged := map[string]string{}
+	for k, v := range record.Details {
+		merged[k] = v
+	}
+	for k, v := range details {
+		merged[k] = v
+	}
+	record.Details = merged
+	return record
 }
 
 // settingsNow are the settings kept, or the defaults; the caller holds mu.
@@ -290,7 +313,7 @@ func (m *MemEmailShares) transition(id string, record audit.Record, step func(s 
 		if err != nil {
 			return err
 		}
-		m.shares[id] = next
+		m.shares[id] = cloneShare(next)
 		out = cloneShare(next)
 		return nil
 	})
@@ -390,6 +413,7 @@ func (m *MemEmailShares) ListShares(_ context.Context, f ports.ShareFilter) ([]s
 		for _, s := range m.shares {
 			switch {
 			case f.Sender != "" && s.SenderUser != f.Sender,
+				!f.SenderCreatedAt.IsZero() && !s.SenderUserCreatedAt.Equal(f.SenderCreatedAt),
 				f.Status != "" && s.Status != f.Status,
 				f.Bucket != "" && s.Object.Bucket != f.Bucket,
 				!f.From.IsZero() && s.CreatedAt.Before(f.From),
@@ -428,9 +452,9 @@ func (m *MemEmailShares) ClaimShare(_ context.Context, id, ticketHash string, re
 }
 
 // RenewShareClaim implements ports.EmailShares.
-func (m *MemEmailShares) RenewShareClaim(_ context.Context, id, ticketHash string, record audit.Record) (share.Share, error) {
+func (m *MemEmailShares) RenewShareClaim(_ context.Context, id, ticketHash string, open bool, record audit.Record) (share.Share, error) {
 	return m.transition(id, record, func(s share.Share, now time.Time) (share.Share, error) {
-		return s.Renew(now, ticketHash, share.RenewLease)
+		return s.Renew(now, ticketHash, share.RenewLease, open)
 	})
 }
 
@@ -462,21 +486,20 @@ func boundedLimit(limit, most int) (int, error) {
 }
 
 // ExpireShares implements ports.EmailShares. The due shares are taken
-// oldest first, by when they were made.
+// earliest deadline first; each ended is audited in the "entry".
 func (m *MemEmailShares) ExpireShares(_ context.Context, limit int, record audit.Record) ([]share.Share, error) {
 	limit, err := boundedLimit(limit, ports.MaxSharesExpiredAtOnce)
 	if err != nil {
 		return nil, err
 	}
-	var ended []share.Share
-	err = m.change(record, func(now time.Time) error {
-		var due []share.Share
-		for _, s := range m.shares {
-			if s.Due(now) {
-				due = append(due, s)
-			}
+	if record.Actor != "" {
+		if err := record.Validate(); err != nil {
+			return nil, err
 		}
-		slices.SortFunc(due, func(a, b share.Share) int { return newestFirst(b, a) })
+	}
+	var ended []share.Share
+	err = m.change(audit.Record{}, func(now time.Time) error {
+		due := m.due(now)
 		for _, s := range due[:min(limit, len(due))] {
 			next, err := s.Expire(now)
 			if err != nil {
@@ -484,6 +507,7 @@ func (m *MemEmailShares) ExpireShares(_ context.Context, limit int, record audit
 			}
 			m.shares[s.ID] = next
 			ended = append(ended, cloneShare(next))
+			m.appendLocked(batchRecord(record, "email-share/"+s.ID, map[string]string{"status": string(next.Status)}))
 		}
 		return nil
 	})
@@ -493,22 +517,52 @@ func (m *MemEmailShares) ExpireShares(_ context.Context, limit int, record audit
 	return ended, nil
 }
 
+// due returns the shares due at now, earliest deadline first; the caller
+// holds mu.
+func (m *MemEmailShares) due(now time.Time) []share.Share {
+	var due []share.Share
+	for _, s := range m.shares {
+		if s.Due(now) {
+			due = append(due, s)
+		}
+	}
+	slices.SortFunc(due, func(a, b share.Share) int {
+		if c := a.Deadline().Compare(b.Deadline()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return due
+}
+
+// purgeable returns the records of shares that may be purged at now,
+// oldest end first; the caller holds mu.
+func (m *MemEmailShares) purgeable(now time.Time) []share.Share {
+	retention := m.settingsNow().RecordRetention
+	var old []share.Share
+	for _, s := range m.shares {
+		if s.Purgeable(now, retention) {
+			old = append(old, s)
+		}
+	}
+	slices.SortFunc(old, func(a, b share.Share) int { return a.EndedAt.Compare(b.EndedAt) })
+	return old
+}
+
 // PurgeShares implements ports.EmailShares.
 func (m *MemEmailShares) PurgeShares(_ context.Context, limit int, record audit.Record) (int, error) {
 	limit, err := boundedLimit(limit, ports.MaxSharesPurgedAtOnce)
 	if err != nil {
 		return 0, err
 	}
-	purged := 0
-	err = m.change(record, func(now time.Time) error {
-		retention := m.settingsNow().RecordRetention
-		var old []share.Share
-		for _, s := range m.shares {
-			if s.Purgeable(now, retention) {
-				old = append(old, s)
-			}
+	if record.Actor != "" {
+		if err := record.Validate(); err != nil {
+			return 0, err
 		}
-		slices.SortFunc(old, func(a, b share.Share) int { return a.EndedAt.Compare(b.EndedAt) })
+	}
+	purged := 0
+	err = m.change(audit.Record{}, func(now time.Time) error {
+		old := m.purgeable(now)
 		for _, s := range old[:min(limit, len(old))] {
 			delete(m.shares, s.ID)
 			delete(m.tokens, s.TokenHash)
@@ -524,9 +578,28 @@ func (m *MemEmailShares) PurgeShares(_ context.Context, limit int, record audit.
 				delete(m.cooldowns, user)
 			}
 		}
+		if purged > 0 {
+			m.appendLocked(batchRecord(record, record.Resource, map[string]string{"purged": strconv.Itoa(purged)}))
+		}
 		return nil
 	})
 	return purged, err
+}
+
+// SharesDue implements ports.EmailShares.
+func (m *MemEmailShares) SharesDue(_ context.Context, now time.Time) (bool, bool, error) {
+	var expire, purge bool
+	err := m.read(func() error {
+		expire, purge = len(m.due(now)) > 0, len(m.purgeable(now)) > 0
+		for _, c := range m.codes {
+			purge = purge || c.RequestedAt.Before(now.Add(-24*time.Hour))
+		}
+		for _, at := range m.cooldowns {
+			purge = purge || !share.CoolingDown(now, at)
+		}
+		return nil
+	})
+	return expire, purge, err
 }
 
 // SharesSentSince implements ports.EmailShares.

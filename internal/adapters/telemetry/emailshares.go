@@ -207,9 +207,9 @@ func (s *emailShares) ClaimShare(ctx context.Context, id, ticketHash string, rec
 }
 
 // RenewShareClaim implements ports.EmailShares.
-func (s *emailShares) RenewShareClaim(ctx context.Context, id, ticketHash string, record audit.Record) (share.Share, error) {
+func (s *emailShares) RenewShareClaim(ctx context.Context, id, ticketHash string, open bool, record audit.Record) (share.Share, error) {
 	return one(ctx, s, "RenewShareClaim", func(ctx context.Context) (share.Share, error) {
-		return s.next.RenewShareClaim(ctx, id, ticketHash, record)
+		return s.next.RenewShareClaim(ctx, id, ticketHash, open, record)
 	})
 }
 
@@ -252,6 +252,14 @@ func (s *emailShares) SharesSentSince(ctx context.Context, user string, at time.
 // CodesRequestedSince implements ports.EmailShares.
 func (s *emailShares) CodesRequestedSince(ctx context.Context, user string, at time.Time) (int, error) {
 	return one(ctx, s, "CodesRequestedSince", func(ctx context.Context) (int, error) { return s.next.CodesRequestedSince(ctx, user, at) })
+}
+
+// SharesDue implements ports.EmailShares.
+func (s *emailShares) SharesDue(ctx context.Context, now time.Time) (bool, bool, error) {
+	ctx, done := s.t.call(ctx, portEmailShares, "SharesDue")
+	expire, purge, err := s.next.SharesDue(ctx, now)
+	done(err)
+	return expire, purge, err
 }
 
 // InstrumentSharingSettings returns the store of Settings › Sharing

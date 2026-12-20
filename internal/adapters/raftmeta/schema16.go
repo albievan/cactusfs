@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"strconv"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -31,7 +32,7 @@ import (
 //	emailshares          "<id>"                             -> shareRecord (JSON)
 //	emailsharetokens     "<token hash>"                     -> "<id>"
 //	emailsharesbysender  "<user>\x00<t>\x00<id>"            -> "" (t: when it was made)
-//	emailsharesbytime    "live\x00<t>\x00<id>"              -> "" (t: when it was made; while it has not ended)
+//	emailsharesbytime    "live\x00<t>\x00<id>"              -> "" (t: its deadline, share.Share.Deadline; while it has not ended)
 //	                     "ended\x00<t>\x00<id>"             -> "" (t: when it ended)
 //	emailsharedata       "<data ID, 16 bytes>"              -> "<id>" (while a share that has not ended names it)
 //
@@ -159,6 +160,7 @@ func (r shareCodeRecord) toDomain() share.CodeRequest {
 type shareLeaseRecord struct {
 	TicketHash string    `json:"ticket_hash"`
 	Until      time.Time `json:"until"`
+	Opened     bool      `json:"opened,omitempty"`
 }
 
 // shareRecord is a share as it is stored and replicated: the table Albie
@@ -168,6 +170,7 @@ type shareRecord struct {
 	ID               string            `json:"id"`
 	SenderUser       string            `json:"sender_user"`
 	SenderEmail      string            `json:"sender_email,omitempty"`
+	SenderCreatedAt  time.Time         `json:"sender_user_created_at,omitzero"`
 	Bucket           string            `json:"bucket"`
 	Key              string            `json:"key"`
 	VersionID        string            `json:"version_id"`
@@ -206,7 +209,7 @@ func zeroLayout(l object.Layout) bool {
 
 func shareToRecord(s share.Share) *shareRecord {
 	r := &shareRecord{
-		Version: s.Version, ID: s.ID, SenderUser: s.SenderUser, SenderEmail: s.SenderEmail,
+		Version: s.Version, ID: s.ID, SenderUser: s.SenderUser, SenderEmail: s.SenderEmail, SenderCreatedAt: s.SenderUserCreatedAt.UTC(),
 		Bucket: s.Object.Bucket, Key: s.Object.Key, VersionID: s.Object.VersionID, ArchiveName: s.ArchiveName,
 		Size: s.Size, ArchiveSize: s.ArchiveSize, DestinationEmail: s.DestinationEmail,
 		CodeRequestedAt: s.CodeRequestedAt.UTC(), CreatedAt: s.CreatedAt.UTC(), SentAt: s.SentAt.UTC(), ExpiresAt: s.ExpiresAt.UTC(),
@@ -217,7 +220,7 @@ func shareToRecord(s share.Share) *shareRecord {
 		r.RecipientIP = s.RecipientIP.String()
 	}
 	if s.Lease != (share.Claim{}) {
-		r.Lease = &shareLeaseRecord{TicketHash: s.Lease.TicketHash, Until: s.Lease.Until.UTC()}
+		r.Lease = &shareLeaseRecord{TicketHash: s.Lease.TicketHash, Until: s.Lease.Until.UTC(), Opened: s.Lease.Opened}
 	}
 	if !s.Extent.DataID.IsZero() {
 		r.DataID = s.Extent.DataID.String()
@@ -237,7 +240,7 @@ func shareToRecord(s share.Share) *shareRecord {
 // does not parse was never stored by an entry: the state is damaged.
 func (r shareRecord) toDomain() (share.Share, error) {
 	s := share.Share{
-		Version: r.Version, ID: r.ID, SenderUser: r.SenderUser, SenderEmail: r.SenderEmail,
+		Version: r.Version, ID: r.ID, SenderUser: r.SenderUser, SenderEmail: r.SenderEmail, SenderUserCreatedAt: r.SenderCreatedAt,
 		Object: share.ObjectRef{Bucket: r.Bucket, Key: r.Key, VersionID: r.VersionID}, ArchiveName: r.ArchiveName,
 		Size: r.Size, ArchiveSize: r.ArchiveSize, DestinationEmail: r.DestinationEmail,
 		CodeRequestedAt: r.CodeRequestedAt, CreatedAt: r.CreatedAt, SentAt: r.SentAt, ExpiresAt: r.ExpiresAt,
@@ -252,7 +255,7 @@ func (r shareRecord) toDomain() (share.Share, error) {
 		s.RecipientIP = ip
 	}
 	if r.Lease != nil {
-		s.Lease = share.Claim{TicketHash: r.Lease.TicketHash, Until: r.Lease.Until}
+		s.Lease = share.Claim{TicketHash: r.Lease.TicketHash, Until: r.Lease.Until, Opened: r.Lease.Opened}
 	}
 	if r.DataID != "" {
 		id, err := object.ParseID(r.DataID)
@@ -297,6 +300,8 @@ type shareCmd struct {
 	// IP is where share.complete says it was made from.
 	TicketHash string `json:"ticket_hash,omitempty"`
 	IP         string `json:"ip,omitempty"`
+	// Open says that share.claim.renew opens the download.
+	Open bool `json:"open,omitempty"`
 	// Reason is why share.void ends a share.
 	Reason string `json:"reason,omitempty"`
 	// Limit bounds share.expire and share.purge.
@@ -374,8 +379,8 @@ func senderRow(user string, at time.Time, id string) []byte {
 	return row([]byte(user), timeRow(at), []byte(id))
 }
 
-func liveRow(created time.Time, id string) []byte {
-	return row([]byte("live"), timeRow(created), []byte(id))
+func liveRow(deadline time.Time, id string) []byte {
+	return row([]byte("live"), timeRow(deadline), []byte(id))
 }
 
 func endedRow(ended time.Time, id string) []byte {
@@ -486,9 +491,10 @@ func putShareCode(tx *bbolt.Tx, c share.CodeRequest) error {
 }
 
 // saveShare stores a share as a transition left it, and keeps its indexes:
-// a share that ended leaves the live rows and the reference of its
-// package, and is listed by when it ended; a share that names a package
-// while it lives references it.
+// a share that has not ended is listed by its deadline, moved when the
+// deadline moves (sent: from the build's to the link's); a share that ended
+// leaves the live rows and the reference of its package, and is listed by
+// when it ended; a share that names a package while it lives references it.
 func saveShare(tx *bbolt.Tx, before *share.Share, after share.Share) error {
 	data, err := json.Marshal(shareToRecord(after))
 	if err != nil {
@@ -498,11 +504,13 @@ func saveShare(tx *bbolt.Tx, before *share.Share, after share.Share) error {
 		return err
 	}
 	byTime, refs := tx.Bucket(sharesByTimeBucket()), tx.Bucket(shareDataBucket())
+	if before != nil && !before.Status.Final() {
+		if err := byTime.Delete(liveRow(before.Deadline(), before.ID)); err != nil {
+			return err
+		}
+	}
 	if after.Status.Final() {
-		if before != nil && !before.Status.Final() {
-			if err := byTime.Delete(liveRow(after.CreatedAt, after.ID)); err != nil {
-				return err
-			}
+		if before == nil || !before.Status.Final() {
 			if err := byTime.Put(endedRow(after.EndedAt, after.ID), nil); err != nil {
 				return err
 			}
@@ -512,10 +520,8 @@ func saveShare(tx *bbolt.Tx, before *share.Share, after share.Share) error {
 		}
 		return nil
 	}
-	if before == nil {
-		if err := byTime.Put(liveRow(after.CreatedAt, after.ID), nil); err != nil {
-			return err
-		}
+	if err := byTime.Put(liveRow(after.Deadline(), after.ID), nil); err != nil {
+		return err
 	}
 	if !after.Extent.DataID.IsZero() {
 		return refs.Put(after.Extent.DataID[:], []byte(after.ID))
@@ -555,9 +561,9 @@ func applyShare(tx *bbolt.Tx, kind string, cmd shareCmd, at time.Time) (applyRes
 	case cmdCreateShare:
 		return applyCreateShare(tx, *cmd.Share, cmd.CodeID, at)
 	case cmdExpireShares:
-		return applyExpireShares(tx, cmd.Limit, at)
+		return applyExpireShares(tx, cmd.Limit, cmd.Audit, at)
 	case cmdPurgeShares:
-		return applyPurgeShares(tx, cmd.Limit, at)
+		return applyPurgeShares(tx, cmd.Limit, cmd.Audit, at)
 	}
 	step, err := shareStep(kind, cmd)
 	if err != nil {
@@ -598,7 +604,7 @@ func shareStep(kind string, cmd shareCmd) (func(share.Share, time.Time) (share.S
 		}, nil
 	case cmdRenewShareClaim:
 		return func(s share.Share, at time.Time) (share.Share, error) {
-			return s.Renew(at, cmd.TicketHash, share.RenewLease)
+			return s.Renew(at, cmd.TicketHash, share.RenewLease, cmd.Open)
 		}, nil
 	case cmdCompleteShare:
 		ip, err := netip.ParseAddr(cmd.IP)
@@ -758,32 +764,71 @@ func idOfRow(k, prefix []byte) (string, bool) {
 	return string(rest[9:]), true
 }
 
-// applyExpireShares is share.expire: up to limit shares due at the entry's
-// time end, oldest first.
-func applyExpireShares(tx *bbolt.Tx, limit int, at time.Time) (applyResult, error) {
-	if limit < 1 || limit > ports.MaxSharesExpiredAtOnce {
-		return refuse(domain.ErrInvalidArgument, "an expiry ends 1 to %d shares", ports.MaxSharesExpiredAtOnce)
+// auditBatch appends, in the entry's transaction, the record of one thing
+// a batch did: the batch's record with its resource and details.
+func auditBatch(tx *bbolt.Tx, record *auditRecord, resource string, details map[string]string) (ports.Event, bool, error) {
+	if record == nil {
+		return ports.Event{}, false, nil
+	}
+	one := *record
+	one.Resource = resource
+	one.Details = map[string]string{}
+	for k, v := range record.Details {
+		one.Details[k] = v
+	}
+	for k, v := range details {
+		one.Details[k] = v
+	}
+	event, err := appendAudit(tx, one)
+	return event, err == nil, err
+}
+
+// dueShares returns up to limit shares due at at, the earliest deadline
+// first: it walks the live rows in the order of their deadlines and stops
+// at the first past at, so it reads no more than the shares whose deadline
+// has come (those a download still holds among them) and one row.
+func dueShares(tx *bbolt.Tx, limit int, at time.Time) ([]share.Share, error) {
+	holder := tx.Bucket(sharesByTimeBucket())
+	if holder == nil {
+		return nil, nil
 	}
 	prefix := row([]byte("live"), nil)
+	past := timeRow(at)
 	var due []share.Share
-	c := tx.Bucket(sharesByTimeBucket()).Cursor()
+	c := holder.Cursor()
 	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix) && len(due) < limit; k, _ = c.Next() {
+		if len(k) < len(prefix)+8 || bytes.Compare(k[len(prefix):len(prefix)+8], past) > 0 {
+			break
+		}
 		id, ok := idOfRow(k, prefix)
 		if !ok {
-			return applyResult{}, fmt.Errorf("%w: a row of live shares %q", domain.ErrIntegrity, k)
+			return nil, fmt.Errorf("%w: a row of live shares %q", domain.ErrIntegrity, k)
 		}
 		s, err := readShare(tx, id)
 		if err != nil {
-			return applyResult{}, err
+			return nil, err
 		}
 		if s == nil {
-			return applyResult{}, fmt.Errorf("%w: a live row of no share %s", domain.ErrIntegrity, id)
+			return nil, fmt.Errorf("%w: a live row of no share %s", domain.ErrIntegrity, id)
 		}
 		if s.Due(at) {
 			due = append(due, *s)
 		}
 	}
-	answer := &shareAnswer{Shares: []shareRecord{}}
+	return due, nil
+}
+
+// applyExpireShares is share.expire: up to limit shares due at the entry's
+// time end, the earliest deadline first, each audited in the entry.
+func applyExpireShares(tx *bbolt.Tx, limit int, record *auditRecord, at time.Time) (applyResult, error) {
+	if limit < 1 || limit > ports.MaxSharesExpiredAtOnce {
+		return refuse(domain.ErrInvalidArgument, "an expiry ends 1 to %d shares", ports.MaxSharesExpiredAtOnce)
+	}
+	due, err := dueShares(tx, limit, at)
+	if err != nil {
+		return applyResult{}, err
+	}
+	result := applyResult{emailShare: &shareAnswer{Shares: []shareRecord{}}}
 	for _, s := range due {
 		ended, err := s.Expire(at)
 		if err != nil {
@@ -792,15 +837,22 @@ func applyExpireShares(tx *bbolt.Tx, limit int, at time.Time) (applyResult, erro
 		if err := saveShare(tx, &s, ended); err != nil {
 			return applyResult{}, err
 		}
-		answer.Shares = append(answer.Shares, *shareToRecord(ended))
+		result.emailShare.Shares = append(result.emailShare.Shares, *shareToRecord(ended))
+		event, appended, err := auditBatch(tx, record, "email-share/"+ended.ID, map[string]string{"status": string(ended.Status)})
+		if err != nil {
+			return applyResult{}, err
+		}
+		if appended {
+			result.events = append(result.events, event)
+		}
 	}
-	return applyResult{emailShare: answer}, nil
+	return result, nil
 }
 
 // applyPurgeShares is share.purge: up to limit records of shares that ended
 // a retention before the entry's time are removed, oldest first, and as
 // many code requests issued a day before it and cooldowns that are over.
-func applyPurgeShares(tx *bbolt.Tx, limit int, at time.Time) (applyResult, error) {
+func applyPurgeShares(tx *bbolt.Tx, limit int, record *auditRecord, at time.Time) (applyResult, error) {
 	if limit < 1 || limit > ports.MaxSharesPurgedAtOnce {
 		return refuse(domain.ErrInvalidArgument, "a purge removes 1 to %d records", ports.MaxSharesPurgedAtOnce)
 	}
@@ -849,7 +901,15 @@ func applyPurgeShares(tx *bbolt.Tx, limit int, at time.Time) (applyResult, error
 	if err := purgeShareCodes(tx, limit, at); err != nil {
 		return applyResult{}, err
 	}
-	return applyResult{emailShare: &shareAnswer{Purged: purged}}, nil
+	result := applyResult{emailShare: &shareAnswer{Purged: purged}}
+	if purged > 0 && record != nil {
+		event, _, err := auditBatch(tx, record, record.Resource, map[string]string{"purged": strconv.Itoa(purged)})
+		if err != nil {
+			return applyResult{}, err
+		}
+		result.events = append(result.events, event)
+	}
+	return result, nil
 }
 
 // purgeShareCodes removes up to limit code requests issued purgedCodesAge
@@ -1156,6 +1216,7 @@ func (s *Store) ListShares(ctx context.Context, f ports.ShareFilter) ([]share.Sh
 		keep := func(sh share.Share) {
 			switch {
 			case f.Sender != "" && sh.SenderUser != f.Sender,
+				!f.SenderCreatedAt.IsZero() && !sh.SenderUserCreatedAt.Equal(f.SenderCreatedAt),
 				f.Status != "" && sh.Status != f.Status,
 				f.Bucket != "" && sh.Object.Bucket != f.Bucket,
 				!f.From.IsZero() && sh.CreatedAt.Before(f.From),
@@ -1227,8 +1288,8 @@ func (s *Store) ClaimShare(ctx context.Context, id, ticketHash string, record au
 }
 
 // RenewShareClaim implements ports.EmailShares.
-func (s *Store) RenewShareClaim(ctx context.Context, id, ticketHash string, record audit.Record) (share.Share, error) {
-	return s.proposeShareStep(ctx, "RenewShareClaim", cmdRenewShareClaim, shareCmd{ID: id, TicketHash: ticketHash}, record)
+func (s *Store) RenewShareClaim(ctx context.Context, id, ticketHash string, open bool, record audit.Record) (share.Share, error) {
+	return s.proposeShareStep(ctx, "RenewShareClaim", cmdRenewShareClaim, shareCmd{ID: id, TicketHash: ticketHash, Open: open}, record)
 }
 
 // CompleteShare implements ports.EmailShares.
@@ -1315,4 +1376,42 @@ func (s *Store) CodesRequestedSince(ctx context.Context, user string, t time.Tim
 func shareReferences(tx *bbolt.Tx, dataID object.ID) bool {
 	holder := tx.Bucket(shareDataBucket())
 	return holder != nil && holder.Get(dataID[:]) != nil
+}
+
+// SharesDue implements ports.EmailShares: whether a share is due at now -
+// read from the live rows of the deadlines come - and whether a record,
+// a code request or a cooldown would be purged.
+func (s *Store) SharesDue(ctx context.Context, now time.Time) (bool, bool, error) {
+	var expire, purge bool
+	err := s.viewShares(ctx, "SharesDue", func(tx *bbolt.Tx) error {
+		due, err := dueShares(tx, 1, now)
+		if err != nil {
+			return err
+		}
+		expire = len(due) > 0
+		settings, err := readSharingSettings(tx)
+		if err != nil {
+			return err
+		}
+		if byTime := tx.Bucket(sharesByTimeBucket()); byTime != nil {
+			prefix := row([]byte("ended"), nil)
+			if k, _ := byTime.Cursor().Seek(prefix); k != nil && bytes.HasPrefix(k, prefix) && len(k) >= len(prefix)+8 {
+				ended := time.Unix(0, int64(min(binary.BigEndian.Uint64(k[len(prefix):len(prefix)+8]), math.MaxInt64))).UTC()
+				purge = !now.Before(ended.Add(settings.RecordRetention))
+			}
+		}
+		if codes := tx.Bucket(shareCodesBucket()); codes != nil && !purge {
+			prefix := row([]byte("time"), nil)
+			if k, _ := codes.Cursor().Seek(prefix); k != nil && bytes.HasPrefix(k, prefix) && len(k) >= len(prefix)+8 {
+				purge = bytes.Compare(k[len(prefix):len(prefix)+8], timeRow(now.Add(-purgedCodesAge))) < 0
+			}
+			prefix = row([]byte("cooldown"), nil)
+			c := codes.Cursor()
+			for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix) && !purge; k, v = c.Next() {
+				purge = len(v) != 8 || !share.CoolingDown(now, time.Unix(0, int64(min(binary.BigEndian.Uint64(v), math.MaxInt64))))
+			}
+		}
+		return nil
+	})
+	return expire, purge, err
 }

@@ -14,7 +14,12 @@ import (
 // records.
 func TestValidateNew(t *testing.T) {
 	t.Parallel()
-	if err := preparing().ValidateNew(); err != nil {
+	fresh := func() Share {
+		s := preparing()
+		s.CreatedAt = time.Time{}
+		return s
+	}
+	if err := fresh().ValidateNew(); err != nil {
 		t.Fatalf("a new share: %v", err)
 	}
 	for name, change := range map[string]func(*Share){
@@ -39,8 +44,13 @@ func TestValidateNew(t *testing.T) {
 		"a sending":          func(s *Share) { s.SentAt = t0 },
 		"a negative size":    func(s *Share) { s.Size = -1 },
 		"a negative package": func(s *Share) { s.ArchiveSize = -1 },
+		"no sender's making": func(s *Share) { s.SenderUserCreatedAt = time.Time{} },
+		"a time of making":   func(s *Share) { s.CreatedAt = t0 },
+		"a package":          func(s *Share) { s.Extent = pack },
+		"an encryption":      func(s *Share) { s.Encryption.WrappedKey = []byte{1} },
+		"a package's size":   func(s *Share) { s.ArchiveSize = 1 },
 	} {
-		s := preparing()
+		s := fresh()
 		change(&s)
 		if err := s.ValidateNew(); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("%s: %v", name, err)

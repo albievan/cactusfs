@@ -46,8 +46,17 @@ const (
 	ClaimLease = 2 * time.Minute
 	RenewLease = 3 * time.Minute
 	// BuildTimeout is how long a share may stay preparing before the
-	// sweeper takes its build for failed.
+	// sweeper takes its build for failed, besides the time its size takes
+	// at BuildRate (BuildDeadline): a large file read, sealed and stored
+	// while other builds wait for a slot is not cut short.
 	BuildTimeout = time.Hour
+	// BuildRate is the slowest a build is taken to read, seal and store,
+	// in bytes a second.
+	BuildRate = 1 << 20
+	// MaxPastExpiry is the longest a download that holds its claim may go
+	// on past the link's expiry: no renewal is taken after it, so a
+	// download that stalls cannot hold a share for ever.
+	MaxPastExpiry = 6 * time.Hour
 )
 
 // Status is where a share stands.
@@ -119,6 +128,10 @@ type ObjectRef struct {
 type Claim struct {
 	TicketHash string
 	Until      time.Time
+	// Opened says that a download was opened with the ticket: one ticket
+	// opens one download, and a second is refused while the first holds
+	// the claim.
+	Opened bool
 }
 
 // heldAt reports whether the claim holds the download at now.
@@ -136,6 +149,10 @@ type Share struct {
 	// when they did.
 	SenderUser  string
 	SenderEmail string
+	// SenderUserCreatedAt is when the sender's user was made: it tells
+	// them apart from a user made again under the same name, who owns
+	// none of their shares.
+	SenderUserCreatedAt time.Time
 	// Object is the version sent; ArchiveName the name of the package's
 	// one entry (ArchiveEntryName).
 	Object      ObjectRef
@@ -233,12 +250,33 @@ func (s Share) Sent(now time.Time, ttl time.Duration) (Share, error) {
 }
 
 // BuildFailed records that the package could not be built or the emails
-// could not be sent.
+// could not be sent: of a share preparing, or of one marked sent - its
+// expiry is what the emails state - whose emails then failed, which no
+// download holds.
 func (s Share) BuildFailed(now time.Time) (Share, error) {
-	if s.Status != StatusPreparing {
+	if s.Status != StatusPreparing && (s.Status != StatusSent || s.Lease.heldAt(now)) {
 		return Share{}, gone(s)
 	}
 	return s.end(now, StatusFailed), nil
+}
+
+// BuildDeadline is when a share still preparing is taken for failed: an
+// hour after it was made, and the time its size takes at BuildRate.
+func (s Share) BuildDeadline() time.Time {
+	return s.CreatedAt.Add(BuildTimeout + time.Duration(max(s.Size, 0)/BuildRate)*time.Second)
+}
+
+// Deadline is when the sweeper looks at a share that has not ended: the
+// build's deadline while it prepares, the link's expiry once it is sent;
+// zero for a share that ended.
+func (s Share) Deadline() time.Time {
+	switch s.Status {
+	case StatusPreparing:
+		return s.BuildDeadline()
+	case StatusSent:
+		return s.ExpiresAt
+	}
+	return time.Time{}
 }
 
 // FailOTP counts a wrong one-time password given at now; the
@@ -286,15 +324,28 @@ func (s Share) holder(now time.Time, ticketHash string) error {
 }
 
 // Renew extends the claim of the ticket whose hash is ticketHash to lease
-// from now, while it still holds the download.
-func (s Share) Renew(now time.Time, ticketHash string, lease time.Duration) (Share, error) {
+// from now, while it still holds the download, and never past
+// MaxPastExpiry after the link's expiry. open says that the renewal opens
+// the download: refused when one was opened with the ticket already.
+func (s Share) Renew(now time.Time, ticketHash string, lease time.Duration, open bool) (Share, error) {
 	if lease <= 0 {
 		return Share{}, fmt.Errorf("%w: a renewal has a lease", domain.ErrInvalidArgument)
 	}
 	if err := s.holder(now, ticketHash); err != nil {
 		return Share{}, err
 	}
+	if open && s.Lease.Opened {
+		return Share{}, fmt.Errorf("%w: a download of share %s was opened with the ticket", domain.ErrShareClaimed, s.ID)
+	}
+	last := s.ExpiresAt.Add(MaxPastExpiry)
+	if !now.Before(last) {
+		return Share{}, fmt.Errorf("%w: share %s may be downloaded no longer", domain.ErrShareGone, s.ID)
+	}
 	s.Lease.Until = now.Add(lease)
+	if s.Lease.Until.After(last) {
+		s.Lease.Until = last
+	}
+	s.Lease.Opened = s.Lease.Opened || open
 	return s, nil
 }
 
@@ -342,7 +393,7 @@ func (s Share) Due(now time.Time) bool {
 
 // Expire ends a share whose time is over at now: a sent share past
 // ExpiresAt that no download holds, or a share still preparing
-// BuildTimeout after it was made, whose build is taken for failed.
+// BuildDeadline, whose build is taken for failed.
 func (s Share) Expire(now time.Time) (Share, error) {
 	switch s.Status {
 	case StatusSent:
@@ -351,7 +402,7 @@ func (s Share) Expire(now time.Time) (Share, error) {
 		}
 		return s.end(now, StatusExpired), nil
 	case StatusPreparing:
-		if now.Before(s.CreatedAt.Add(BuildTimeout)) {
+		if now.Before(s.BuildDeadline()) {
 			return Share{}, fmt.Errorf("%w: share %s", ErrNotDue, s.ID)
 		}
 		return s.end(now, StatusFailed), nil

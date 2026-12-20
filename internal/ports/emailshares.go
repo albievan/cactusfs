@@ -47,8 +47,11 @@ type SharingSettingsStore interface {
 // ShareFilter chooses the shares ListShares returns. Every field that is
 // set must hold; the zero value is every share.
 type ShareFilter struct {
-	// Sender is the user who sent them.
-	Sender string
+	// Sender is the user who sent them; SenderCreatedAt, when not zero,
+	// when that user was made: the shares of a user of the same name made
+	// before or after are left out.
+	Sender          string
+	SenderCreatedAt time.Time
 	// Status is where they stand.
 	Status share.Status
 	// Bucket is the bucket of the object they were made of.
@@ -128,8 +131,9 @@ type EmailShares interface {
 	// for share.ClaimLease (share.Share.Claim).
 	ClaimShare(ctx context.Context, id, ticketHash string, record audit.Record) (share.Share, error)
 	// RenewShareClaim holds the download for share.RenewLease more
-	// (share.Share.Renew).
-	RenewShareClaim(ctx context.Context, id, ticketHash string, record audit.Record) (share.Share, error)
+	// (share.Share.Renew); open says that the renewal opens the download,
+	// which one ticket does once.
+	RenewShareClaim(ctx context.Context, id, ticketHash string, open bool, record audit.Record) (share.Share, error)
 	// CompleteShare records the one successful download, from ip
 	// (share.Share.Complete).
 	CompleteShare(ctx context.Context, id, ticketHash string, ip netip.Addr, record audit.Record) (share.Share, error)
@@ -141,16 +145,24 @@ type EmailShares interface {
 	VoidShare(ctx context.Context, id, reason string, record audit.Record) (share.Share, error)
 	// ExpireShares ends, in one entry, up to limit shares that are due at
 	// the entry's time (share.Share.Expire), at most
-	// MaxSharesExpiredAtOnce, and returns them as they ended: their
-	// packages may be discarded. The record, when it has an actor, is
-	// appended once for the entry.
+	// MaxSharesExpiredAtOnce, the earliest deadline first, and returns them
+	// as they ended: their packages may be discarded. The record, when it
+	// has an actor, is appended in the entry once for each share ended,
+	// naming it ("email-share/<id>") and the status it ended in; none when
+	// none ended.
 	ExpireShares(ctx context.Context, limit int, record audit.Record) ([]share.Share, error)
 	// PurgeShares removes, in one entry, up to limit records of shares that
 	// ended share.Settings.RecordRetention before the entry's time
 	// (share.Share.Purgeable), at most MaxSharesPurgedAtOnce, together with
 	// the code requests issued more than 24 hours before it, and returns
-	// how many shares it removed. The audit trail keeps every step.
+	// how many shares it removed. The record, when it has an actor, is
+	// appended in the entry with the count, when it removed a share. The
+	// audit trail keeps every step.
 	PurgeShares(ctx context.Context, limit int, record audit.Record) (int, error)
+	// SharesDue reports, from this node's state, whether an expiry would
+	// end a share at now, and whether a purge would remove a record, so
+	// that the sweeper proposes no entry that changes nothing.
+	SharesDue(ctx context.Context, now time.Time) (expire, purge bool, err error)
 	// SharesSentSince returns how many shares user made at or after t.
 	SharesSentSince(ctx context.Context, user string, t time.Time) (int, error)
 	// CodesRequestedSince returns how many code requests user was issued at

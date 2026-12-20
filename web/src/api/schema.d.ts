@@ -2669,6 +2669,11 @@ export interface components {
             link_ttl_minutes: number;
             /** Format: int64 */
             max_object_bytes: number;
+            /**
+             * @description The caller's own email address, masked (`a***@example.com`): where a security code would be
+             *     mailed. Absent when the caller has none.
+             */
+            sender_email_masked?: string;
         };
         /** @description The object version to send. Without `version_id` the current version is pinned. */
         EmailShareCodeRequest: {
@@ -2803,6 +2808,11 @@ export interface components {
             status: components["schemas"]["EmailShareStatus"];
             /** @description A download of the file is in progress. */
             downloading?: boolean;
+            /**
+             * Format: date-time
+             * @description While `downloading`, when the download in progress lets go of the file unless it moves on.
+             */
+            claim_expires_at?: string;
         };
         ReceiveClaim: {
             /** Format: password */
@@ -9151,7 +9161,11 @@ export interface operations {
                     "application/json": components["schemas"]["EmailShareCodeIssued"];
                 };
             };
-            /** @description An object under SSE-C, or a caller without an email address or a password. */
+            /**
+             * @description The problem code says why: `ShareSseCNotSupported` for an object under SSE-C, which the server cannot
+             *     read; `NoEmailAddress` for a caller without an email address; `NoLocalPassword` for a caller without a
+             *     password of this deployment. `InvalidArgument` for a request that is not well formed.
+             */
             400: {
                 headers: {
                     [name: string]: unknown;

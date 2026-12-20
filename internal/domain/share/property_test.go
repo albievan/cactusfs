@@ -60,7 +60,7 @@ func TestPropertyAtMostOneDownload(t *testing.T) {
 					tickets[node] = ticket
 				}
 			case 2:
-				next, err = s.Renew(now, tickets[node], RenewLease)
+				next, err = s.Renew(now, tickets[node], RenewLease, false)
 			case 3:
 				next, err = s.Complete(now, tickets[node], ip)
 				if err == nil {

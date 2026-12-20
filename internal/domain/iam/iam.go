@@ -589,6 +589,15 @@ type Request struct {
 	// only when the user is the one who started it (the same creation
 	// time), never from what a caller sent.
 	Initiator string
+	// ShareSender is who sent the file by email the request is about
+	// ("user/alice"), or empty (ADR-0051 item 11). Only
+	// ActionListEmailShares, ActionGetEmailShare and ActionRevokeEmailShare
+	// look at it: the user it names owns the share - for a list, the shares
+	// the list is held to - and may list, read and revoke it unless a
+	// policy denies it, an API key's own policy included. It is set by the
+	// use case from the share, only when the caller is the user who sent it
+	// (the same creation time), never from what a caller sent.
+	ShareSender string
 	// SubBucketPolicy is the policy of the registered sub-bucket the
 	// request is in, if it has one (ADR-0017): the sub-bucket of
 	// Resource.Key, or of ListPrefix for a listing. Decide checks that the
@@ -877,8 +886,9 @@ func judgeSubBuckets(req Request, resource string, ctx Context, c *collector) ve
 }
 
 // owns reports whether the request is the preview of an object version by
-// the user who committed it (ADR-0028), or the sight or stop of an activity
-// by the user who started it (PLAN Goal AG): what makes a policy's silence
+// the user who committed it (ADR-0028), the sight or stop of an activity
+// by the user who started it (PLAN Goal AG), or the list, sight or
+// revocation of a file sent by email by its sender (ADR-0051): what makes a policy's silence
 // an Allow. Nothing but a user owns a version - a version committed with
 // the root identity or by a node names no user - and nothing but a preview
 // is decided by ownership.
@@ -891,6 +901,8 @@ func owns(req Request) bool {
 		return req.ObjectCreator == "user/"+req.Principal.User
 	case ActionGetActivity, ActionCancelActivity:
 		return req.Initiator == "user/"+req.Principal.User
+	case ActionListEmailShares, ActionGetEmailShare, ActionRevokeEmailShare:
+		return req.ShareSender == "user/"+req.Principal.User
 	}
 	return false
 }

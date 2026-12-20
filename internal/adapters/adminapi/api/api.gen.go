@@ -1914,6 +1914,10 @@ type EmailSharingAvailability struct {
 	LinkTtlMinutes int                             `json:"link_ttl_minutes"`
 	MaxObjectBytes int64                           `json:"max_object_bytes"`
 	Reason         *EmailSharingAvailabilityReason `json:"reason,omitempty"`
+
+	// SenderEmailMasked The caller's own email address, masked (`a***@example.com`): where a security code would be
+	// mailed. Absent when the caller has none.
+	SenderEmailMasked *string `json:"sender_email_masked,omitempty"`
 }
 
 // EmailSharingAvailabilityReason defines model for EmailSharingAvailability.Reason.
@@ -2717,6 +2721,9 @@ type ReceiveDownloadForm struct {
 type ReceiveFacts struct {
 	ArchiveName string `json:"archive_name"`
 	ArchiveSize int64  `json:"archive_size"`
+
+	// ClaimExpiresAt While `downloading`, when the download in progress lets go of the file unless it moves on.
+	ClaimExpiresAt *time.Time `json:"claim_expires_at,omitempty"`
 
 	// Downloading A download of the file is in progress.
 	Downloading *bool     `json:"downloading,omitempty"`

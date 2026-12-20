@@ -23,6 +23,9 @@ import (
 // EmailShareServiceConfig.Builders is 0.
 const DefaultShareBuilders = 2
 
+// failTimeout bounds how long recording a failed build may take.
+const failTimeout = 10 * time.Second
+
 // shareRefusal is the one answer to a send whose password or code is not
 // right: it does not say which (ADR-0051 item 2); the audit trail does.
 const shareRefusal = "the password or the security code is not right"
@@ -119,6 +122,9 @@ func (s *EmailShareService) secret(draw func(io.Reader) (string, error)) (string
 // Availability says whether files can be sent by email now, and why not.
 type Availability struct {
 	Enabled bool
+	// SenderEmailMasked is the caller's address, masked (share.MaskEmail),
+	// where a code would be mailed; empty when they have none.
+	SenderEmailMasked string
 	// Reason is why not: AvailabilitySharingOff, AvailabilityNoMail or
 	// AvailabilityBelowLevel; empty when Enabled.
 	Reason   string
@@ -133,23 +139,34 @@ const (
 )
 
 // Availability reports whether files can be sent by email: sharing on,
-// mail configured, and every member at metadata level 16. It tells nothing
-// of what the caller may send, and is for any caller who authenticated.
-func (s *EmailShareService) Availability(ctx context.Context) (Availability, error) {
+// mail configured, and every member at metadata level 16; and the caller's
+// own address, masked, where a code would be mailed. It tells nothing of
+// what the caller may send, nor of any other user, and is for any caller
+// who authenticated.
+func (s *EmailShareService) Availability(ctx context.Context, p iam.Principal) (Availability, error) {
+	masked := ""
+	if p.User != "" && p.Share == "" {
+		// The caller's own address, masked, where a code would go: of
+		// the user who is the caller, and nobody else.
+		if user, err := s.cfg.Users.GetUser(ctx, p.User); err == nil && user.Email != "" &&
+			(p.UserCreatedAt.IsZero() || p.UserCreatedAt.Equal(user.CreatedAt)) {
+			masked = share.MaskEmail(user.Email)
+		}
+	}
 	settings, err := s.cfg.Settings.GetSharingSettings(ctx)
 	var below *ports.BelowLevelError
 	switch {
 	case errors.As(err, &below):
-		return Availability{Reason: AvailabilityBelowLevel}, nil
+		return Availability{Reason: AvailabilityBelowLevel, SenderEmailMasked: masked}, nil
 	case err != nil:
 		return Availability{}, fmt.Errorf("emailshare.Availability: %w", err)
 	case !settings.Enabled:
-		return Availability{Reason: AvailabilitySharingOff, Settings: settings}, nil
+		return Availability{Reason: AvailabilitySharingOff, Settings: settings, SenderEmailMasked: masked}, nil
 	}
 	if _, err := s.cfg.Mail.Opened(ctx); err != nil {
-		return Availability{Reason: AvailabilityNoMail, Settings: settings}, nil
+		return Availability{Reason: AvailabilityNoMail, Settings: settings, SenderEmailMasked: masked}, nil
 	}
-	return Availability{Enabled: true, Settings: settings}, nil
+	return Availability{Enabled: true, Settings: settings, SenderEmailMasked: masked}, nil
 }
 
 // ready returns the settings of sharing and of mail when files can be sent
@@ -168,6 +185,35 @@ func (s *EmailShareService) ready(ctx context.Context) (share.Settings, mail.Set
 	}
 	return settings, mailSettings, nil
 }
+
+// The reasons a code cannot be issued for a sender or an object
+// (ShareCodeRefusal).
+const (
+	// RefusedSSEC: the object is under a customer's key, which the server
+	// cannot read to send.
+	RefusedSSEC = "sse-c"
+	// RefusedNoEmail: the sender has no email address to mail a code to.
+	RefusedNoEmail = "no-email"
+	// RefusedNoPassword: the sender has no password of this deployment to
+	// type again.
+	RefusedNoPassword = "no-password"
+)
+
+// ShareCodeRefusal is why a code cannot be issued: one of the Refused*
+// reasons, which the inbound adapter tells apart. It wraps
+// domain.ErrInvalidArgument.
+type ShareCodeRefusal struct {
+	Reason string
+	detail string
+}
+
+// Error implements error.
+func (e *ShareCodeRefusal) Error() string {
+	return domain.ErrInvalidArgument.Error() + ": " + e.detail
+}
+
+// Unwrap returns domain.ErrInvalidArgument.
+func (e *ShareCodeRefusal) Unwrap() error { return domain.ErrInvalidArgument }
 
 // consoleUser reports whether p is the user of a console session, who can
 // type a password again; token is the session's.
@@ -227,9 +273,9 @@ func (s *EmailShareService) sender(ctx context.Context, name string) (iam.User, 
 	case user.Disabled:
 		return iam.User{}, fmt.Errorf("%w: the user is disabled", domain.ErrAccessDenied)
 	case user.PasswordHash == "":
-		return iam.User{}, fmt.Errorf("%w: a user without a password of this deployment cannot send files by email", domain.ErrInvalidArgument)
+		return iam.User{}, &ShareCodeRefusal{Reason: RefusedNoPassword, detail: "a user without a password of this deployment cannot send files by email"}
 	case user.Email == "":
-		return iam.User{}, fmt.Errorf("%w: the user has no email address to send a security code to", domain.ErrInvalidArgument)
+		return iam.User{}, &ShareCodeRefusal{Reason: RefusedNoEmail, detail: "the user has no email address to send a security code to"}
 	}
 	return user, nil
 }
@@ -253,7 +299,7 @@ func (s *EmailShareService) version(ctx context.Context, p iam.Principal, bucket
 	}
 	switch {
 	case version.Encryption.Mode == object.SSEC:
-		return object.Version{}, fmt.Errorf("%w: an object under a customer's key (SSE-C) cannot be read by the server to be sent", domain.ErrInvalidArgument)
+		return object.Version{}, &ShareCodeRefusal{Reason: RefusedSSEC, detail: "an object under a customer's key (SSE-C) cannot be read by the server to be sent"}
 	case version.Size > settings.MaxObjectBytes:
 		return object.Version{}, fmt.Errorf("%w: the object is %d bytes; at most %d can be sent", domain.ErrEntityTooLarge, version.Size, settings.MaxObjectBytes)
 	}
@@ -410,6 +456,10 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}
+	if !p.UserCreatedAt.IsZero() && !p.UserCreatedAt.Equal(user.CreatedAt) {
+		// The user was made again under the name since the session began.
+		return share.Share{}, fmt.Errorf("emailshare.Send: %w: the session is of another user of the name", domain.ErrAccessDenied)
+	}
 	version, err := s.version(ctx, p, code.Object.Bucket, code.Object.Key, code.Object.VersionID, settings)
 	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
@@ -425,7 +475,7 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}
-	s.later(func(ctx context.Context) { s.build(ctx, p, created, secrets, mailSettings, settings) })
+	s.later(func(ctx context.Context) { s.build(ctx, p, created, secrets, mailSettings) })
 	return created, nil
 }
 
@@ -445,11 +495,18 @@ func (s *EmailShareService) judge(ctx context.Context, p iam.Principal, sessionT
 		}
 		codeOK = ok
 	}
+	spent := false
 	if !codeOK {
 		record := s.cfg.Auditor.Record(p, iam.ActionShareByEmail, resource, audit.Failed,
 			map[string]string{"step": "wrong security code", "request": code.ID})
 		if _, err := s.cfg.Shares.FailShareCode(ctx, code.ID, record); err != nil {
-			return err
+			if !errors.Is(err, domain.ErrCodeSpent) && !errors.Is(err, domain.ErrEntityNotFound) {
+				return err
+			}
+			// The request is used, expired or void: the wrong code is
+			// counted by no entry, and is audited below, with the one
+			// answer, all the same.
+			spent = true
 		}
 	}
 	if errors.Is(passwordErr, domain.ErrTooManyAttempts) || errors.Is(passwordErr, domain.ErrCredentialNotFound) {
@@ -460,6 +517,9 @@ func (s *EmailShareService) judge(ctx context.Context, p iam.Principal, sessionT
 		wrong := map[bool]string{true: "password and security code", false: "password"}[!codeOK]
 		if passwordErr == nil {
 			wrong = "security code"
+		}
+		if spent {
+			wrong += " (the request was used, expired or void)"
 		}
 		s.cfg.Auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionShareByEmail, Resource: resource}, "wrong "+wrong)
 		return fmt.Errorf("%w: %s", domain.ErrAccessDenied, shareRefusal)
@@ -493,7 +553,7 @@ func (s *EmailShareService) newShare(p iam.Principal, user iam.User, destination
 		return shareSecrets{}, share.Share{}, err
 	}
 	made := share.Share{
-		Version: share.RecordVersion, ID: id, SenderUser: p.User, SenderEmail: user.Email, Object: code.Object,
+		Version: share.RecordVersion, ID: id, SenderUser: p.User, SenderEmail: user.Email, SenderUserCreatedAt: user.CreatedAt, Object: code.Object,
 		ArchiveName: share.ArchiveEntryName(code.Object.Key), Size: version.Size, DestinationEmail: destination,
 		CodeRequestedAt: code.RequestedAt, Status: share.StatusPreparing, OTPHash: otpHash, TokenHash: hashToken(token),
 	}
@@ -510,11 +570,11 @@ func packageRoom(size int64) int64 {
 // build seals, stores and mails a share, after the answer, one of
 // Builders at a time on this node. Any failure marks the share failed and
 // discards what was stored.
-func (s *EmailShareService) build(ctx context.Context, p iam.Principal, sh share.Share, secrets shareSecrets, mailSettings mail.Settings, settings share.Settings) {
+func (s *EmailShareService) build(ctx context.Context, p iam.Principal, sh share.Share, secrets shareSecrets, mailSettings mail.Settings) {
 	select {
 	case s.builds <- struct{}{}:
 	case <-ctx.Done():
-		s.fail(context.WithoutCancel(ctx), p, sh, "the node stopped", ctx.Err())
+		s.fail(ctx, p, sh, "the node stopped", ctx.Err())
 		return
 	}
 	defer func() { <-s.builds }()
@@ -525,23 +585,27 @@ func (s *EmailShareService) build(ctx context.Context, p iam.Principal, sh share
 		return
 	}
 	sh.Extent, sh.Encryption, sh.ArchiveSize = pkg.Extent, pkg.Encryption, pkg.ArchiveSize
+	// The package is committed; the link's expiry is fixed by the entry
+	// that marks the share sent, and the emails state it as stored.
+	record := s.cfg.Auditor.Record(p, iam.ActionShareByEmail, resource, audit.Succeeded,
+		map[string]string{"step": "marked sent", "share": sh.ID})
+	marked, err := s.cfg.Shares.MarkShareSent(ctx, sh.ID, record)
+	if err != nil {
+		// Revoked meanwhile, or not recorded: no email names the link.
+		s.fail(ctx, p, sh, "the share could not be marked sent", err)
+		return
+	}
 	now := s.cfg.Clock.Now().UTC()
 	facts := mail.ShareFacts{
 		Sender: sh.SenderUser, FileName: fileName(sh.Object.Key), ArchiveName: share.ArchiveFileName(sh.Object.Key),
-		Size: sh.Size, ArchiveSize: sh.ArchiveSize, ExpiresAt: now.Add(settings.LinkTTL), Life: settings.LinkTTL,
+		Size: sh.Size, ArchiveSize: sh.ArchiveSize, ExpiresAt: marked.ExpiresAt, Life: marked.ExpiresAt.Sub(marked.SentAt),
 	}
 	if err := s.mailRecipient(ctx, mailSettings, sh.DestinationEmail, secrets, facts, now); err != nil {
 		s.fail(ctx, p, sh, "the emails could not be sent", err)
 		return
 	}
-	record := s.cfg.Auditor.Record(p, iam.ActionShareByEmail, resource, audit.Succeeded,
-		map[string]string{"step": "link and password mailed", "share": sh.ID})
-	if _, err := s.cfg.Shares.MarkShareSent(ctx, sh.ID, record); err != nil {
-		// Revoked meanwhile, or not recorded: the link does not work, and
-		// what was stored is not kept.
-		s.cfg.Objects.DiscardPackage(ctx, sh.Extent)
-		s.cfg.Logger.WarnContext(ctx, "a file sent by email could not be marked sent", slog.String("share", sh.ID), slog.String("error", errorKind(err)))
-	}
+	s.cfg.Auditor.Succeeded(ctx, s.cfg.Auditor.Record(p, iam.ActionShareByEmail, resource, audit.Succeeded,
+		map[string]string{"step": "link and password mailed", "share": sh.ID}))
 }
 
 // pack reads the version as the sender, seals it under the one-time password
@@ -608,6 +672,10 @@ func (s *EmailShareService) mailRecipient(ctx context.Context, settings mail.Set
 // fail marks a share whose build failed, discards its package and audits
 // it; err is told by its kind only.
 func (s *EmailShareService) fail(ctx context.Context, p iam.Principal, sh share.Share, reason string, err error) {
+	// Recorded even when the node is stopping, within a bound: the store
+	// closes after the builds are waited for.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failTimeout)
+	defer cancel()
 	resource := iam.Resource{Bucket: sh.Object.Bucket, Key: sh.Object.Key}
 	record := s.cfg.Auditor.Record(p, iam.ActionShareByEmail, resource, audit.Failed,
 		map[string]string{"step": reason, "share": sh.ID, "error": errorKind(err)})
@@ -625,14 +693,28 @@ func (s *EmailShareService) fail(ctx context.Context, p iam.Principal, sh share.
 // emailSharesResource is what listing every share is asked on, and
 // emailShareResource what one share is.
 func emailSharesResource() iam.Resource { return iam.Resource{Admin: "email-shares"} }
+
 func emailShareResource(id string) iam.Resource {
 	return iam.Resource{Admin: "email-share/" + id}
 }
 
+// senderOf is who sent a share, in the words of iam.Request.ShareSender,
+// when the caller is that user - the same name and the same creation time,
+// so that a user made again under the name owns nothing of the one before
+// - and empty otherwise. A time that is not known owns nothing.
+func senderOf(p iam.Principal, user string, createdAt time.Time) string {
+	if p.User == "" || p.Share != "" || p.User != user || p.UserCreatedAt.IsZero() || !p.UserCreatedAt.Equal(createdAt) {
+		return ""
+	}
+	return "user/" + p.User
+}
+
 // List returns a page of shares, newest first: every share the filter
-// chooses for who holds admin:ListEmailShares, and only the caller's own
-// for anybody else - whatever the filter's sender says. A caller of no user
-// who may not list is refused, and the refusal audited.
+// chooses for who holds admin:ListEmailShares, and otherwise the caller's
+// own - by name and by when their user was made - whatever the filter's
+// sender says, as the authorizer allows the sender their own
+// (iam.Request.ShareSender): an API key's own policy and a policy's Deny
+// hold. Every refusal is the authorizer's, and audited.
 func (s *EmailShareService) List(ctx context.Context, p iam.Principal, filter ports.ShareFilter) ([]share.Share, string, error) {
 	req := iam.Request{Principal: p, Action: iam.ActionListEmailShares, Resource: emailSharesResource()}
 	allowed, err := s.cfg.Authz.Allowed(ctx, req)
@@ -640,13 +722,11 @@ func (s *EmailShareService) List(ctx context.Context, p iam.Principal, filter po
 		return nil, "", fmt.Errorf("emailshare.List: %w", err)
 	}
 	if !allowed {
-		if p.User == "" || p.LockedSession {
-			// Refused, and the refusal audited, by the authorizer: a
-			// caller of no user owns no share, and a locked session may
-			// not read even its own.
-			return nil, "", fmt.Errorf("emailshare.List: %w", s.cfg.Authz.Authorize(ctx, req))
+		req.ShareSender = senderOf(p, p.User, p.UserCreatedAt)
+		if err := s.cfg.Authz.Authorize(ctx, req); err != nil {
+			return nil, "", fmt.Errorf("emailshare.List: %w", err)
 		}
-		filter.Sender = p.User
+		filter.Sender, filter.SenderCreatedAt = p.User, p.UserCreatedAt
 	}
 	shares, next, err := s.cfg.Shares.ListShares(ctx, filter)
 	if err != nil {
@@ -655,23 +735,18 @@ func (s *EmailShareService) List(ctx context.Context, p iam.Principal, filter po
 	return shares, next, nil
 }
 
-// owned returns a share its sender, or who holds action on it, may see; to
-// anybody else it is domain.ErrEntityNotFound, as one that is not there. A
-// locked session is asked of the authorizer whoever sent the share, which
-// refuses it (domain.ErrSessionLocked).
+// owned returns a share the authorizer lets the caller have for action:
+// its sender by ownership (iam.Request.ShareSender), anybody by the admin
+// action. A refusal is domain.ErrEntityNotFound, as a share that is not
+// there - but for a locked session, which is told so.
 func (s *EmailShareService) owned(ctx context.Context, p iam.Principal, id string, action iam.Action) (share.Share, error) {
-	req := iam.Request{Principal: p, Action: action, Resource: emailShareResource(id)}
-	if p.LockedSession {
-		if err := s.cfg.Authz.Authorize(ctx, req); err != nil {
-			return share.Share{}, err
-		}
-	}
 	found, err := s.cfg.Shares.GetShare(ctx, id)
 	if err != nil {
 		return share.Share{}, err
 	}
-	if p.User != "" && found.SenderUser == p.User && p.Share == "" {
-		return found, nil
+	req := iam.Request{
+		Principal: p, Action: action, Resource: emailShareResource(id),
+		ShareSender: senderOf(p, found.SenderUser, found.SenderUserCreatedAt),
 	}
 	if err := s.cfg.Authz.Authorize(ctx, req); err != nil {
 		if errors.Is(err, domain.ErrSessionLocked) {

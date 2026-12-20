@@ -57,7 +57,7 @@ func TestEmailSharesAreInstrumented(t *testing.T) {
 		t.Fatal(err)
 	}
 	made := share.Share{
-		Version: share.RecordVersion, ID: "s1", SenderUser: "alice", Object: ref, ArchiveName: "secret-plans.pdf",
+		Version: share.RecordVersion, ID: "s1", SenderUser: "alice", SenderUserCreatedAt: clock.Now(), Object: ref, ArchiveName: "secret-plans.pdf",
 		DestinationEmail: "bob@example.org", Status: share.StatusPreparing, OTPHash: "o", TokenHash: "t",
 	}
 	if _, err := shares.CreateShare(ctx, made, "c1", audit.Record{}); err != nil {
@@ -76,7 +76,8 @@ func TestEmailSharesAreInstrumented(t *testing.T) {
 		func() error { _, _, err := shares.ListShares(ctx, ports.ShareFilter{}); return err },
 		func() error { _, err := shares.FailShareOTP(ctx, "s1", audit.Record{}); return err },
 		func() error { _, err := shares.ClaimShare(ctx, "s1", "ticket", audit.Record{}); return err },
-		func() error { _, err := shares.RenewShareClaim(ctx, "s1", "ticket", audit.Record{}); return err },
+		func() error { _, err := shares.RenewShareClaim(ctx, "s1", "ticket", true, audit.Record{}); return err },
+		func() error { _, _, err := shares.SharesDue(ctx, clock.Now()); return err },
 		func() error {
 			_, err := shares.CompleteShare(ctx, "s1", "ticket", netip.MustParseAddr("198.51.100.9"), audit.Record{})
 			return err
@@ -112,7 +113,7 @@ func TestEmailSharesAreInstrumented(t *testing.T) {
 	for _, span := range recorder.Ended() {
 		for _, attribute := range span.Attributes() {
 			for _, named := range []string{"alice", "bob@example.org", "secret-plans.pdf", "s1", "198.51.100.9", "PASSWORD"} {
-				if strings.Contains(attribute.Value.Emit(), named) {
+				if strings.Contains(attribute.Value.String(), named) {
 					t.Errorf("span %s names %q", span.Name(), named)
 				}
 			}

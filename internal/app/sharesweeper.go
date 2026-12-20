@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strconv"
 	"time"
 
-	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -43,6 +41,9 @@ type ShareSweeperConfig struct {
 	// Active says whether this node leads the metadata group; only the
 	// leader sweeps.
 	Active func() bool
+	// Clock is what is due is judged by, before an entry is proposed; the
+	// entry judges again at its own time.
+	Clock  ports.Clock
 	Logger *slog.Logger
 	// Every is how often it sweeps; 0 is DefaultShareSweepEvery.
 	Every time.Duration
@@ -70,41 +71,40 @@ func (s *ShareSweeper) Run(ctx context.Context) {
 	}
 }
 
-// Sweep sweeps once, on the leader: expiries until none is due or
-// shareSweepRounds were made, then one purge. Below metadata level 16 there
-// is nothing to sweep, and nothing is said.
+// Sweep sweeps once, on the leader: it reads first whether anything is
+// due, and proposes only what would change something - expiries until none
+// is due or shareSweepRounds were made, then one purge. Each share ended and
+// each purge is audited in its entry, as system. Below metadata level 16
+// there is nothing to sweep, and nothing is said.
 func (s *ShareSweeper) Sweep(ctx context.Context) {
 	if s.cfg.Active != nil && !s.cfg.Active() {
 		return
 	}
 	var below *ports.BelowLevelError
-	for range shareSweepRounds {
-		// The entry carries no record: one is written for what it ended,
-		// and none for a sweep that found nothing.
-		ended, err := s.cfg.Shares.ExpireShares(ctx, ports.MaxSharesExpiredAtOnce, audit.Record{})
-		if errors.As(err, &below) {
-			return
-		}
+	expire, purge, err := s.cfg.Shares.SharesDue(ctx, s.cfg.Clock.Now())
+	switch {
+	case errors.As(err, &below):
+		return
+	case err != nil:
+		s.cfg.Logger.WarnContext(ctx, "what is due of the shares could not be read", slog.String("error", errorKind(err)))
+		return
+	}
+	record := s.cfg.Auditor.System(string(ActionSweepShares), "email-shares", nil)
+	for round := 0; expire && round < shareSweepRounds; round++ {
+		ended, err := s.cfg.Shares.ExpireShares(ctx, ports.MaxSharesExpiredAtOnce, record)
 		if err != nil {
 			s.cfg.Logger.WarnContext(ctx, "the shares due could not be expired", slog.String("error", errorKind(err)))
 			return
 		}
 		for _, sh := range ended {
 			s.cfg.Objects.DiscardPackage(ctx, sh.Extent)
-			s.cfg.Auditor.Succeeded(ctx, s.cfg.Auditor.System(string(ActionSweepShares), "email-share/"+sh.ID,
-				map[string]string{"step": "ended", "status": string(sh.Status)}))
 		}
-		if len(ended) < ports.MaxSharesExpiredAtOnce {
-			break
-		}
+		expire = len(ended) == ports.MaxSharesExpiredAtOnce
 	}
-	purged, err := s.cfg.Shares.PurgeShares(ctx, ports.MaxSharesPurgedAtOnce, audit.Record{})
-	switch {
-	case errors.As(err, &below):
-	case err != nil:
+	if !purge {
+		return
+	}
+	if _, err := s.cfg.Shares.PurgeShares(ctx, ports.MaxSharesPurgedAtOnce, record); err != nil {
 		s.cfg.Logger.WarnContext(ctx, "the records of ended shares could not be purged", slog.String("error", errorKind(err)))
-	case purged > 0:
-		s.cfg.Auditor.Succeeded(ctx, s.cfg.Auditor.System(string(ActionSweepShares), "email-shares",
-			map[string]string{"step": "records purged", "count": strconv.Itoa(purged)}))
 	}
 }

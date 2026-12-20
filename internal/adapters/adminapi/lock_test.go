@@ -1232,7 +1232,7 @@ func prepareShare(t *testing.T, f *fixture, user string) {
 		}
 	}
 	if _, err := f.shares.CreateShare(ctx, share.Share{
-		Version: share.RecordVersion, ID: preparedShare, SenderUser: user, Object: ref, ArchiveName: "k",
+		Version: share.RecordVersion, ID: preparedShare, SenderUser: user, SenderUserCreatedAt: time.Unix(1, 0), Object: ref, ArchiveName: "k",
 		DestinationEmail: "bob@example.org", Status: share.StatusPreparing, OTPHash: "test-hash:x", TokenHash: "t",
 	}, "0123456789abcdef0123456789abcde2", audit.Record{}); err != nil {
 		t.Fatal(err)

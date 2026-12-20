@@ -15,8 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/albievan/cactusfs/api/openapi"
+	"github.com/albievan/cactusfs/internal/adapters/adminapi"
 	"github.com/albievan/cactusfs/internal/adapters/httpsession"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/mail"
@@ -109,13 +111,20 @@ type sharingScene struct {
 
 func newSharingScene(t *testing.T) sharingScene {
 	t.Helper()
-	f := newFixture(t)
+	return newSharingSceneWith(t, nil, []byte("the report"))
+}
+
+// newSharingSceneWith is newSharingScene over a handler tune changes, with
+// docs/report.pdf holding content.
+func newSharingSceneWith(t *testing.T, tune func(*adminapi.Config), content []byte) sharingScene {
+	t.Helper()
+	f := newFixtureWith(t, tune)
 	const password = "carol-password-MARKED-41ad"
 	f.must(http.StatusOK, call{method: "PUT", path: "/mail/settings", body: map[string]any{
 		"host": "smtp.example.com", "port": 587, "tls": "starttls", "from": "cactusfs@example.com", "console_url": "https://console.example.com",
 	}})
 	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "some-bucket"}})
-	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/some-bucket/object?key=docs/report.pdf", raw: []byte("the report")})
+	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/some-bucket/object?key=docs/report.pdf", raw: content})
 	f.must(http.StatusCreated, call{method: "POST", path: "/users", body: map[string]any{
 		"name": "carol", "roles": []string{iam.RoleBucketAdmin}, "password": password, "email": "carol@example.com",
 	}})
@@ -147,11 +156,29 @@ func TestEmailSharesOverHTTP(t *testing.T) {
 	s := newSharingScene(t)
 	f := s.f
 	var available struct {
-		Enabled bool `json:"enabled"`
+		Enabled bool   `json:"enabled"`
+		Masked  string `json:"sender_email_masked"`
 	}
 	f.must(http.StatusOK, s.asCarol(call{method: "GET", path: "/email-shares/availability"})).decode(t, &available)
-	if !available.Enabled {
-		t.Fatal("sharing is not available")
+	if !available.Enabled || available.Masked != "c***@example.com" {
+		t.Fatalf("the availability = %+v", available)
+	}
+	// Who cannot be sent a code is told why, by a code of its own.
+	f.must(http.StatusCreated, call{method: "POST", path: "/users", body: map[string]any{
+		"name": "dora", "roles": []string{iam.RoleBucketAdmin}, "password": "dora-password-MARKED-77aa",
+	}})
+	dora, doraCSRF, _ := signIn(t, f, "dora", "dora-password-MARKED-77aa")
+	refused := f.do(call{
+		method: "POST", path: "/email-shares/codes", client: dora, headers: map[string]string{httpsession.CSRFHeader: doraCSRF},
+		body: map[string]any{"bucket": "some-bucket", "key": "docs/report.pdf"},
+	})
+	if refused.status != http.StatusBadRequest || refused.problem(t)["code"] != "NoEmailAddress" {
+		t.Errorf("a code for a user without an address = %d %s", refused.status, refused.body)
+	}
+	var none map[string]any
+	f.must(http.StatusOK, call{method: "GET", path: "/email-shares/availability", client: dora}).decode(t, &none)
+	if _, ok := none["sender_email_masked"]; ok {
+		t.Errorf("the availability of a user without an address = %v", none)
 	}
 	var issued struct {
 		RequestID string `json:"request_id"`
@@ -339,5 +366,68 @@ func TestEmailShareOperationsAreDeclared(t *testing.T) {
 				t.Errorf("%s %s: action %q, public %v; want %q", method, path, op.Action, public, action)
 			}
 		}
+	}
+}
+
+// ticket sends docs/report.pdf to bob as carol and claims it as bob.
+func (s sharingScene) ticket(t *testing.T) string {
+	t.Helper()
+	f := s.f
+	r := f.do(s.asCarol(call{method: "POST", path: "/email-shares/codes", body: map[string]any{"bucket": "some-bucket", "key": "docs/report.pdf"}}))
+	var issued struct {
+		RequestID string `json:"request_id"`
+	}
+	r.decode(t, &issued)
+	code := findInMail(t, f, "carol@example.com", codeInMail)
+	if r := f.do(s.asCarol(call{method: "POST", path: "/email-shares", body: map[string]any{
+		"request_id": issued.RequestID, "destination_email": "bob@example.org", "password": "carol-password-MARKED-41ad", "code": code,
+	}})); r.status != http.StatusAccepted {
+		t.Fatalf("a send = %d %s", r.status, r.body)
+	}
+	token := findInMail(t, f, "bob@example.org", tokenInMail)
+	otp := findInMail(t, f, "bob@example.org", otpInMail)
+	var ticket struct {
+		Ticket string `json:"ticket"`
+	}
+	f.must(http.StatusOK, call{method: "POST", path: "/email-shares/receive/claim", body: map[string]any{"token": token, "otp": otp}}).decode(t, &ticket)
+	return ticket.Ticket
+}
+
+// TestAStalledDownloadEndsItsTransfer: a recipient who stops taking the
+// bytes of a package does not hold the download for ever: the transfer
+// ends once a write has waited for the stall, as a preview's does, and the
+// link is not ended by it.
+func TestAStalledDownloadEndsItsTransfer(t *testing.T) {
+	t.Parallel()
+	const stall = time.Second
+	// Far more than the buffers of a connection hold.
+	s := newSharingSceneWith(t, func(c *adminapi.Config) { c.PreviewStall = stall }, bytes.Repeat([]byte("0123456789abcdef"), 24<<20/16))
+	ticket := s.ticket(t)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.f.URL+adminapi.BasePath+"/email-shares/receive/download",
+		strings.NewReader(url.Values{"ticket": {ticket}}.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := s.f.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The body is not read, and not closed until the end.
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	deadline := time.Now().Add(stall + 10*time.Second)
+	for !strings.Contains(s.f.logs.String(), "a download of a file sent by email was cut") {
+		if time.Now().After(deadline) {
+			t.Fatal("the stalled download goes on")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var row map[string]any
+	s.f.must(http.StatusOK, s.asCarol(call{method: "GET", path: "/email-shares/" + strings.Split(ticket, ".")[0]})).decode(t, &row)
+	if row["status"] != "sent" {
+		t.Errorf("after the stalled download the share is %v", row["status"])
 	}
 }

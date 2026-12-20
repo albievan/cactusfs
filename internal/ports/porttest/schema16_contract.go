@@ -45,8 +45,9 @@ func newCode(id, user string) share.CodeRequest {
 // newShare is a share of user, made with a code of theirs.
 func newShare(id, user string) share.Share {
 	return share.Share{
-		Version: share.RecordVersion, ID: id, SenderUser: user, SenderEmail: user + "@example.com", Object: sharedObject,
-		ArchiveName: "report.pdf", Size: 1000, ArchiveSize: 900, DestinationEmail: "bob@example.org",
+		Version: share.RecordVersion, ID: id, SenderUser: user, SenderEmail: user + "@example.com", SenderUserCreatedAt: contractTime.Add(-time.Hour),
+		Object:      sharedObject,
+		ArchiveName: "report.pdf", Size: 1000, DestinationEmail: "bob@example.org",
 		CodeRequestedAt: contractTime, Status: share.StatusPreparing, OTPHash: "$argon2id$otp-" + id, TokenHash: "token-" + id,
 	}
 }
@@ -262,7 +263,7 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 			t.Errorf("a second claim = %v", err)
 		}
 		clock.Advance(time.Minute)
-		renewed, err := s.RenewShareClaim(ctx, "s1", "ticket-a", audit.Record{})
+		renewed, err := s.RenewShareClaim(ctx, "s1", "ticket-a", false, audit.Record{})
 		if err != nil || !renewed.Lease.Until.Equal(clock.Now().Add(share.RenewLease)) {
 			t.Errorf("RenewShareClaim = %+v, %v", renewed.Lease, err)
 		}
@@ -325,7 +326,7 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 			t.Fatal(err)
 		}
 		clock.Advance(share.ClaimLease)
-		if _, err := s.RenewShareClaim(ctx, "s1", "ticket-a", audit.Record{}); !errors.Is(err, domain.ErrShareClaimed) {
+		if _, err := s.RenewShareClaim(ctx, "s1", "ticket-a", false, audit.Record{}); !errors.Is(err, domain.ErrShareClaimed) {
 			t.Errorf("a renewal of a lapsed claim = %v", err)
 		}
 		if _, err := s.ClaimShare(ctx, "s1", "ticket-b", audit.Record{}); err != nil {
@@ -519,18 +520,122 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 		}
 	})
 
+	t.Run("one ticket opens one download", func(t *testing.T) {
+		t.Parallel()
+		s, _ := opened(t)
+		sent(t, s, "s1")
+		if _, err := s.ClaimShare(ctx, "s1", "ticket-a", audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.RenewShareClaim(ctx, "s1", "ticket-a", true, audit.Record{})
+		if err != nil || !got.Lease.Opened {
+			t.Fatalf("the opening renewal = %+v, %v", got.Lease, err)
+		}
+		if _, err := s.RenewShareClaim(ctx, "s1", "ticket-a", true, audit.Record{}); !errors.Is(err, domain.ErrShareClaimed) {
+			t.Errorf("a second opening = %v", err)
+		}
+		if _, err := s.RenewShareClaim(ctx, "s1", "ticket-a", false, audit.Record{}); err != nil {
+			t.Errorf("a renewal of the open download = %v", err)
+		}
+	})
+
+	t.Run("a new share comes without its time or package", func(t *testing.T) {
+		t.Parallel()
+		s, _ := opened(t)
+		if _, err := s.IssueShareCode(ctx, newCode("code-s1", "alice"), audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		for name, change := range map[string]func(*share.Share){
+			"a time of making":   func(sh *share.Share) { sh.CreatedAt = contractTime },
+			"a package":          func(sh *share.Share) { sh.Extent = packageOf("s1").Extent },
+			"an encryption":      func(sh *share.Share) { sh.Encryption.WrappedKey = []byte{1} },
+			"no sender's making": func(sh *share.Share) { sh.SenderUserCreatedAt = time.Time{} },
+		} {
+			made := newShare("s1", "alice")
+			change(&made)
+			if _, err := s.CreateShare(ctx, made, "code-s1", audit.Record{}); !errors.Is(err, domain.ErrInvalidArgument) {
+				t.Errorf("%s = %v", name, err)
+			}
+		}
+	})
+
+	t.Run("a list is held to the sender made at a time", func(t *testing.T) {
+		t.Parallel()
+		s, clock := opened(t)
+		sent(t, s, "s1")
+		clock.Advance(share.CodeWindow)
+		if _, err := s.IssueShareCode(ctx, newCode("code-s2", "alice"), audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		again := newShare("s2", "alice")
+		again.SenderUserCreatedAt = contractTime.Add(time.Hour)
+		if _, err := s.CreateShare(ctx, again, "code-s2", audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		for when, want := range map[time.Time]string{contractTime.Add(-time.Hour): "s1", contractTime.Add(time.Hour): "s2"} {
+			page, _, err := s.ListShares(ctx, ports.ShareFilter{Sender: "alice", SenderCreatedAt: when})
+			if err != nil || len(page) != 1 || page[0].ID != want || !page[0].SenderUserCreatedAt.Equal(when) {
+				t.Errorf("alice made at %v: %+v, %v; want %s", when, page, err, want)
+			}
+		}
+	})
+
+	t.Run("what is due is said, and each expiry audited in its entry", func(t *testing.T) {
+		t.Parallel()
+		s, clock := opened(t)
+		sent(t, s, "s1")
+		if expire, purge, err := s.SharesDue(ctx, clock.Now()); err != nil || expire || purge {
+			t.Fatalf("SharesDue at once = %v, %v, %v", expire, purge, err)
+		}
+		clock.Advance(share.DefaultLinkTTL)
+		if expire, _, err := s.SharesDue(ctx, clock.Now()); err != nil || !expire {
+			t.Fatalf("SharesDue at the expiry = %v, %v", expire, err)
+		}
+		before, err := s.LatestAuditSequence(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sweep := audit.Record{Time: contractTime, Actor: "system", Action: "share:Sweep", Resource: "email-shares", Outcome: audit.Succeeded}
+		if ended, err := s.ExpireShares(ctx, 10, sweep); err != nil || len(ended) != 1 {
+			t.Fatalf("ExpireShares = %+v, %v", ended, err)
+		}
+		if ended, err := s.ExpireShares(ctx, 10, sweep); err != nil || len(ended) != 0 {
+			t.Fatalf("ExpireShares of nothing = %+v, %v", ended, err)
+		}
+		records, err := s.ListAudit(ctx, before, 10)
+		if err != nil || len(records) != 1 || records[0].Resource != "email-share/s1" || records[0].Details["status"] != string(share.StatusExpired) {
+			t.Errorf("the trail of the expiries = %+v, %v: one record, of s1", records, err)
+		}
+		clock.Advance(share.DefaultRecordRetention)
+		if _, purge, err := s.SharesDue(ctx, clock.Now()); err != nil || !purge {
+			t.Fatalf("SharesDue at the retention = %v, %v", purge, err)
+		}
+		if n, err := s.PurgeShares(ctx, 10, sweep); err != nil || n != 1 {
+			t.Fatalf("PurgeShares = %d, %v", n, err)
+		}
+		if expire, purge, err := s.SharesDue(ctx, clock.Now()); err != nil || expire || purge {
+			t.Errorf("SharesDue after the purge = %v, %v, %v", expire, purge, err)
+		}
+		records, err = s.ListAudit(ctx, before, 10)
+		if err != nil || len(records) != 2 || records[1].Details["purged"] != "1" {
+			t.Errorf("the trail of the purge = %+v, %v", records, err)
+		}
+	})
+
 	t.Run("a share read is a copy", func(t *testing.T) {
 		t.Parallel()
 		s, _ := opened(t)
 		if _, err := s.IssueShareCode(ctx, newCode("code-s1", "alice"), audit.Record{}); err != nil {
 			t.Fatal(err)
 		}
-		made := newShare("s1", "alice")
-		made.Encryption.WrappedKey = []byte{1, 2, 3}
-		if _, err := s.CreateShare(ctx, made, "code-s1", audit.Record{}); err != nil {
+		if _, err := s.CreateShare(ctx, newShare("s1", "alice"), "code-s1", audit.Record{}); err != nil {
 			t.Fatal(err)
 		}
-		made.Encryption.WrappedKey[0] = 9
+		pkg := packageOf("s1")
+		if _, err := s.PackShare(ctx, "s1", pkg, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		pkg.Encryption.WrappedKey[0] = 9
 		got, err := s.GetShare(ctx, "s1")
 		if err != nil || got.Encryption.WrappedKey[0] != 1 {
 			t.Fatalf("the kept share changed with the caller's: %v, %v", got.Encryption.WrappedKey, err)
@@ -590,7 +695,7 @@ func BelowLevel16Contract(t *testing.T, open func(t *testing.T) Schema16) {
 	refused("FailShareOTP", err)
 	_, err = s.ClaimShare(ctx, "s1", "t", record)
 	refused("ClaimShare", err)
-	_, err = s.RenewShareClaim(ctx, "s1", "t", record)
+	_, err = s.RenewShareClaim(ctx, "s1", "t", false, record)
 	refused("RenewShareClaim", err)
 	_, err = s.CompleteShare(ctx, "s1", "t", recipientIP, record)
 	refused("CompleteShare", err)
@@ -600,6 +705,8 @@ func BelowLevel16Contract(t *testing.T, open func(t *testing.T) Schema16) {
 	refused("VoidShare", err)
 	_, err = s.ExpireShares(ctx, 10, record)
 	refused("ExpireShares", err)
+	_, _, err = s.SharesDue(ctx, contractTime)
+	refused("SharesDue", err)
 	_, err = s.PurgeShares(ctx, 10, record)
 	refused("PurgeShares", err)
 	_, err = s.SharesSentSince(ctx, "alice", contractTime)

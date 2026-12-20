@@ -778,8 +778,12 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 	case cmdPutUploadSettings:
 		return audited(tx, e.PutUploadSettings.Audit)(applyPutUploadSettings(tx, *e.PutUploadSettings))
 	case cmdPutSharingSettings, cmdIssueShareCode, cmdFailShareCode, cmdCreateShare, cmdPackShare, cmdShareSent, cmdShareFailed,
-		cmdFailShareOTP, cmdClaimShare, cmdRenewShareClaim, cmdCompleteShare, cmdRevokeShare, cmdVoidShare, cmdExpireShares, cmdPurgeShares:
+		cmdFailShareOTP, cmdClaimShare, cmdRenewShareClaim, cmdCompleteShare, cmdRevokeShare, cmdVoidShare:
 		return audited(tx, e.EmailShare.Audit)(applyShare(tx, e.Type, *e.EmailShare, now.at))
+	case cmdExpireShares, cmdPurgeShares:
+		// A batch appends a record for each thing it did, in its own
+		// transaction (schema16.go): none when it did nothing.
+		return applyShare(tx, e.Type, *e.EmailShare, now.at)
 	case cmdClaimTransformNumbers:
 		return applyTransformClaims(tx, *e.ClaimTransformNumbers)
 	case cmdSweepTransformNumbers:
