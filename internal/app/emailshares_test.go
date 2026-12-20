@@ -506,11 +506,11 @@ func TestSendShare(t *testing.T) {
 		{"another user's request", func(t *testing.T, f *shareFixture, ok sent) sent {
 			ok.p, ok.token, ok.in.Password = f.principal(t, "carol"), "carol-token", carolPassword
 			return ok
-		}, domain.ErrCodeSpent, 0},
+		}, domain.ErrAccessDenied, 0},
 		{"a request that is not there", func(_ *testing.T, _ *shareFixture, ok sent) sent {
 			ok.in.RequestID = "0123456789abcdef0123456789abcdef"
 			return ok
-		}, domain.ErrCodeSpent, 0},
+		}, domain.ErrAccessDenied, 0},
 		{"a destination that is no address", func(_ *testing.T, _ *shareFixture, ok sent) sent {
 			ok.in.Destination = "bob at example"
 			return ok
@@ -1414,5 +1414,84 @@ func TestTheRefusalsOfACodeAreToldApart(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Reason != c.reason || !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("%s: %v, want the refusal %s", user, err, c.reason)
 		}
+	}
+}
+
+// TestADownloadReadToItsEndHoldsItsClaim: once every byte was read, the
+// claim is still renewed until the download is completed - a slow last
+// write or flush does not let it lapse - and the download then completes.
+func TestADownloadReadToItsEndHoldsItsClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	f.receive = f.fastReceive(t)
+	s := f.send(ctx, t, "alice")
+	ticket, err := f.receive.Claim(ctx, s.token, s.otp, visitor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.receive.Download(ctx, ticket.Value, visitor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if _, err := io.Copy(io.Discard, d); err != nil {
+		t.Fatal(err)
+	}
+	// Twice the claim's lease goes by, a minute at a time, while the
+	// last writes are under way.
+	for range 2 * int(share.ClaimLease/time.Minute) {
+		f.clock.Advance(time.Minute)
+		renewedBy := f.clock.Now().Add(share.RenewLease)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			got, err := f.shares.GetShare(ctx, s.share.ID)
+			if err == nil && got.Lease.Until.Equal(renewedBy) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the claim of a download read to its end was not renewed: %+v, %v", got.Lease, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if err := d.Complete(ctx); err != nil {
+		t.Fatalf("Complete after the lease's first span = %v", err)
+	}
+}
+
+// TestARequestNotTheCallersIsTheOneAnswer: a send that names a code
+// request that is not there, or is another user's, is refused as a wrong
+// code is, and each is audited as a denial.
+func TestARequestNotTheCallersIsTheOneAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	issued, code := f.requestCode(ctx, t, "alice")
+	for _, c := range []struct {
+		user, password, request, reason string
+	}{
+		{"alice", alicePassword, "0123456789abcdef0123456789abcdef", "not there"},
+		{"carol", carolPassword, issued.RequestID, "of another user"},
+	} {
+		_, err := f.svc.Send(ctx, f.principal(t, c.user), c.user+"-token",
+			app.SendInput{RequestID: c.request, Destination: "bob@example.org", Password: c.password, Code: code})
+		if !errors.Is(err, domain.ErrAccessDenied) || !strings.Contains(err.Error(), "password or the security code") {
+			t.Errorf("a request %s = %v", c.reason, err)
+		}
+	}
+	f.auditor.Flush(ctx)
+	records, err := f.users.ListAudit(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := 0
+	for _, r := range records {
+		if r.Outcome == audit.Denied && strings.Contains(r.Details["reason"], "security code request") {
+			denied++
+		}
+	}
+	if denied != 2 {
+		t.Errorf("%d denials of a request not the caller's are audited, want 2", denied)
 	}
 }

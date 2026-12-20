@@ -364,7 +364,9 @@ func (s *ReceiveService) Download(ctx context.Context, ticket string, session ia
 var errStalled = errors.New("the download took no byte for a whole renewal period")
 
 // renew holds the claim while the download moves: at each tick it renews
-// only when bytes were read since the tick before. A download that stalls
+// only when bytes were read since the tick before, or every byte was read
+// and the download is not completed yet - the last writes and the flush
+// may take a while. A download that stalls
 // is stopped and its claim left to lapse; a renewal that is refused -
 // revoked, voided, past the longest download, or the lease lost - stops it
 // too.
@@ -380,15 +382,18 @@ func (d *Download) renew(ctx context.Context) {
 		case <-ticker.C:
 		}
 		d.mu.Lock()
-		read, done := d.read, d.eof
+		read, done, complete := d.read, d.eof, d.complete
 		d.mu.Unlock()
-		if done {
-			continue
+		if complete {
+			return
 		}
 		var err error
-		if read == last {
+		if read == last && !done {
 			err = errStalled
 		} else {
+			// Bytes moved, or every byte was read and the last writes
+			// and the flush are under way: the claim is held until the
+			// download is completed or closed.
 			_, err = d.svc.cfg.Shares.RenewShareClaim(ctx, d.Share.ID, d.ticketHash, false, audit.Record{})
 		}
 		last = read

@@ -2021,7 +2021,7 @@ export interface paths {
          * @description The second step (ADR-0051): the destination, the caller's password and the security code mailed by
          *     `requestEmailShareCode`, judged together. Both secrets are always checked, and any refusal of either is
          *     the same 403 `AccessDenied`: "the password or the security code is not right"; the audit trail says
-         *     which. Five wrong codes void the request. The password is judged as at an unlock: too many attempts from
+         *     which. A `request_id` that names no request, or another user's, is answered the same. Five wrong codes void the request. The password is judged as at an unlock: too many attempts from
          *     one address answer 429 `TooManyAttempts`, and too many wrong passwords end the session (401). A code
          *     that is used, expired or voided answers 410 `SecurityCodeGone`.
          *
@@ -9309,7 +9309,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The security code is used, expired or voided (`SecurityCodeGone`). */
+            /** @description The right security code of a request of the caller's that is used, expired or voided (`SecurityCodeGone`). */
             410: {
                 headers: {
                     [name: string]: unknown;

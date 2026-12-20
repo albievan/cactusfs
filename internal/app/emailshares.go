@@ -429,7 +429,11 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 	}
 	code, err := s.cfg.Shares.GetShareCode(ctx, in.RequestID)
 	if errors.Is(err, domain.ErrEntityNotFound) {
-		return share.Share{}, fmt.Errorf("emailshare.Send: %w: no such request", domain.ErrCodeSpent)
+		// A request that is not there - never issued, or purged - is a
+		// wrong code all the same: the one answer, and a record.
+		s.cfg.Auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionShareByEmail, Resource: emailSharesResource()},
+			"a security code request that is not there")
+		return share.Share{}, fmt.Errorf("emailshare.Send: %w: %s", domain.ErrAccessDenied, shareRefusal)
 	}
 	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
@@ -442,8 +446,11 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", s.refuseNonConsole(ctx, p, code.Object))
 	}
 	if code.User != p.User {
-		// Another user's request is answered as one that is not there.
-		return share.Share{}, fmt.Errorf("emailshare.Send: %w: no such request of the caller's", domain.ErrCodeSpent)
+		// Another user's request is answered as a wrong code, and
+		// recorded.
+		s.cfg.Auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionShareByEmail, Resource: resource},
+			"a security code request of another user")
+		return share.Share{}, fmt.Errorf("emailshare.Send: %w: %s", domain.ErrAccessDenied, shareRefusal)
 	}
 	settings, mailSettings, err := s.ready(ctx)
 	if err != nil {
