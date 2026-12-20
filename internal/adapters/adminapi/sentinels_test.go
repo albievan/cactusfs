@@ -88,6 +88,11 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrUpgradeUnavailable: {501, "UpgradeUnavailable"},
 		domain.ErrUpgradeRunning:     {409, "UpgradeRunning"},
 		domain.ErrReleaseNotVerified: {412, "ReleaseNotVerified"},
+		// Sending a file by email (ADR-0051): a link or a code that is
+		// over is gone; a download in progress is a conflict.
+		domain.ErrShareGone:    {410, "ShareGone"},
+		domain.ErrShareClaimed: {409, "ShareClaimed"},
+		domain.ErrCodeSpent:    {410, "SecurityCodeGone"},
 	}
 	// The sentinels without a wire name, as they are answered today.
 	local := map[error]answer{

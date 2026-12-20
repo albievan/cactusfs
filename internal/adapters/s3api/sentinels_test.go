@@ -90,6 +90,10 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrUpgradeUnavailable: {500, "InternalError"},
 		domain.ErrUpgradeRunning:     {500, "InternalError"},
 		domain.ErrReleaseNotVerified: {500, "InternalError"},
+		// Sending a file by email is the management API's (ADR-0051).
+		domain.ErrShareGone:    {500, "InternalError"},
+		domain.ErrShareClaimed: {500, "InternalError"},
+		domain.ErrCodeSpent:    {500, "InternalError"},
 	}
 	// The sentinels without a wire name, as they are answered today.
 	local := map[error]answer{

@@ -251,6 +251,27 @@ var (
 	ErrSessionLocked = errors.New("the session is locked")
 )
 
+// Errors of sending a file by email (PLAN Goal AT, ADR-0051). Each is
+// decided in the apply of a replicated entry, so each crosses a node
+// boundary.
+var (
+	// ErrShareGone means that a file sent by email can no longer be
+	// downloaded: it was downloaded once already, or its link expired, was
+	// voided by wrong passwords or was revoked, or its package was never
+	// made. Nothing the recipient sends brings it back.
+	ErrShareGone = errors.New("the shared file is no longer available")
+	// ErrShareClaimed means that a download of a file sent by email is in
+	// progress under another ticket, or that the ticket given does not
+	// hold the download (any more). The link stays usable: a download that
+	// ends without the last byte lets it be claimed again once its lease
+	// lapses.
+	ErrShareClaimed = errors.New("a download of the shared file is in progress")
+	// ErrCodeSpent means that a security code a sender was mailed cannot be
+	// used: it was used already, expired, was voided by wrong attempts, or
+	// was issued for another object version.
+	ErrCodeSpent = errors.New("the security code is used, expired or void")
+)
+
 // Errors of the management API's request handling.
 var (
 	// ErrIdempotencyKeyReused means that an idempotency key came with a
@@ -375,6 +396,9 @@ func wireCodes() []struct {
 		{"release_not_verified", ErrReleaseNotVerified},
 		{"sub_bucket_too_deep", ErrSubBucketTooDeep},
 		{"no_such_parent_sub_bucket", ErrNoSuchParentSubBucket},
+		{"share_gone", ErrShareGone},
+		{"share_claimed", ErrShareClaimed},
+		{"code_spent", ErrCodeSpent},
 	}
 }
 

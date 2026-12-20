@@ -29,6 +29,7 @@ func TestErrorsCrossNodesWithTheirMeaning(t *testing.T) {
 		domain.ErrTooManyRequests, domain.ErrTooManyBuckets, domain.ErrQuotaExceeded, domain.ErrNotPreviewable,
 		domain.ErrPreviewTooLarge, domain.ErrUpdatesOff, domain.ErrUpgradeNotAllowed, domain.ErrUpgradeUnavailable,
 		domain.ErrUpgradeRunning, domain.ErrReleaseNotVerified, domain.ErrSubBucketTooDeep, domain.ErrNoSuchParentSubBucket,
+		domain.ErrShareGone, domain.ErrShareClaimed, domain.ErrCodeSpent,
 	}
 	seen := map[string]bool{}
 	for i, sentinel := range sentinels {
@@ -117,6 +118,7 @@ func TestSentinelsAreThoseWithAWireName(t *testing.T) {
 		"upgrade_not_allowed": domain.ErrUpgradeNotAllowed, "upgrade_unavailable": domain.ErrUpgradeUnavailable,
 		"upgrade_running": domain.ErrUpgradeRunning, "release_not_verified": domain.ErrReleaseNotVerified,
 		"sub_bucket_too_deep": domain.ErrSubBucketTooDeep, "no_such_parent_sub_bucket": domain.ErrNoSuchParentSubBucket,
+		"share_gone": domain.ErrShareGone, "share_claimed": domain.ErrShareClaimed, "code_spent": domain.ErrCodeSpent,
 	} {
 		if !errors.Is(names[name], sentinel) {
 			t.Errorf("the wire name %s is of %v, want %v", name, names[name], sentinel)
