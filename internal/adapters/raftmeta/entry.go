@@ -112,6 +112,10 @@ const (
 	// builders, target templates and numbered copies - a document of
 	// version 4 - and the claims and sweeps of their numbers (schema15.go).
 	entrySchema15 = 15
+	// entrySchema16 is the schema of ADR-0051: files sent by email - the
+	// settings of sharing, the security codes of senders and the shares
+	// (schema16.go).
+	entrySchema16 = 16
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -129,8 +133,9 @@ const (
 // pinned by testdata/schema12.golden.txt), then 13 (ADR-0046; pinned by
 // testdata/schema13.golden.txt), then 14 (ADR-0047; pinned by
 // testdata/schema14.golden.txt), then 15 (ADR-0049; pinned by
-// testdata/schema15.golden.txt).
-const MetadataVersion = entrySchema15
+// testdata/schema15.golden.txt), then 16 (ADR-0051; pinned by
+// testdata/schema16.golden.txt).
+const MetadataVersion = entrySchema16
 
 // Command types.
 const (
@@ -209,6 +214,8 @@ type entry struct {
 	// numbered copies.
 	ClaimTransformNumbers *transformClaimsCmd `json:"claim_transform_numbers,omitempty"`
 	SweepTransformNumbers *transformSweepCmd  `json:"sweep_transform_numbers,omitempty"`
+	// Schema 16 (ADR-0051): every command of files sent by email.
+	EmailShare *shareCmd `json:"email_share,omitempty"`
 }
 
 // bucketConfigCmd replaces one configuration document of a bucket; without
@@ -552,6 +559,11 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the sixteenth schema says (ADR-0051): a binary of the
+	// fifteenth would stop at the commands.
+	if ofSchema16(e) {
+		return entrySchema16
+	}
 	// What only the fifteenth schema says (ADR-0049): a binary of the
 	// fourteenth would stop at the commands and refuse a transformations
 	// document of version 4.
@@ -691,7 +703,8 @@ func versionOf(e entry) byte {
 // And so for schema 13 (ADR-0046): once every member knows it, the same
 // three are written as 13, and the first of them makes the state schema 13,
 // which the release of schema 12 does not open. And for 14 (ADR-0047) and
-// the release of 13, and for 15 (ADR-0049) and the release of 14.
+// the release of 13, for 15 (ADR-0049) and the release of 14, and for 16
+// (ADR-0051) and the release of 15.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -699,7 +712,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, min(level, entrySchema15))
+			return max(needs, min(level, entrySchema16))
 		}
 	}
 	switch e.Type {
@@ -762,6 +775,11 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// transformations.
 		e.ClaimTransformNumbers, e.SweepTransformNumbers = nil, nil
 	}
+	if data[0] < entrySchema16 {
+		// Nor does a binary of the fifteenth see the commands of files
+		// sent by email.
+		e.EmailShare = nil
+	}
 	set := 0
 	for _, present := range []bool{
 		e.CreateBucket != nil, e.DeleteBucket != nil, e.PutObject != nil, e.DeleteObject != nil, e.SetRoot != nil, e.SetTopology != nil,
@@ -773,7 +791,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		e.SetBucketQuota != nil, e.WalkBucketUsage != nil, e.PutTarget != nil, e.DeleteTarget != nil,
 		e.AckOutbox != nil, e.SetBucketReplica != nil, e.PutResync != nil,
 		e.RevokeNode != nil, e.Activity != nil, e.PutSubBucketSettings != nil, e.PutUploadSettings != nil,
-		e.ClaimTransformNumbers != nil, e.SweepTransformNumbers != nil,
+		e.ClaimTransformNumbers != nil, e.SweepTransformNumbers != nil, e.EmailShare != nil,
 	} {
 		if present {
 			set++
@@ -860,6 +878,9 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		ok = ok && e.ClaimTransformNumbers != nil && data[0] >= entrySchema15
 	case cmdSweepTransformNumbers:
 		ok = ok && e.SweepTransformNumbers != nil && data[0] >= entrySchema15
+	case cmdPutSharingSettings, cmdIssueShareCode, cmdFailShareCode, cmdCreateShare, cmdPackShare, cmdShareSent, cmdShareFailed,
+		cmdFailShareOTP, cmdClaimShare, cmdRenewShareClaim, cmdCompleteShare, cmdRevokeShare, cmdVoidShare, cmdExpireShares, cmdPurgeShares:
+		ok = ok && e.EmailShare != nil && data[0] >= entrySchema16 && shareCmdFits(e.Type, *e.EmailShare)
 	default:
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)
@@ -1035,12 +1056,16 @@ type wireResult struct {
 	// and More that a sweep left rows of numbers to sweep (schema 15).
 	Numbers []uint64 `json:"numbers,omitempty"`
 	More    bool     `json:"more,omitempty"`
+	// EmailShare is what a command of schema 16 answered: the code or the
+	// share it left, the shares an expiry ended, the records a purge
+	// removed.
+	EmailShare *shareAnswer `json:"email_share,omitempty"`
 }
 
 func encodeResult(r applyResult) ([]byte, error) {
 	w := wireResult{
 		Previous: r.previous, Stored: r.stored, Marker: r.marker, Parts: r.parts, Usage: r.usage, Drift: r.drift, Unrelated: r.unrelated,
-		Activity: r.activity, Numbers: r.numbers, More: r.more,
+		Activity: r.activity, Numbers: r.numbers, More: r.more, EmailShare: r.emailShare,
 	}
 	if r.err != nil {
 		w.Codes, w.Message = domain.Codes(r.err), r.err.Error()
@@ -1059,7 +1084,7 @@ func decodeResult(data []byte) (applyResult, error) {
 	}
 	r := applyResult{
 		previous: w.Previous, stored: w.Stored, marker: w.Marker, parts: w.Parts, usage: w.Usage, drift: w.Drift, unrelated: w.Unrelated,
-		activity: w.Activity, numbers: w.Numbers, more: w.More,
+		activity: w.Activity, numbers: w.Numbers, more: w.More, emailShare: w.EmailShare,
 	}
 	if len(w.Codes) > 0 {
 		r.err = domain.FromCodes(w.Codes, w.Message)

@@ -45,6 +45,10 @@ const maxIdempotencyIDBytes = 128
 //     The rows of transform.numbers.claim are the name of a bucket that
 //     exists, a rule's ID, and an item or an object key the claim's check
 //     holds to a sub-bucket name or object.ValidateKey: at most 1121 bytes.
+//     The rows of schema 16 are IDs of shares and code requests
+//     (share.MaxIDBytes, checked by ValidateNew where they are applied), a
+//     user's name, a token's hash (maxShareKeyBytes, checked where it is
+//     applied), a data ID and fixed bytes of time: under 300 bytes.
 func admit(e entry) error {
 	switch {
 	case e.CreateBucket != nil:

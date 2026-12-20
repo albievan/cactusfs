@@ -518,11 +518,15 @@ func TestStoreSchema15Contract(t *testing.T) {
 
 // TestEveryNodeOfAClusterHonoursTheContractOfSchema15: what schema 15
 // added, asked of a node that neither leads nor votes, in a cluster whose
-// members have all said that they apply it.
+// members have all said that they apply it - and nothing newer: they run the
+// release of schema 15.
 func TestEveryNodeOfAClusterHonoursTheContractOfSchema15(t *testing.T) {
 	t.Parallel()
 	porttest.Schema15Contract(t, func(t *testing.T) porttest.Schema15 {
 		c := newTestCluster(t)
+		for _, id := range []string{"m1", "m2", "m3", "s4"} {
+			c.schema15[id] = true
+		}
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 		c.register("m1", "m2", "m3", "s4")
 		eventually(t, "the node to see every member's version", func() bool {
@@ -591,7 +595,9 @@ func nothingOfSchema15(t *testing.T, step, id string, s *Store) {
 // definitely, and nothing is changed - a document of version 3 is kept, and
 // nothing of schema 15 is in the log of any node. Once every member has
 // registered schema 15 all three are accepted through a node that does not
-// lead, and the state of every node is of schema 15.
+// lead, and the state of every node is of schema 15. Each member is upgraded
+// to the release of schema 15 (asSchema15Release); the upgrade to 16 is
+// TestRollingUpgradeToSchema16.
 func TestRollingUpgradeToSchema15(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -646,7 +652,7 @@ func TestRollingUpgradeToSchema15(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema14[id] = false
+		c.schema14[id], c.schema15[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -688,12 +694,16 @@ func TestRollingUpgradeToSchema15(t *testing.T) {
 // TestAMemberThatHasNotRegisteredDoesNotTakeSchema15Back: once the state is
 // of schema 15, a member that has not registered runs this release or a
 // newer one (the release of schema 14 cannot open the state), and the
-// cluster goes on writing schema 15.
+// cluster goes on writing schema 15. Every member runs the release of schema
+// 15; for schema 16 see TestAMemberThatHasNotRegisteredDoesNotTakeSchema16Back.
 func TestAMemberThatHasNotRegisteredDoesNotTakeSchema15Back(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema15[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")

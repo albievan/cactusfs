@@ -126,3 +126,22 @@ to it and `TestTheGoldenFileOfSchema15IsFrozen` holds it to its SHA-256 (`401d53
 the writer `TestWriteSchema15Golden` (`schema15_golden_gen_test.go`) is kept to show how
 it came to be. The files of schemas 7 to 14 are unchanged
 (`TestTheGoldenFilesOfSchema14AndBeforeAreUnchanged`).
+
+## Frozen: the bytes of entry schema 16
+
+`schema16.golden.txt` is **frozen from PLAN AT.7 on**, the step in which this release
+announced entry schema 16 (`MetadataVersion = 16`, ADR-0051): every command of files
+sent by email (`share.settings.put`, `share.code.issue`, `share.code.fail`,
+`share.create`, `share.pack`, `share.sent`, `share.failed`, `share.otp.fail`,
+`share.claim`, `share.claim.renew`, `share.complete`, `share.revoke` with its audit
+record, `share.void`, `share.expire` and `share.purge`), in one log; what each answered
+(the code or the share it left, the shares the expiry ended, how many records the purge
+removed); and the rows of the buckets `emailsharesettings`, `emailsharecodes` (the
+requests, and their rows by user and by time), `emailshares`, `emailsharetokens`,
+`emailsharesbysender`, `emailsharesbytime` (live and ended) and `emailsharedata` (the
+package a live share references) - once before the expiry, while a share lives, and once
+after the expiry and the purge. `TestTheEntriesOfSchema16ArePinned` holds the code to it
+and `TestTheGoldenFileOfSchema16IsFrozen` holds it to its SHA-256 (`5641175a…3227`); the
+writer `TestWriteSchema16Golden` (`schema16_golden_gen_test.go`) is kept to show how it
+came to be. The files of schemas 7 to 15 are unchanged
+(`TestTheGoldenFilesOfSchema15AndBeforeAreUnchanged`).

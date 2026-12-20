@@ -204,6 +204,8 @@ type applyResult struct {
 	// rows of numbers (schema15.go).
 	numbers []uint64
 	more    bool
+	// emailShare is what a command of schema 16 answered (schema16.go).
+	emailShare *shareAnswer
 	// events describe what the entry changed; none when it was refused.
 	events []ports.Event
 	// fatal marks err as a failure to apply, as opposed to a refusal: the
@@ -676,6 +678,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema16 {
+			// And for the release of schema 15 (ADR-0051): no record of
+			// an older schema holds what 16 means, so nothing goes first
+			// (schema16.go).
+			if err := raiseStateSchema(tx, stateSchema16); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -767,6 +777,9 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		return audited(tx, e.PutSubBucketSettings.Audit)(applyPutSubBucketSettings(tx, *e.PutSubBucketSettings, now.schema))
 	case cmdPutUploadSettings:
 		return audited(tx, e.PutUploadSettings.Audit)(applyPutUploadSettings(tx, *e.PutUploadSettings))
+	case cmdPutSharingSettings, cmdIssueShareCode, cmdFailShareCode, cmdCreateShare, cmdPackShare, cmdShareSent, cmdShareFailed,
+		cmdFailShareOTP, cmdClaimShare, cmdRenewShareClaim, cmdCompleteShare, cmdRevokeShare, cmdVoidShare, cmdExpireShares, cmdPurgeShares:
+		return audited(tx, e.EmailShare.Audit)(applyShare(tx, e.Type, *e.EmailShare, now.at))
 	case cmdClaimTransformNumbers:
 		return applyTransformClaims(tx, *e.ClaimTransformNumbers)
 	case cmdSweepTransformNumbers:

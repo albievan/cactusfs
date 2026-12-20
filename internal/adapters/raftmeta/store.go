@@ -790,10 +790,10 @@ func (s *Store) stamp(data []byte) ([]byte, error) {
 		// proposer wrote below the schemas before it stays as it was
 		// written (ADR-0019, ADR-0023). And so for schema 12, once the
 		// cluster takes it (ADR-0039), for 13 (ADR-0046), for 14
-		// (ADR-0047) and for 15 (ADR-0049): nothing these do changes
-		// there.
+		// (ADR-0047), for 15 (ADR-0049) and for 16 (ADR-0051): nothing
+		// these do changes there.
 		if level >= entrySchema11 {
-			version = max(version, min(level, entrySchema15))
+			version = max(version, min(level, entrySchema16))
 		}
 	}
 	return encodeEntry(e, version)
@@ -1375,7 +1375,9 @@ func (s *Store) IsDataReferenced(ctx context.Context, dataID object.ID) (bool, e
 			return err
 		}
 		return s.fsm.view(func(tx *bbolt.Tx) error {
-			referenced = tx.Bucket(dataBucket()).Get(dataID[:]) != nil
+			// A package of a share that has not ended is referenced by its
+			// record (ADR-0051): no version names it.
+			referenced = tx.Bucket(dataBucket()).Get(dataID[:]) != nil || shareReferences(tx, dataID)
 			return nil
 		})
 	})
