@@ -147,6 +147,26 @@ linters:
         linters:
           - gosec
         text: "G401:|G501:"
+      # SHA-1 is what WinZip AE-2 prescribes for the archive a file is sent
+      # by email in (ADR-0051): PBKDF2-HMAC-SHA1 derives the keys and
+      # HMAC-SHA1 authenticates the data; neither needs SHA-1's collision
+      # resistance. Confined to the file of the sealer that derives and
+      # authenticates, and to the tests' reader written from the
+      # specification.
+      - path: ^internal/adapters/aeszip/(ae2\.go|reader_test\.go)$
+        linters:
+          - gosec
+        text: "G401:|G505:"
+      # An entry written by archive/zip's Writer.CreateRaw, as the sealer's
+      # is to be streamed, takes its MS-DOS time and, in its data
+      # descriptor, its 32-bit sizes from the FileHeader fields deprecated
+      # for readers (Go's archive/zip/writer.go: Writer.CreateRaw,
+      # fileWriter.writeDataDescriptor, Writer.Close); only CreateHeader
+      # fills them itself. Confined to the one file that sets them.
+      - path: ^internal/adapters/aeszip/aeszip\.go$
+        linters:
+          - staticcheck
+        text: 'SA1019: \(archive/zip\.FileHeader\)\.(CompressedSize|UncompressedSize|ModifiedDate|ModifiedTime) has been deprecated'
 
 formatters:
   enable:
