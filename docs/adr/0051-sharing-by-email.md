@@ -1,6 +1,6 @@
 # ADR-0051: Sending a file by email with a one-time link and a one-time password (entry schema 16)
 
-- **Status:** proposed (2026-12-19, PLAN AT.0), before any code of entry schema 16.
+- **Status:** accepted (2026-12-20, PLAN AT.16; proposed 2026-12-19, PLAN AT.0).
   **Albie decided four points on 2026-12-19** (open questions 105, 106, 116, 119):
   - **Q105:** the capability link is accepted (item 6).
   - **Q106:** the AE-2 writer is built on stdlib primitives (item 3).
@@ -9,16 +9,22 @@
 
   Open questions 107 to 115, 117 and 118 keep the defaults below until he answers them.
 
-  Built so far, needing neither the Raft schema nor the contract:
-  - PLAN AT.2: `internal/domain/share`.
-  - PLAN AT.4: the three messages in `internal/domain/mail`, the mark's PNG.
-  - PLAN AT.6: `internal/adapters/aeszip`.
-  - PLAN AT.10a: `--trusted-proxies`, `--client-ip-header`.
-  - PLAN AT.3: `s3:ShareByEmail` and the `admin:` actions of shares in the catalogue,
-    the share principal and `share:Receive` in `iam.Decide` (item 6).
-  - PLAN AT.5: `ports.EmailShares`, `ports.SharingSettingsStore`,
-    `ports.ArchiveSealer`, the fake `porttest.MemEmailShares` and the contracts
-    `Schema16Contract` and `BelowLevel16Contract` (item 9).
+  Implemented by PLAN AT.1 to AT.15:
+  - AT.2: `internal/domain/share`; AT.3: `s3:ShareByEmail`, the `admin:` actions of
+    shares and the share principal with `share:Receive` in `iam.Decide` (item 6).
+  - AT.4: the three messages in `internal/domain/mail`, the mark's PNG.
+  - AT.5: `ports.EmailShares`, `ports.SharingSettingsStore`, `ports.ArchiveSealer`, the
+    fake `porttest.MemEmailShares`, `Schema16Contract` and `BelowLevel16Contract`.
+  - AT.6: `internal/adapters/aeszip`.
+  - AT.7: entry schema 16 (`internal/adapters/raftmeta/schema16.go`, item 9).
+  - AT.1, AT.8 to AT.11: the contract, `app.EmailShareService`, `app.ReceiveService`,
+    `app.ShareSweeper`, `app.SharingSettingsService`, the handlers, the wiring and
+    telemetry; AT.10a: `--trusted-proxies`, `--client-ip-header`.
+  - AT.12 to AT.14: the console's Email button and dialog, the recipient's page
+    (`#/receive`), Settings › Sharing and the section Email shares.
+  - AT.15: four nodes (`TestSendingAFileByEmail`) and the rolling upgrades from schema 15
+    and from 0.12.0, schema 14 (`TestRollingUpgradeFromSchema15ToSchema16`,
+    `TestRollingUpgradeFromSchema14ToSchema16`).
 
   What was decided while they were built is written in below.
 - **Deciders:** Albie (the goal, PLAN Goal AT, and the four answers), Claude (the design).
@@ -138,9 +144,14 @@ exists.
 
      So no tool can extract it outside its directory. The package's file name is that
      name plus `.zip`. AE-2 does not encrypt names; the name is in the email too.
-   - **Compatibility matrix** (filled in PLAN AT.15):
-     - expected to open in 7-Zip, WinZip, WinRAR, PeaZip, Keka, The Unarchiver and
-       `bsdtar` with crypto;
+   - **Compatibility matrix** (PLAN AT.15):
+     - **verified:** 7-Zip 25.01 (`7z`, Debian trixie's `7zip`) and libarchive's
+       `bsdtar` (Debian trixie's `libarchive-tools`) test, list and extract every sample
+       byte for byte - a text, an incompressible file, an empty one and one over 4 GiB
+       through zip64 - and refuse a wrong password (`TestRealToolsOpenTheArchive`,
+       `-tags integration`, run 2026-12-20);
+     - expected, not verified by us: WinZip, WinRAR, PeaZip, Keka and The Unarchiver
+       (readers of AE-2);
      - not in Windows Explorer's zip, nor in Info-ZIP `unzip` 6.0;
      - macOS Archive Utility is unverified.
 
@@ -393,5 +404,5 @@ proposes and reads it on one node.
 ## Upgrade and test
 
 The rolling test to schema 16, `make test-chaos`, the single-use cluster test
-(`TestAClaimIsWonOnceAcrossNodes`) and the archive opened by `7zz` and `bsdtar` (PLAN
+(`TestAClaimIsWonOnceAcrossNodes`) and the archive opened by 7-Zip (`7z`) and `bsdtar` (PLAN
 AT.15).

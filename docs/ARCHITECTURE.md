@@ -43,8 +43,16 @@ that leaves nested sub-buckets out, at entry schema 15 (ADR-0049), and `cactusfs
 export`, an S3 client that mirrors a staging bucket into a mounted file share
 (ADR-0050), are implemented (PLAN Goal AS; schema 15 in section 5, "Name
 transformations" in section 5, the binary in section 3), with the console's builder on the Transformations screen
-(PLAN AS.14, through `/transformation-rules` only); no published release has them. This tree is
-0.11.0 (`internal/buildinfo/VERSION`, from 2026-12-18; not yet released). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
+(PLAN AS.14, through `/transformation-rules` only); no published release has them. Sending
+a file by email - a security code to the sender, then the destination, the password and
+the code judged together; the object sealed as a ZIP (Deflate 9, WinZip AE-2, AES-256)
+under a one-time password, kept as an ownerless extent until one download through a
+one-time link - at entry schema 16 (ADR-0051), is implemented (PLAN Goal AT; schema 16 and
+"Sending a file by email" in section 5, the endpoints in section 6), with the console's
+Email button, the recipient's page, Settings › Sharing and the list of shares; no
+published release has it. AS and AT are to ship together as 0.13.0, whose upgrade is
+from 0.12.0 (schema 14) to schema 16. This tree is 0.12.0 (`internal/buildinfo/VERSION`,
+from 2026-12-19). The one release is 0.7.0 (tagged `v0.7.0` on 2026-11-13): its image (`ghcr.io/albievan/cactusfs:0.7.0`) and Helm chart
 (`ghcr.io/albievan/charts/cactusfs:0.7.0`) were published and signed keyless by the
 release workflow, which then failed to create the GitHub Release (cosign's bundle was not
 readable to the runner's user; the scripts are fixed), so it has no GitHub Release, no
@@ -126,6 +134,8 @@ Conventions that follow from it:
 | `internal/domain/preview/previewtest` | the hostile files of the preview's tests, made by code, for the domain's, the use case's and the API's suites (a depguard rule keeps it out of the binary) |
 | `internal/domain/release` | versions (semantic versioning 2.0), releases and their files, the channels, what may be installed (`Allowed`, `NextStep`), the signed lists `SHA256SUMS` and `digests.txt` read strictly, `Verified` - the one thing an upgrader takes - and the progress of an upgrade (ADR-0029) |
 | `internal/domain/tagging` | the catalogue of tag definitions (ADR-0018), kept by `app.TagDefinitionService` |
+| `internal/domain/share` | files sent by email (ADR-0051): shares, code requests, their transitions at an entry's time, the settings of sharing, the one-time password, the code and the token, the name of the archive's entry, the frozen constants of schema 16 |
+| `internal/domain/mail` | the messages the deployment mails - a password reset (ADR-0036), and the code, the link and the one-time password of a file sent by email (ADR-0051), branded, as MIME built by the standard library |
 | `internal/ports` | `KMS`, `ShardStore` (`ShardWriter`, `ShardReader`), `ErasureCodec`, `BucketStore`, `BucketPolicies`, `ObjectIndex`, `UploadStore`, `ObjectAccessStore`, `BucketActivityStore`, `RootCredentialStore`, `TopologyStore`, `NodeRegistry`, `ClusterView`, `DriveSource`, `NodeSettingsReader`, `LocalSettings` (a function), `EventPublisher`, `IAMStore`, `AuditLog`, `SessionStore`, `IdempotencyStore`, `PasswordHasher`, `IdentityProvider`, `Authorizer`, `Clock`, `ReadinessCheck`, `ReleaseSource`, `ReleaseVerifier`, `Upgrader` (ADR-0029); `SubBucketStore` and `TagDefinitionStore` (read by the object use cases and kept by `app.TagDefinitionService`), and of milestone 8 `BucketUsageStore` (kept by `app.UsageCounter`, read by `app.QuotaService` and the object use cases), `TargetStore` (of `app.TargetService`), `Outbox` (read by `app.DeliveryWorker`) and `ReplicationStore` (of `app.ReplicationService` and `app.ResyncWorker`), implemented by the metadata store; `DeliveryStatusReader` (implemented by `app.DeliveryWorker` on the node that leads and, on the others, by asking it over node RPC - `leaderDelivery` in `cmd/cactusfs`; read by `app.TargetService` and `app.ReplicationService`); `SiteClient` (implemented by `internal/adapters/s3client`, called by `app.Replicator`); `ExportSource` and `ExportSink` of `app.Exporter` (ADR-0050; implemented by `s3client.Reader` and `exportdir.Dir`) |
 | `internal/ports/porttest` | in-memory fakes and the contract tests every implementation runs |
 | `internal/app` | bucket, object (previews included), multipart, lifecycle, search, settings and identity use cases; quotas and the usage of buckets (`QuotaService`, `UsageCounter`, ADR-0024); targets (`TargetService`); delivery to targets (`DeliveryWorker`) and the export of the audit trail (`AuditExporter`); bucket notifications (`NotificationService`, `Notifier`, ADR-0025); replication between sites (`ReplicationService`, `Replicator`, `ResyncWorker`, ADR-0026); name transformations (`TransformService`, `TransformExecutor`, their delivery from the outbox and Run now, `OwnedStopper`, ADR-0044); checking for releases and installing one (`UpdateService`, ADR-0029); sessions and idempotency; who read what; striped storage, healing, scrubbing, garbage collection, topology; the authorizer; the audit trail; health |
@@ -140,6 +150,8 @@ Conventions that follow from it:
 | `internal/adapters/disk` | out: shards on a local drive (ADR-0001); the file system behind a drive, per OS |
 | `internal/adapters/erasurecodec` | out: Reed-Solomon (ADR-0004) |
 | `internal/adapters/fsutil` | durable file creation and directory sync per OS |
+| `internal/adapters/aeszip` | out: the sealer of files sent by email (`ports.ArchiveSealer`, ADR-0051) - one entry of a ZIP, Deflate level 9, WinZip AE-2 with AES-256 over `archive/zip.CreateRaw` and stdlib primitives, streamed |
+| `internal/adapters/mail/smtp`, `mail/brand` | out: the SMTP mailer (ADR-0036); the mark embedded in the messages of sharing (ADR-0051) |
 | `internal/adapters/exportdir` | out: the exporter's destination (`ports.ExportSink`, ADR-0050) - a directory through an `os.Root`, files written to a temporary name, synced and renamed; stale temporary files removed; nothing else ever deleted |
 | `internal/adapters/raftmeta` | out: Raft + bbolt metadata, one voter or a cluster (ADR-0003, 0005) |
 | `internal/adapters/noderpc` | both: node-to-node gRPC (`nodev1/`: generated from `api/proto`); drives of other nodes as `ShardStore` (ADR-0005) |
@@ -698,7 +710,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 15 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 16 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -717,6 +729,7 @@ The entry schema is at 15 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 13 | upload size limits: `upload.settings.put` and the bucket `uploadsettings` (the deployment's default, 5 TiB while unset); an `iam.user.put` whose user carries `max_upload_bytes` | 0046 |
 | 14 | the last sign-in: a `session.put` carrying `signed_in_at`, kept in the bucket `usersignins`; sub-buckets without a depth limit: a `subbucket.settings.put` of `max_depth` 0 and a `subbucket.put` deeper than 15 levels (a path of at most 959 bytes); a `transformations` document of version 3 (sub-buckets before and after the item) | 0047 |
 | 15 | name builders, target templates and nested sub-buckets left out: a `transformations` document of version 4; numbered copies: `transform.numbers.claim` and `transform.numbers.sweep`, the buckets `transformcounters` and `transformnumbers` | 0049 |
+| 16 | files sent by email: the commands `share.*` (settings, codes, shares, claims, expiry, purge) in one entry field `email_share`, the buckets `emailsharesettings`, `emailsharecodes`, `emailshares`, `emailsharetokens`, `emailsharesbysender`, `emailsharesbytime` and `emailsharedata` | 0051 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -870,8 +883,49 @@ way back may be needed. Nothing of an older schema is rewritten. The entries are
 `Schema15Contract`, `BelowLevel15Contract`), and with the binaries of `c8ff36f` (0.12.0)
 by `TestRollingUpgradeFromSchema14ToSchema15` (`make test-rolling`, PLAN AS.9).
 
+Schema 16 (ADR-0051, `internal/adapters/raftmeta/schema16.go`) adds one entry field,
+`email_share`, which carries each of its commands, and nothing else:
+
+- **Commands.** `share.settings.put`; `share.code.issue` and `share.code.fail` (a code
+  request and a wrong code, the fifth voiding it); `share.create`, which consumes the
+  code in the same entry and stores the build's deadline (`build_by`); `share.pack` (the
+  stored package recorded before any email names the link); `share.sent`,
+  `share.failed`; `share.otp.fail`; `share.claim`, `share.claim.renew` and
+  `share.complete` (one download: a second claim of a held share is refused with
+  `ErrShareClaimed`, and only the holding ticket completes); `share.revoke`,
+  `share.void`; `share.expire` (at most 100) and `share.purge` (at most 1000 shares, as
+  many code requests and cooldowns). Each carries its audit record and is judged by the
+  transitions of `internal/domain/share` at the entry's time; the limits (3 codes in 15
+  minutes, the cooldown, shares a day) are counted from the rows, so they hold across
+  nodes.
+- **Buckets.** `emailsharesettings`; `emailsharecodes` (requests, their rows by user
+  and by time, cooldowns); `emailshares` (records); `emailsharetokens` (token hash to
+  ID); `emailsharesbysender`; `emailsharesbytime` (`live` rows by deadline, read from the
+  stored record, never recomputed, and `ended` rows by when they ended); `emailsharedata`
+  (a package's data ID while its share lives - `IsDataReferenced` is true for it, so the
+  collector, heal and scrub leave it alone).
+- **Frozen constants.** What the apply judges by - `BuildTimeout`, `BuildRate`,
+  `ClaimLease`, `RenewLease`, `MaxPastExpiry`, `CodeLife`, `CodeWindow`, `CodeCooldown`,
+  `CodesPerWindow`, `MaxCodeFailures`, `MaxOTPFailures` and the purge age of code
+  requests - is part of the format (`TestTheConstantsOfSchema16AreFrozen`); a change of
+  any needs a schema 17.
+
+Below level 16 (`belowLevel16`) every mutation of sharing and every read of its
+settings or records is refused before anything is proposed (503, a
+`ports.BelowLevelError` naming "files are sent by email"), and `GET
+/email-shares/availability` answers `below-level`. The first entry of schema 16 a state
+applies makes it a state of 16 (`stateSchema16`), which the release of schema 15 refuses
+to open: one-way - copy the metadata before upgrading the last member. The entries are
+pinned (`testdata/schema16.golden.txt`, `schema16Frozen`; the goldens of 7 to 15
+unchanged); the rise is tested in process (`Schema16Contract`, `BelowLevel16Contract`,
+`TestAClaimIsWonOnce`, `TestSharesAreTheSameOnEveryReplica`,
+`TestSharesSurviveASnapshot`), and with the binaries by
+`TestRollingUpgradeFromSchema15ToSchema16` (from `eab4be3`) and
+`TestRollingUpgradeFromSchema14ToSchema16` (from `c8ff36f`, 0.12.0: the upgrade 0.13.0
+makes) (`make test-rolling`, PLAN AT.15).
+
 **A refusal for the level says the level.** Every store refusal below a level
-(`belowLevel12`, `belowLevel13`, `belowLevel14`, `belowLevel15`, and the `porttest` fake) is a
+(`belowLevel12` to `belowLevel16`, and the `porttest` fakes) is a
 `ports.BelowLevelError{At, Needs, What}`, which wraps `domain.ErrUnavailable` with the
 same error text as before; the management API's 503 carries its `Detail()` in the
 problem's `detail` - "the cluster is at metadata level 13, sub-buckets without a depth
@@ -1486,6 +1540,54 @@ four at a time.
   revocation - never undoes the change, and is retried by `app.OwnedStopper` in the
   node's memory until the mark's 48 h run out, when the giving up is audited.
 
+### Sending a file by email **(implemented, ADR-0051; PLAN Goal AT)**
+
+- **The sender** (`app.EmailShareService`): a console session - never an API key or a
+  presigned request - asks for a code for one object version (`POST
+  /email-shares/codes`). The single authorizer judges `s3:GetObjectVersion` (and
+  `s3:GetObject` for the current version) and `s3:ShareByEmail` on the object first;
+  then the user must have an email address and a local password, mail must be set up,
+  sharing on, the object not under SSE-C and no larger than the limit. The code (8
+  digits, Argon2id, 10 minutes, one use, the fifth wrong one voids it; 3 per user in 15
+  minutes) is issued through Raft and mailed by a worker to the sender's own address.
+  `POST /email-shares` then judges the password (`SessionService.Confirm`) and the code
+  together, always both: a wrong password, a wrong code and a `request_id` that names no
+  request or another user's are the one 403, and the audit says which; the right code of
+  a used, expired or voided request is 410.
+- **The package.** A builder (`DefaultShareBuilders`, 2 per node) reads the pinned
+  version as the sender, seals it with `ports.ArchiveSealer` (`internal/adapters/aeszip`:
+  one ZIP entry, Deflate level 9, WinZip AE-2 with AES-256, streamed in 64 KiB blocks)
+  under a one-time password of 20 Crockford symbols, and writes it through the object
+  write path (`ObjectService.WritePackage`: a data key of its own, AES-256-GCM,
+  erasure-coded, durable on a write quorum) as an ownerless extent, in no bucket.
+  `share.pack` commits it; `share.sent` fixes the expiry; then the link and, in a second
+  message, the one-time password are mailed (`internal/domain/mail`, branded with the
+  mark and the version). A failure marks the share failed and discards the package.
+  The one-time password and the link's token are forgotten once mailed; only hashes are
+  kept.
+- **The recipient** (`app.ReceiveService`) has no account. The link
+  (`<console_url>/#/receive?token=`, the token in the fragment) and the one-time
+  password authenticate a share principal that the single authorizer allows
+  `share:Receive` on its own share and nothing else. `receive` inspects, `receive/claim`
+  checks the password (Argon2id; 5 wrong void the share; 20 inspections and claims per
+  address, an IPv6 /64, in 15 minutes per node), re-checks the sender, and claims the download through Raft for one
+  ticket; `receive/download` takes the ticket as a form field and streams the package,
+  renewing the claim while bytes move; `share.complete` records when and from which
+  address once the last byte is written. A broken download lets the claim lapse and may
+  be claimed again while the link lives.
+- **The records** are read by their sender and by `admin:ListEmailShares` /
+  `admin:GetEmailShare`, revoked by the sender or `admin:RevokeEmailShare`; never a hash,
+  an extent or a claim. `app.ShareSweeper`, on the leader, expires shares past their
+  time, discards their packages and purges records a retention after they ended; the
+  audit trail keeps every step.
+- **Settings › Sharing** (`app.SharingSettingsService`, `/settings/sharing`,
+  `admin:GetSharingSettings`/`admin:PutSharingSettings`): on or off (on), the link's life
+  5 minutes to 24 hours (60 minutes), the largest object (2 GiB, up to 64 GiB), shares per
+  user a day (20), record retention (90 days). No event is published (ADR-0051 item 13).
+- **The client's address** behind a proxy is taken only from a peer in
+  `--trusted-proxies` (`CACTUSFS_TRUSTED_PROXIES`, empty by default), from the header of
+  `--client-ip-header`, on the admin listener alone.
+
 ## 6. APIs **(implemented: the S3 API with the depth of milestone 6, bucket notifications and replication, the management API with the policy builder's catalogue, validation and explanations, node RPC and events with NATS and webhook delivery to targets)**
 
 - **S3 data API.** Defined by AWS's S3 API reference: path-style and virtual-hosted-style
@@ -1676,7 +1778,15 @@ four at a time.
   (PLAN AJ.9, AJ.10; "Name transformations", section 5) - and rules of every version,
   version 4 included, under `/buckets/{bucket}/transformation-rules` - GET, PUT, DELETE
   and `/test` with a draft rule (PLAN AS.8, ADR-0049 item 8); the old resource answers
-  409 for a set of version 4.
+  409 for a set of version 4. Files are sent by email (PLAN AT.1, AT.10; "Sending a file
+  by email", section 5) through `GET /email-shares/availability`, `POST
+  /email-shares/codes`, `POST` and `GET /email-shares`, `GET /email-shares/{id}`, `POST
+  /email-shares/{id}/revoke` and `GET`/`PUT /settings/sharing`, and received through
+  the public `POST /email-shares/receive`, `/receive/claim` and `/receive/download`
+  (`security: []`, judged through the share's capability by the single authorizer; no
+  cookie, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`; the download is
+  `application/zip`, streamed); below metadata level 16 the store refuses each (503),
+  and the availability answers `below-level`.
   The contract is served at `/api/v1/openapi.json` and
   `.yaml`, and Swagger UI at `/docs` from embedded assets under a Content-Security-Policy
   that allows nothing from another host.

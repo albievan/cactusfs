@@ -181,6 +181,12 @@ control and a hash-chained audit trail.
   or may preview opens in a preview - images, text, CSV, JSON, PDF, DOCX and XLSX - drawn
   by the console itself, never served inline (ADR-0028). A session that times out
   while it uploads is locked, not ended, until your password unlocks it.
+- **Sending a file by email** ([ADR-0051](docs/adr/0051-sharing-by-email.md)): the
+  **Email** button of an object sends it to any address as an AES-256 encrypted ZIP behind
+  a one-time link, after the sender's password and a security code mailed to them; the
+  recipient needs a one-time password, sent in a second email, both to download it and
+  to open it. One download, then the link is spent; every step is recorded
+  ([below](#sending-a-file-by-email)).
 - **Bucket notifications** ([ADR-0025](docs/adr/0025-bucket-notifications.md)): S3's
   notification configuration (`PutBucketNotificationConfiguration`, queues and topics
   named `arn:cactusfs:notify:::<target>`) and the management API's rules send S3's
@@ -2359,6 +2365,57 @@ object, until it is set.
 - **Before metadata level 13** (a node of an older release in the cluster) the default
   and a user's limit can be neither read nor set (`503`), and uploads are bounded by S3's
   maxima alone.
+
+### Sending a file by email
+
+A signed-in user can send one object to any email address - a colleague without an
+account included - as an encrypted ZIP behind a one-time link
+([ADR-0051](docs/adr/0051-sharing-by-email.md)). It needs email to be set up
+([Settings → Email](#users-keys-and-the-audit-trail)), sharing to be on under
+**Settings › Sharing**, and every node at metadata level 16 (0.13.0).
+
+- **Sending.** The **Email** button beside **Download** on an object's row opens a
+  dialog. **Send a security code to a\*\*\*@...** mails an 8-digit code to the address
+  of your own user. Then type the destination address, your password and the code, and
+  **Send**. A wrong password or a wrong code gets one answer that does not say which,
+  and is recorded; five wrong codes cancel the code, and too many wrong passwords end the
+  session. The dialog then follows the share: preparing, sent, or failed.
+- **Who may.** `s3:ShareByEmail` and read access on the object
+  (`s3:GetObject`, `s3:GetObjectVersion`), judged like any other request;
+  `cluster-admin` and `bucket-admin` hold it through `s3:*`, `read-write` and
+  `read-only` do not, and no `s3:*Object*`, `s3:Get*` or `s3:Put*` wildcard grants it.
+  Only console users with a password of this deployment and an email address can send;
+  API keys cannot. An object under SSE-C cannot be sent: the server cannot read it.
+- **What is sent.** The version you looked at is packed into a ZIP of one file,
+  compressed at the highest Deflate level and encrypted with WinZip AE-2, AES-256, under
+  a one-time password of 20 characters (`XXXXX-XXXXX-XXXXX-XXXXX`). The package is
+  stored encrypted, like any object, until it is downloaded, the link expires or the
+  share is revoked. The recipient gets two emails, branded with the logo and the
+  version: the link, then the one-time password. Both say: *use this same one-time
+  password twice: to authorize the download, and to open (decompress) the ZIP file.*
+- **Receiving.** The link opens the console's recipient page, with no sign-in. Type the
+  one-time password (any case, dashes optional) and **Download**. The link works for
+  one complete download; a download that breaks can be tried again while the link
+  lives. Five wrong one-time passwords void the link. Open the ZIP with a tool that
+  reads AES ZIP files - 7-Zip (Windows, Linux), Keka or The Unarchiver (macOS), WinZip,
+  WinRAR, PeaZip, or `bsdtar` - typing the same one-time password. Windows Explorer's
+  built-in ZIP support and Info-ZIP `unzip` cannot open it.
+- **Settings › Sharing** (`GET`/`PUT /api/v1/settings/sharing`,
+  `admin:GetSharingSettings`, `admin:PutSharingSettings`): on or off (on); how long a
+  link lives, 5 minutes to 24 hours (60 minutes); the largest file (2 GiB, up to
+  64 GiB); files per user a day (20); how long records are kept after a share ends (90
+  days).
+- **Email shares.** The section lists the shares you sent - destination, file, when the
+  code was asked for, sent, expiry, when it was downloaded and from which address,
+  status - and revokes a live one. With `admin:ListEmailShares` (`cluster-admin`,
+  `auditor`) it lists everybody's; `admin:RevokeEmailShare` revokes any. The audit trail
+  keeps every step for ever; the records are purged after the retention.
+- **Through the API**: `GET /api/v1/email-shares/availability`, `POST
+  /api/v1/email-shares/codes`, `POST` and `GET /api/v1/email-shares`, `GET
+  /api/v1/email-shares/{id}`, `POST /api/v1/email-shares/{id}/revoke`; the recipient's
+  `POST /api/v1/email-shares/receive`, `/receive/claim` and `/receive/download` take no
+  session. Behind a proxy, name it in `--trusted-proxies` so that the address recorded
+  of a download is the recipient's ([Settings](#settings)).
 
 ### Notifications
 
