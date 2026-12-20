@@ -10,6 +10,7 @@ import (
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
+	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/share"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -50,6 +51,18 @@ func newShare(id, user string) share.Share {
 	}
 }
 
+// packageOf is the stored package of the share id: an extent whose data ID
+// is made of the ID's bytes.
+func packageOf(id string) ports.SharePackage {
+	var dataID object.ID
+	copy(dataID[:], "pkg-"+id)
+	return ports.SharePackage{
+		Extent:      object.Extent{DataID: dataID, Layout: object.Layout{DataShards: 2, ParityShards: 2, StripeSize: 4096, StoredSize: 1024, Shards: []object.ShardLocation{{DriveID: "d1", Size: 256}}}},
+		Encryption:  object.Encryption{Scheme: object.StreamSchemeV1, KMSKeyID: "k", WrappedKey: []byte{1, 2, 3}, NoncePrefix: []byte{4}, SegmentSize: 65536},
+		ArchiveSize: 900,
+	}
+}
+
 // Schema16Contract is the behaviour every store of files sent by email
 // must have. open returns a new, empty store every member of whose cluster
 // knows entry schema 16, and the clock its entries take their time from,
@@ -73,6 +86,9 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 		}
 		if _, err := s.CreateShare(ctx, newShare(id, "alice"), "code-"+id, audit.Record{}); err != nil {
 			t.Fatalf("CreateShare: %v", err)
+		}
+		if _, err := s.PackShare(ctx, id, packageOf(id), audit.Record{}); err != nil {
+			t.Fatalf("PackShare: %v", err)
 		}
 		got, err := s.MarkShareSent(ctx, id, audit.Record{})
 		if err != nil {
@@ -272,6 +288,35 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 		}
 	})
 
+	t.Run("a package is recorded once, before the link is sent", func(t *testing.T) {
+		t.Parallel()
+		s, _ := opened(t)
+		if _, err := s.IssueShareCode(ctx, newCode("code-s1", "alice"), audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CreateShare(ctx, newShare("s1", "alice"), "code-s1", audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.MarkShareSent(ctx, "s1", audit.Record{}); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("a link sent before its package = %v", err)
+		}
+		pkg := packageOf("s1")
+		got, err := s.PackShare(ctx, "s1", pkg, shareAudit("s3:ShareByEmail", "s1"))
+		if err != nil || got.Status != share.StatusPreparing || got.Extent.DataID != pkg.Extent.DataID || got.ArchiveSize != pkg.ArchiveSize ||
+			got.Encryption.KMSKeyID != pkg.Encryption.KMSKeyID || len(got.Extent.Layout.Shards) != 1 {
+			t.Fatalf("PackShare = %+v, %v", got, err)
+		}
+		if _, err := s.PackShare(ctx, "s1", pkg, audit.Record{}); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("packed twice = %v", err)
+		}
+		if _, err := s.PackShare(ctx, "nothing", pkg, audit.Record{}); !errors.Is(err, domain.ErrEntityNotFound) {
+			t.Errorf("a package of no share = %v", err)
+		}
+		if got, err := s.MarkShareSent(ctx, "s1", audit.Record{}); err != nil || got.Extent.DataID != pkg.Extent.DataID {
+			t.Errorf("MarkShareSent = %+v, %v", got, err)
+		}
+	})
+
 	t.Run("a lapsed claim lets the link be claimed again", func(t *testing.T) {
 		t.Parallel()
 		s, clock := opened(t)
@@ -422,6 +467,9 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 			}
 			clock.Advance(time.Minute)
 		}
+		if _, err := s.PackShare(ctx, "s2", packageOf("s2"), audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := s.MarkShareSent(ctx, "s2", audit.Record{}); err != nil {
 			t.Fatal(err)
 		}
@@ -526,6 +574,8 @@ func BelowLevel16Contract(t *testing.T, open func(t *testing.T) Schema16) {
 	refused("FailShareCode", err)
 	_, err = s.CreateShare(ctx, newShare("s1", "alice"), "c1", record)
 	refused("CreateShare", err)
+	_, err = s.PackShare(ctx, "s1", packageOf("s1"), record)
+	refused("PackShare", err)
 	_, err = s.MarkShareSent(ctx, "s1", record)
 	refused("MarkShareSent", err)
 	_, err = s.MarkShareFailed(ctx, "s1", record)

@@ -399,6 +399,9 @@ func wireCodes() []struct {
 		{"share_gone", ErrShareGone},
 		{"share_claimed", ErrShareClaimed},
 		{"code_spent", ErrCodeSpent},
+		// A limit of sending by email (ADR-0051) is judged in the apply of
+		// an entry of schema 16 and crosses to the node that proposed it.
+		{"too_many_attempts", ErrTooManyAttempts},
 	}
 }
 
@@ -435,7 +438,6 @@ func LocalSentinels() []error {
 		ErrVersioningRequired,
 		ErrIdempotencyKeyReused,
 		ErrRequestInProgress,
-		ErrTooManyAttempts,
 		ErrNotSupported,
 		ErrSessionLocked,
 		ErrCSRFTokenRefused,

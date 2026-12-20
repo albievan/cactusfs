@@ -40,7 +40,7 @@ func TestPropertyAtMostOneDownload(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(2000) {
 		rng := splitMix64(seed)
-		s, err := preparing().Sent(t0, time.Duration(5+rng.intn(60))*time.Minute)
+		s, err := packed().Sent(t0, time.Duration(5+rng.intn(60))*time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}

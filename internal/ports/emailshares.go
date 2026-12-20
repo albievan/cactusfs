@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain/audit"
+	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/share"
 )
 
@@ -101,9 +102,14 @@ type EmailShares interface {
 	// share.Settings.MaxSharesPerDay shares less than 24 hours before it, and
 	// with domain.ErrEntityExists for an ID or a token hash that is taken.
 	CreateShare(ctx context.Context, s share.Share, codeID string, record audit.Record) (share.Share, error)
-	// MarkShareSent records that the package is stored and the emails are
-	// sent (share.Share.Sent), with the link's life of the settings at the
-	// entry's time.
+	// PackShare records the stored package of a share still preparing
+	// (share.Share.Packed): from this entry on the share names the extent,
+	// and the extent is referenced (ObjectIndex.IsDataReferenced) until the
+	// share ends. It is the commit of the package: no email names the link
+	// before it.
+	PackShare(ctx context.Context, id string, pkg SharePackage, record audit.Record) (share.Share, error)
+	// MarkShareSent records that the emails are sent (share.Share.Sent),
+	// with the link's life of the settings at the entry's time.
 	MarkShareSent(ctx context.Context, id string, record audit.Record) (share.Share, error)
 	// MarkShareFailed records that the package or the emails failed
 	// (share.Share.BuildFailed).
@@ -150,6 +156,14 @@ type EmailShares interface {
 	// CodesRequestedSince returns how many code requests user was issued at
 	// or after t.
 	CodesRequestedSince(ctx context.Context, user string, t time.Time) (int, error)
+}
+
+// SharePackage is a share's package as the object write path stored it: an
+// ownerless extent, the encryption of its stream and the package's size.
+type SharePackage struct {
+	Extent      object.Extent
+	Encryption  object.Encryption
+	ArchiveSize int64
 }
 
 // ArchiveEntry is the one file a package holds.

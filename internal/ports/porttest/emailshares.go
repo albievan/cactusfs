@@ -12,6 +12,7 @@ import (
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
+	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/share"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -294,6 +295,27 @@ func (m *MemEmailShares) transition(id string, record audit.Record, step func(s 
 		return nil
 	})
 	return out, err
+}
+
+// PackShare implements ports.EmailShares.
+func (m *MemEmailShares) PackShare(_ context.Context, id string, pkg ports.SharePackage, record audit.Record) (share.Share, error) {
+	return m.transition(id, record, func(s share.Share, _ time.Time) (share.Share, error) {
+		return s.Packed(pkg.Extent, pkg.Encryption, pkg.ArchiveSize)
+	})
+}
+
+// IsDataReferenced reports whether a share that has not ended names the
+// extent dataID, as the real store answers it through
+// ObjectIndex.IsDataReferenced.
+func (m *MemEmailShares) IsDataReferenced(dataID object.ID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.shares {
+		if !s.Status.Final() && s.Extent.DataID == dataID {
+			return true
+		}
+	}
+	return false
 }
 
 // MarkShareSent implements ports.EmailShares.

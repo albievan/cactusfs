@@ -90,9 +90,10 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrReleaseNotVerified: {412, "ReleaseNotVerified"},
 		// Sending a file by email (ADR-0051): a link or a code that is
 		// over is gone; a download in progress is a conflict.
-		domain.ErrShareGone:    {410, "ShareGone"},
-		domain.ErrShareClaimed: {409, "ShareClaimed"},
-		domain.ErrCodeSpent:    {410, "SecurityCodeGone"},
+		domain.ErrShareGone:       {410, "ShareGone"},
+		domain.ErrShareClaimed:    {409, "ShareClaimed"},
+		domain.ErrTooManyAttempts: {429, "TooManyAttempts"},
+		domain.ErrCodeSpent:       {410, "SecurityCodeGone"},
 	}
 	// The sentinels without a wire name, as they are answered today.
 	local := map[error]answer{
@@ -107,7 +108,6 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrVersioningRequired:   {400, "InvalidArgument"},
 		domain.ErrIdempotencyKeyReused: {422, "IdempotencyKeyReused"},
 		domain.ErrRequestInProgress:    {409, "RequestInProgress"},
-		domain.ErrTooManyAttempts:      {429, "TooManyAttempts"},
 		domain.ErrNotSupported:         {500, "InternalError"},
 		domain.ErrSessionLocked:        {423, "SessionLocked"},
 		domain.ErrCSRFTokenRefused:     {403, "CSRFTokenInvalid"},

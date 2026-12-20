@@ -91,9 +91,10 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrUpgradeRunning:     {500, "InternalError"},
 		domain.ErrReleaseNotVerified: {500, "InternalError"},
 		// Sending a file by email is the management API's (ADR-0051).
-		domain.ErrShareGone:    {500, "InternalError"},
-		domain.ErrShareClaimed: {500, "InternalError"},
-		domain.ErrCodeSpent:    {500, "InternalError"},
+		domain.ErrShareGone:       {500, "InternalError"},
+		domain.ErrShareClaimed:    {500, "InternalError"},
+		domain.ErrTooManyAttempts: {500, "InternalError"},
+		domain.ErrCodeSpent:       {500, "InternalError"},
 	}
 	// The sentinels without a wire name, as they are answered today.
 	local := map[error]answer{
@@ -108,7 +109,6 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrVersioningRequired:   {400, "InvalidRequest"},
 		domain.ErrIdempotencyKeyReused: {500, "InternalError"},
 		domain.ErrRequestInProgress:    {500, "InternalError"},
-		domain.ErrTooManyAttempts:      {500, "InternalError"},
 		domain.ErrNotSupported:         {500, "InternalError"},
 		domain.ErrSessionLocked:        {403, "AccessDenied"},
 		// No request here is made by a console session; a denial all the same.

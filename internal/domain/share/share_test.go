@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/object"
 )
 
 var (
@@ -23,9 +24,19 @@ func preparing() Share {
 	}
 }
 
+// pack is the stored package of the tests' shares.
+var pack = object.Extent{DataID: object.ID{1}}
+
+// packed is a share whose package is stored, as Packed leaves it.
+func packed() Share {
+	s := preparing()
+	s.Extent, s.Encryption, s.ArchiveSize = pack, object.Encryption{Scheme: "test"}, 900
+	return s
+}
+
 func sent(t *testing.T) Share {
 	t.Helper()
-	s, err := preparing().Sent(t0, time.Hour)
+	s, err := packed().Sent(t0, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,10 +76,16 @@ func TestShareTransitions(t *testing.T) {
 		do   func(t *testing.T) (Share, error)
 		want result
 	}{
-		{"preparing is sent", func(*testing.T) (Share, error) { return preparing().Sent(t0, time.Hour) }, result{StatusSent, nil}},
+		{"preparing is packed", func(*testing.T) (Share, error) { return preparing().Packed(pack, object.Encryption{}, 1) }, result{StatusPreparing, nil}},
+		{"packed once", func(*testing.T) (Share, error) { return packed().Packed(pack, object.Encryption{}, 1) }, result{"", domain.ErrInvalidArgument}},
+		{"a package without data", func(*testing.T) (Share, error) { return preparing().Packed(object.Extent{}, object.Encryption{}, 1) }, result{"", domain.ErrInvalidArgument}},
+		{"a package of a negative size", func(*testing.T) (Share, error) { return preparing().Packed(pack, object.Encryption{}, -1) }, result{"", domain.ErrInvalidArgument}},
+		{"a sent share is not packed", func(t *testing.T) (Share, error) { return sent(t).Packed(pack, object.Encryption{}, 1) }, result{"", domain.ErrShareGone}},
+		{"packed is sent", func(*testing.T) (Share, error) { return packed().Sent(t0, time.Hour) }, result{StatusSent, nil}},
+		{"no link without a package", func(*testing.T) (Share, error) { return preparing().Sent(t0, time.Hour) }, result{"", domain.ErrInvalidArgument}},
 		{"sent is not sent twice", func(t *testing.T) (Share, error) { return sent(t).Sent(t0, time.Hour) }, result{"", domain.ErrShareGone}},
-		{"a link of a minute", func(*testing.T) (Share, error) { return preparing().Sent(t0, time.Minute) }, result{"", domain.ErrInvalidArgument}},
-		{"a link of two days", func(*testing.T) (Share, error) { return preparing().Sent(t0, 48*time.Hour) }, result{"", domain.ErrInvalidArgument}},
+		{"a link of a minute", func(*testing.T) (Share, error) { return packed().Sent(t0, time.Minute) }, result{"", domain.ErrInvalidArgument}},
+		{"a link of two days", func(*testing.T) (Share, error) { return packed().Sent(t0, 48*time.Hour) }, result{"", domain.ErrInvalidArgument}},
 		{"a build fails", func(*testing.T) (Share, error) { return preparing().BuildFailed(t0) }, result{StatusFailed, nil}},
 		{"a sent share's build cannot fail", func(t *testing.T) (Share, error) { return sent(t).BuildFailed(t0) }, result{"", domain.ErrShareGone}},
 		{"a wrong password is counted", func(t *testing.T) (Share, error) { return sent(t).FailOTP(t0) }, result{StatusSent, nil}},

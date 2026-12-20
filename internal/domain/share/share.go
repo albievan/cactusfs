@@ -192,11 +192,38 @@ func (s Share) end(now time.Time, status Status) Share {
 	return s
 }
 
-// Sent records that the package is stored and the emails are sent at now:
-// the link works for ttl from now.
+// Packed records the package of a share still preparing once it is stored
+// on a write quorum: its extent, its encryption and its size. The record
+// is then what keeps the package (the collector asks whether a share names
+// it), before any email names the link. A share is packed once.
+func (s Share) Packed(extent object.Extent, encryption object.Encryption, archiveSize int64) (Share, error) {
+	if s.Status != StatusPreparing {
+		return Share{}, gone(s)
+	}
+	switch {
+	case s.IsPacked():
+		return Share{}, fmt.Errorf("%w: share %s is packed once", domain.ErrInvalidArgument, s.ID)
+	case extent.DataID.IsZero() || archiveSize < 0:
+		return Share{}, fmt.Errorf("%w: a package has stored data and a size", domain.ErrInvalidArgument)
+	}
+	s.Extent, s.Encryption, s.ArchiveSize = extent, encryption, archiveSize
+	return s, nil
+}
+
+// IsPacked reports whether the share's package is stored.
+func (s Share) IsPacked() bool {
+	return !s.Extent.DataID.IsZero()
+}
+
+// Sent records that the emails are sent at now: the link works for ttl
+// from now. Only a packed share is sent: no link is mailed before its
+// package is committed.
 func (s Share) Sent(now time.Time, ttl time.Duration) (Share, error) {
 	if s.Status != StatusPreparing {
 		return Share{}, gone(s)
+	}
+	if !s.IsPacked() {
+		return Share{}, fmt.Errorf("%w: share %s has no package yet", domain.ErrInvalidArgument, s.ID)
 	}
 	if ttl < MinLinkTTL || ttl > MaxLinkTTL {
 		return Share{}, fmt.Errorf("%w: a link lives %s to %s", domain.ErrInvalidArgument, MinLinkTTL, MaxLinkTTL)
