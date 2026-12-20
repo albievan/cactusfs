@@ -18,20 +18,22 @@ import (
 // schema15Commit is the commit whose binary the upgrade to schema 16 starts
 // from: the last of Goal AS (PLAN AS.9), whose MetadataVersion is 15
 // (make test-rolling ROLLING_FROM_COMMIT=eab4be3
-// ROLLING_TEST=TestRollingUpgradeFromSchema15ToSchema16). Should 0.13.0
-// ship AS and AT together (PLAN Goal AT, Decisions D1), the release before
-// is 0.12.0, and TestRollingUpgradeFromSchema14ToSchema15 - which ends at
-// this tree's level - is the upgrade the release makes.
+// ROLLING_TEST=TestRollingUpgradeFromSchema15ToSchema16). No release was
+// made of it: 0.13.0 ships schemas 15 and 16 together (PLAN Goal AT,
+// Decisions D1), so the upgrade a deployment makes is from 0.12.0, of
+// schema 14 - TestRollingUpgradeFromSchema14ToSchema16.
 const schema15Commit = "eab4be3"
 
 // belowLevel16 is what a node of this release says of the settings of
-// sharing while a member of the metadata group does not know entry schema
-// 16: the detail of its 503 (ports.BelowLevelError), or a proposer's or a
-// leader's refusal of an entry of a schema the cluster does not write yet,
-// read from the node's log.
-var belowLevel16 = regexp.MustCompile(`the cluster is at metadata level 15, files are sent by email from 16|` +
-	`this change needs metadata version 16, and a node that only understands version 15 is still a member|` +
-	`metadata entry version 16, the cluster is at 15`)
+// sharing while a member of the metadata group knows entry schema before
+// and not 16: the detail of its 503 (ports.BelowLevelError), or a
+// proposer's or a leader's refusal of an entry of a schema the cluster does
+// not write yet, read from the node's log.
+func belowLevel16(before byte) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`the cluster is at metadata level %[1]d, files are sent by email from 16|`+
+		`this change needs metadata version 16, and a node that only understands version %[1]d is still a member|`+
+		`metadata entry version 16, the cluster is at %[1]d`, before))
+}
 
 // sharingBody is Settings › Sharing with a link of two hours.
 func sharingBody() map[string]any {
@@ -42,15 +44,32 @@ func sharingBody() map[string]any {
 
 // TestRollingUpgradeFromSchema15ToSchema16 (PLAN AT.15, ADR-0051): a
 // cluster of the binary of schema 15 is upgraded to this release one node
-// at a time. While any member is of schema 15 the deployment is at level
-// 15: through node4 and each voter already upgraded, Settings › Sharing and
-// the list of shares are answered 503 for the level, the availability of
-// sharing says below-level, and no stopped node's Raft log or state holds
-// anything of schema 16. Once all are upgraded the settings are kept
-// through one node and read through every other, the list answers, and the
-// state of a node is of schema 16.
+// at a time; see rollToSchema16.
 func TestRollingUpgradeFromSchema15ToSchema16(t *testing.T) {
-	old := rollingFrom(t, schema15Commit)
+	rollToSchema16(t, schema15Commit, 15)
+}
+
+// TestRollingUpgradeFromSchema14ToSchema16 (PLAN AT.15, ADR-0049,
+// ADR-0051): the upgrade 0.13.0 makes - a cluster of 0.12.0, of schema 14,
+// upgraded to this release one node at a time, past schema 15 to 16. What
+// schema 15 adds over the same upgrade is TestRollingUpgradeFromSchema14ToSchema15's,
+// run from the same commit to this tree.
+func TestRollingUpgradeFromSchema14ToSchema16(t *testing.T) {
+	rollToSchema16(t, schema14Commit, 14)
+}
+
+// rollToSchema16 upgrades a cluster of the binary of commit, whose
+// MetadataVersion is before, to this release one node at a time. While any
+// member is of schema before the deployment is at that level: through
+// node4 and each voter already upgraded, Settings › Sharing and the list
+// of shares are answered 503 for the level, the availability of sharing
+// says below-level, and no stopped node's Raft log or state holds anything
+// above schema before. Once all are upgraded the settings are kept through
+// one node and read through every other, the list answers, and the state
+// of a node is of this tree's schema.
+func rollToSchema16(t *testing.T, commit string, before byte) {
+	t.Helper()
+	old := rollingFrom(t, commit)
 	nodes, voters := clustertest.Nodes, clustertest.Nodes[:3]
 	images := map[string]string{}
 	for _, id := range voters {
@@ -63,7 +82,8 @@ func TestRollingUpgradeFromSchema15ToSchema16(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
 	defer cancel()
 	root := gridBearer(c.AccessKey, c.SecretKey)
-	const mine, before = raftmeta.MetadataVersion, 15
+	const mine = raftmeta.MetadataVersion
+	below := belowLevel16(before)
 	if mine < 16 {
 		t.Fatalf("this tree is of metadata version %d: this test is of the upgrade to schema 16 or later", mine)
 	}
@@ -81,9 +101,9 @@ func TestRollingUpgradeFromSchema15ToSchema16(t *testing.T) {
 			return err == nil && status == http.StatusOK
 		})
 	}
-	// heldAt15 says through a node of this release that sharing waits for
+	// heldBelow says through a node of this release that sharing waits for
 	// the level.
-	heldAt15 := func(when, id string) {
+	heldBelow := func(when, id string) {
 		t.Helper()
 		for _, call := range []struct {
 			method, path string
@@ -102,11 +122,11 @@ func TestRollingUpgradeFromSchema15ToSchema16(t *testing.T) {
 				case status != http.StatusServiceUnavailable:
 					t.Fatalf("%s: %s %s through %s = %d %s, want 503 for the metadata level", when, call.method, call.path, id, status, body)
 				}
-				if belowLevel16.MatchString(problemDetail(body)) {
+				if below.MatchString(problemDetail(body)) {
 					return true
 				}
 				logged, requestID := loggedError(ctx, t, c, id, body)
-				if !belowLevel16.MatchString(logged) {
+				if !below.MatchString(logged) {
 					t.Logf("%s: %s %s through %s = 503 (request %q) for another reason, %q: asked again", when, call.method, call.path, id, requestID, logged)
 					return false
 				}
@@ -128,17 +148,17 @@ func TestRollingUpgradeFromSchema15ToSchema16(t *testing.T) {
 		if highest > before || commands == 0 {
 			t.Errorf("%s: the Raft log of %s holds %d commands, the highest of schema %d; want some, none above %d", when, id, commands, highest, before)
 		}
-		if state := schema5MemberOf(t, c.MetaFile(id, "state.db")); state.Schema > before {
+		if state := schema5MemberOf(t, c.MetaFile(id, "state.db")); state.Schema > uint64(before) {
 			t.Errorf("%s: the state of %s says schema %d, want %d or less", when, id, state.Schema, before)
 		}
 	}
 
 	answering("node1")
-	level("node4", before)
-	heldAt15("at level 15", "node4")
+	level("node4", int(before))
+	heldBelow(fmt.Sprintf("at level %d", before), "node4")
 	answering("node4")
 	c.Stop("node4")
-	nothingOf16("at level 15", "node4")
+	nothingOf16(fmt.Sprintf("at level %d", before), "node4")
 	c.Restart("node4")
 	c.WaitReady("node4")
 
@@ -149,8 +169,8 @@ func TestRollingUpgradeFromSchema15ToSchema16(t *testing.T) {
 		c.Upgrade(id, "")
 		c.WaitReady(id)
 		if i < len(voters)-1 {
-			level(id, before)
-			heldAt15(fmt.Sprintf("upgrade step %d", i), id)
+			level(id, int(before))
+			heldBelow(fmt.Sprintf("upgrade step %d", i), id)
 		}
 	}
 	for _, id := range nodes {

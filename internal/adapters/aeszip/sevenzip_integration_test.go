@@ -19,8 +19,9 @@ import (
 )
 
 // toolsImage is Debian's Python image, pinned by digest - the one the
-// Dockerfile pins (PYTHON_IMAGE) - into which 7-Zip (`7zz`, Debian's
-// package 7zip) and libarchive's `bsdtar` (libarchive-tools) are installed
+// Dockerfile pins (PYTHON_IMAGE) - into which 7-Zip (`7z`, Debian trixie's
+// package 7zip, Igor Pavlov's 7-Zip; `7zz` is bookworm's name for it) and
+// libarchive's `bsdtar` (libarchive-tools) are installed
 // at the start of the test. They are test tools in a container: nothing of
 // them is linked or shipped (open question 27).
 const toolsImage = "docker.io/library/python:3.13-slim-trixie@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f"
@@ -51,7 +52,7 @@ func TestRealToolsOpenTheArchive(t *testing.T) {
 		}
 		return code, string(text)
 	}
-	if code, out := run(t, "apt-get update -qq && apt-get install -y -qq --no-install-recommends 7zip libarchive-tools >/dev/null && 7zz i | head -3"); code != 0 {
+	if code, out := run(t, "apt-get update -qq && apt-get install -y -qq --no-install-recommends 7zip libarchive-tools >/dev/null && command -v 7z bsdtar && 7z i | head -3"); code != 0 {
 		t.Fatalf("install 7-Zip and bsdtar: %d\n%s", code, out)
 	}
 
@@ -84,15 +85,15 @@ func TestRealToolsOpenTheArchive(t *testing.T) {
 			if err := ctr.CopyToContainer(ctx, archive.Bytes(), path, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if code, out := run(t, "7zz t -p'"+oneTime+"' "+path); code != 0 || !strings.Contains(out, "Everything is Ok") {
+			if code, out := run(t, "7z t -p'"+oneTime+"' "+path); code != 0 || !strings.Contains(out, "Everything is Ok") {
 				t.Errorf("7-Zip's test: %d\n%s", code, out)
 			}
-			if code, out := run(t, "7zz l -slt "+path); code != 0 || !strings.Contains(out, "AES-256") ||
+			if code, out := run(t, "7z l -slt "+path); code != 0 || !strings.Contains(out, "AES-256") ||
 				!strings.Contains(out, "Path = "+s.name) {
 				t.Errorf("7-Zip's listing: %d\n%s", code, out)
 			}
 			for tool, extract := range map[string]string{
-				"7-Zip":  "7zz x -so -p'" + oneTime + "' " + path,
+				"7-Zip":  "7z x -so -p'" + oneTime + "' " + path,
 				"bsdtar": "bsdtar --passphrase '" + oneTime + "' -xOf " + path,
 			} {
 				code, out := run(t, "set -o pipefail; "+extract+" | sha256sum | cut -d' ' -f1")
@@ -100,7 +101,7 @@ func TestRealToolsOpenTheArchive(t *testing.T) {
 					t.Errorf("%s extracted a file whose SHA-256 is %q (exit %d), want %s", tool, strings.TrimSpace(out), code, want)
 				}
 			}
-			if code, out := run(t, "7zz t -p'7K2QD-M9X4P-HB6RT-1VZ8D' "+path); code == 0 {
+			if code, out := run(t, "7z t -p'7K2QD-M9X4P-HB6RT-1VZ8D' "+path); code == 0 {
 				t.Errorf("7-Zip opened the archive with a wrong password:\n%s", out)
 			}
 		})
