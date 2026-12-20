@@ -75,6 +75,9 @@ endif
 # The upgrade to entry schema 15 (ADR-0049) is from 0.12.0, build 456, whose
 # MetadataVersion is 14:
 #   make test-rolling ROLLING_FROM_COMMIT=c8ff36f ROLLING_TEST=TestRollingUpgradeFromSchema14ToSchema15
+# The upgrade from schema 15 to 16 (PLAN AT.15, ADR-0051) starts from the last
+# commit of Goal AS:
+#   make test-rolling ROLLING_FROM_COMMIT=eab4be3 ROLLING_TEST=TestRollingUpgradeFromSchema15ToSchema16
 ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 
