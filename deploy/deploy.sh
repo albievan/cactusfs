@@ -56,9 +56,10 @@ Actions (exactly one):
                   marker included, and of the Role (in it) and ClusterRole
                   (list nodes, services, storageclasses and
                   persistentvolumes - and pods and workloads, for an
-                  image imported into k3s; get namespaces <namespace>
-                  and kube-system) a K8S_CONTEXT bound to that
-                  namespace needs, for a cluster's administrator to create
+                  image imported into k3s; get persistentvolumes, and
+                  namespaces <namespace> and kube-system) a K8S_CONTEXT
+                  bound to that namespace needs, for a cluster's
+                  administrator to create
                   beforehand and bind to the operator (k3s, k8s)
 
 Flags:

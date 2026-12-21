@@ -904,15 +904,10 @@ docker_cli() {
 # the engine - each volume's Mountpoint (PLAN Goal AI, ADR-0042), read-only:
 # what a backup of that machine copies. On Docker Desktop, Podman machine and
 # Rancher Desktop the engine runs in a virtual machine, and the path is
-# inside it. A volume the engine does not say of is passed over.
+# inside it. A volume the engine does not say of is passed over; one whose
+# Mountpoint holds a byte that is not printable ASCII is said without it.
 docker_host_locations() {
-	_hl_vm=
-	case $TARGET in
-	ce) ;;
-	*) [ "$(uname -s 2>/dev/null)" = Linux ] && [ "$TARGET" = podman ] || _hl_vm=1 ;;
-	esac
-	_hl_ls=$(target_engine query volume ls --filter "label=$LABEL_NAME=$_s_name" --format '{{.Name}}|{{.Mountpoint}}' </dev/null 2>/dev/null) || _hl_ls=
-	_hl_ls=$(printf '%s\n' "$_hl_ls" | printable)
+	_hl_ls=$(docker_mountpoints "$_s_name")
 	_hl_i=0
 	while [ "$_hl_i" -le "$_dk_drives" ]; do
 		if [ "$_hl_i" = 0 ]; then
@@ -923,12 +918,44 @@ docker_host_locations() {
 			_hl_dir=/var/lib/cactusfs/data$_hl_i
 		fi
 		_hl_i=$((_hl_i + 1))
-		_hl_at=$(printf '%s\n' "$_hl_ls" | awk -F '|' -v v="$_hl_vol" '$1 == v { print substr($0, length($1) + 2); exit }')
-		[ -n "$_hl_at" ] || continue
-		say "data: $_hl_dir is the volume $_hl_vol, at $_hl_at on the machine of $(engine)"
+		docker_mountpoint_say "$_hl_dir" "$_hl_vol" "$_hl_ls"
 	done
-	[ -z "$_hl_vm" ] ||
-		say "data: $(engine) keeps its volumes in its own virtual machine: a backup copies them through the engine (a container that mounts them read-only, the nodes stopped) or through S3"
+	docker_engine_vm_say
+}
+
+# docker_mountpoints <name>: the volumes labelled with the deployment's name
+# and where each is on the machine of the engine, by one listing, a line
+# "<volume>|<Mountpoint>" each. A Mountpoint that holds a byte that is not
+# printable ASCII - a control character, a byte of UTF-8 - is "?": printable
+# would alter it, and an altered path is never said as where the data is
+# (PLAN AI.9). A listing that fails says nothing.
+docker_mountpoints() {
+	_mp_ls=$(target_engine query volume ls --filter "label=$LABEL_NAME=$1" --format '{{.Name}}|{{.Mountpoint}}' </dev/null 2>/dev/null) || _mp_ls=
+	printf '%s\n' "$_mp_ls" | tr -d '\r' |
+		awk -F '|' '$1 != "" { at = substr($0, length($1) + 2); if (at ~ /[^ -~]/) at = "?"; print $1 "|" at }' | printable
+}
+
+# docker_mountpoint_say <directory> <volume> <docker_mountpoints' lines>:
+# where the directory of a node is, by its volume's line; nothing for a
+# volume that is not among them.
+docker_mountpoint_say() {
+	_ms_at=$(printf '%s\n' "$3" | awk -F '|' -v v="$2" '$1 == v { print substr($0, length($1) + 2); exit }')
+	if [ "$_ms_at" = '?' ]; then
+		say "data: $1 is the volume $2, whose Mountpoint on the machine of $(engine) holds a character that is not printable ASCII: not shown (ask $(engine) for it: volume inspect $2)"
+	elif [ -n "$_ms_at" ]; then
+		say "data: $1 is the volume $2, at $_ms_at on the machine of $(engine)"
+	fi
+}
+
+# docker_engine_vm_say: on Docker Desktop, Podman machine (Podman anywhere
+# but Linux) and Rancher Desktop the engine keeps its volumes in its own
+# virtual machine, and a Mountpoint is a path inside it.
+docker_engine_vm_say() {
+	case $TARGET in
+	ce) return 0 ;;
+	podman) [ "$(uname -s 2>/dev/null)" != Linux ] || return 0 ;;
+	esac
+	say "data: $(engine) keeps its volumes in its own virtual machine: a backup copies them through the engine (a container that mounts them read-only, the nodes stopped) or through S3"
 }
 
 # docker_reach: where the deployment is reached, and where its CA and root

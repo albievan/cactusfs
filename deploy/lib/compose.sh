@@ -1028,6 +1028,7 @@ EOF
 	docker_images_replaced $_ci_old
 	compose_reach
 	say "ready: the cluster $_cp_name runs $_dk_image"
+	compose_host_locations
 	docker_admin_notice
 	if [ "$TARGET" = podman ]; then
 		say "Podman starts containers again after a reboot only through its podman-restart service, which starts those with the restart policy always - the nodes have it: systemctl --user enable podman-restart.service, and for a rootless user loginctl enable-linger \"\$USER\" (as root: systemctl enable podman-restart.service)"
@@ -1054,6 +1055,26 @@ compose_reach() {
 		say "the CA to trust: $STATE/config/s3-ca.pem"
 	fi
 	say "root credentials: $STATE/secrets/root-access-key and $STATE/secrets/root-secret-key (never printed)"
+}
+
+# compose_host_locations: where each node's directories are on the machine
+# of the engine - the Mountpoint of each of the deployment's volumes, by one
+# listing by its label (PLAN AI.9, ADR-0042 section 4), read-only, said as
+# docker_host_locations says those of one node, and that the path is
+# inside the engine's virtual machine where the engine runs in one. The
+# nodes are not told: they say what their mounts tell.
+compose_host_locations() {
+	_ch_ls=$(docker_mountpoints "$_cp_name")
+	_ch_said=
+	for _ch_node in $COMPOSE_NODES; do
+		for _ch_v in meta data1 data2; do
+			_ch_vol=${_cp_name}_$_ch_node-$_ch_v
+			printf '%s\n' "$_ch_ls" | sed 's/|.*//' | grep -qxF "$_ch_vol" || continue
+			docker_mountpoint_say "$_ch_node /var/lib/cactusfs/$_ch_v" "$_ch_vol" "$_ch_ls"
+			_ch_said=1
+		done
+	done
+	[ -z "$_ch_said" ] || docker_engine_vm_say
 }
 
 # compose_status: --status - each node's container, state, image and
@@ -1091,6 +1112,7 @@ EOF
 		[ "$_dk_ready" = 200 ] || _st_bad=1
 	done
 	say "volumes: ${_dk_labelled:-none}"
+	compose_host_locations
 	compose_reach
 	docker_cert_expiry
 	if [ -n "$_st_bad" ]; then

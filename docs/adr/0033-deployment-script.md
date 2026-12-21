@@ -717,9 +717,10 @@ never both.
 **Amended by ADR-0042 (2026-12-14):** once the pods are Ready, the script also writes the
 ConfigMap `<name>-host-locations` (field manager `cactusfs-deploy`, outside the render, so
 neither the apply nor its prune touches it) from the claims' PersistentVolumes - a
-cluster-scoped read; a user without it is told what to grant and the install goes on - and
-`--uninstall` deletes it. On Docker targets the script prints each volume's `Mountpoint`
-(§4's volumes are unchanged; the config volume gets no new file).
+cluster-scoped read, of the PersistentVolumes bound to the claims by name (`get`, PLAN
+AI.9); a user without it is told what to grant and the install goes on - and
+`--uninstall` deletes it. On Docker targets, compose clusters included, the script prints
+each volume's `Mountpoint` (§4's volumes are unchanged; the config volume gets no new file).
 
 ### 7. Namespace isolation on shared clusters
 
@@ -761,8 +762,8 @@ there. The identity it acts as is what `KUBECTL` gives it: through `ssh K3S_SSH 
 kubectl` that is cluster-admin, which can do far more than the script does - the
 boundary is the script's code, not RBAC. An operator who wants RBAC to be the boundary
 gives `K8S_CONTEXT` a context bound to a Role in the namespace, with a ClusterRole that
-only lists Services, Nodes, StorageClasses and PersistentVolumes and gets the
-namespace itself and `kube-system` by name; the namespace is then made beforehand by the cluster's
+only lists Services, Nodes, StorageClasses and PersistentVolumes, gets
+PersistentVolumes, and gets the namespace itself and `kube-system` by name; the namespace is then made beforehand by the cluster's
 administrator from the manifests `deploy.sh --print-namespace` writes - the Namespace,
 marker included, the Role and the ClusterRole - and bound to the operator's identity
 with the two commands it prints on standard error (`kubectl create rolebinding
@@ -781,6 +782,7 @@ clusterrolebinding cactusfs-deploy-<ns> --clusterrole=cactusfs-deploy-<ns>
 | ClusterRole `cactusfs-deploy-<ns>` | `""` | `nodes`, `services`, `persistentvolumes` (and `pods` when the image is imported into k3s) | | `list` (PersistentVolumes for the purge's check that none bound to the claims is left, pods for its check of the image tags still in use, PLAN 10.11) |
 | | `apps` | `statefulsets`, `deployments`, `daemonsets` (only when the image is imported into k3s) | | `list` |
 | | `batch` | `jobs`, `cronjobs` (only when the image is imported into k3s) | | `list` |
+| | `""` | `persistentvolumes` | | `get` (those bound to the claims, by name: where the data is on the servers, ADR-0042) |
 | | `storage.k8s.io` | `storageclasses` | | `list` |
 | | `""` | `namespaces` | `<ns>`, `kube-system` | `get` |
 

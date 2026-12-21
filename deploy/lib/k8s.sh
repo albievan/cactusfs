@@ -870,7 +870,8 @@ k8s_imports() {
 # (ADR-0033 section 7): a Role in the namespace for the objects it makes and
 # reads there, and a ClusterRole for its reads outside - listing Nodes,
 # StorageClasses, Services, PersistentVolumes (the purge's check of PLAN
-# 10.11) and - when the image is imported into k3s, or built in Rancher
+# 10.11), getting the PersistentVolumes bound to its claims by name (where
+# the data is on the servers, ADR-0042), and - when the image is imported into k3s, or built in Rancher
 # Desktop's engine (k8s_imports) - pods,
 # StatefulSets, Deployments, DaemonSets, Jobs and CronJobs (whether
 # anything still names an image tag a purge would remove), getting its own
@@ -899,6 +900,7 @@ k8s_rbac_yaml() {
 	else
 		printf '  - apiGroups: [""]\n    resources: [nodes, services, persistentvolumes]\n    verbs: [list]\n'
 	fi
+	printf '  - apiGroups: [""]\n    resources: [persistentvolumes]\n    verbs: [get]\n'
 	printf '  - apiGroups: [storage.k8s.io]\n    resources: [storageclasses]\n    verbs: [list]\n'
 	printf '  - apiGroups: [""]\n    resources: [namespaces]\n    resourceNames: [%s, kube-system]\n    verbs: [get]\n' "$_k_ns"
 }
@@ -1969,14 +1971,18 @@ k8s_upgrade() {
 # its ID holding a line for its metadata directory and one for each drive -
 # the directory in the pod, the Kubernetes node its pod runs on, and the
 # directory on that node, the hostPath or local path of the claim's
-# PersistentVolume. The nodes read it at every question of their settings
-# (--host-locations-file); the chart mounts it, optional, and renders none,
-# so the apply never overwrites it. A claim on another kind of volume (CSI:
-# no directory on a server) is left out and said; a cluster whose
-# PersistentVolumes this user may not read is said, and the nodes then say
-# what their mounts tell - the install goes on. _k8_locations holds the
-# lines "<node ID> <directory> <server>:<path>". With "show" (--status) it
-# writes nothing and only says where the data is.
+# PersistentVolume. Only the PersistentVolumes bound to the claims are read,
+# by name (get, PLAN AI.9). The nodes read it at every question of their
+# settings (--host-locations-file); the chart mounts it, optional, and
+# renders none, so the apply never overwrites it. A claim on another kind of
+# volume (CSI: no directory on a server) is left out and said; so is one
+# whose path holds a byte that is not printable ASCII - a control character
+# (an escape of kubectl's JSON) or a byte of UTF-8 - which printable would
+# alter: an altered path is never written as where the data is. A user who
+# may not read those PersistentVolumes is told what to grant, and the nodes
+# then say what their mounts tell - the install goes on. _k8_locations
+# holds the lines "<node ID> <directory> <server>:<path>". With "show"
+# (--status) it writes nothing and only says where the data is.
 k8s_host_locations() {
 	_k8_locations=
 	if [ "$DRY_RUN" = 1 ] && [ "${1:-}" != show ]; then
@@ -1987,24 +1993,72 @@ k8s_host_locations() {
 		say "host locations: listing the claims of $_k8_name failed (kubectl's message is above); the nodes say what their mounts tell"
 		return 0
 	}
-	_k_hl_pv=$(k8s_cmd query get persistentvolumes -o json </dev/null) || {
-		say "host locations: this user may not read the cluster's PersistentVolumes (grant get and list on persistentvolumes to see where the data is on the servers); the nodes say what their mounts tell"
-		return 0
-	}
-	_k_hl_pods=$(k8s_cmd query get pods -n "$_k8_ns" -l "$_k8_sel" -o json </dev/null) || {
-		say "host locations: listing the pods of $_k8_name failed (kubectl's message is above); the nodes say what their mounts tell"
-		return 0
-	}
 	_k_hl_w=$(mktemp -d "${TMPDIR:-/tmp}/cactusfs-hostloc.XXXXXX") || fail "making a working directory failed"
 	printf '%s\n' "$_k_hl_pvc" | printable | k8s_flat | k8s_items .metadata.name .spec.volumeName >"$_k_hl_w/claims"
-	printf '%s\n' "$_k_hl_pv" | printable | k8s_flat | k8s_items .metadata.name .spec.hostPath.path .spec.local.path >"$_k_hl_w/volumes"
+	# The names of the volumes bound to the claims, as Kubernetes names an
+	# object (a word kubectl can never read as an option).
+	_k_hl_names=$(sed 's/^[^|]*|//' "$_k_hl_w/claims" | grep -E '^[a-z0-9][a-z0-9.-]*$' | LC_ALL=C sort -u | tr '\n' ' ')
+	: >"$_k_hl_w/volumes"
+	if [ -n "$_k_hl_names" ]; then
+		# shellcheck disable=SC2086 # object names, without spaces
+		# A volume deleted meanwhile is left out of the answer, not an error
+		# that would hide the others: its claim is said below.
+		_k_hl_pv=$(k8s_cmd query get persistentvolumes $_k_hl_names --ignore-not-found -o json </dev/null) || {
+			say "host locations: reading the PersistentVolumes bound to the claims of $_k8_name failed (kubectl's message is above): a user who may not read them needs get on persistentvolumes (the ClusterRole of --print-namespace grants it) to see where the data is on the servers; the nodes say what their mounts tell"
+			rm -rf "$_k_hl_w"
+			return 0
+		}
+		# kubectl prints one object for one name, a List for more. The paths
+		# are judged before printable: "!" for one it would alter, or that
+		# holds a control character as an escape.
+		printf '%s\n' "$_k_hl_pv" | tr -d '\r' | k8s_flat | awk -F '\t' '
+			{ l[NR] = $0 }
+			$1 == ".kind" && $2 == "List" { list = 1 }
+			END { for (i = 1; i <= NR; i++) print (list ? "" : ".items[0]") l[i] }' >"$_k_hl_w/pv"
+		k8s_items .metadata.name .spec.hostPath.path <"$_k_hl_w/pv" >"$_k_hl_w/hostpath"
+		k8s_items .metadata.name .spec.local.path <"$_k_hl_w/pv" >"$_k_hl_w/local"
+		awk '
+			# A byte outside printable ASCII, or an escape of JSON for
+			# anything but a quote, a backslash, a slash or a printable
+			# character (Go escapes <, > and & as \u003c, \u003e, \u0026).
+			function bad(s,   i, c, h) {
+				if (s ~ /[^ -~]/) return 1
+				for (i = 1; i <= length(s); i++) {
+					if (substr(s, i, 1) != "\\") continue
+					c = substr(s, i + 1, 1)
+					if (c == "\\" || c == "\"" || c == "/") { i++; continue }
+					if (c != "u") return 1
+					h = tolower(substr(s, i + 2, 4))
+					if (h !~ /^00[2-7][0-9a-f]$/ || h == "007f") return 1
+					i += 5
+				}
+				return 0
+			}
+			{ name = $0; sub(/\|.*/, "", name); at = substr($0, length(name) + 2) }
+			FILENAME ~ /hostpath$/ { if (!(name in seen)) { seen[name] = 1; order[++n] = name }; hp[name] = at; next }
+			{ lp[name] = at }
+			END {
+				for (i = 1; i <= n; i++) {
+					p = (hp[order[i]] != "") ? hp[order[i]] : lp[order[i]]
+					if (p != "" && bad(p)) p = "!"
+					print order[i] "|" p
+				}
+			}' "$_k_hl_w/hostpath" "$_k_hl_w/local" | printable >"$_k_hl_w/volumes"
+	fi
+	_k_hl_pods=$(k8s_cmd query get pods -n "$_k8_ns" -l "$_k8_sel" -o json </dev/null) || {
+		say "host locations: listing the pods of $_k8_name failed (kubectl's message is above); the nodes say what their mounts tell"
+		rm -rf "$_k_hl_w"
+		return 0
+	}
 	printf '%s\n' "$_k_hl_pods" | printable | k8s_flat | k8s_items .metadata.name .spec.nodeName >"$_k_hl_w/pods"
 	k8s_node_ids >"$_k_hl_w/ids"
-	# One line a directory: "<node ID>\t<directory>\t<server>\t<path>", and
-	# "-" for the path of a claim whose volume has no directory on a node.
+	# One line a directory: "<node ID>\t<directory>\t<server>\t<path>\t<volume>",
+	# the path "-" for a claim whose volume has no directory on a node, "?"
+	# for one not bound, "!" for a path left out (above), "x" for a volume
+	# that was not found.
 	awk -F '|' -v drives="$(setting DRIVES)" -v mode="$_k8_mode" '
 		FILENAME ~ /claims$/ { vol[$1] = $2; next }
-		FILENAME ~ /volumes$/ { path[$1] = ($2 != "" ? $2 : $3); next }
+		FILENAME ~ /volumes$/ { path[$1] = substr($0, length($1) + 2); next }
 		FILENAME ~ /pods$/ { node[$1] = $2; next }
 		FILENAME ~ /ids$/ {
 			id = $0
@@ -2018,16 +2072,16 @@ k8s_host_locations() {
 			v = vol[c]
 			# Not bound yet: "?"; bound to a volume with no directory on a
 			# node (CSI): "-". A pod not scheduled yet has no node: "-".
-			p = (v == "") ? "?" : ((v in path && path[v] != "") ? path[v] : "-")
+			p = (v == "") ? "?" : (!(v in path) ? "x" : (path[v] != "" ? path[v] : "-"))
 			at = node[id "-0"]
-			printf "%s\t%s\t%s\t%s\n", id, dir, (at == "" ? "-" : at), p
+			printf "%s\t%s\t%s\t%s\t%s\n", id, dir, (at == "" ? "-" : at), p, v
 		}' "$_k_hl_w/claims" "$_k_hl_w/volumes" "$_k_hl_w/pods" "$_k_hl_w/ids" >"$_k_hl_w/lines"
 	# The ConfigMap, as JSON: a key a node, its lines its value.
 	awk -F '\t' -v name="$_k8_name-host-locations" -v inst="$_k8_name" -v deploy="$LABEL_NAME" '
 		function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
 		# The server and the path come from kubectl as JSON has them, escaped
 		# already (k8s_flat keeps the escapes); the directory is made here.
-		$4 != "-" && $4 != "?" { data[$1] = data[$1] esc($2) "\\t" $3 "\\t" $4 "\\n"; if (!($1 in seen)) { seen[$1] = 1; order[++n] = $1 } }
+		$4 != "-" && $4 != "?" && $4 != "!" && $4 != "x" { data[$1] = data[$1] esc($2) "\\t" $3 "\\t" $4 "\\n"; if (!($1 in seen)) { seen[$1] = 1; order[++n] = $1 } }
 		END {
 			printf "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"%s\",\"labels\":{\"app.kubernetes.io/instance\":\"%s\",\"app.kubernetes.io/managed-by\":\"cactusfs-deploy\",\"%s\":\"%s\"}},\"data\":{", esc(name), esc(inst), esc(deploy), esc(inst)
 			for (i = 1; i <= n; i++) printf "%s\"%s\":\"# where this node'"'"'s directories are on its server: directory, server, path (deploy/deploy.sh)\\n%s\"", (i > 1 ? "," : ""), esc(order[i]), data[order[i]]
@@ -2051,8 +2105,12 @@ k8s_host_locations() {
 	else
 		say "host locations: written to the ConfigMap $_k8_name-host-locations; the nodes show them within a minute (Settings > CactusFS Nodes > Mapping)"
 	fi
-	while IFS="$(printf '\t')" read -r _k_hl_id _k_hl_dir _k_hl_server _k_hl_path; do
-		if [ "$_k_hl_path" = '?' ]; then
+	while IFS="$(printf '\t')" read -r _k_hl_id _k_hl_dir _k_hl_server _k_hl_path _k_hl_vol; do
+		if [ "$_k_hl_path" = '!' ]; then
+			say "data: $_k_hl_id $_k_hl_dir is on the PersistentVolume $_k_hl_vol, whose path holds a character that is not printable ASCII (a control character or a byte of UTF-8): left out of the ConfigMap, never written altered; the node says what its mounts tell"
+		elif [ "$_k_hl_path" = x ]; then
+			say "data: $_k_hl_id $_k_hl_dir is on the PersistentVolume $_k_hl_vol, which was not found (deleted, or a claim that is Lost); the node says what its mounts tell"
+		elif [ "$_k_hl_path" = '?' ]; then
 			say "data: $_k_hl_id $_k_hl_dir is on a claim not bound to a volume yet"
 		elif [ "$_k_hl_path" = - ]; then
 			say "data: $_k_hl_id $_k_hl_dir is on a volume with no directory on a server (a CSI volume): back it up by a snapshot of the volume, or through S3"

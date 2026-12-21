@@ -943,6 +943,92 @@ func TestComposeStatus(t *testing.T) {
 	})
 }
 
+// TestComposeHostLocations: after an install and in --status a compose
+// cluster says where each node's volumes are on the machine of the engine -
+// their Mountpoint, by one listing by the deployment's label (PLAN AI.9,
+// ADR-0042 section 4) - and, for an engine in a virtual machine, that the
+// path is inside it. A Mountpoint holding a byte that is not printable ASCII
+// is not shown altered. The nodes are not told: nothing of it goes into the
+// override.
+func TestComposeHostLocations(t *testing.T) {
+	t.Parallel()
+	const odd = "cactusfs_node3-data2"
+	located := func(tool string) rule {
+		var out strings.Builder
+		for _, n := range composeNodes {
+			for _, v := range []string{"meta", "data1", "data2"} {
+				name := "cactusfs_" + n + "-" + v
+				at := "/var/lib/docker/volumes/" + name + "/_data"
+				if name == odd {
+					at = "/srv/d\xc3\xa9p\x01t/" + name
+				}
+				out.WriteString(name + "|" + at + "\n")
+			}
+		}
+		out.WriteString("cactusfs-config|/var/lib/docker/volumes/cactusfs-config/_data\n")
+		return rule{Tool: tool, Contains: []string{"volume", "ls", byLabel, "{{.Name}}|{{.Mountpoint}}"}, Stdout: out.String()}
+	}
+	check := func(t *testing.T, res result, e dockerEngine, code int) {
+		t.Helper()
+		var want []string
+		for _, n := range composeNodes {
+			for _, v := range []string{"meta", "data1", "data2"} {
+				name := "cactusfs_" + n + "-" + v
+				if name == odd {
+					continue
+				}
+				want = append(want, "data: "+n+" /var/lib/cactusfs/"+v+" is the volume "+name+", at /var/lib/docker/volumes/"+name+"/_data on the machine of ")
+			}
+		}
+		want = append(want, "data: node3 /var/lib/cactusfs/data2 is the volume "+odd+", whose Mountpoint on the machine of ",
+			"holds a character that is not printable ASCII: not shown")
+		res.want(t, code, want...)
+		if strings.Contains(res.output(), "/srv/d") {
+			t.Errorf("an altered Mountpoint was said:\n%s", res.output())
+		}
+		if strings.Contains(res.output(), "cactusfs-config, at") {
+			t.Errorf("the config volume was said as a node's directory:\n%s", res.output())
+		}
+		vm := e.target == "dd" || (e.target == "podman" && runtime.GOOS != "linux")
+		if said := strings.Contains(res.output(), "keeps its volumes in its own virtual machine"); said != vm {
+			t.Errorf("%s: the virtual machine said %v, want %v:\n%s", e.target, said, vm, res.output())
+		}
+		asked := 0
+		for _, c := range res.calls {
+			if slices.Contains(c.Args, "{{.Name}}|{{.Mountpoint}}") {
+				asked++
+				if !slices.Contains(c.Args, byLabel) {
+					t.Errorf("the Mountpoints were not asked by the deployment's label: %q", c.Args)
+				}
+			}
+		}
+		if asked != 1 {
+			t.Errorf("the Mountpoints were asked %d times, want once", asked)
+		}
+	}
+	eachShell(t, func(t *testing.T, r *rig) {
+		for _, e := range dockerEngines {
+			t.Run(e.target, func(t *testing.T) {
+				t.Parallel()
+				r := secretsRig(t, r.fresh(t))
+				r.rules(append([]rule{located(e.tool)}, clusterState{e: e, devInit: devInitOutput()}.rules(t)...)...)
+				res := clusterRun(r, e, clusterEnv, "--install")
+				check(t, res, e, 0)
+				override := read(t, filepath.Join(r.stateOf(e.targetID), "compose", "override.yaml"))
+				if strings.Contains(override, "HOST_LOCATIONS") {
+					t.Errorf("the nodes were told where their volumes are (ADR-0042 section 4):\n%s", override)
+				}
+
+				st := clone(t, r)
+				st.rules(append([]rule{located(e.tool)}, runningCluster(t, e, r.stateOf(e.targetID), nodeImage).rules(t)...)...)
+				res = clusterRun(st, e, clusterEnv, "--status")
+				check(t, res, e, 0)
+				noChange(t, res)
+			})
+		}
+	})
+}
+
 // TestComposeUninstall: --uninstall stops and removes the deployment's
 // containers and its network, by its label, and keeps every volume, the
 // entry and compose's files.

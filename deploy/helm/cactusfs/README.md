@@ -619,7 +619,8 @@ Each node mounts the ConfigMap `<fullname>-host-locations` (optional; the chart 
 none) at `/etc/cactusfs/host-locations` and reads its own key - its node ID - as lines of
 `directory<TAB>server<TAB>path` (ADR-0042): where its directories are on the Kubernetes
 node, shown in the console's Mapping. `deploy/deploy.sh` writes it from the claims'
-PersistentVolumes. A Helm user can write it by hand, for example for the node
+PersistentVolumes, read by name (`get persistentvolumes`), and leaves out a path that holds
+a character that is not printable ASCII. A Helm user can write it by hand, for example for the node
 `cactusfs-node-0` of a release `cactusfs`:
 
 ```sh

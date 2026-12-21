@@ -35,14 +35,22 @@ PersistentVolume's `hostPath` or `local` path), or the container engine (the vol
    optional, and renders none. `deploy/deploy.sh` writes it once the pods are Ready, from
    the claims' PersistentVolumes (`spec.hostPath.path`, `spec.local.path`) and the node each
    pod runs on; a claim on a CSI volume has no directory on a server and is said instead.
-   `--status` prints the mapping; `--uninstall` deletes the ConfigMap. A user who may not
-   read PersistentVolumes is told what to grant, and the install goes on.
-4. **Docker, CE, Podman, Rancher Desktop.** `deploy/deploy.sh` prints each volume's
-   `Mountpoint` after an install and in `--status`, and that on Docker Desktop, Podman
-   machine and Rancher Desktop it is inside the engine's virtual machine. It does not yet
-   tell the node (putting a file into the config volume changes the custody of ADR-0033
-   §3): the node says what its mounts tell - for a named volume, the device and
-   `…/volumes/<name>/_data` on it. Compose clusters likewise (open).
+   Only the PersistentVolumes bound to the claims are read, by name (`get`, never a list of
+   the cluster's); a path that holds a byte that is not printable ASCII - a control
+   character, which kubectl's JSON carries as an escape, or a byte of UTF-8 - is said and
+   left out, never written altered; a volume not found (deleted meanwhile, a Lost claim) is
+   said for its claim alone (`--ignore-not-found`). `--status` prints the mapping; `--uninstall` deletes
+   the ConfigMap. A user who may not read those PersistentVolumes is told what to grant
+   (`get` on `persistentvolumes`, in the ClusterRole of `--print-namespace`), and the
+   install goes on.
+4. **Docker, CE, Podman, Rancher Desktop, and compose clusters on them.**
+   `deploy/deploy.sh` prints each volume's `Mountpoint` after an install and in `--status`
+   - for a compose cluster each node's three volumes, by one listing by the deployment's
+   label - and that on Docker Desktop, Podman machine and Rancher Desktop it is inside the
+   engine's virtual machine. A `Mountpoint` that holds a byte that is not printable ASCII
+   is not shown. It does not tell the nodes (putting a file into the config volume changes
+   the custody of ADR-0033 §3): a node says what its mounts tell - for a named volume, the
+   device and `…/volumes/<name>/_data` on it.
 5. **Shown** in Settings > Platform > CactusFS Nodes, a Mapping section below Storage, and
    at `GET /api/v1/settings`, to a caller allowed `admin:GetSettings`. Never in a metric, a
    span or a log line. The node never opens a told path.
