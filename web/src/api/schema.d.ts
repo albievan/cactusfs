@@ -2751,7 +2751,7 @@ export interface components {
         };
         /**
          * @description Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
-         *     passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+         *     passwords, a sender who may no longer send the object, or the file sent deleted; `failed`: the package could not be made or
          *     the emails could not be sent.
          * @enum {string}
          */
@@ -2783,8 +2783,8 @@ export interface components {
             /** @description The recipient's email address. */
             destination_email: string;
             status: components["schemas"]["EmailShareStatus"];
-            /** @enum {string} */
-            void_reason?: "wrong-passwords" | "sender-not-allowed";
+            /** @description Why a voided share was voided: `wrong-passwords` - too many wrong one-time passwords; `sender-not-allowed` - the sender was disabled or may no longer send the file; `source-deleted` - the file sent was deleted before the download (since 0.15.0). More reasons may be added; a client shows one it does not know as it is. */
+            void_reason?: string;
             /** @description How many wrong one-time passwords were given. */
             otp_failures?: number;
             /**

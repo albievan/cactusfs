@@ -241,6 +241,11 @@ type PutInput struct {
 	// then (object.Version.IfAbsent): a transformation's copy, which is
 	// written once (ADR-0044). Only this package sets it.
 	ifAbsent bool
+
+	// lineageTag is the key of the one tag the store sets as lineage - a
+	// transformation's original_filename - which asks for no
+	// s3:PutObjectTagging (admitTags). Only this package sets it.
+	lineageTag string
 }
 
 // Put stores an object and returns its committed version. The order is the
@@ -295,7 +300,7 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 	if err := s.admit(ctx, principal, resource, in.UserMetadata, in.Lock); err != nil {
 		return object.Version{}, err
 	}
-	tags, err := s.admitTags(ctx, principal, resource, tags)
+	tags, err := s.admitTags(ctx, principal, resource, tags, in.lineageTag)
 	if err != nil {
 		return object.Version{}, err
 	}
@@ -1064,6 +1069,48 @@ func (s *ObjectService) head(ctx context.Context, principal iam.Principal, bucke
 		return object.Version{}, fmt.Errorf("%w: version %s of %s/%s is a delete marker", domain.ErrMethodNotAllowed, ref, bucketName, key)
 	}
 	return version, nil
+}
+
+// sourcePresent reports whether a version sent by email is still there: the
+// version itself, and its key, whose newest version is no delete marker
+// (open question 115). The version "null" of a bucket that keeps no
+// versions is replaced by every write to its key: it is the one sent only
+// when it was committed no later than pinnedAt - the share's SentAt, by
+// which its package was read - so a file deleted and stored again, or
+// overwritten, is gone. Clocks of nodes that differ blur that line by
+// their skew. It
+// authorizes nothing: the receive service has judged the sender's rights
+// before it asks. A lookup that fails for another reason than absence is
+// an error, and decides nothing.
+func (s *ObjectService) sourcePresent(ctx context.Context, bucketName, key, versionID string, pinnedAt time.Time) (bool, error) {
+	ref, err := object.ParseVersionRef(versionID)
+	if err != nil {
+		return false, err
+	}
+	absent := func(err error) bool {
+		return errors.Is(err, domain.ErrBucketNotFound) || errors.Is(err, domain.ErrObjectNotFound) || errors.Is(err, domain.ErrVersionNotFound)
+	}
+	newest, err := s.index.GetObject(ctx, bucketName, key)
+	switch {
+	case absent(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	case newest.DeleteMarker:
+		return false, nil
+	}
+	version, err := s.index.GetVersion(ctx, bucketName, key, ref)
+	switch {
+	case absent(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	case version.DeleteMarker:
+		return false, nil
+	case ref.Null && version.ModifiedAt.After(pinnedAt):
+		return false, nil
+	}
+	return true, nil
 }
 
 // LockInput names the version whose lock is read or changed.

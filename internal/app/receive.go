@@ -163,7 +163,9 @@ type Ticket struct {
 // (domain.ErrShareGone); the password - a wrong one is counted through the
 // store, the fifth voids the link, and is domain.ErrAccessDenied; the
 // sender, who must still be enabled and allowed to send the object, or the
-// link is voided (domain.ErrShareGone); the share principal, which the
+// link is voided (domain.ErrShareGone); the file sent, whose version and
+// key must still be there, or the link is voided (domain.ErrShareGone,
+// open question 115); the share principal, which the
 // authorizer must allow share:Receive; and the claim through Raft, which a
 // download in progress refuses (domain.ErrShareClaimed). Every attempt is
 // audited with its address; no secret is.
@@ -196,6 +198,24 @@ func (s *ReceiveService) Claim(ctx context.Context, token, otp string, session i
 			map[string]string{"reason": "the sender may no longer send the file: the link is voided"})
 		if voided, verr := s.cfg.Shares.VoidShare(ctx, found.ID, share.VoidSenderNotAllowed, record); verr == nil {
 			s.cfg.Objects.DiscardPackage(ctx, voided.Extent)
+		} else {
+			// The record went with the entry that was not made.
+			refused("the sender may no longer send the file; the link could not be voided: " + errorKind(verr))
+		}
+		return Ticket{}, fmt.Errorf("receive.Claim: %w: the link no longer works", domain.ErrShareGone)
+	}
+	present, err := s.cfg.Objects.sourcePresent(ctx, found.Object.Bucket, found.Object.Key, found.Object.VersionID, found.SentAt)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("receive.Claim: %w", err)
+	}
+	if !present {
+		record := s.cfg.Auditor.Record(principal, ActionClaimShare, resource, audit.Failed,
+			map[string]string{"reason": "the file sent was deleted: the link is voided"})
+		if voided, verr := s.cfg.Shares.VoidShare(ctx, found.ID, share.VoidSourceDeleted, record); verr == nil {
+			s.cfg.Objects.DiscardPackage(ctx, voided.Extent)
+		} else {
+			// The record went with the entry that was not made.
+			refused("the file sent was deleted; the link could not be voided: " + errorKind(verr))
 		}
 		return Ticket{}, fmt.Errorf("receive.Claim: %w: the link no longer works", domain.ErrShareGone)
 	}

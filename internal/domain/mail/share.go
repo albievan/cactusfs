@@ -20,7 +20,7 @@ import (
 // indexed or scanned for links never carries both. Each is branded - the
 // mark inline, the name and tagline as text, the product's version in the
 // footer - and has a text part and an HTML part that say the same. Every word
-// is fixed here but the sender's user name and the file's name and sizes,
+// is fixed here but the sender's user name and address, the file's name and sizes,
 // which are validated and escaped, and - in the link's message alone - the
 // message the sender wrote (Albie, 2026-12-20): bounded plain text, escaped,
 // never made a link here, and shown as a quotation under the sender's name,
@@ -82,6 +82,10 @@ func validateFileName(name string) error {
 type ShareFacts struct {
 	// Sender is the user name of who sent the file.
 	Sender string
+	// SenderEmail is the sender's address, shown beside their name in both
+	// messages (Albie, 2026-12-21, open question 117) so that the recipient
+	// knows who it is from; empty shows the name alone.
+	SenderEmail string
 	// FileName is the object's name: the last segment of its key.
 	FileName string
 	// ArchiveName is the package's file name (share.ArchiveFileName).
@@ -102,6 +106,11 @@ type ShareFacts struct {
 func (f ShareFacts) validate() error {
 	if err := iam.ValidateName(f.Sender); err != nil {
 		return err
+	}
+	if f.SenderEmail != "" {
+		if err := iam.ValidateEmail(f.SenderEmail); err != nil {
+			return err
+		}
 	}
 	if err := validateFileName(f.FileName); err != nil {
 		return err
@@ -212,7 +221,7 @@ func ShareLinkMessage(s Settings, b Brand, to, token string, f ShareFacts, messa
 	link := strings.TrimRight(s.ConsoleURL, "/") + "/#/receive?token=" + token
 	until := untilText(f)
 	text := []string{
-		f.Sender + " sent you a file with " + b.Product + ".",
+		f.from() + " sent you a file with " + b.Product + ".",
 		"",
 	}
 	if f.Message != "" {
@@ -236,7 +245,7 @@ func ShareLinkMessage(s Settings, b Brand, to, token string, f ShareFacts, messa
 		"",
 		ToolsSentence,
 		"",
-		"If you did not expect a file from "+f.Sender+", do not open the link.",
+		"If you did not expect a file from "+f.from()+", do not open the link.",
 	)
 	return render(b, branded{
 		from: s.From, to: to, subject: f.Sender + " sent you " + f.FileName + " with " + b.Product, messageID: messageID, now: now,
@@ -255,7 +264,7 @@ func ShareLinkMessage(s Settings, b Brand, to, token string, f ShareFacts, messa
 			{Text: OneDownloadSentence + " It expires " + until + "."},
 			{Text: "A one-time password comes in a second email. " + SamePasswordSentence, Strong: true},
 			{Text: ToolsSentence},
-			{Text: "If you did not expect a file from " + f.Sender + ", do not open the link.", Small: true},
+			{Text: "If you did not expect a file from " + f.from() + ", do not open the link.", Small: true},
 		},
 	})
 }
@@ -275,7 +284,7 @@ func SharePasswordMessage(s Settings, b Brand, to, otp string, f ShareFacts, mes
 	}
 	until := untilText(f)
 	text := []string{
-		"Here is the one-time password for the file " + f.FileName + " that " + f.Sender + " sent you",
+		"Here is the one-time password for the file " + f.FileName + " that " + f.from() + " sent you",
 		"with " + b.Product + ":",
 		"",
 		"    " + otp,
@@ -294,7 +303,7 @@ func SharePasswordMessage(s Settings, b Brand, to, otp string, f ShareFacts, mes
 	}, text, page{
 		Heading: "Your one-time password",
 		Lines: []line{
-			{Text: "Here is the one-time password for the file " + f.FileName + " that " + f.Sender + " sent you with " + b.Product + ":"},
+			{Text: "Here is the one-time password for the file " + f.FileName + " that " + f.from() + " sent you with " + b.Product + ":"},
 			{Code: otp},
 			{Text: SamePasswordSentence, Strong: true},
 			{Text: "Type it as it is shown, with its dashes, when your ZIP tool asks for the password."},
@@ -303,6 +312,15 @@ func SharePasswordMessage(s Settings, b Brand, to, otp string, f ShareFacts, mes
 			{Text: "Keep this password to yourself; anyone who has it and the link can download the file once.", Small: true},
 		},
 	})
+}
+
+// from names the sender: their user name, and their address in brackets
+// when it is known.
+func (f ShareFacts) from() string {
+	if f.SenderEmail == "" {
+		return f.Sender
+	}
+	return f.Sender + " (" + f.SenderEmail + ")"
 }
 
 // messageFrom introduces what a sender wrote.

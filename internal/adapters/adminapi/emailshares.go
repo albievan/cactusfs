@@ -98,7 +98,7 @@ func emailShareOf(s share.Share) api.EmailShare {
 		out.ArchiveSize = &s.ArchiveSize
 	}
 	if s.VoidReason != "" {
-		reason := api.EmailShareVoidReason(s.VoidReason)
+		reason := s.VoidReason
 		out.VoidReason = &reason
 	}
 	if s.OTPFailures > 0 {

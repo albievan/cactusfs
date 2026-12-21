@@ -1045,7 +1045,10 @@ func (e *TransformExecutor) finish(ctx context.Context, p transformPrepared, n u
 				ContentLanguage: source.ContentLanguage, CacheControl: source.CacheControl, UserMetadata: metadata,
 				// The name before the transformation renamed it (Albie,
 				// 2026-12-20, PLAN Goal AW), beside the source's own tags.
-				Tags: []object.Tag{{Key: bucket.TagOriginalFilename, Value: bucket.OriginalFilenameTag(in.Key)}},
+				// It is lineage, as the metadata above is: the owner
+				// need not be allowed to tag (open question 121).
+				Tags:       []object.Tag{{Key: bucket.TagOriginalFilename, Value: bucket.OriginalFilenameTag(in.Key)}},
+				lineageTag: bucket.TagOriginalFilename,
 			}, nil
 		})
 	switch {

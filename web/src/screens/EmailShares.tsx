@@ -338,7 +338,10 @@ function ShareTable({ shares, busy, onRevoke }: ShareTableProps) {
             <td data-label="Status" className="text-nowrap">
               <span className={`badge ${STATUS_BADGES[share.status]}`}>{STATUS_LABELS[share.status]}</span>
               {share.void_reason === undefined ? null : (
-                <span className="d-block text-body-secondary small">{VOID_REASONS[share.void_reason]}</span>
+                <span className="d-block text-body-secondary small">{
+                    // A reason of a later release is shown as the server names it.
+                    (VOID_REASONS as Partial<Record<string, string>>)[share.void_reason] ?? share.void_reason
+                  }</span>
               )}
               {share.otp_failures === undefined ? null : (
                 <span className="d-block text-body-secondary small">

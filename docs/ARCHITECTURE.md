@@ -1500,7 +1500,8 @@ four at a time.
   `cactusfs-source-name`, `cactusfs-sequence` in its user metadata - as an ordinary
   write with `IfAbsent`, under a fresh data ID each attempt. It also carries the tag
   `original_filename` (`bucket.OriginalFilenameTag`, PLAN Goal AW, ADR-0052), beside
-  the source's tags. The outcome is `copied`,
+  the source's tags: lineage, which alone asks for no `s3:PutObjectTagging`
+  (`PutInput.lineageTag`, Goal AX). The outcome is `copied`,
   `already` (the key holds an object) or `skipped` with a fixed reason (`no_match`,
   `owner_gone`, `access_denied`, `no_target_bucket`, `no_target_sub_bucket`,
   `sub_bucket_too_deep`, `quota`, `too_large` (over the owner's upload limit,

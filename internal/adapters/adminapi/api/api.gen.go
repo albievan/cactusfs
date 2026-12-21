@@ -213,24 +213,6 @@ func (e DriveState) Valid() bool {
 	}
 }
 
-// Defines values for EmailShareVoidReason.
-const (
-	SenderNotAllowed EmailShareVoidReason = "sender-not-allowed"
-	WrongPasswords   EmailShareVoidReason = "wrong-passwords"
-)
-
-// Valid indicates whether the value is a known member of the EmailShareVoidReason enum.
-func (e EmailShareVoidReason) Valid() bool {
-	switch e {
-	case SenderNotAllowed:
-		return true
-	case WrongPasswords:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for EmailShareStatus.
 const (
 	EmailShareStatusDownloaded EmailShareStatus = "downloaded"
@@ -1853,15 +1835,14 @@ type EmailShare struct {
 	Size        int64      `json:"size"`
 
 	// Status Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
-	// passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+	// passwords, a sender who may no longer send the object, or the file sent deleted; `failed`: the package could not be made or
 	// the emails could not be sent.
-	Status     EmailShareStatus      `json:"status"`
-	VersionId  string                `json:"version_id"`
-	VoidReason *EmailShareVoidReason `json:"void_reason,omitempty"`
-}
+	Status    EmailShareStatus `json:"status"`
+	VersionId string           `json:"version_id"`
 
-// EmailShareVoidReason defines model for EmailShare.VoidReason.
-type EmailShareVoidReason string
+	// VoidReason Why a voided share was voided: `wrong-passwords` - too many wrong one-time passwords; `sender-not-allowed` - the sender was disabled or may no longer send the file; `source-deleted` - the file sent was deleted before the download (since 0.15.0). More reasons may be added; a client shows one it does not know as it is.
+	VoidReason *string `json:"void_reason,omitempty"`
+}
 
 // EmailShareCodeIssued defines model for EmailShareCodeIssued.
 type EmailShareCodeIssued struct {
@@ -1908,7 +1889,7 @@ type EmailShareSend struct {
 }
 
 // EmailShareStatus Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
-// passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+// passwords, a sender who may no longer send the object, or the file sent deleted; `failed`: the package could not be made or
 // the emails could not be sent.
 type EmailShareStatus string
 
@@ -2739,7 +2720,7 @@ type ReceiveFacts struct {
 	Size        int64     `json:"size"`
 
 	// Status Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
-	// passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+	// passwords, a sender who may no longer send the object, or the file sent deleted; `failed`: the package could not be made or
 	// the emails could not be sent.
 	Status EmailShareStatus `json:"status"`
 }

@@ -13,7 +13,7 @@ Content-Type: multipart/alternative; boundary="=_cactusfs_alternative_11a7"
 Content-Transfer-Encoding: quoted-printable
 Content-Type: text/plain; charset=utf-8
 
-alice sent you a file with CactusFS.
+alice (alice@example.com) sent you a file with CactusFS.
 
 File:    Report (final) =C3=A9t=C3=A9.pdf, 1.4 MiB (1,468,006 bytes)
 Package: Report_final_t.pdf.zip, 1.1 MiB (1,203,004 bytes), a ZIP file encr=
@@ -34,7 +34,8 @@ To open the ZIP file you need a tool that reads AES-encrypted ZIP files: 7-=
 Zip on Windows and Linux, or Keka or The Unarchiver on macOS. The zip suppo=
 rt built into Windows cannot open it.
 
-If you did not expect a file from alice, do not open the link.
+If you did not expect a file from alice (alice@example.com), do not open th=
+e link.
 
 --=20
 CactusFS 0.13.0 - Secure object storage
@@ -112,7 +113,8 @@ ZIP file you need a tool that reads AES-encrypted ZIP files: 7-Zip on Windo=
 ws and Linux, or Keka or The Unarchiver on macOS. The zip support built int=
 o Windows cannot open it.</p>
 <p style=3D"margin:0 0 16px 0;font-size:13px;line-height:1.5;color:#555555;=
-">If you did not expect a file from alice, do not open the link.</p>
+">If you did not expect a file from alice (alice@example.com), do not open =
+the link.</p>
 </td></tr>
 <tr><td style=3D"padding:16px 24px;border-top:1px solid #D9C39A;font-size:1=
 2px;color:#555555;">CactusFS 0.13.0 &middot; Secure object storage</td></tr=

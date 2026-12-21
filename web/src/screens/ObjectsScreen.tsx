@@ -43,6 +43,7 @@ import { BucketDetails, useBucketFacts } from './BucketDetails';
 import { NewSubBucket } from './SubBuckets';
 import { REPLICATION_STATUS_HINTS } from './BucketReplication';
 import { DeleteAll } from './DeleteAll';
+import { DeleteSelected } from './DeleteSelected';
 import { READ_AS, searchPage } from './searchPage';
 import { ObjectTags } from './ObjectTags';
 import { UploadTags } from './UploadTags';
@@ -791,11 +792,13 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                 <span className="toolbar-count" aria-live="polite">
                   {selectedCount} selected
                 </span>
-                <ConfirmButton
-                  label="Delete selected"
+                <DeleteSelected
                   question={deleteQuestionOf(selected.length, selectedSubs.length)}
+                  subBuckets={selectedSubs.length}
                   disabled={action.busy || deleting || checkingPassword || selectedCount === 0}
-                  onConfirm={() => {
+                  busy={action.busy || deleting}
+                  onChecking={setCheckingPassword}
+                  onConfirmed={() => {
                     removeChosen(selected, selectedSubs);
                   }}
                 />

@@ -37,7 +37,7 @@ var (
 	token   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	otp     = "7K2QD-M9X4P-HB6RT-1VZ80"
 	shareOf = ShareFacts{
-		Sender: "alice", FileName: "Report (final) été.pdf", ArchiveName: "Report_final_t.pdf.zip",
+		Sender: "alice", SenderEmail: "alice@example.com", FileName: "Report (final) été.pdf", ArchiveName: "Report_final_t.pdf.zip",
 		Size: 1468006, ArchiveSize: 1203004, ExpiresAt: sentAt.Add(time.Hour), Life: time.Hour,
 	}
 )
@@ -228,6 +228,54 @@ func TestShareMessagesGolden(t *testing.T) {
 	}
 }
 
+// TestTheSendersAddress: both messages to the recipient name the sender with
+// their address (Albie, 2026-12-21, open question 117), in the text and
+// the HTML part; without an address, by name alone.
+func TestTheSendersAddress(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		email string
+		want  string
+	}{
+		{"with the address", "alice@example.com", "alice (alice@example.com)"},
+		{"without one", "", "alice sent you a file"},
+		{"of characters HTML escapes", "o'brien&co@example.com", "alice (o'brien&co@example.com)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			facts := shareOf
+			facts.SenderEmail = tt.email
+			link, err := ShareLinkMessage(settings, brand, "bob@example.org", token, facts, "ab", sentAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			password, err := SharePasswordMessage(settings, brand, "bob@example.org", otp, facts, "ab", sentAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, m := range map[string]Message{"link": link, "password": password} {
+				p := parse(t, m.Data)
+				if !strings.Contains(p.text, "alice") || !strings.Contains(p.html, "alice") {
+					t.Errorf("the %s message does not name the sender", name)
+				}
+				// The HTML part escapes the address; the text part has it as it is.
+				escaped := strings.NewReplacer("&", "&amp;", "'", "&#39;").Replace(tt.want)
+				if tt.email != "" && (!strings.Contains(p.text, tt.want) || !strings.Contains(p.html, escaped)) {
+					t.Errorf("the %s message does not say %q in its text and %q in its HTML", name, tt.want, escaped)
+				}
+				if tt.email == "" && (strings.Contains(p.text, "(") && strings.Contains(p.text, "@example.com)")) {
+					t.Errorf("the %s message shows an address it was not given", name)
+				}
+			}
+			if tt.email == "" && !strings.Contains(parse(t, link.Data).text, tt.want) {
+				t.Errorf("the link message does not say %q", tt.want)
+			}
+		})
+	}
+}
+
 // TestTheSendersMessage: what the sender wrote is in both parts of the
 // link's message, quoted under their name, escaped and never made a link;
 // the one-time password's message does not carry it, and no message has a
@@ -353,6 +401,10 @@ func TestShareMessagesRefuse(t *testing.T) {
 		},
 		"a version with a header": func() error {
 			_, err := SharePasswordMessage(settings, newline, "bob@example.org", otp, shareOf, "ab", sentAt)
+			return err
+		},
+		"a sender's address that is no address": func() error {
+			_, err := ShareLinkMessage(settings, brand, "bob@example.org", token, with(func(f *ShareFacts) { f.SenderEmail = "a@b>\r\nBcc: c@d.e" }), "ab", sentAt)
 			return err
 		},
 		"a sender that is no name": func() error {

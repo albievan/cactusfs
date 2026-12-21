@@ -42,7 +42,7 @@ export const BEGAN_MEANWHILE =
  * What is said when the password was not accepted, and nothing was deleted.
  * The API judged it: this only words its answer.
  */
-function refusalOf(error: unknown): string {
+export function refusalOf(error: unknown): string {
   if (!(error instanceof ApiError)) {
     return 'The server could not be reached. Nothing was deleted.';
   }

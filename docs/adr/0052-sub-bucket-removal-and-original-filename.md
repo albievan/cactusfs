@@ -1,6 +1,9 @@
 # ADR-0052: Removing sub-buckets with what is in them, and the original file name of a copy
 
-- **Status:** accepted (2026-12-20, PLAN Goal AW).
+- **Status:** accepted (2026-12-20, PLAN Goal AW). **Albie answered its two open
+  questions on 2026-12-21 (PLAN Goal AX):** a ticked sub-bucket asks for the password
+  (Q120, item 4); `original_filename` is lineage, set without `s3:PutObjectTagging`
+  (Q121, item 6).
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0017 and ADR-0038 (sub-buckets, and who may remove one), ADR-0039
   (nested sub-buckets, removed only when empty), ADR-0040 and ADR-0041 (deletions that
@@ -66,8 +69,10 @@ it gets transformed, e.g. CD26980001.webp."
    "Delete all" removes every sub-bucket only when "Remove every sub-bucket too" is
    ticked; it is unticked each time the question opens. "Select all on this page" ticks
    objects only: a sub-bucket, deleted with everything in it, is ticked one at a time,
-   and the question says "with everything in it". Nothing about what may be removed is
-   decided in the console.
+   and the question says "with everything in it". "Delete selected" with a ticked
+   sub-bucket asks for the password first, as "Delete all" does (`POST /session/unlock`,
+   judged by the server; Albie, 2026-12-21, Q120); objects alone keep the one
+   confirmation. Nothing about what may be removed is decided in the console.
 5. **No schema change.** No record or Raft entry changes, so 0.15.0 can be rolled back.
    - The removal is not part of a stored deletion record. A console that is closed
      before the objects are deleted leaves the sub-buckets, empty or not: deleting them
@@ -80,29 +85,26 @@ it gets transformed, e.g. CD26980001.webp."
    - A character no S3 tag may hold becomes `_`.
    - The value is cut at 256 characters.
    - `cactusfs-source-name` still holds the exact name.
-   - The copy is written as any write with tags is, so:
-     - the rules' owner needs `s3:PutObjectTagging` on the target, as for a source
-       with tags (`bucket-admin` and `cluster-admin` have it, `read-write` does not);
-     - the target bucket's tag rules apply;
+   - The tag is lineage, as `cactusfs-source-name` is (Albie, 2026-12-21, Q121; 0.15.0
+     as built first asked for the right):
+     - the rules' owner needs no `s3:PutObjectTagging` on the target for it
+       (`PutInput.lineageTag`, set only by the executor); the source's own tags still
+       need it;
+     - the target bucket's tag rules still apply;
      - a source with 10 tags of its own leaves no room for the 11th, and is not copied
        (`rejected`).
-
-     This is the stricter reading: the tag is not set behind the authorizer's back.
    - Copies made before this release are not tagged after the fact.
 
 ## Consequences
 
-- An owner of rules with a custom policy without `s3:PutObjectTagging` on the target now
-  sees `access_denied` where copies were made before. The status of the rules says so.
-  Open question for Albie: should the tag be set without that right, as lineage in
-  metadata is?
+- An owner of rules without `s3:PutObjectTagging` on the target still gets copies of
+  sources without tags; they carry `original_filename`. A source with tags of its own is
+  `access_denied` for that owner, as before.
 - Removing a large tree is up to 1000 Raft commits a call. The console repeats the call
   while it removes some, at most 100 times, and stops when the deletion is cancelled.
-- "Delete selected" with a ticked sub-bucket deletes everything under it after one
-  confirmation, without the password "Delete all" asks for. The password guards against
-  mistakes, not a permission (open question 32); ticking a sub-bucket is a deliberate
-  act of its own, which "Select all" never makes. Open question for Albie: should a
-  ticked sub-bucket ask for the password as well?
+- "Delete selected" with a ticked sub-bucket asks for the password. The password guards
+  against mistakes, not a permission (open question 32): the removal endpoint, called
+  with an API key, asks for none, as the deletion "Delete all" starts does not.
 
 ## Alternatives considered
 

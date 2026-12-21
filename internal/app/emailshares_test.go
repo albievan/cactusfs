@@ -806,6 +806,39 @@ func TestClaim(t *testing.T) {
 			}
 			return s.token, s.otp
 		}, domain.ErrShareGone, share.StatusVoided},
+		// Deleting the file sent voids its link (Albie, 2026-12-21, open
+		// question 115); a newer version in its place does not.
+		{"the file deleted", func(t *testing.T, f *shareFixture, s sentShare) (string, string) {
+			if _, err := f.objects.Delete(ctx, porttest.Root(), app.DeleteInput{Bucket: "photos", Key: "2026/report.pdf"}); err != nil {
+				t.Fatal(err)
+			}
+			return s.token, s.otp
+		}, domain.ErrShareGone, share.StatusVoided},
+		{"the file deleted with its bucket", func(t *testing.T, f *shareFixture, s sentShare) (string, string) {
+			if _, err := f.objects.Delete(ctx, porttest.Root(), app.DeleteInput{Bucket: "photos", Key: "2026/report.pdf"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.meta.DeleteBucket(ctx, "photos"); err != nil {
+				t.Fatal(err)
+			}
+			return s.token, s.otp
+		}, domain.ErrShareGone, share.StatusVoided},
+		// In a bucket that keeps no versions the version sent is "null",
+		// which every write replaces: overwritten, or deleted and stored
+		// again, the file sent is gone.
+		{"the file overwritten", func(t *testing.T, f *shareFixture, s sentShare) (string, string) {
+			f.clock.Advance(time.Second)
+			f.putReport(ctx, t, "the report, corrected")
+			return s.token, s.otp
+		}, domain.ErrShareGone, share.StatusVoided},
+		{"the file deleted and stored again", func(t *testing.T, f *shareFixture, s sentShare) (string, string) {
+			if _, err := f.objects.Delete(ctx, porttest.Root(), app.DeleteInput{Bucket: "photos", Key: "2026/report.pdf"}); err != nil {
+				t.Fatal(err)
+			}
+			f.clock.Advance(time.Second)
+			f.putReport(ctx, t, "the right report")
+			return s.token, s.otp
+		}, domain.ErrShareGone, share.StatusVoided},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -828,7 +861,110 @@ func TestClaim(t *testing.T) {
 			if got.Status.Final() && f.shares.IsDataReferenced(got.Extent.DataID) {
 				t.Error("an ended share references its package")
 			}
+			if strings.HasPrefix(c.name, "the file ") && got.VoidReason != share.VoidSourceDeleted {
+				t.Errorf("the share is voided for %q, want %q", got.VoidReason, share.VoidSourceDeleted)
+			}
 		})
+	}
+}
+
+// TestADeletedSourceInAVersionedBucket: in a bucket that keeps versions the
+// share is of one version (Albie, 2026-12-21, open question 115): a delete
+// marker over its key, or that version removed, voids the link; a newer
+// version beside it does not.
+func TestADeletedSourceInAVersionedBucket(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		change func(t *testing.T, f *shareFixture, sent object.VersionRef)
+		want   error
+		status share.Status
+	}{
+		{"a newer version beside it", func(t *testing.T, f *shareFixture, _ object.VersionRef) {
+			f.clock.Advance(time.Second)
+			f.putReport(ctx, t, "the report, corrected")
+		}, nil, share.StatusSent},
+		{"a delete marker over its key", func(t *testing.T, f *shareFixture, _ object.VersionRef) {
+			out, err := f.objects.Delete(ctx, porttest.Root(), app.DeleteInput{Bucket: "photos", Key: "2026/report.pdf"})
+			if err != nil || out.Marker == nil {
+				t.Fatalf("Delete = %+v, %v; want a delete marker", out, err)
+			}
+		}, domain.ErrShareGone, share.StatusVoided},
+		{"the version removed, a newer one kept", func(t *testing.T, f *shareFixture, sent object.VersionRef) {
+			f.clock.Advance(time.Second)
+			f.putReport(ctx, t, "the report, corrected")
+			if _, err := f.objects.Delete(ctx, porttest.Root(), app.DeleteInput{Bucket: "photos", Key: "2026/report.pdf", Version: &sent}); err != nil {
+				t.Fatal(err)
+			}
+		}, domain.ErrShareGone, share.StatusVoided},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newShareFixture(ctx, t)
+			if err := f.meta.SetBucketVersioning(ctx, "photos", bucket.VersioningEnabled); err != nil {
+				t.Fatal(err)
+			}
+			f.putReport(ctx, t, "the report of the year, kept")
+			s := f.send(ctx, t, "alice")
+			sent, err := object.ParseVersionRef(s.share.Object.VersionID)
+			if err != nil || sent.Null {
+				t.Fatalf("the share is of version %q, want one with an ID", s.share.Object.VersionID)
+			}
+			c.change(t, f, sent)
+			_, err = f.receive.Claim(ctx, s.token, s.otp, visitor())
+			if (c.want == nil && err != nil) || (c.want != nil && !errors.Is(err, c.want)) {
+				t.Fatalf("Claim = %v, want %v", err, c.want)
+			}
+			got, _ := f.shares.GetShare(ctx, s.share.ID)
+			if got.Status != c.status || (c.status == share.StatusVoided && got.VoidReason != share.VoidSourceDeleted) {
+				t.Errorf("the share is %s (%q), want %s", got.Status, got.VoidReason, c.status)
+			}
+		})
+	}
+}
+
+// TestAVoidThatFailsIsStillAudited: when the link of a deleted file cannot
+// be voided, the refused claim is audited all the same - its record went
+// with the entry that was not made - and the link stays as it was.
+func TestAVoidThatFailsIsStillAudited(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newShareFixture(ctx, t)
+	s := f.send(ctx, t, "alice")
+	if _, err := f.objects.Delete(ctx, porttest.Root(), app.DeleteInput{Bucket: "photos", Key: "2026/report.pdf"}); err != nil {
+		t.Fatal(err)
+	}
+	f.shares.FailWrites = domain.ErrUnavailable
+	if _, err := f.receive.Claim(ctx, s.token, s.otp, visitor()); !errors.Is(err, domain.ErrShareGone) {
+		t.Fatalf("Claim = %v, want %v", err, domain.ErrShareGone)
+	}
+	f.shares.FailWrites = nil
+	if got, _ := f.shares.GetShare(ctx, s.share.ID); got.Status != share.StatusSent {
+		t.Errorf("the share is %s, want it left sent", got.Status)
+	}
+	f.auditor.Flush(ctx)
+	records, err := f.users.ListAudit(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range records {
+		found = found || (r.Outcome == audit.Failed && strings.HasPrefix(r.Details["reason"], "the file sent was deleted; the link could not be voided"))
+	}
+	if !found {
+		t.Error("the refused claim is not in the audit trail")
+	}
+}
+
+// putReport stores the report anew, with content.
+func (f *shareFixture) putReport(ctx context.Context, t *testing.T, content string) {
+	t.Helper()
+	if _, err := f.objects.Put(ctx, porttest.Root(), app.PutInput{
+		Bucket: "photos", Key: "2026/report.pdf", Body: strings.NewReader(content), Size: int64(len(content)),
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -671,7 +671,7 @@ func (s *EmailShareService) build(ctx context.Context, p iam.Principal, sh share
 	}
 	now := s.cfg.Clock.Now().UTC()
 	facts := mail.ShareFacts{
-		Sender: sh.SenderUser, FileName: fileName(sh.Object.Key), ArchiveName: share.ArchiveFileName(sh.Object.Key),
+		Sender: sh.SenderUser, SenderEmail: sh.SenderEmail, FileName: fileName(sh.Object.Key), ArchiveName: share.ArchiveFileName(sh.Object.Key),
 		Size: sh.Size, ArchiveSize: sh.ArchiveSize, ExpiresAt: marked.ExpiresAt, Life: marked.ExpiresAt.Sub(marked.SentAt),
 		Message: secrets.message,
 	}

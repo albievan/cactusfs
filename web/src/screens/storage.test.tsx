@@ -2436,6 +2436,14 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
         subs = subs.filter((one) => one.path !== 'north');
         return json(200, { results: [{ path: 'north', outcome: 'removed', removed: 2 }], removed: 2, kept: 0, truncated: false });
       },
+      // The server judges the password (open question 120).
+      'POST /session/unlock': (call) => {
+        const body = JSON.parse(call.body) as { password?: unknown };
+        if (body.password !== 'the right one') {
+          return refusal(403, 'AccessDenied', 'The password is wrong');
+        }
+        return json(200, { user: 'alice', csrf_token: 'csrf-2', expires_at: '2026-10-15T12:00:00Z' });
+      },
     });
     // The deletions are followed every millisecond: there are two, one after
     // the other, before the removal.
@@ -2460,11 +2468,21 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     fireEvent.click(screen.getByLabelText('Select sub-bucket north'));
     fireEvent.click(screen.getByLabelText('Select a.txt'));
     expect(screen.getByText('2 selected')).toBeDefined();
+    // A ticked sub-bucket asks for the password, as "Delete all" does
+    // (Albie, 2026-12-21, open question 120): a wrong one deletes nothing.
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
-    expect(
-      screen.getByRole('group', { name: 'Delete 1 object and 1 sub-bucket with everything in it - the sub-buckets inside included?' }),
-    ).toBeDefined();
-    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
+    const dialog = screen.getByRole('dialog', {
+      name: 'Delete 1 object and 1 sub-bucket with everything in it - the sub-buckets inside included?',
+    });
+    const password = within(dialog).getByLabelText('Your password') as HTMLInputElement;
+    fireEvent.change(password, { target: { value: 'a wrong one' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete selected' }));
+    expect(await within(dialog).findByRole('alert')).toBeDefined();
+    expect(within(dialog).getByRole('alert').textContent).toMatch(/^The password is wrong\. Nothing was deleted\./);
+    expect(started).toEqual([]);
+    expect(password.value).toBe('');
+    fireEvent.change(password, { target: { value: 'the right one' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete selected' }));
 
     await waitFor(() => {
       expect(removals).toEqual([{ paths: ['north'] }]);
@@ -2476,6 +2494,33 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     });
     expect((screen.getByLabelText('Select sub-bucket south') as HTMLInputElement).checked).toBe(false);
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').length).toBeGreaterThan(1);
+  });
+
+  it('asks no password for objects alone, and puts the password aside once no sub-bucket is ticked', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('north')] }),
+    });
+    render(
+      <UploadsProvider>
+        <DeletionsProvider>
+          <ObjectsScreen bucket="photos" prefix="" />
+        </DeletionsProvider>
+      </UploadsProvider>,
+    );
+    fireEvent.click(await screen.findByLabelText('Select a.txt'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    expect(screen.getByRole('group', { name: 'Delete 1 object?' })).toBeDefined();
+    expect(screen.queryByLabelText('Your password')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(await screen.findByLabelText('Select sub-bucket north'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    expect(screen.getByLabelText('Your password')).toBeDefined();
+    fireEvent.click(screen.getByLabelText('Select sub-bucket north'));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Your password')).toBeNull();
+    });
   });
 
   it('asks about objects, sub-buckets or both, in words', () => {

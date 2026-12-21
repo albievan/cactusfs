@@ -7,7 +7,10 @@
   - **Q116:** two emails (item 8).
   - **Q119:** the trusted-proxies setting is built (item 12).
 
-  Open questions 107 to 115, 117 and 118 keep the defaults below until he answers them.
+  **He answered four more on 2026-12-21 (PLAN Goal AX):** Q114 (a broken transfer may be
+  retried - the default kept), Q115 (deleting the source voids the share, item 7), Q117
+  (the sender's address in the recipient's messages, item 8), Q118 (the PNG approved).
+  Open questions 107 to 113 keep the defaults below until he answers them.
 
   Implemented by PLAN AT.1 to AT.15:
   - AT.2: `internal/domain/share`; AT.3: `s3:ShareByEmail`, the `admin:` actions of
@@ -216,7 +219,18 @@ exists.
    - **Wrong passwords.** 5 wrong one-time passwords void the share.
    - **The sender re-checked.** At a claim the sender must still be enabled and allowed;
      otherwise the share is voided (`VoidSenderNotAllowed`).
-   - **The source.** Deleting the source does not void a sent share (open question 115).
+   - **The source (Albie, 2026-12-21, open question 115).** At a claim, once the one-time
+     password and the sender are judged, the version sent and its key must still be
+     there: a version removed, a key whose newest version is a delete marker or a bucket
+     gone voids the share (`VoidSourceDeleted`, `source-deleted`) and discards its
+     package. In a bucket that keeps versions a newer version beside the one sent does
+     not. In one that keeps none the version sent is "null", which every write replaces:
+     a "null" version committed after the share was sent (`SentAt`, by which its package
+     was read) is another file, so a file overwritten, or deleted and stored again, voids
+     the share too. Nodes' clocks that differ blur that line by their skew. If the void
+     cannot be written, the refused claim is audited on its own. A void reason is free text of entry
+     schema 16, so no metadata level is needed; a node of 0.14.0 serving a claim still
+     downloads it.
    - **Proof.** `TestPropertyAtMostOneDownload` (2000 random sequences over two nodes)
      shows at most one completion, only by the holding ticket.
 8. **The emails (two to the recipient: Albie, open question 116, 2026-12-19).**
@@ -236,7 +250,9 @@ exists.
      - that the link works for one download;
      - which tools open AES ZIP files (`mail.ToolsSentence`);
      - "CactusFS <version>" in the footer.
-   - **What they never carry:** the sender's address (open question 117).
+   - **The sender's address (Albie, 2026-12-21, open question 117).** Both recipient
+     messages name the sender "alice (alice@example.com)": the address recorded with the
+     share, validated as a user's address and escaped. The Subject keeps the user name.
    - **The sender's message (Albie, 2026-12-20, PLAN Goal AU; it replaces "no free text of
      the sender's").** The sender may write to the recipient: `message` of `POST
      /email-shares`, plain text of at most 1000 characters (`share.NormaliseMessage`: UTF-8,

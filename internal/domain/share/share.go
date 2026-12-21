@@ -110,6 +110,10 @@ const (
 	// VoidSenderNotAllowed: at a claim the sender was disabled or no
 	// longer allowed to share the object.
 	VoidSenderNotAllowed = "sender-not-allowed"
+	// VoidSourceDeleted: at a claim the version sent, or its key, was no
+	// longer there - deleted, under a delete marker, or its bucket gone
+	// (Albie, 2026-12-21, open question 115).
+	VoidSourceDeleted = "source-deleted"
 )
 
 // ObjectRef names the object version a code is issued for and a share is
@@ -386,8 +390,8 @@ func (s Share) Revoke(now time.Time) (Share, error) {
 	return s.end(now, StatusRevoked), nil
 }
 
-// Void ends a share that is not over for reason: its sender may no longer
-// share the object.
+// Void ends a share that is not over for reason, one of the Void*
+// constants.
 func (s Share) Void(now time.Time, reason string) (Share, error) {
 	if s.Status.Final() {
 		return Share{}, gone(s)

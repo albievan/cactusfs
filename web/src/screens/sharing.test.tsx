@@ -209,6 +209,7 @@ describe('Email shares', () => {
               recipient_ip: '203.0.113.7',
             }),
             shareOf('s3', { status: 'voided', void_reason: 'wrong-passwords', otp_failures: 5 }),
+            shareOf('s4', { status: 'voided', void_reason: 'source-deleted' }),
           ],
         }),
     });
@@ -233,7 +234,7 @@ describe('Email shares', () => {
       'Actions',
     ]);
     const rows = within(table).getAllByRole('row').slice(1);
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     const first = within(rows[0] as HTMLElement);
     expect(first.getByText('alice@example.com')).toBeDefined();
     expect(first.getByRole('link', { name: 'photos/2026/report.pdf' }).getAttribute('href')).toBe('#/buckets/photos?prefix=2026%2F');
@@ -248,6 +249,8 @@ describe('Email shares', () => {
     const third = within(rows[2] as HTMLElement);
     expect(third.getByText('too many wrong one-time passwords')).toBeDefined();
     expect(third.getByText('5 wrong passwords')).toBeDefined();
+    // Deleting the file sent voids its link (open question 115).
+    expect(within(rows[3] as HTMLElement).getByText('the file was deleted before it was downloaded')).toBeDefined();
     for (const cell of within(rows[0] as HTMLElement).getAllByRole('cell')) {
       expect(cell.getAttribute('data-label')).toBeTruthy();
     }

@@ -189,9 +189,10 @@ export const STATUS_BADGES: Record<EmailShareStatus, string> = {
 export const STATUSES: readonly EmailShareStatus[] = ['preparing', 'sent', 'downloaded', 'expired', 'voided', 'revoked', 'failed'];
 
 /** Why a share was voided, in plain words. */
-export const VOID_REASONS: Record<'wrong-passwords' | 'sender-not-allowed', string> = {
+export const VOID_REASONS: Record<'wrong-passwords' | 'sender-not-allowed' | 'source-deleted', string> = {
   'wrong-passwords': 'too many wrong one-time passwords',
   'sender-not-allowed': 'the sender may no longer send the file',
+  'source-deleted': 'the file was deleted before it was downloaded',
 };
 
 /** "60 minutes", "1 hour", "24 hours", "90 minutes". */

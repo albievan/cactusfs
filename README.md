@@ -1836,8 +1836,9 @@ target's quota, with the source's tags. It carries its lineage in user metadata:
 whoever may read the copy. It also carries the **tag `original_filename`** with the
 name of the file before the transformation (`CD26980001.webp`), beside the source's
 own tags and in place of one of that key. A character no tag may hold becomes `_`, and
-the value is cut at 256 characters. Because the copy is written with a tag, the rules'
-owner needs `s3:PutObjectTagging` on the target, and the target's tag rules apply. A
+the value is cut at 256 characters. The tag is lineage, as the metadata is (Albie,
+2026-12-21): the rules' owner needs no `s3:PutObjectTagging` on the target for it, though
+the tags carried from the source still need it, and the target's tag rules apply. A
 source with ten tags of its own is not copied (`rejected`): a copy may have at most
 ten. Copies made before 0.15.0 are not tagged after the fact. A copy, or an object that arrived by replication, is never
 copied by a rule, so a rule into its own bucket does not loop; an object under SSE-C is

@@ -504,6 +504,7 @@ Each row names the category it answers.
 | *Tampering.* The package is changed, or its counter mode is wrong | The HMAC is checked before anything is decrypted; the counter is little-endian from 1 as AE-2 says, the one construction of ours (a mode, not a primitive: Albie, open question 106), proven by RFC 6070, RFC 3962 and FIPS-197 vectors, the keystream as AES of each counter, a reader written from the specification, and real 7-Zip and `bsdtar` | **implemented** (`TestDeriveKeysKnownAnswer`, `TestCounterKnownAnswer`, `FuzzSealRoundTrip`, `TestRealToolsOpenTheArchive` with `-tags integration`) |
 | *Information disclosure.* Plaintext at rest | The package is AE-2 under the one-time password, and stored through the encrypted write path (a KMS-wrapped data key, AES-256-GCM); never written to a local disk; streamed in 64 KiB blocks | **implemented** (`TestSendBuildsAndMails`, `TestSealStreamsLargeBodies`, `TestAPackageIsReferencedWhileItsShareLives`) |
 | *Information disclosure.* Plaintext in transit | TLS to the relay (ADR-0036); the console's address is https; the package itself is encrypted | **implemented**; the link names the console's address as set under Settings › Email |
+| *Elevation of privilege.* A share outlives its source | At the claim the version sent and its key must still be there (no delete marker, the bucket present; a "null" version not committed after the share was sent); the share is voided `source-deleted` otherwise and its package discarded (Albie, open question 115) | **implemented** (`TestClaim`, `TestADeletedSourceInAVersionedBucket`, `TestAVoidThatFailsIsStillAudited`); residual: a download claimed before the deletion finishes; clock skew between nodes blurs the "null" rule |
 | *Elevation of privilege.* A share outlives the sender's rights | The sender is re-authorized at the claim; the share is voided otherwise; revoke by its sender or an administrator | **implemented** (`TestClaim`, `TestARevokedShareStopsItsDownload`, `TestOwnershipIsTheAuthorizers`) |
 | *Tampering.* Header or MIME injection through a file or user name | Names validated (UTF-8, no control character, at most 255 bytes); RFC 2047 in the Subject, `=?` broken up; boundaries with `=_`, which neither quoted-printable nor base64 writes; `html/template` | **implemented** (`FuzzShareMessageHeaders`, `TestShareMessagesRefuse`) |
 | *Tampering.* Zip-slip in the recipient's tool | The entry's name is one portable segment (`share.ArchiveEntryName`), refused by the sealer otherwise | **implemented** (`FuzzArchiveEntryName`, `TestSealRefuses`) |
@@ -521,8 +522,8 @@ Built in PLAN Goal AW (2026-12-20). No metadata level: nothing stored changes.
 | *Information disclosure.* `subbucket-removals` with `all` tells an outsider whether a bucket is there, or how many sub-buckets it has | Nothing of the bucket is read before the caller is known to may list its sub-buckets or remove them by `s3:DeleteSubBucket`; anyone else gets one audited 403. Names of the first level only to who may list them; nested names never | **implemented** (`TestRemoveTreesTellsAnOutsiderNothing`, `TestRemoveTrees`) |
 | *Denial of service.* One request floods the audit trail or the metadata | A tree the caller may not remove is refused once, not once a sub-bucket; at most 1000 removals and 10 seconds a call, nothing listed or authorized after it stops | **implemented** (`TestRemoveTrees`, `TestRemoveTreesWalksNoMoreOnceStopped`, `TestRemoveTreesGoesOnWhereItStopped`) |
 | *Tampering.* Versions or locked objects removed with a sub-bucket | A sub-bucket is removed only once empty - no object, version, delete marker or upload under it - through the authorized, audited `Delete`; its objects are deleted by the ordinary deletion, as their initiator | **implemented** (`TestRemoveTrees`, `TestRemovingSubBucketsWithTheirTrees`) |
-| *Elevation of privilege.* A mistaken click deletes a subtree | "Select all" ticks objects only; a sub-bucket is ticked one at a time and the question says "with everything in it"; "Remove every sub-bucket too" is unticked each time "Delete all" asks. **Residual:** a ticked sub-bucket is deleted after one confirmation, without the password (open question 120) | **implemented**, open question 120 |
-| *Elevation of privilege.* The tag `original_filename` is set past the authorizer or the target's tag rules | The copy is written with it as any write with tags is: `s3:PutObjectTagging` on the target and the target's tag rules | **implemented** (`TestCopiesCarryTheirOriginalFilename`); open question 121 |
+| *Elevation of privilege.* A mistaken click deletes a subtree | "Select all" ticks objects only; a sub-bucket is ticked one at a time and the question says "with everything in it"; "Remove every sub-bucket too" is unticked each time "Delete all" asks. A ticked sub-bucket asks for the password, checked by the server (`POST /session/unlock`, Albie, open question 120) | **implemented** (`storage.test.tsx`) |
+| *Elevation of privilege.* The tag `original_filename` is set past the authorizer or the target's tag rules | Only the one key `original_filename` is exempt from `s3:PutObjectTagging`, set by the executor alone (`PutInput.lineageTag` is unexported), with a value derived from the source's name; tags carried from the source still need `s3:PutObjectTagging`, and the target's tag rules judge every tag (Albie, open question 121) | **implemented** (`TestCopiesCarryTheirOriginalFilename`); accepted: an owner who may not tag gets one tag they did not set, as they get lineage metadata |
 
 ## 5. Open questions for the owner
 
@@ -1223,25 +1224,25 @@ none of them is answered by the owner, and each stays open:
 112. **The size limit** (ADR-0051 item 10). Default: 2 GiB per object, at most 64 GiB.
 113. **Sharing on by default** once mail is set up? Default: on, with 20 shares per user a
      day (ADR-0051 item 10).
-114. **One successful download** (ADR-0051 item 7). Default: a broken transfer may be
-     retried while the link lives. The stricter alternative: the first started download
-     ends the link.
-115. **The source deleted after sending** (ADR-0051 item 7). Default: the sent package
-     still downloads until it expires or is revoked.
+114. **One successful download** (ADR-0051 item 7). **Answered 2026-12-21:** the default
+     stays - a broken transfer may be retried while the link lives.
+115. **The source deleted after sending** (ADR-0051 item 7). **Answered 2026-12-21:** no
+     longer downloads - a share whose version or key is gone (deleted, a delete marker, the
+     bucket gone) is voided `source-deleted` at its next claim (built: PLAN AX.4).
 116. **Two emails or one?** (ADR-0051 item 8). **Answered 2026-12-19:** two - the link,
      then the one-time password in a message with no link (built: PLAN AT.4).
-117. **The sender's own address in the recipient's email?** (ADR-0051 item 8). Default:
-     the user name only.
+117. **The sender's own address in the recipient's email?** (ADR-0051 item 8). **Answered
+     2026-12-21:** yes - both recipient messages name the sender as "alice
+     (alice@example.com)" (built: PLAN AX.3).
 118. **The PNG of the mark** for email (ADR-0051 item 8): `docs/brand/favicon.svg`
      rendered, not redrawn, to 96 x 96 by a renderer of the standard library (`make
-     brand-png`). Approved as a rendering?
+     brand-png`). **Answered 2026-12-21:** approved.
 119. **A trusted-proxy setting** so that the recorded address is the client's behind
      Cloudflare or Traefik (ADR-0051 item 12). **Answered 2026-12-19:** Albie said to
      build it, off by default: `--trusted-proxies` and `--client-ip-header` (built: PLAN
      AT.10a). It answers open question 29 for the admin listener.
-120. **A ticked sub-bucket and the password** (ADR-0052). Default: "Delete selected"
-     deletes everything under a ticked sub-bucket after one confirmation; "Select all"
-     never ticks one. The stricter alternative: ask for the password, as "Delete all" does.
-121. **`original_filename` without `s3:PutObjectTagging`** (ADR-0052). Default: the rules'
-     owner needs it on the target, or no copy is made (`access_denied`). The alternative:
-     the tag is lineage, set as the metadata `cactusfs-source-name` is.
+120. **A ticked sub-bucket and the password** (ADR-0052). **Answered 2026-12-21:** ask
+     for the password, as "Delete all" does (built: PLAN AX.1).
+121. **`original_filename` without `s3:PutObjectTagging`** (ADR-0052). **Answered
+     2026-12-21:** yes - the tag is lineage, set as the metadata `cactusfs-source-name` is;
+     the source's own tags still need the right (built: PLAN AX.2).

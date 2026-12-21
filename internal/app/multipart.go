@@ -123,7 +123,7 @@ func (s *ObjectService) createUpload(ctx context.Context, principal iam.Principa
 	if err != nil {
 		return object.Upload{}, err
 	}
-	if tags, err = s.admitTags(ctx, principal, resource, tags); err != nil {
+	if tags, err = s.admitTags(ctx, principal, resource, tags, ""); err != nil {
 		return object.Upload{}, err
 	}
 	random, err := s.random(object.IDSize)

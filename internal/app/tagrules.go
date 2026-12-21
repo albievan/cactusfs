@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
@@ -42,14 +43,20 @@ func readTagRules(ctx context.Context, buckets BucketPolicySource, name string) 
 // admitTags decides the tags a new version of resource is to have, before a
 // byte of it is written: whoever gives tags must be allowed to tag them
 // (s3:PutObjectTagging), and the bucket's rules, read once, keep them and
-// are checked - no tags too, where a tag is required of the key.
-func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, resource iam.Resource, tags map[string]string) (map[string]string, error) {
+// are checked - no tags too, where a tag is required of the key. A tag
+// whose key is lineage (any case) is the store's own record of where the
+// version came from, as lineage metadata is: it alone asks for no
+// s3:PutObjectTagging (Albie, 2026-12-21, open question 121), though the
+// rules still judge it.
+func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, resource iam.Resource, tags map[string]string, lineage string) (map[string]string, error) {
 	if len(tags) > 0 {
 		if err := object.ValidateTags(tags, object.MaxObjectTags); err != nil {
 			return nil, err
 		}
-		if err := s.authz.Authorize(ctx, iam.Request{Principal: principal, Action: iam.ActionPutObjectTagging, Resource: resource}); err != nil {
-			return nil, err
+		if givenBeside(tags, lineage) {
+			if err := s.authz.Authorize(ctx, iam.Request{Principal: principal, Action: iam.ActionPutObjectTagging, Resource: resource}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	rules, err := readTagRules(ctx, s.buckets, resource.Bucket)
@@ -57,6 +64,17 @@ func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, 
 		return nil, err
 	}
 	return s.keepObjectTags(ctx, rules, resource.Key, tags)
+}
+
+// givenBeside reports whether tags hold a key other than lineage, whatever
+// its case; every key is other when lineage is empty.
+func givenBeside(tags map[string]string, lineage string) bool {
+	for key := range tags {
+		if lineage == "" || !strings.EqualFold(key, lineage) {
+			return true
+		}
+	}
+	return false
 }
 
 // keepObjectTags returns the tags of an object as the bucket's rules keep

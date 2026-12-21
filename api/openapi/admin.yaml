@@ -5262,7 +5262,7 @@ components:
       type: string
       description: |
         Where a share stands. `preparing` and `sent` are live; the others are final. `voided`: wrong one-time
-        passwords, or a sender who may no longer send the object; `failed`: the package could not be made or
+        passwords, a sender who may no longer send the object, or the file sent deleted; `failed`: the package could not be made or
         the emails could not be sent.
       enum: [preparing, sent, downloaded, expired, voided, revoked, failed]
     EmailShare:
@@ -5306,7 +5306,13 @@ components:
           $ref: '#/components/schemas/EmailShareStatus'
         void_reason:
           type: string
-          enum: [wrong-passwords, sender-not-allowed]
+          description: >-
+            Why a voided share was voided: `wrong-passwords` - too many wrong one-time
+            passwords; `sender-not-allowed` - the sender was disabled or may no longer
+            send the file; `source-deleted` - the file sent was deleted before the
+            download (since 0.15.0). More reasons may be added; a client shows one it
+            does not know as it is.
+          x-extensible-enum: [wrong-passwords, sender-not-allowed, source-deleted]
         otp_failures:
           type: integer
           description: How many wrong one-time passwords were given.

@@ -795,13 +795,16 @@ func TestTheGovernorCountsACopyAsBackground(t *testing.T) {
 // every copy carries the tag original_filename with the name of the file it
 // was copied from, beside the source's own tags - in place of one of the
 // same key in any case - and a source whose tags leave no room for it is
-// not copied.
+// not copied. The tag asks for no s3:PutObjectTagging; the source's tags do.
 func TestCopiesCarryTheirOriginalFilename(t *testing.T) {
 	t.Parallel()
 	tenTags := make([]object.Tag, 0, object.MaxObjectTags)
 	for i := range object.MaxObjectTags {
 		tenTags = append(tenTags, object.Tag{Key: fmt.Sprintf("t%d", i), Value: "v"})
 	}
+	mayNotTag := []iam.Document{{Version: iam.PolicyVersion, Statements: []iam.Statement{{
+		Effect: iam.Deny, Actions: []string{"s3:PutObjectTagging"}, Resources: []string{"arn:aws:s3:::catalogue/*"},
+	}}}}
 	tests := []struct {
 		name    string
 		tags    []object.Tag
@@ -827,12 +830,20 @@ func TestCopiesCarryTheirOriginalFilename(t *testing.T) {
 		},
 		{"no room left for it", tenTags, app.TransformSkipped, app.ReasonRejected, nil, nil},
 		{
-			// The tag is written as any tag is: an owner who may not tag
-			// the target gets no copy, of a source without tags too.
-			"an owner who may not tag the target", nil, app.TransformSkipped, app.ReasonAccessDenied, nil,
-			[]iam.Document{{Version: iam.PolicyVersion, Statements: []iam.Statement{{
-				Effect: iam.Deny, Actions: []string{"s3:PutObjectTagging"}, Resources: []string{"arn:aws:s3:::catalogue/*"},
-			}}}},
+			// The tag is lineage, as the metadata is (Albie, 2026-12-21,
+			// open question 121): an owner who may not tag the target
+			// still gets a copy that carries it.
+			"an owner who may not tag the target", nil, app.TransformCopied, "",
+			map[string]string{bucket.TagOriginalFilename: "0231231.jpg"},
+			mayNotTag,
+		},
+		{
+			// The source's own tags are given as any tag is: they still
+			// need s3:PutObjectTagging on the target.
+			"an owner who may not tag the target, of a source with tags",
+			[]object.Tag{{Key: "shoot", Value: "spring"}},
+			app.TransformSkipped, app.ReasonAccessDenied, nil,
+			mayNotTag,
 		},
 	}
 	for _, tt := range tests {
