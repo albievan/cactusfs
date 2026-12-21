@@ -336,7 +336,7 @@ func s3Entries() []entry {
 		{ActionReplicateObject, groupReplication, "Commit a version as the copy of another deployment's, with the ID and time it had there. Granted only by a statement that names it.", []string{templateBucket, templateObject}, false},
 		{ActionReplicateDelete, groupReplication, "Commit a delete marker as the copy of another deployment's. Granted only by a statement that names it.", object, false},
 
-		{ActionShareByEmail, groupSharing, "Send an object by email to any address, as a ZIP file under a one-time password; s3:GetObject is needed as well.", object, false},
+		{ActionShareByEmail, groupSharing, "Send an object by email to any address, as a ZIP file under a one-time password. Whoever may read the version (s3:GetObjectVersion) may send it unless a policy denies this action; a Deny of it takes sending away.", object, false},
 	}
 }
 

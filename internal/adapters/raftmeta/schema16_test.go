@@ -521,7 +521,7 @@ func TestBatchesOfSchema16AreBounded(t *testing.T) {
 	if r := m.as(entrySchema16, shareEntry(cmdExpireShares, shareCmd{Limit: 3})); r.err != nil || len(r.emailShare.Shares) != 0 {
 		t.Errorf("nothing left = %+v, %v", r.emailShare, r.err)
 	}
-	m.at = m.at.Add(share.DefaultRecordRetention)
+	m.at = m.at.Add(share.Schema16RecordRetention)
 	for _, want := range []int{2, 2, 1, 0} {
 		if r := m.as(entrySchema16, shareEntry(cmdPurgeShares, shareCmd{Limit: 2})); r.err != nil || r.emailShare.Purged != want {
 			t.Errorf("a purge of 2 = %+v, %v; want %d", r.emailShare, r.err, want)
@@ -629,13 +629,17 @@ func TestStoreSchema16Contract(t *testing.T) {
 
 // TestEveryNodeOfAClusterHonoursTheContractOfSchema16: what schema 16
 // added, asked of a node that neither leads nor votes, in a cluster whose
-// members have all said that they apply it.
+// members have all said that they apply it - and nothing newer: they run the
+// release of schema 16.
 func TestEveryNodeOfAClusterHonoursTheContractOfSchema16(t *testing.T) {
 	t.Parallel()
 	porttest.Schema16Contract(t, func(t *testing.T) (porttest.Schema16, *porttest.Clock) {
 		c := newTestCluster(t)
 		clock := porttest.NewClock(schema16At)
 		c.clock = clock
+		for _, id := range []string{"m1", "m2", "m3", "s4"} {
+			c.schema16[id] = true
+		}
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 		c.register("m1", "m2", "m3", "s4")
 		eventually(t, "the node to see every member's version", func() bool {
@@ -823,7 +827,7 @@ func TestRollingUpgradeToSchema16(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema15[id] = false
+		c.schema15[id], c.schema16[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -867,12 +871,16 @@ func TestRollingUpgradeToSchema16(t *testing.T) {
 // TestAMemberThatHasNotRegisteredDoesNotTakeSchema16Back: once the state is
 // of schema 16, a member that has not registered runs this release or a
 // newer one (the release of schema 15 cannot open the state), and the
-// cluster goes on writing schema 16.
+// cluster goes on writing schema 16. Every member runs the release of schema
+// 16; for schema 17 see TestAMemberThatHasNotRegisteredDoesNotTakeSchema17Back.
 func TestAMemberThatHasNotRegisteredDoesNotTakeSchema16Back(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema16[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")
@@ -983,7 +991,7 @@ func TestADeadlineIsTheOneStored(t *testing.T) {
 		{packEntry("s1", 1), 0},
 		{stepEntry(cmdShareSent, "s1"), 0},
 		{shareEntry(cmdExpireShares, shareCmd{Limit: 10}), 2 * time.Hour},
-		{shareEntry(cmdPurgeShares, shareCmd{Limit: 10}), share.DefaultRecordRetention},
+		{shareEntry(cmdPurgeShares, shareCmd{Limit: 10}), share.Schema16RecordRetention},
 		{shareEntry(cmdExpireShares, shareCmd{Limit: 10}), time.Hour},
 	} {
 		m.at = m.at.Add(step.pause)

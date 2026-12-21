@@ -52,6 +52,33 @@ func validateNames(kind string, names []string) error {
 	return nil
 }
 
+// The bounds of a user's own sharing limits (ADR-0053), the same as those
+// of the global settings of sharing by email (share.MaxMaxObjectBytes and
+// share.MaxMaxSharesPerDay are these): package share imports this one, so
+// they are kept here.
+const (
+	// MaxShareObjectBytes is the most a user's largest file sent by email
+	// may be: 64 GiB.
+	MaxShareObjectBytes = 64 << 30
+	// MaxSharesPerDay is the most files a user may be let send by email in
+	// 24 hours.
+	MaxSharesPerDay = 1000
+)
+
+// ValidateShareLimits reports whether a user's own sharing limits can be
+// kept (ADR-0053): each 0 (none - the global setting holds), or bytes 1 to
+// MaxShareObjectBytes and perDay 1 to MaxSharesPerDay. The error wraps
+// domain.ErrInvalidArgument.
+func ValidateShareLimits(bytes int64, perDay int) error {
+	if bytes < 0 || bytes > MaxShareObjectBytes {
+		return fmt.Errorf("%w: the largest file a user sends by email is 1 byte to %d GiB", domain.ErrInvalidArgument, MaxShareObjectBytes>>30)
+	}
+	if perDay < 0 || perDay > MaxSharesPerDay {
+		return fmt.Errorf("%w: a user may send 1 to %d files a day by email", domain.ErrInvalidArgument, MaxSharesPerDay)
+	}
+	return nil
+}
+
 // User is somebody, or something, that acts: the owner of API keys and, with
 // a password, a console account. What a user may do comes from the roles the
 // user holds directly and through groups.
@@ -78,7 +105,15 @@ type User struct {
 	// upload, in bytes, 1 to object.MaxMultipartSize, above or below the
 	// deployment's default; 0 means the default (ADR-0046).
 	MaxUploadBytes int64
-	CreatedAt      time.Time
+	// MaxShareBytes is the size of the largest file the user may send by
+	// email, in bytes, 1 to MaxShareObjectBytes, above or below the global
+	// setting; 0 means the global setting (ADR-0053).
+	MaxShareBytes int64
+	// MaxSharesPerDay is how many files the user may send by email in 24
+	// hours, 1 to MaxSharesPerDay, above or below the global setting; 0
+	// means the global setting (ADR-0053).
+	MaxSharesPerDay int
+	CreatedAt       time.Time
 	// LastSignInAt is when the user last signed in to the console: a new
 	// session opened with their password (ADR-0047). Zero when none is
 	// recorded - sign-ins are recorded from entry schema 14. It is not
@@ -108,6 +143,9 @@ func (u User) Validate() error {
 			return err
 		}
 	}
+	if err := ValidateShareLimits(u.MaxShareBytes, u.MaxSharesPerDay); err != nil {
+		return err
+	}
 	return validateNames("roles", u.Roles)
 }
 
@@ -120,7 +158,10 @@ func (u User) Validate() error {
 // set (ADR-0046): the version of a user without one is what the releases
 // before compute, as members of both compute it where an entry is applied.
 // The last sign-in is never part of it (ADR-0047): signing in is no change an
-// administrator's edit could undo, and must not make that edit fail.
+// administrator's edit could undo, and must not make that edit fail. The
+// sharing limits are part of it only when either is set (ADR-0053), as one
+// list of three - "share", the bytes and the count - which no list of the
+// upload limit (one string) reads as.
 func (u User) Version() string {
 	lists := [][]string{
 		{u.Name},
@@ -129,6 +170,9 @@ func (u User) Version() string {
 	}
 	if u.MaxUploadBytes != 0 {
 		lists = append(lists, []string{strconv.FormatInt(u.MaxUploadBytes, 10)})
+	}
+	if u.MaxShareBytes != 0 || u.MaxSharesPerDay != 0 {
+		lists = append(lists, []string{"share", strconv.FormatInt(u.MaxShareBytes, 10), strconv.Itoa(u.MaxSharesPerDay)})
 	}
 	return version("user", lists...)
 }

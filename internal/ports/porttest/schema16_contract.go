@@ -101,7 +101,7 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 	t.Run("the settings of sharing", func(t *testing.T) {
 		t.Parallel()
 		s, _ := opened(t)
-		if got, err := s.GetSharingSettings(ctx); err != nil || got != share.DefaultSettings() {
+		if got, err := s.GetSharingSettings(ctx); err != nil || got != share.Schema16Settings() {
 			t.Fatalf("the settings before any were kept = %+v, %v", got, err)
 		}
 		before, err := s.LatestAuditSequence(ctx)
@@ -397,7 +397,7 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 		if _, err := s.PurgeShares(ctx, 0, audit.Record{}); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("a purge of 0 = %v", err)
 		}
-		clock.Advance(share.DefaultRecordRetention - time.Second)
+		clock.Advance(share.Schema16RecordRetention - time.Second)
 		if n, err := s.PurgeShares(ctx, 10, audit.Record{}); err != nil || n != 0 {
 			t.Errorf("a purge before the retention = %d, %v", n, err)
 		}
@@ -606,7 +606,7 @@ func Schema16Contract(t *testing.T, open func(t *testing.T) (Schema16, *Clock)) 
 		if err != nil || len(records) != 1 || records[0].Resource != "email-share/s1" || records[0].Details["status"] != string(share.StatusExpired) {
 			t.Errorf("the trail of the expiries = %+v, %v: one record, of s1", records, err)
 		}
-		clock.Advance(share.DefaultRecordRetention)
+		clock.Advance(share.Schema16RecordRetention)
 		if _, purge, err := s.SharesDue(ctx, clock.Now()); err != nil || !purge {
 			t.Fatalf("SharesDue at the retention = %v, %v", purge, err)
 		}

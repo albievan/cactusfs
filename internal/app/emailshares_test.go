@@ -121,8 +121,8 @@ func newShareFixture(ctx context.Context, t *testing.T) *shareFixture {
 		fixture: newFixture(t), users: porttest.NewMemIAM(), mailer: &porttest.Mailer{}, leader: true, logs: &syncBuffer{},
 		hasher: &porttest.Hasher{},
 		sessions: &fakeSessions{
-			users:     map[string]string{"alice-token": "alice", "carol-token": "carol", "dave-token": "dave"},
-			passwords: map[string]string{"alice": alicePassword, "carol": carolPassword, "dave": "dave-password"},
+			users:     map[string]string{"alice-token": "alice", "carol-token": "carol", "dave-token": "dave", "gail-token": "gail"},
+			passwords: map[string]string{"alice": alicePassword, "carol": carolPassword, "dave": "dave-password", "gail": "gail-password"},
 		},
 	}
 	f.users.Now = f.clock.Now
@@ -140,18 +140,22 @@ func newShareFixture(ctx context.Context, t *testing.T) *shareFixture {
 		t.Fatal(err)
 	}
 	for _, u := range []iam.User{
-		{Name: "alice", Roles: []string{iam.RoleBucketAdmin}, Email: "alice@example.com", PasswordHash: "x", CreatedAt: testNow},
-		{Name: "carol", Roles: []string{iam.RoleBucketAdmin}, Email: "carol@example.com", PasswordHash: "x", CreatedAt: testNow},
+		// Readers and writers, who may send what they may read (open
+		// question 107) and see only what they sent (open question 108).
+		{Name: "alice", Roles: []string{iam.RoleReadWrite}, Email: "alice@example.com", PasswordHash: "x", CreatedAt: testNow},
+		{Name: "carol", Roles: []string{iam.RoleReadWrite}, Email: "carol@example.com", PasswordHash: "x", CreatedAt: testNow},
 		{Name: "dave", Roles: []string{iam.RoleReadOnly}, Email: "dave@example.com", PasswordHash: "x", CreatedAt: testNow},
 		{Name: "erin", Roles: []string{iam.RoleBucketAdmin}, PasswordHash: "x", CreatedAt: testNow},
 		{Name: "frank", Roles: []string{iam.RoleBucketAdmin}, Email: "frank@example.com", CreatedAt: testNow},
+		// Gail may read no object, so she may send none.
+		{Name: "gail", Roles: []string{iam.RoleAuditor}, Email: "gail@example.com", PasswordHash: "x", CreatedAt: testNow},
 	} {
 		if err := f.users.PutUser(ctx, u, true, audit.Record{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	f.principals = map[string]iam.Principal{}
-	for _, name := range []string{"alice", "carol", "dave", "erin", "frank"} {
+	for _, name := range []string{"alice", "carol", "dave", "erin", "frank", "gail"} {
 		f.principals[name] = f.resolve(ctx, t, name)
 	}
 	if err := f.meta.CreateBucket(ctx, bucket.Bucket{Name: "photos", CreatedAt: testNow}); err != nil {
@@ -362,8 +366,8 @@ func TestRequestShareCode(t *testing.T) {
 		{"root", func(*testing.T, *shareFixture) (iam.Principal, string, app.ShareCodeInput) {
 			return porttest.Root(), "root-token", report
 		}, domain.ErrAccessDenied},
-		{"a user who may only read", func(t *testing.T, f *shareFixture) (iam.Principal, string, app.ShareCodeInput) {
-			return f.principal(t, "dave"), "dave-token", report
+		{"a user who may read no object", func(t *testing.T, f *shareFixture) (iam.Principal, string, app.ShareCodeInput) {
+			return f.principal(t, "gail"), "gail-token", report
 		}, domain.ErrAccessDenied},
 		{"no email address", func(t *testing.T, f *shareFixture) (iam.Principal, string, app.ShareCodeInput) {
 			return f.principal(t, "erin"), "erin-token", report
@@ -541,7 +545,7 @@ func TestSendShare(t *testing.T) {
 			return ok
 		}, domain.ErrTooManyAttempts, 0},
 		{"the sender lost the right", func(t *testing.T, f *shareFixture, ok sent) sent {
-			ok.p = f.principal(t, "dave")
+			ok.p = f.principal(t, "gail")
 			ok.p.User = "alice"
 			return ok
 		}, domain.ErrAccessDenied, 0},
@@ -794,7 +798,7 @@ func TestClaim(t *testing.T) {
 		}, domain.ErrShareGone, share.StatusVoided},
 		{"the sender lost the right", func(t *testing.T, f *shareFixture, s sentShare) (string, string) {
 			u, _ := f.users.GetUser(ctx, "alice")
-			u.Roles = []string{iam.RoleReadOnly}
+			u.Roles = []string{iam.RoleAuditor}
 			if err := f.users.PutUser(ctx, u, false, audit.Record{}); err != nil {
 				t.Fatal(err)
 			}
@@ -1074,6 +1078,9 @@ func TestListSharesByOwnershipAndRight(t *testing.T) {
 	theirs := f.send(ctx, t, "carol")
 	auditor := iam.Principal{User: "ivan", Policies: []iam.Document{iam.BuiltInPolicies()[iam.RoleAuditor]}}
 	admin := iam.Principal{User: "root-like", Policies: []iam.Document{iam.BuiltInPolicies()[iam.RoleClusterAdmin]}}
+	// A bucket-admin sees every share too (Albie, 2026-12-21, open
+	// question 108), and revokes only its own.
+	bucketAdmin := iam.Principal{User: "hank", Policies: []iam.Document{iam.BuiltInPolicies()[iam.RoleBucketAdmin]}}
 	ids := func(list []share.Share) string {
 		var out []string
 		for _, s := range list {
@@ -1090,6 +1097,8 @@ func TestListSharesByOwnershipAndRight(t *testing.T) {
 		"alice asks for carol's":          {f.principal(t, "alice"), ports.ShareFilter{Sender: "carol"}, "alice"},
 		"the auditor sees every share":    {auditor, ports.ShareFilter{}, "carol,alice"},
 		"the auditor filters by a sender": {auditor, ports.ShareFilter{Sender: "carol"}, "carol"},
+		"a bucket-admin sees every share": {bucketAdmin, ports.ShareFilter{}, "carol,alice"},
+		"an administrator sees every one": {admin, ports.ShareFilter{}, "carol,alice"},
 	} {
 		got, _, err := f.svc.List(ctx, c.p, c.filter)
 		if err != nil || ids(got) != c.want {
@@ -1104,10 +1113,11 @@ func TestListSharesByOwnershipAndRight(t *testing.T) {
 		id   string
 		want error
 	}{
-		"alice reads her own":       {f.principal(t, "alice"), mine.share.ID, nil},
-		"alice reads carol's":       {f.principal(t, "alice"), theirs.share.ID, domain.ErrEntityNotFound},
-		"the auditor reads carol's": {auditor, theirs.share.ID, nil},
-		"a share that is not there": {auditor, "nothing", domain.ErrEntityNotFound},
+		"alice reads her own":          {f.principal(t, "alice"), mine.share.ID, nil},
+		"alice reads carol's":          {f.principal(t, "alice"), theirs.share.ID, domain.ErrEntityNotFound},
+		"the auditor reads carol's":    {auditor, theirs.share.ID, nil},
+		"a bucket-admin reads carol's": {bucketAdmin, theirs.share.ID, nil},
+		"a share that is not there":    {auditor, "nothing", domain.ErrEntityNotFound},
 	} {
 		if _, err := f.svc.Get(ctx, c.p, c.id); !errors.Is(err, c.want) && (c.want != nil || err != nil) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
@@ -1121,6 +1131,7 @@ func TestListSharesByOwnershipAndRight(t *testing.T) {
 	}{
 		{"alice revokes carol's", f.principal(t, "alice"), theirs.share.ID, domain.ErrEntityNotFound},
 		{"the auditor revokes carol's", auditor, theirs.share.ID, domain.ErrEntityNotFound},
+		{"a bucket-admin revokes carol's", bucketAdmin, theirs.share.ID, domain.ErrEntityNotFound},
 		{"alice revokes her own", f.principal(t, "alice"), mine.share.ID, nil},
 		{"alice revokes her own again", f.principal(t, "alice"), mine.share.ID, domain.ErrShareGone},
 		{"an administrator revokes any", admin, theirs.share.ID, nil},
@@ -1152,7 +1163,7 @@ func TestSweeperExpiresAndPurges(t *testing.T) {
 	if err != nil || got.Status != share.StatusExpired || f.shares.IsDataReferenced(got.Extent.DataID) {
 		t.Fatalf("after the sweep: %+v, %v", got, err)
 	}
-	f.clock.Advance(share.DefaultRecordRetention)
+	f.clock.Advance(share.Schema16RecordRetention)
 	f.sweeper.Sweep(ctx)
 	if _, err := f.shares.GetShare(ctx, s.share.ID); !errors.Is(err, domain.ErrEntityNotFound) {
 		t.Errorf("the record after its retention = %v", err)
@@ -1318,7 +1329,7 @@ func TestSharingSettingsService(t *testing.T) {
 	ctx := context.Background()
 	f := newShareFixture(ctx, t)
 	auditor := iam.Principal{User: "ivan", Policies: []iam.Document{iam.BuiltInPolicies()[iam.RoleAuditor]}}
-	if got, err := f.settings.Get(ctx, auditor); err != nil || got != share.DefaultSettings() {
+	if got, err := f.settings.Get(ctx, auditor); err != nil || got != share.Schema16Settings() {
 		t.Fatalf("Get = %+v, %v", got, err)
 	}
 	changed := share.DefaultSettings()
@@ -1531,7 +1542,7 @@ func TestOwnershipIsTheAuthorizers(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.users.PutUser(ctx, iam.User{
-		Name: "alice", Roles: []string{iam.RoleBucketAdmin}, Email: "alice@example.com", PasswordHash: "x", CreatedAt: testNow.Add(time.Hour),
+		Name: "alice", Roles: []string{iam.RoleReadWrite}, Email: "alice@example.com", PasswordHash: "x", CreatedAt: testNow.Add(time.Hour),
 	}, true, audit.Record{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1661,9 +1672,9 @@ func TestARequestNotTheCallersIsTheOneAnswer(t *testing.T) {
 	}{
 		{"alice", alicePassword, "0123456789abcdef0123456789abcdef", "not there"},
 		{"carol", carolPassword, issued.RequestID, "of another user"},
-		// Dave may not send the object at all: the one answer all the
-		// same, not the authorizer's, which would say he may not.
-		{"dave", "dave-password", issued.RequestID, "of another user who may not send its object"},
+		// Gail may not send the object at all: the one answer all the
+		// same, not the authorizer's, which would say she may not.
+		{"gail", "gail-password", issued.RequestID, "of another user who may not send its object"},
 	} {
 		before := f.hasher.Verifications()
 		_, err := f.svc.Send(ctx, f.principal(t, c.user), c.user+"-token",

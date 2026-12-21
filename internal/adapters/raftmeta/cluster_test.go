@@ -80,6 +80,8 @@ type testCluster struct {
 	schema14 map[string]bool
 	// schema15 those that run the binary of the release of entry schema 15.
 	schema15 map[string]bool
+	// schema16 those that run the binary of the release of entry schema 16.
+	schema16 map[string]bool
 	// clock, when set, is the clock every node's leader stamps entries
 	// with; nil is the system clock.
 	clock ports.Clock
@@ -109,7 +111,7 @@ func newTestCluster(t *testing.T) *testCluster {
 		t: t, base: t.TempDir(), stores: map[string]*Store{}, members: map[string]Member{}, sockets: map[string]*heldSocket{},
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
 		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, schema10: map[string]bool{},
-		schema11: map[string]bool{}, schema12: map[string]bool{}, schema13: map[string]bool{}, schema14: map[string]bool{}, schema15: map[string]bool{}, deaf: map[string]bool{},
+		schema11: map[string]bool{}, schema12: map[string]bool{}, schema13: map[string]bool{}, schema14: map[string]bool{}, schema15: map[string]bool{}, schema16: map[string]bool{}, deaf: map[string]bool{},
 	}
 }
 
@@ -213,8 +215,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The binary of schema 15 first, then 14, 13, 12, 11, 10, 8, 7, 6, 5:
-	// a node of one that is taken back further runs the older one.
+	// The binary of schema 16 first, then 15, 14, 13, 12, 11, 10, 8, 7, 6,
+	// 5: a node of one that is taken back further runs the older one.
+	if c.schema16[id] {
+		asSchema16Release(store)
+	}
 	if c.schema15[id] {
 		asSchema15Release(store)
 	}
@@ -408,6 +413,19 @@ func asSchema3Release(s *Store) {
 	s.supported = entrySchema3
 	s.fsm.supported = entrySchema3
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
+}
+
+// asSchema16Release makes a store behave like the binary of the release of
+// schema 16 (0.13.0 to 0.15.0), which applies entry schema 16 and nothing
+// newer: it announces 16, writes nothing above it - a user with sharing
+// limits of their own and the defaults of sharing are refused as
+// unavailable - stops at an entry of schema 17 and does not open a state of
+// schema 17. It is an imitation by its supported schema only, as
+// asSchema15Release is: the real binary has no field for the limits at all,
+// which is why an entry below 17 that carries them stops the state machine.
+func asSchema16Release(s *Store) {
+	s.supported = entrySchema16
+	s.fsm.supported = entrySchema16
 }
 
 // asSchema15Release makes a store behave like the binary of schema 15

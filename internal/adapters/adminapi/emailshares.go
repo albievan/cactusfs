@@ -140,7 +140,7 @@ func (o *operations) GetEmailSharing(ctx context.Context, _ api.GetEmailSharingR
 	}
 	out := api.GetEmailSharing200JSONResponse{
 		Enabled: available.Enabled, LinkTtlMinutes: int(available.Settings.LinkTTL / time.Minute),
-		MaxObjectBytes: available.Settings.MaxObjectBytes,
+		MaxObjectBytes: available.Settings.MaxObjectBytes, MaxSharesPerDay: available.Settings.MaxSharesPerDay,
 	}
 	if available.Reason != "" {
 		reason := api.EmailSharingAvailabilityReason(available.Reason)

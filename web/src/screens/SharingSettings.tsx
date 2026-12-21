@@ -244,7 +244,7 @@ function SharingForm({ saved }: { saved: SharingSettings }) {
           disabled={action.busy}
         />
         <p id={`${id}-size-hint`} className="form-hint">
-          {`1 byte to ${formatSize(MOST_OBJECT_BYTES)}; 2 GiB unless set.`}
+          {`1 byte to ${formatSize(MOST_OBJECT_BYTES)}; 2 GiB unless set. The default of every user without their own, set on the user's page.`}
           <SizeHint value={size} stored={stored} />
         </p>
       </div>
@@ -269,7 +269,7 @@ function SharingForm({ saved }: { saved: SharingSettings }) {
           }}
         />
         <p id={`${id}-per-day-hint`} className="form-hint">
-          1 to 1000 in any 24 hours; 20 unless set.
+          1 to 1000 in any 24 hours; 20 unless set. The default of every user without their own, set on the user's page.
         </p>
       </div>
       <div className="field">

@@ -1,0 +1,10 @@
+entry	iam.user.put creating a user with sharing limits	{"type":"iam.user.put","iam":{"create":true,"user":{"name":"alice","created_at":"2026-12-19T10:00:00Z","max_share_bytes":4294967296,"max_shares_per_day":3}}}
+entry	iam.user.put replacing a user with sharing limits	{"type":"iam.user.put","iam":{"known":["read-write"],"user":{"name":"alice","roles":["read-write"],"created_at":"2026-12-19T10:00:00Z","max_share_bytes":1048576},"if_match":"8d8289000f15bfd15c143648c6d3a3f3","keep_password":true}}
+entry	share.settings.put kept while none are stored	{"type":"share.settings.put","email_share":{"settings":{"enabled":true,"link_ttl_seconds":3600,"max_object_bytes":2147483648,"max_shares_per_day":20,"record_retention_seconds":10368000},"if_none":true,"audit":{"time":"2026-12-20T10:00:00Z","actor":"system","action":"admin:PutSharingSettings","resource":"arn:cactusfs:admin:::sharing-settings","outcome":"success","details":{"record_retention_days":"120"}}}}
+entry	share.settings.put not kept over stored settings	{"type":"share.settings.put","email_share":{"settings":{"enabled":true,"link_ttl_seconds":3600,"max_object_bytes":2147483648,"max_shares_per_day":20,"record_retention_seconds":7776000},"if_none":true,"audit":{"time":"2026-12-20T10:00:00Z","actor":"system","action":"admin:PutSharingSettings","resource":"arn:cactusfs:admin:::sharing-settings","outcome":"success","details":{"record_retention_days":"120"}}}}
+answer	iam.user.put creating a user with sharing limits	{}
+answer	iam.user.put replacing a user with sharing limits	{}
+answer	share.settings.put kept while none are stored	{"email_share":{"kept":true}}
+answer	share.settings.put not kept over stored settings	{"email_share":{}}
+record	user	{"name":"alice","roles":["read-write"],"created_at":"2026-12-19T10:00:00Z","max_share_bytes":1048576}
+record	sharing settings	{"enabled":true,"link_ttl_seconds":3600,"max_object_bytes":2147483648,"max_shares_per_day":20,"record_retention_seconds":10368000}

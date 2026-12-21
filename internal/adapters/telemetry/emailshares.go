@@ -291,6 +291,22 @@ func (s *sharingSettings) PutSharingSettings(ctx context.Context, settings share
 	return err
 }
 
+// SharingSettingsStored implements ports.SharingSettingsStore.
+func (s *sharingSettings) SharingSettingsStored(ctx context.Context) (bool, error) {
+	ctx, done := s.t.call(ctx, portSharingSettings, "SharingSettingsStored")
+	stored, err := s.next.SharingSettingsStored(ctx)
+	done(err)
+	return stored, err
+}
+
+// StoreSharingDefaults implements ports.SharingSettingsStore.
+func (s *sharingSettings) StoreSharingDefaults(ctx context.Context, settings share.Settings, record audit.Record) (bool, error) {
+	ctx, done := s.t.call(ctx, portSharingSettings, "StoreSharingDefaults")
+	kept, err := s.next.StoreSharingDefaults(ctx, settings, record)
+	done(err)
+	return kept, err
+}
+
 // InstrumentArchiveSealer returns the sealer of packages wrapped so that
 // every package is traced and counted, and its bytes added to
 // cactusfs_share_archive_bytes_total. Neither the entry's name nor the

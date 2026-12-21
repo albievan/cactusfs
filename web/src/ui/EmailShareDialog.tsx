@@ -30,8 +30,10 @@ interface EmailShareDialogProps {
   size: number;
   /** How long a link works, as the API said it, in minutes. */
   linkMinutes: number;
-  /** The largest file that can be sent, as the API said it. */
+  /** The largest file the caller may send, as the API said it: their own limit, or the deployment's. */
   maxObjectBytes: number;
+  /** How many files the caller may send in 24 hours, as the API said it; undefined when not told. */
+  maxSharesPerDay?: number;
   /** The sender's own address, masked as the API gives it (`a***@example.com`); undefined when they have none. */
   senderEmailMasked?: string;
   /** Puts the dialog away. Whatever was sent goes on without it. */
@@ -64,6 +66,7 @@ export function EmailShareDialog({
   size,
   linkMinutes,
   maxObjectBytes,
+  maxSharesPerDay,
   senderEmailMasked,
   onClose,
 }: EmailShareDialogProps) {
@@ -310,7 +313,12 @@ export function EmailShareDialog({
                 </p>
                 <ul>
                   <li>The link works for {formatMinutes(linkMinutes)} after it is sent, and for one download.</li>
-                  <li>Files of up to {formatSize(maxObjectBytes)} can be sent.</li>
+                  <li>
+                    You may send files of up to {formatSize(maxObjectBytes)}
+                    {maxSharesPerDay === undefined || maxSharesPerDay <= 0
+                      ? '.'
+                      : `, ${String(maxSharesPerDay)} ${maxSharesPerDay === 1 ? 'file' : 'files'} in any 24 hours.`}
+                  </li>
                   <li>
                     To confirm it is you, a security code is emailed to your own registered address first
                     {senderEmailMasked === undefined ? '' : ` (${senderEmailMasked})`}. You then type it with your password.

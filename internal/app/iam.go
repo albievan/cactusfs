@@ -140,6 +140,17 @@ type UserInput struct {
 	// user made without one is held to the default. Below metadata level
 	// 13 one that is given makes or changes nothing (domain.ErrUnavailable).
 	MaxUploadBytes *int64
+	// MaxShareBytes, when not nil, is the size of the largest file the user
+	// may send by email, in bytes, above or below the global setting of
+	// Settings › Sharing (ADR-0053): 1 to iam.MaxShareObjectBytes.
+	// MaxSharesPerDay, when not nil, is how many files the user may send
+	// by email in 24 hours, 1 to iam.MaxSharesPerDay. On a change 0 removes
+	// either, and the global setting holds again; nil keeps it as it is. A
+	// user made without one is held to the global setting. Below metadata
+	// level 17 a user who would have either is neither made nor changed
+	// (a *ports.BelowLevelError, which wraps domain.ErrUnavailable).
+	MaxShareBytes   *int64
+	MaxSharesPerDay *int
 	// IfMatch, on a change, is the version of the user (iam.User.Version)
 	// the change was made from: the change is made only while the user is
 	// still of that version, and is otherwise refused with
@@ -248,10 +259,14 @@ func (s *IAMService) CreateUser(ctx context.Context, p iam.Principal, in UserInp
 	if err := checkUploadLimit(in.MaxUploadBytes, true); err != nil {
 		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
 	}
+	if err := checkShareLimits(in, true); err != nil {
+		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
+	}
 	user := iam.User{Name: in.Name, Groups: in.Groups, Roles: in.Roles, Disabled: in.Disabled, CreatedAt: s.clock.Now().UTC()}
 	if in.MaxUploadBytes != nil {
 		user.MaxUploadBytes = *in.MaxUploadBytes
 	}
+	user = withShareLimits(user, in)
 	if in.Policies != nil {
 		user.Policies = *in.Policies
 	}
@@ -287,6 +302,9 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 	if err := checkUploadLimit(in.MaxUploadBytes, false); err != nil {
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
 	}
+	if err := checkShareLimits(in, false); err != nil {
+		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
+	}
 	user, err := s.store.GetUser(ctx, in.Name)
 	if err != nil {
 		return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
@@ -303,6 +321,8 @@ func (s *IAMService) UpdateUser(ctx context.Context, p iam.Principal, in UserInp
 	if in.MaxUploadBytes != nil {
 		user.MaxUploadBytes = *in.MaxUploadBytes
 	}
+	// And so the sharing limits (ADR-0053).
+	user = withShareLimits(user, in)
 	if in.Password != "" {
 		if user.PasswordHash, err = s.hash(in.Password); err != nil {
 			return iam.User{}, fmt.Errorf("iam.UpdateUser: %w", err)
@@ -380,7 +400,52 @@ func userDetails(kind string, in UserInput) map[string]string {
 			details["max_upload_bytes"] = "removed"
 		}
 	}
+	// The sharing limits (ADR-0053), or that they were removed.
+	if in.MaxShareBytes != nil {
+		details["max_share_bytes"] = strconv.FormatInt(*in.MaxShareBytes, 10)
+		if *in.MaxShareBytes == 0 {
+			details["max_share_bytes"] = "removed"
+		}
+	}
+	if in.MaxSharesPerDay != nil {
+		details["max_shares_per_day"] = strconv.Itoa(*in.MaxSharesPerDay)
+		if *in.MaxSharesPerDay == 0 {
+			details["max_shares_per_day"] = "removed"
+		}
+	}
 	return details
+}
+
+// checkShareLimits refuses sharing limits a user cannot be given
+// (iam.ValidateShareLimits): on a creation 0 is no limit to give and is
+// refused, as a limit out of the bounds is; on a change 0 removes one. nil
+// names none.
+func checkShareLimits(in UserInput, creating bool) error {
+	var bytes int64
+	var perDay int
+	if in.MaxShareBytes != nil {
+		if bytes = *in.MaxShareBytes; bytes == 0 && creating {
+			return fmt.Errorf("%w: the largest file a user sends by email is 1 byte to %d GiB", domain.ErrInvalidArgument, iam.MaxShareObjectBytes>>30)
+		}
+	}
+	if in.MaxSharesPerDay != nil {
+		if perDay = *in.MaxSharesPerDay; perDay == 0 && creating {
+			return fmt.Errorf("%w: a user may send 1 to %d files a day by email", domain.ErrInvalidArgument, iam.MaxSharesPerDay)
+		}
+	}
+	return iam.ValidateShareLimits(bytes, perDay)
+}
+
+// withShareLimits returns user with the sharing limits in names: each that
+// is not nil is set, 0 removing it; each that is nil is kept.
+func withShareLimits(user iam.User, in UserInput) iam.User {
+	if in.MaxShareBytes != nil {
+		user.MaxShareBytes = *in.MaxShareBytes
+	}
+	if in.MaxSharesPerDay != nil {
+		user.MaxSharesPerDay = *in.MaxSharesPerDay
+	}
+	return user
 }
 
 // checkUploadLimit refuses an upload limit a user cannot be given: one out

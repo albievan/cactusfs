@@ -153,7 +153,10 @@ type Availability struct {
 	SenderEmailMasked string
 	// Reason is why not: AvailabilitySharingOff, AvailabilityNoMail or
 	// AvailabilityBelowLevel; empty when Enabled.
-	Reason   string
+	Reason string
+	// Settings are the settings as they hold for the caller
+	// (share.Settings.ForUser, ADR-0053): the largest file and the files of
+	// a day are the caller's own when they have them.
 	Settings share.Settings
 }
 
@@ -165,21 +168,27 @@ const (
 )
 
 // Availability reports whether files can be sent by email: sharing on,
-// mail configured, and every member at metadata level 16; and the caller's
-// own address, masked, where a code would be mailed. It tells nothing of
-// what the caller may send, nor of any other user, and is for any caller
-// who authenticated.
+// mail configured, and every member at metadata level 16; the caller's own
+// address, masked, where a code would be mailed; and the settings as they
+// hold for the caller - their own limits, when they have them. It tells
+// nothing of what the caller may send, nor of any other user, and is for
+// any caller who authenticated.
 func (s *EmailShareService) Availability(ctx context.Context, p iam.Principal) (Availability, error) {
 	masked := ""
+	var own iam.User
 	if p.User != "" && p.Share == "" {
-		// The caller's own address, masked, where a code would go: of
-		// the user who is the caller, and nobody else.
-		if user, err := s.cfg.Users.GetUser(ctx, p.User); err == nil && user.Email != "" &&
-			(p.UserCreatedAt.IsZero() || p.UserCreatedAt.Equal(user.CreatedAt)) {
-			masked = share.MaskEmail(user.Email)
+		// The caller's own address, masked, where a code would go, and
+		// their own limits: of the user who is the caller, and nobody
+		// else.
+		if user, err := s.cfg.Users.GetUser(ctx, p.User); err == nil && (p.UserCreatedAt.IsZero() || p.UserCreatedAt.Equal(user.CreatedAt)) {
+			own = user
+			if user.Email != "" {
+				masked = share.MaskEmail(user.Email)
+			}
 		}
 	}
 	settings, err := s.cfg.Settings.GetSharingSettings(ctx)
+	settings = settings.ForUser(own.MaxShareBytes, own.MaxSharesPerDay)
 	var below *ports.BelowLevelError
 	switch {
 	case errors.As(err, &below):
@@ -332,6 +341,17 @@ func (s *EmailShareService) version(ctx context.Context, p iam.Principal, bucket
 	return version, nil
 }
 
+// forSender returns the settings as they hold for the sender (ADR-0053):
+// their own limits (share.Settings.ForUser) when user is the user the
+// principal's session began as, the settings otherwise. The day's count is
+// judged by the store, where the share is made, by the same rule.
+func forSender(settings share.Settings, p iam.Principal, user iam.User) share.Settings {
+	if !p.UserCreatedAt.IsZero() && !p.UserCreatedAt.Equal(user.CreatedAt) {
+		return settings
+	}
+	return settings.ForUser(user.MaxShareBytes, user.MaxSharesPerDay)
+}
+
 // fileName is the object's name as the messages give it: the last segment
 // of its key, or the package's entry name when that is not a name.
 func fileName(key string) string {
@@ -373,7 +393,7 @@ func (s *EmailShareService) RequestCode(ctx context.Context, p iam.Principal, se
 	if err != nil {
 		return ShareCodeIssued{}, fmt.Errorf("emailshare.RequestCode: %w", err)
 	}
-	version, err := s.version(ctx, p, in.Bucket, in.Key, in.VersionID, settings)
+	version, err := s.version(ctx, p, in.Bucket, in.Key, in.VersionID, forSender(settings, p, user))
 	if err != nil {
 		return ShareCodeIssued{}, fmt.Errorf("emailshare.RequestCode: %w", err)
 	}
@@ -513,7 +533,7 @@ func (s *EmailShareService) Send(ctx context.Context, p iam.Principal, sessionTo
 		// The user was made again under the name since the session began.
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w: the session is of another user of the name", domain.ErrAccessDenied)
 	}
-	version, err := s.version(ctx, p, code.Object.Bucket, code.Object.Key, code.Object.VersionID, settings)
+	version, err := s.version(ctx, p, code.Object.Bucket, code.Object.Key, code.Object.VersionID, forSender(settings, p, user))
 	if err != nil {
 		return share.Share{}, fmt.Errorf("emailshare.Send: %w", err)
 	}

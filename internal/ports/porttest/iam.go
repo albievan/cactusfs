@@ -36,11 +36,12 @@ type MemIAM struct {
 	// signIns are the last sign-ins of users, of schema 14 (schema14.go).
 	signIns map[string]time.Time
 	// IAMLevel, when set, is the metadata level of the fake's cluster as
-	// its identities see it, in place of the newest (ports.Level14). Below
+	// its identities see it, in place of the newest (ports.Level17). Below
 	// ports.Level13 the settings of uploads and a user with an upload
 	// limit are domain.ErrUnavailable, as in the real store; below
-	// ports.Level14 a sign-in records no time. Set it before the fake is
-	// used.
+	// ports.Level14 a sign-in records no time; below ports.Level17 a user
+	// with sharing limits of their own is a *ports.BelowLevelError. Set it
+	// before the fake is used.
 	IAMLevel int
 	// Now is the time a redemption is decided at; time.Now when nil.
 	Now func() time.Time
@@ -146,6 +147,12 @@ func (m *MemIAM) putUser(u iam.User, create bool, version string, keepPassword b
 		if u.MaxUploadBytes != 0 {
 			// A limit is of schema 13 (ADR-0046).
 			if err := m.belowLevel13(); err != nil {
+				return err
+			}
+		}
+		if u.MaxShareBytes != 0 || u.MaxSharesPerDay != 0 {
+			// Sharing limits are of schema 17 (ADR-0053).
+			if err := m.belowLevel17(); err != nil {
 				return err
 			}
 		}

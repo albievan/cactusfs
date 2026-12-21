@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain/iam"
+	"github.com/albievan/cactusfs/internal/domain/share"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -29,15 +31,25 @@ const ActionSweepShares iam.Action = "share:Sweep"
 // discarded; records older than Settings › Sharing's retention go, with
 // old code requests. A package the sweeper misses is the collector's, once
 // no share names it. Every batch is bounded and is one entry.
+//
+// Once every member is at metadata level 17 it also stores the defaults of
+// sharing (share.DefaultSettings) - once, and only while no settings are
+// stored (PLAN AY.3): settings an administrator stored are never replaced.
 type ShareSweeper struct {
 	cfg ShareSweeperConfig
+	// defaulted is set once the settings are known to be stored, by the
+	// sweeper or by an administrator: nothing more is asked of them.
+	defaulted atomic.Bool
 }
 
 // ShareSweeperConfig lists what a ShareSweeper depends on.
 type ShareSweeperConfig struct {
-	Shares  ports.EmailShares
-	Objects *ObjectService
-	Auditor *Auditor
+	Shares ports.EmailShares
+	// Settings is where the defaults of sharing are stored once; nil
+	// stores none.
+	Settings ports.SharingSettingsStore
+	Objects  *ObjectService
+	Auditor  *Auditor
 	// Active says whether this node leads the metadata group; only the
 	// leader sweeps.
 	Active func() bool
@@ -80,6 +92,7 @@ func (s *ShareSweeper) Sweep(ctx context.Context) {
 	if s.cfg.Active != nil && !s.cfg.Active() {
 		return
 	}
+	s.storeDefaults(ctx)
 	var below *ports.BelowLevelError
 	expire, purge, err := s.cfg.Shares.SharesDue(ctx, s.cfg.Clock.Now())
 	switch {
@@ -106,5 +119,46 @@ func (s *ShareSweeper) Sweep(ctx context.Context) {
 	}
 	if _, err := s.cfg.Shares.PurgeShares(ctx, ports.MaxSharesPurgedAtOnce, record); err != nil {
 		s.cfg.Logger.WarnContext(ctx, "the records of ended shares could not be purged", slog.String("error", errorKind(err)))
+	}
+}
+
+// storeDefaults stores the defaults of sharing, share.DefaultSettings, when
+// no settings are stored, in one entry that keeps them only while none are
+// (ports.SharingSettingsStore.StoreSharingDefaults), audited as system. It
+// reads first whether settings are stored, so that no entry is proposed that
+// would change nothing; once they are known to be, it asks no more. Below
+// metadata level 17 nothing is stored, and nothing is said: the next sweep
+// asks again.
+func (s *ShareSweeper) storeDefaults(ctx context.Context) {
+	if s.cfg.Settings == nil || s.defaulted.Load() {
+		return
+	}
+	var below *ports.BelowLevelError
+	stored, err := s.cfg.Settings.SharingSettingsStored(ctx)
+	switch {
+	case errors.As(err, &below):
+		return
+	case err != nil:
+		s.cfg.Logger.WarnContext(ctx, "whether the settings of sharing are stored could not be read", slog.String("error", errorKind(err)))
+		return
+	case stored:
+		s.defaulted.Store(true)
+		return
+	}
+	settings := share.DefaultSettings()
+	details := sharingSettingsDetails(settings)
+	details["reason"] = "the defaults of metadata level 17: no settings were stored"
+	record := s.cfg.Auditor.System(string(iam.ActionPutSharingSettings), sharingSettingsResource().String(), details)
+	kept, err := s.cfg.Settings.StoreSharingDefaults(ctx, settings, record)
+	switch {
+	case errors.As(err, &below):
+		return
+	case err != nil:
+		s.cfg.Logger.WarnContext(ctx, "the defaults of sharing could not be stored", slog.String("error", errorKind(err)))
+		return
+	}
+	s.defaulted.Store(true)
+	if kept {
+		s.cfg.Logger.InfoContext(ctx, "the defaults of sharing are stored", slog.Int("record_retention_days", int(settings.RecordRetention/(24*time.Hour))))
 	}
 }

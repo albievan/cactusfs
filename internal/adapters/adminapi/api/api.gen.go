@@ -1895,12 +1895,18 @@ type EmailShareStatus string
 
 // EmailSharingAvailability Whether files can be sent by email now (ADR-0051), and the bounds a sender meets. `enabled` is true only
 // when sharing is on, mail is configured and every member of the cluster is at metadata level 16; `reason`
-// then is absent, and otherwise says which is missing.
+// then is absent, and otherwise says which is missing. `max_object_bytes` and `max_shares_per_day` are the
+// caller's own (ADR-0053): theirs when they have one, the global setting otherwise.
 type EmailSharingAvailability struct {
-	Enabled        bool                            `json:"enabled"`
-	LinkTtlMinutes int                             `json:"link_ttl_minutes"`
-	MaxObjectBytes int64                           `json:"max_object_bytes"`
-	Reason         *EmailSharingAvailabilityReason `json:"reason,omitempty"`
+	Enabled        bool `json:"enabled"`
+	LinkTtlMinutes int  `json:"link_ttl_minutes"`
+
+	// MaxObjectBytes The largest file the caller may send, in bytes (their own limit, or the global setting); 0 below metadata level 16.
+	MaxObjectBytes int64 `json:"max_object_bytes"`
+
+	// MaxSharesPerDay How many files the caller may send in 24 hours (their own limit, or the global setting); 0 below metadata level 16.
+	MaxSharesPerDay int                             `json:"max_shares_per_day"`
+	Reason          *EmailSharingAvailabilityReason `json:"reason,omitempty"`
 
 	// SenderEmailMasked The caller's own email address, masked (`a***@example.com`): where a security code would be
 	// mailed. Absent when the caller has none.
@@ -4059,6 +4065,16 @@ type User struct {
 	// recorded - sign-ins are recorded from metadata level 14 (0.12.0) on.
 	LastSignInAt *time.Time `json:"last_sign_in_at,omitempty"`
 
+	// MaxShareBytes The size of the largest file the user may send by email, in bytes, above or below the global
+	// setting of Settings › Sharing (ADR-0053). Absent when the user has none of their own and the global
+	// setting holds.
+	MaxShareBytes *int64 `json:"max_share_bytes,omitempty"`
+
+	// MaxSharesPerDay How many files the user may send by email in 24 hours, above or below the global setting of
+	// Settings › Sharing (ADR-0053). Absent when the user has none of their own and the global setting
+	// holds.
+	MaxSharesPerDay *int `json:"max_shares_per_day,omitempty"`
+
 	// MaxUploadBytes The size of the largest object the user may upload, in bytes, above or below the deployment's
 	// default (ADR-0046). Absent when the user has none of their own and the default holds.
 	MaxUploadBytes *int64 `json:"max_upload_bytes,omitempty"`
@@ -4083,6 +4099,14 @@ type UserCreate struct {
 	// Email Where a link to reset the user's password is sent (PLAN Goal W). Empty or absent is none.
 	Email  *string `json:"email,omitempty"`
 	Groups *[]Name `json:"groups,omitempty"`
+
+	// MaxShareBytes The size of the largest file the user may send by email, in bytes, 1 byte to 64 GiB, above or below
+	// the global setting (ADR-0053). Absent, the global setting holds. Needs metadata level 17.
+	MaxShareBytes *int64 `json:"max_share_bytes,omitempty"`
+
+	// MaxSharesPerDay How many files the user may send by email in 24 hours, 1 to 1000, above or below the global setting
+	// (ADR-0053). Absent, the global setting holds. Needs metadata level 17.
+	MaxSharesPerDay *int `json:"max_shares_per_day,omitempty"`
 
 	// MaxUploadBytes The size of the largest object the user may upload, in bytes, 1 to 5 TiB, above or below the
 	// deployment's default (ADR-0046). Absent, the default holds. Needs metadata level 13.
@@ -4122,6 +4146,16 @@ type UserUpdate struct {
 	// the user has is kept.
 	Email  *string `json:"email,omitempty"`
 	Groups []Name  `json:"groups"`
+
+	// MaxShareBytes When given, sets the size of the largest file the user may send by email, in bytes, 1 byte to
+	// 64 GiB, above or below the global setting (ADR-0053); 0 removes it, and the global setting holds.
+	// When absent, the user's own is kept. Needs metadata level 17 when given other than 0.
+	MaxShareBytes *int64 `json:"max_share_bytes,omitempty"`
+
+	// MaxSharesPerDay When given, sets how many files the user may send by email in 24 hours, 1 to 1000, above or below
+	// the global setting (ADR-0053); 0 removes it, and the global setting holds. When absent, the user's
+	// own is kept. Needs metadata level 17 when given other than 0.
+	MaxSharesPerDay *int `json:"max_shares_per_day,omitempty"`
 
 	// MaxUploadBytes When given, sets the size of the largest object the user may upload, in bytes, 1 to 5 TiB, above
 	// or below the deployment's default (ADR-0046); 0 removes it, and the default holds. When absent,

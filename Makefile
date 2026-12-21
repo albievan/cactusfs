@@ -81,6 +81,9 @@ endif
 # 0.13.0 ships schemas 15 and 16 together, so the upgrade a deployment makes
 # is from 0.12.0, of schema 14, to 16:
 #   make test-rolling ROLLING_FROM_COMMIT=c8ff36f ROLLING_TEST=TestRollingUpgradeFromSchema14ToSchema16
+# The upgrade to entry schema 17 (PLAN AY.12, ADR-0053) is from 0.15.0, build
+# 496, whose MetadataVersion is 16:
+#   make test-rolling ROLLING_FROM_COMMIT=3d53fdc ROLLING_TEST=TestRollingUpgradeFromSchema16ToSchema17
 ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 

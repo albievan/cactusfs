@@ -20,7 +20,8 @@ import (
 // is what the work after an answer runs under - the mail of a code, the
 // building and mailing of a package - until Close ends it and waits for
 // it, before the store closes. The sweeper runs with the background and
-// acts while this node leads.
+// acts while this node leads; at metadata level 17 it stores the defaults of
+// sharing once, when none are stored (PLAN AY.3).
 func (n *node) openEmailShares(lifetime context.Context, identities ports.IAMStore, hasher ports.PasswordHasher, mailer ports.Mailer, logger *slog.Logger) error {
 	shares := n.telemetry.InstrumentEmailShares(n.meta)
 	settings := n.telemetry.InstrumentSharingSettings(n.meta)
@@ -47,7 +48,7 @@ func (n *node) openEmailShares(lifetime context.Context, identities ports.IAMSto
 	}
 	n.sharingSettings = app.NewSharingSettingsService(settings, n.authorizer, n.auditor)
 	n.shareSweeper = app.NewShareSweeper(app.ShareSweeperConfig{
-		Shares: shares, Objects: n.objects, Auditor: n.auditor, Active: n.meta.IsLeader, Clock: n.clock, Logger: logger,
+		Shares: shares, Settings: settings, Objects: n.objects, Auditor: n.auditor, Active: n.meta.IsLeader, Clock: n.clock, Logger: logger,
 	})
 	return nil
 }

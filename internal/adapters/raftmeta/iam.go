@@ -136,6 +136,11 @@ type userRecord struct {
 	// that a user without a limit is stored and replicated byte for byte
 	// as before.
 	MaxUploadBytes int64 `json:"max_upload_bytes,omitempty"`
+	// MaxShareBytes and MaxSharesPerDay are of schema 17 (ADR-0053):
+	// omitted when they are 0, so that a user without them is stored and
+	// replicated byte for byte as before.
+	MaxShareBytes   int64 `json:"max_share_bytes,omitempty"`
+	MaxSharesPerDay int   `json:"max_shares_per_day,omitempty"`
 }
 
 type groupRecord struct {
@@ -243,6 +248,7 @@ func userToRecord(u iam.User) *userRecord {
 	return &userRecord{
 		Name: u.Name, Groups: u.Groups, Roles: u.Roles, Policies: u.Policies, Disabled: u.Disabled, PasswordHash: u.PasswordHash,
 		Email: u.Email, CreatedAt: u.CreatedAt.UTC(), MaxUploadBytes: u.MaxUploadBytes,
+		MaxShareBytes: u.MaxShareBytes, MaxSharesPerDay: u.MaxSharesPerDay,
 	}
 }
 
@@ -250,6 +256,7 @@ func (r userRecord) toDomain() iam.User {
 	return iam.User{
 		Name: r.Name, Groups: r.Groups, Roles: r.Roles, Policies: r.Policies, Disabled: r.Disabled, PasswordHash: r.PasswordHash,
 		Email: r.Email, CreatedAt: r.CreatedAt, MaxUploadBytes: r.MaxUploadBytes,
+		MaxShareBytes: r.MaxShareBytes, MaxSharesPerDay: r.MaxSharesPerDay,
 	}
 }
 
@@ -415,6 +422,9 @@ func applyIAMChange(tx *bbolt.Tx, kind string, c iamCmd) (applyResult, error) {
 			}
 		}
 		if err := checkUserLimit(u.MaxUploadBytes); err != nil {
+			return applyResult{err: err}, nil
+		}
+		if err := checkShareLimits(u); err != nil {
 			return applyResult{err: err}, nil
 		}
 		// A change of password or of email address, or a user disabled,
@@ -721,6 +731,10 @@ func (s *Store) PutUser(ctx context.Context, u iam.User, create bool, record aud
 			return fmt.Errorf("raftmeta.PutUser: %w", err)
 		}
 	}
+	// Sharing limits are of schema 17 (ADR-0053): below it nothing is made.
+	if err := s.userBelowLevel17(u); err != nil {
+		return fmt.Errorf("raftmeta.PutUser: %w", err)
+	}
 	return s.proposeIAM(ctx, "PutUser", cmdPutUser, iamCmd{Create: create, User: userToRecord(u), Known: known(slices.Concat(u.Roles, u.Policies))}, record)
 }
 
@@ -736,6 +750,9 @@ func (s *Store) ReplaceUser(ctx context.Context, u iam.User, version string, kee
 		if err := s.belowLevel13(); err != nil {
 			return fmt.Errorf("raftmeta.ReplaceUser: %w", err)
 		}
+	}
+	if err := s.userBelowLevel17(u); err != nil {
+		return fmt.Errorf("raftmeta.ReplaceUser: %w", err)
 	}
 	c := iamCmd{User: userToRecord(u), Known: known(slices.Concat(u.Roles, u.Policies)), IfMatch: version, KeepPassword: keepPassword}
 	return s.proposeIAM(ctx, "ReplaceUser", cmdPutUser, c, record)

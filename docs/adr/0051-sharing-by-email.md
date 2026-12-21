@@ -6,6 +6,11 @@
   - **Q106:** the AE-2 writer is built on stdlib primitives (item 3).
   - **Q116:** two emails (item 8).
   - **Q119:** the trusted-proxies setting is built (item 12).
+  **Albie answered open questions 107 to 113 on 2026-12-21** (ADR-0053): whoever may read
+  a version may send it (item 2); `bucket-admin` also reads every share (item 11);
+  records are kept 120 days (item 11); OIDC users wait for a step-up (item 2); Deflate
+  stays (item 3); the largest file and the files a day are settable per user, the
+  settings the default (item 10).
 
   **He answered four more on 2026-12-21 (PLAN Goal AX):** Q114 (a broken transfer may be
   retried - the default kept), Q115 (deleting the source voids the share, item 7), Q117

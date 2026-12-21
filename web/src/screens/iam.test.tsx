@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fakeApi, json, noContent, problem, refusal } from '../test/fakeApi';
 import { formatPolicyDocument } from '../ui/format';
 import { SIZE_RULE } from '../ui/size';
-import { LIMIT_BELOW_LEVEL_13 } from '../ui/userHelp';
+import { LIMIT_BELOW_LEVEL_13, PER_DAY_RULE, SHARE_LIMIT_BELOW_LEVEL_17 } from '../ui/userHelp';
 import { ApiKeys } from './ApiKeys';
 import { GroupsScreen } from './GroupsScreen';
 import { NewUserScreen } from './NewUserScreen';
@@ -782,6 +782,117 @@ describe("a user's upload limit (PLAN AM.7)", () => {
     // Refused below level 13: said as such, and nothing was changed.
     expect((await screen.findByRole('alert')).textContent).toContain(LIMIT_BELOW_LEVEL_13);
     expect(body(api.callsTo('PUT', '/users/bob')[0])).toMatchObject({ max_upload_bytes: 2 * 1024 ** 4 });
+  });
+});
+
+describe("a user's limits of sending by email (ADR-0053)", () => {
+  const GIB = 1024 ** 3;
+  const size = () => screen.getByLabelText('Largest file sent by email') as HTMLInputElement;
+  const perDay = () => screen.getByLabelText('Files sent by email a day') as HTMLInputElement;
+  const saveButton = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+  function helpOf(element: HTMLElement): string {
+    return document.getElementById(element.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+  }
+  const sharing = () => json(200, { enabled: true, link_ttl_minutes: 60, max_object_bytes: 2 * GIB, max_shares_per_day: 20, record_retention_days: 120 });
+
+  it('is optional on the create form, names the global defaults, and sends what is typed', async () => {
+    const api = fakeApi({
+      'GET /settings/sharing': sharing,
+      'POST /users': () => json(201, user({ max_share_bytes: 4 * GIB, max_shares_per_day: 50 })),
+    });
+    await renderNewUser();
+    await waitFor(() => {
+      expect(size().placeholder).toBe('Default: 2 GiB');
+    });
+    expect(perDay().placeholder).toBe('Default: 20');
+    expect(helpOf(size())).toContain("Leave empty for the deployment's default (2 GiB).");
+    expect(helpOf(perDay())).toContain("Leave empty for the deployment's default (20).");
+
+    typeInto('User name', 'bob');
+    typeInto('Largest file sent by email', '4');
+    typeInto('Files sent by email a day', '50');
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+    await waitFor(() => {
+      expect(api.callsTo('POST', '/users')).toHaveLength(1);
+    });
+    expect(body(api.callsTo('POST', '/users')[0])).toEqual({
+      name: 'bob',
+      roles: [],
+      groups: [],
+      max_share_bytes: 4 * GIB,
+      max_shares_per_day: 50,
+    });
+  });
+
+  it('sends no create whose count is not a whole number above 0', async () => {
+    const api = fakeApi();
+    await renderNewUser();
+    typeInto('User name', 'bob');
+    for (const typed of ['0', '-3', '2.5', 'many']) {
+      typeInto('Files sent by email a day', typed);
+      fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+      expect((await screen.findByRole('alert')).textContent).toContain(PER_DAY_RULE);
+    }
+    expect(api.callsTo('POST', '/users')).toHaveLength(0);
+  });
+
+  it('says a create with a limit refused with 503 is of a deployment below level 17', async () => {
+    fakeApi({ 'POST /users': () => refusal(503, 'Unavailable', 'Service unavailable') });
+    await renderNewUser();
+    typeInto('User name', 'bob');
+    typeInto('Files sent by email a day', '5');
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(SHARE_LIMIT_BELOW_LEVEL_17);
+  });
+
+  it("shows a user's own limits, sends only what changed, and 0 to use the default", async () => {
+    const api = fakeApi({
+      'GET /users/bob': () => json(200, user({ max_share_bytes: 4 * GIB, max_shares_per_day: 50, version: 'v1' })),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /settings/sharing': sharing,
+      'PUT /users/bob': () => json(200, user({ max_share_bytes: 4 * GIB, version: 'v2' })),
+    });
+    render(<UserScreen name="bob" />);
+    await waitFor(() => {
+      expect(size().value).toBe('4');
+    });
+    expect(perDay().value).toBe('50');
+    await waitFor(() => {
+      expect(helpOf(perDay())).toContain("Their own count, 50, holds instead of the deployment's default (20).");
+    });
+    expect(helpOf(size())).toContain("Their own limit, 4 GiB, holds instead of the deployment's default (2 GiB).");
+    expect(saveButton().disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use the default files sent by email a day' }));
+    expect(perDay().value).toBe('');
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(saveButton());
+    expect(await screen.findByText('Saved.')).toBeDefined();
+    expect(body(api.callsTo('PUT', '/users/bob')[0])).toEqual({
+      roles: ['read-only'],
+      groups: ['ops'],
+      disabled: false,
+      max_shares_per_day: 0,
+    });
+    // Saved: the field shows what the API now says.
+    expect(perDay().value).toBe('');
+    expect(size().value).toBe('4');
+  });
+
+  it('says a save refused with 503 is of a deployment below level 17', async () => {
+    fakeApi({
+      'GET /users/bob': () => json(200, user()),
+      'GET /users/bob/keys': () => json(200, []),
+      'GET /roles': () => json(200, ROLE_LIST),
+      'GET /groups': () => json(200, GROUP_LIST),
+      'PUT /users/bob': () => refusal(503, 'Unavailable', 'Service unavailable'),
+    });
+    render(<UserScreen name="bob" />);
+    await screen.findByRole('button', { name: 'Save changes' });
+    expect(size().placeholder).toBe("The deployment's default");
+    typeInto('Largest file sent by email', '1');
+    fireEvent.click(saveButton());
+    expect((await screen.findByRole('alert')).textContent).toContain(SHARE_LIMIT_BELOW_LEVEL_17);
   });
 });
 

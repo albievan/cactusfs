@@ -655,6 +655,15 @@ func userOf(u iam.User) api.User {
 		limit := u.MaxUploadBytes
 		out.MaxUploadBytes = &limit
 	}
+	// And so the sharing limits (ADR-0053): absent, the global settings hold.
+	if u.MaxShareBytes != 0 {
+		bytes := u.MaxShareBytes
+		out.MaxShareBytes = &bytes
+	}
+	if u.MaxSharesPerDay != 0 {
+		perDay := u.MaxSharesPerDay
+		out.MaxSharesPerDay = &perDay
+	}
 	// Absent when no sign-in is recorded (ADR-0047).
 	if !u.LastSignInAt.IsZero() {
 		at := u.LastSignInAt.UTC()
@@ -685,6 +694,7 @@ func (o *operations) CreateUser(ctx context.Context, request api.CreateUserReque
 	u, err := o.h.cfg.IAM.CreateUser(ctx, who(ctx), app.UserInput{
 		Name: b.Name, Groups: optional(b.Groups), Roles: optional(b.Roles), Disabled: optional(b.Disabled), Password: optional(b.Password),
 		Email: b.Email, Policies: b.Policies, MaxUploadBytes: b.MaxUploadBytes,
+		MaxShareBytes: b.MaxShareBytes, MaxSharesPerDay: b.MaxSharesPerDay,
 	})
 	if err != nil {
 		return nil, err
@@ -714,6 +724,7 @@ func (o *operations) UpdateUser(ctx context.Context, request api.UpdateUserReque
 	u, err := o.h.cfg.IAM.UpdateUser(ctx, who(ctx), app.UserInput{
 		Name: request.Name, Groups: b.Groups, Roles: b.Roles, Disabled: b.Disabled, Password: optional(b.Password),
 		Email: b.Email, Policies: b.Policies, MaxUploadBytes: b.MaxUploadBytes, IfMatch: version,
+		MaxShareBytes: b.MaxShareBytes, MaxSharesPerDay: b.MaxSharesPerDay,
 	})
 	if err != nil {
 		return nil, err

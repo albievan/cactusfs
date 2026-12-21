@@ -131,10 +131,12 @@ const (
 	// ADR-0051). It is asked on the object, together with s3:GetObject (or
 	// s3:GetObjectVersion). Its name begins with neither Get nor Put and
 	// holds no "Object", so that no grant of "s3:Get*", "s3:Put*" or
-	// "s3:*Object*" gives it: sending a file out of the organisation is a
-	// disclosure channel of its own. "s3:*" gives it, so the built-in
-	// cluster-admin and bucket-admin hold it; read-write and read-only do
-	// not (open question 107).
+	// "s3:*Object*" names it. Whoever may read the version may send it
+	// when no policy speaks of sending (Albie, 2026-12-21, open question
+	// 107): every built-in role that reads objects, and every custom
+	// policy that allows s3:GetObjectVersion. A Deny of s3:ShareByEmail
+	// refuses it, so sending a file out of the organisation can still be
+	// taken from whom it should not be.
 	ActionShareByEmail Action = "s3:ShareByEmail"
 )
 
@@ -814,8 +816,7 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 		// What the key's own policy says is told whatever the others
 		// said; it is weighed below exactly as without a collector.
 		c.key = &KeyPolicyVerdict{}
-		keyAllowed := judge([]Document{*boundary}, req.Action, resource, ctx, c, SourceKeyBound) == allowed
-		c.key.Allowed = keyAllowed
+		c.key.Allowed = boundaryAllows(*boundary, req.Action, resource, ctx, c)
 	}
 	for _, v := range verdicts {
 		if v.verdict == denied {
@@ -832,19 +833,84 @@ func evaluate(req Request, c *collector) (Source, Rule, error) {
 	if source == SourceNone && owns(req) {
 		source = SourceOwner
 	}
+	if source == SourceNone && req.Action == ActionShareByEmail && !policiesSpeakOf(req, ActionShareByEmail) {
+		// Whoever may read a version may send it by email when no policy
+		// speaks of sending (Albie, 2026-12-21, open question 107): the
+		// answer is that of reading it, and its source the one that lets
+		// them read. A Deny of sending has refused above; an Allow of it
+		// in any source, whatever its resource or condition, decides alone
+		// (ADR-0053), so that a grant fenced by bucket or network stays so.
+		read := req
+		read.Action = ActionGetObjectVersion
+		if readSource, _, err := evaluate(read, nil); err == nil {
+			source = readSource
+		}
+	}
 	if source == SourceNone {
 		return SourceNone, "", refused
 	}
 	if boundary != nil {
 		keyAllows := c != nil && c.key.Allowed
 		if c == nil {
-			keyAllows = judge([]Document{*boundary}, req.Action, resource, ctx, nil, SourceKeyBound) == allowed
+			keyAllows = boundaryAllows(*boundary, req.Action, resource, ctx, nil)
 		}
 		if !keyAllows {
 			return SourceKeyBound, "", fmt.Errorf("%w: the API key's own policy does not allow %s on %s", domain.ErrAccessDenied, req.Action, req.Resource)
 		}
 	}
 	return source, "", nil
+}
+
+// boundaryAllows reports whether an API key's own policy allows action on
+// resource. Of s3:ShareByEmail, a policy silent about it allows it when it
+// allows reading the version (open question 107), as the other sources do.
+func boundaryAllows(boundary Document, action Action, resource string, ctx Context, c *collector) bool {
+	verdict := judge([]Document{boundary}, action, resource, ctx, c, SourceKeyBound)
+	if verdict == silent && action == ActionShareByEmail && !allowsSpeakOf(boundary.Statements, action) {
+		verdict = judge([]Document{boundary}, ActionGetObjectVersion, resource, ctx, nil, SourceKeyBound)
+	}
+	return verdict == allowed
+}
+
+// policiesSpeakOf reports whether an Allow statement of any source that
+// could apply to the request - the user's own policies, the bucket's
+// statements about them, the policies of the sub-buckets that cover it -
+// names action by an Action pattern, whatever its Resource or Condition.
+func policiesSpeakOf(req Request, action Action) bool {
+	for _, d := range req.Principal.Policies {
+		if allowsSpeakOf(d.Statements, action) {
+			return true
+		}
+	}
+	if req.BucketPolicy != nil && req.BucketPolicy.speaksOf(req.Principal, action) {
+		return true
+	}
+	if req.SubBucketPolicy != nil && req.SubBucketPolicy.covers(req) && req.SubBucketPolicy.policy.speaksOf(req.Principal, action) {
+		return true
+	}
+	for _, p := range req.SubBucketPolicies {
+		if p != nil && p.covers(req) && p.policy.speaksOf(req.Principal, action) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowsSpeakOf reports whether an Allow among statements has an Action
+// pattern that covers action.
+func allowsSpeakOf(statements []Statement, action Action) bool {
+	for i := range statements {
+		s := &statements[i]
+		if s.Effect != Allow {
+			continue
+		}
+		for _, pattern := range s.Actions {
+			if patternCovers(Allow, pattern, action) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // judgeSubBuckets says what the policies of the sub-buckets the request is

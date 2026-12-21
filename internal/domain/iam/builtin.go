@@ -31,7 +31,12 @@ func BuiltInPolicies() map[string]Document {
 		// it may read anyway (ADR-0028), reading the catalogue of tags, and
 		// reading the catalogue of the policy language, which the builder
 		// of a bucket's policy needs (ADR-0032).
-		RoleBucketAdmin: statement(append([]string{"s3:*", string(ActionPreviewObject), string(ActionGetPolicyCatalogue)}, readCatalogue...), everything),
+		// It also sees every file sent by email (Albie, 2026-12-21, open
+		// question 108), not only its own.
+		RoleBucketAdmin: statement(append([]string{
+			"s3:*", string(ActionPreviewObject), string(ActionGetPolicyCatalogue),
+			string(ActionListEmailShares), string(ActionGetEmailShare),
+		}, readCatalogue...), everything),
 		// Read and write objects; buckets can be listed, not made or removed.
 		RoleReadWrite: statement(append([]string{
 			"s3:ListAllMyBuckets", "s3:ListBucket", "s3:GetBucketLocation",

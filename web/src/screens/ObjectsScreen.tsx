@@ -941,6 +941,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
           size={emailing.size}
           linkMinutes={sharing.link_ttl_minutes}
           maxObjectBytes={sharing.max_object_bytes}
+          maxSharesPerDay={sharing.max_shares_per_day}
           senderEmailMasked={sharing.sender_email_masked}
           onClose={stopEmailing}
         />

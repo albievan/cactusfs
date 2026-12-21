@@ -509,9 +509,13 @@ Each row names the category it answers.
 | *Tampering.* Header or MIME injection through a file or user name | Names validated (UTF-8, no control character, at most 255 bytes); RFC 2047 in the Subject, `=?` broken up; boundaries with `=_`, which neither quoted-printable nor base64 writes; `html/template` | **implemented** (`FuzzShareMessageHeaders`, `TestShareMessagesRefuse`) |
 | *Tampering.* Zip-slip in the recipient's tool | The entry's name is one portable segment (`share.ArchiveEntryName`), refused by the sealer otherwise | **implemented** (`FuzzArchiveEntryName`, `TestSealRefuses`) |
 | *Information disclosure.* Remote content in a message | The mark is attached inline by `Content-ID`; the HTML names no address but `cid:` and the link | **implemented** (`TestNoRemoteResources`) |
-| *Information disclosure.* Personal data: recipients' emails and addresses | Readable by the sender (their own) and by `admin:ListEmailShares`; purged a retention (default 90 days) after a share ends; in the audit trail for ever | **open** (open questions 108, 109) |
+| *Information disclosure.* Personal data: recipients' emails and addresses | Readable by the sender (their own) and by `admin:ListEmailShares` (`cluster-admin`, `bucket-admin`, `auditor`); purged a retention (default 120 days, ADR-0053) after a share ends; in the audit trail for ever, with every detail | **accepted** by Albie (open questions 108, 109, answered 2026-12-21) |
 | *Repudiation.* The recorded address is a proxy's | `--trusted-proxies` and `--client-ip-header`, off by default: a header is believed only from a TCP peer in a trusted range, X-Forwarded-For read from the right (Albie, open question 119) | **implemented** for the admin listener (`TestClientAddressBehindATrustedProxy`, `TestTheAuditRecordsTheClientBehindATrustedProxy`); `/metrics` records the peer |
 | *Denial of service.* Building packages | The size limit; two builders per node; the daily limit; a download that stalls loses its claim; the governor's share of downloads for reading a package; bounded expiries and purges | **implemented** (`TestSendShare`, `TestAStalledDownloadLosesItsClaim`, `TestBatchesOfSchema16AreBounded`) |
+| *Elevation of privilege.* Every reader may now send what they read out of the organisation (ADR-0053, Q107) | Sending still needs the account password and a code mailed to the registered address, reading the version, and the daily limit; a Deny of `s3:ShareByEmail` in any source, an API key's own policy included, takes it away; every step is audited | **implemented** (`TestWhoMayReadMaySend`, `TestBuiltInRolesAndShareByEmail`); accepted by Albie: a reader is trusted with what they read |
+| *Information disclosure.* More people read recipients' addresses (ADR-0053, Q108) | `bucket-admin` joins `cluster-admin` and `auditor` in `admin:ListEmailShares`/`admin:GetEmailShare`; revoking another's share stays `cluster-admin`'s; reads are audited | **implemented** (`TestListSharesByOwnershipAndRight`); accepted by Albie |
+| *Denial of service.* A per-user limit above the global one (ADR-0053, Q112, Q113) | Only `admin:CreateUser`/`admin:UpdateUser` sets it, within the global bounds (64 GiB, 1000 a day), audited; the day's count is judged in the replicated state, the per-user value only for the user record made when the share was | **implemented** (PLAN AY.5 to AY.12) |
+| *Tampering.* Two releases decide a purge differently (ADR-0053, Q109) | The schema-16 default retention stays frozen in the state machine; the 120-day default is stored once, through Raft, by the leader at level 17 | **implemented** (PLAN AY.3) |
 
 ### Removing sub-buckets with what is in them, and the original file name (ADR-0052)
 
@@ -1207,23 +1211,26 @@ none of them is answered by the owner, and each stays open:
      under §3? **Answered 2026-12-19:** Albie said to build the AE-2 writer on stdlib
      primitives - a mode, not a primitive - proven by known-answer vectors and
      independent readers, real 7-Zip included (built: PLAN AT.6).
-107. **Who may share** (ADR-0051 item 2). Default: `cluster-admin` and `bucket-admin`,
-     through `s3:*`; `read-write` and `read-only` do not hold `s3:ShareByEmail`. Grant it
-     to `read-write`?
+107. **Who may share** (ADR-0051 item 2). **Answered 2026-12-21:** whoever may read the
+     version (`s3:GetObjectVersion`), unless a policy denies `s3:ShareByEmail`; write
+     access alone does not (ADR-0053, PLAN AY.1).
 108. **Who may read the table** of recipients' emails and addresses (ADR-0051 item 11).
-     Default: the sender reads their own shares; `admin:ListEmailShares` reads all,
-     which `cluster-admin` and `auditor` hold.
-109. **Retention** (ADR-0051 item 11). Default: records are purged 90 days after they end
-     (a setting of 1 to 3650 days); the audit trail keeps every step for ever, recipients'
-     addresses included. Also: is "the recipient's email" the destination address?
-     (Assumed yes.)
-110. **OIDC users** (ADR-0051 item 2). Default: they cannot share until a step-up ADR
-     (re-authentication at the identity provider). Acceptable?
-111. **"Maximum supported compression"** (ADR-0051 item 3). Default: Deflate at level 9,
-     which every AES-capable tool opens. LZMA would compress more but opens in fewer.
-112. **The size limit** (ADR-0051 item 10). Default: 2 GiB per object, at most 64 GiB.
-113. **Sharing on by default** once mail is set up? Default: on, with 20 shares per user a
-     day (ADR-0051 item 10).
+     **Answered 2026-12-21:** `cluster-admin`, `bucket-admin` and `auditor` read every
+     share; everyone else their own (ADR-0053, PLAN AY.2).
+109. **Retention** (ADR-0051 item 11). **Answered 2026-12-21:** 120 days by default (1 to
+     3650); the audit trail keeps every step for ever with every detail, recipients'
+     addresses included (ADR-0053, PLAN AY.3). "The recipient's email" is the
+     destination address.
+110. **OIDC users** (ADR-0051 item 2). **Answered 2026-12-21:** accepted for now - they
+     cannot share until a step-up ADR.
+111. **"Maximum supported compression"** (ADR-0051 item 3). **Answered 2026-12-21:** keep
+     Deflate at level 9.
+112. **The size limit** (ADR-0051 item 10). **Answered 2026-12-21:** 2 GiB by default, at
+     most 64 GiB, settable globally and per user; a user without one uses the global
+     setting (ADR-0053).
+113. **Sharing on by default** once mail is set up? **Answered 2026-12-21:** on, 20 shares
+     a day by default, settable globally and per user; a user without one uses the
+     global setting (ADR-0053).
 114. **One successful download** (ADR-0051 item 7). **Answered 2026-12-21:** the default
      stays - a broken transfer may be retried while the link lives.
 115. **The source deleted after sending** (ADR-0051 item 7). **Answered 2026-12-21:** no

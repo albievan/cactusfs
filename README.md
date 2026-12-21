@@ -580,15 +580,21 @@ directory of each claim's volume on the Kubernetes node (`deployment`:
 `k3s-1:/data/k3s/local.volumes/pvc-…`); `deploy/deploy.sh --status` prints the same. Where
 nothing was told, a node says what its mounts tell (`mount`: the device and the path on
 that device - the path on the server only where that device is mounted at the server's
-`/`), and a directory on no volume as such (`container-layer`). On Docker targets
-`deploy/deploy.sh` prints each volume's location on the engine's machine.
+`/`), and a directory on no volume as such (`container-layer`). On Docker targets, the
+compose cluster included, `deploy/deploy.sh` prints each volume's location on the engine's
+machine - on Docker Desktop, Podman machine and Rancher Desktop a path inside the engine's
+virtual machine - and does not tell the nodes.
 
 ### Backing up
 
 A copy of the files is a backup of the whole deployment, at one moment, or of nothing:
 - **What:** every node's metadata directory and all of its drives, together - an object's
   shards are on several drives and nodes, and its record in the metadata. The Mapping and
-  `deploy/deploy.sh --status` say where they are.
+  `deploy/deploy.sh --status` say where they are (on Kubernetes from the claims'
+  PersistentVolumes, which a context bound to a namespace may `get`; on a Docker engine
+  each volume's `Mountpoint`, inside the engine's virtual machine on Docker Desktop, Podman
+  machine and Rancher Desktop). A path that holds a character that is not printable ASCII
+  is not shown: ask the engine or the cluster for it.
 - **When:** with every node stopped, or from snapshots of every volume taken at one
   moment (an LVM, ZFS or storage-array snapshot). Files copied from a running node are not
   a consistent copy: shards, the metadata store and the Raft log change while they are
@@ -2412,10 +2418,10 @@ account included - as an encrypted ZIP behind a one-time link
   want one, your password and the code, and **Send**. A wrong password or a wrong code gets one answer that does not say which,
   and is recorded; five wrong codes cancel the code, and too many wrong passwords end the
   session. The dialog then follows the share: preparing, sent, or failed.
-- **Who may.** `s3:ShareByEmail` and read access on the object
-  (`s3:GetObject`, `s3:GetObjectVersion`), judged like any other request;
-  `cluster-admin` and `bucket-admin` hold it through `s3:*`, `read-write` and
-  `read-only` do not, and no `s3:*Object*`, `s3:Get*` or `s3:Put*` wildcard grants it.
+- **Who may.** Whoever may read the version (`s3:GetObjectVersion`, and `s3:GetObject`
+  for the current one) may send it ([ADR-0053](docs/adr/0053-per-user-sharing-limits.md)):
+  every built-in role but `auditor`, and anyone a custom or bucket policy lets read.
+  Write access alone does not. A Deny of `s3:ShareByEmail` in any policy takes it away.
   Only console users with a password of this deployment and an email address can send;
   API keys cannot. An object under SSE-C cannot be sent: the server cannot read it.
 - **What is sent.** The version you looked at is packed into a ZIP of one file,
@@ -2443,12 +2449,19 @@ account included - as an encrypted ZIP behind a one-time link
 - **Settings › Sharing** (`GET`/`PUT /api/v1/settings/sharing`,
   `admin:GetSharingSettings`, `admin:PutSharingSettings`): on or off (on); how long a
   link lives, 5 minutes to 24 hours (60 minutes); the largest file (2 GiB, up to
-  64 GiB); files per user a day (20); how long records are kept after a share ends (90
-  days).
+  64 GiB); files per user a day (20); how long records are kept after a share ends (120
+  days; a deployment made before 0.16.0 is given 120 once every node runs 0.16.0, unless
+  an administrator stored settings). The largest file and the files a day are the
+  defaults of every user: a user's page (**Limits**: *Largest file sent by email*, *Files
+  sent by email a day*; `max_share_bytes`, `max_shares_per_day` of the user) gives one
+  user their own, above or below them; empty, the setting holds. They can be set once
+  every node runs 0.16.0 (metadata level 17); from then on the deployment cannot go back
+  to 0.15.0.
 - **Email shares.** The section lists the shares you sent - destination, file, when the
   code was asked for, sent, expiry, when it was downloaded and from which address,
   status - and revokes a live one. With `admin:ListEmailShares` (`cluster-admin`,
-  `auditor`) it lists everybody's; `admin:RevokeEmailShare` revokes any. The audit trail
+  `bucket-admin`, `auditor`) it lists everybody's; `admin:RevokeEmailShare`
+  (`cluster-admin`) revokes any. The audit trail
   keeps every step for ever; the records are purged after the retention.
 - **Through the API**: `GET /api/v1/email-shares/availability`, `POST
   /api/v1/email-shares/codes`, `POST` and `GET /api/v1/email-shares`, `GET

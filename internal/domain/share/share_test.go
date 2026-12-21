@@ -295,13 +295,18 @@ func TestCodeRequest(t *testing.T) {
 	}
 }
 
-// TestSettingsValidate: the defaults are valid; each bound is held.
+// TestSettingsValidate: the defaults, of now and of schema 16, are valid;
+// each bound is held.
 func TestSettingsValidate(t *testing.T) {
 	t.Parallel()
 	d := DefaultSettings()
 	if err := d.Validate(); err != nil || !d.Enabled || d.LinkTTL != time.Hour || d.MaxObjectBytes != 2<<30 ||
-		d.MaxSharesPerDay != 20 || d.RecordRetention != 90*24*time.Hour {
+		d.MaxSharesPerDay != 20 || d.RecordRetention != 120*24*time.Hour {
 		t.Fatalf("defaults %+v: %v", d, err)
+	}
+	old := Schema16Settings()
+	if err := old.Validate(); err != nil || old.RecordRetention != 90*24*time.Hour {
+		t.Fatalf("the defaults of schema 16 %+v: %v", old, err)
 	}
 	with := func(f func(*Settings)) Settings {
 		s := DefaultSettings()

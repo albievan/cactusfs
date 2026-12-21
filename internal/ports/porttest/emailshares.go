@@ -13,6 +13,7 @@ import (
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
+	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/share"
 	"github.com/albievan/cactusfs/internal/ports"
@@ -23,11 +24,16 @@ import (
 // transitions of package share at the time of its "entry" - the clock's,
 // read once under the lock - and appended to its own audit trail with its
 // record, or refused and appended to nothing. It depends on no Raft schema:
-// Level only says what a cluster below ports.Level16 would refuse.
+// Level only says what a cluster below ports.Level16 would refuse, and below
+// ports.Level17 StoreSharingDefaults.
 type MemEmailShares struct {
 	// Level is the metadata level of the fake's cluster; 0 is
-	// ports.Level16. Below ports.Level16 every call is refused.
+	// ports.Level17. Below ports.Level16 every call is refused.
 	Level int
+	// Users, when set, is where CreateShare reads the sender's own limit
+	// of shares a day (ADR-0053), as the real store reads its users; nil
+	// holds every sender to the settings. Set it before the fake is used.
+	Users UserReader
 	// FailWrites, when set, is returned by every change before it is
 	// judged.
 	FailWrites error
@@ -49,6 +55,11 @@ var (
 	_ ports.AuditLog             = (*MemEmailShares)(nil)
 )
 
+// UserReader reads a user, as MemIAM does.
+type UserReader interface {
+	GetUser(ctx context.Context, name string) (iam.User, error)
+}
+
 // NewMemEmailShares returns an empty table whose entries take their time
 // from clock.
 func NewMemEmailShares(clock ports.Clock) *MemEmailShares {
@@ -65,10 +76,10 @@ func (m *MemEmailShares) MetadataLevel() (int, error) {
 	return m.level(), nil
 }
 
-// level is Level, or ports.Level16; the caller holds mu.
+// level is Level, or ports.Level17; the caller holds mu.
 func (m *MemEmailShares) level() int {
 	if m.Level == 0 {
-		return ports.Level16
+		return ports.Level17
 	}
 	return m.Level
 }
@@ -142,12 +153,50 @@ func batchRecord(record audit.Record, resource string, details map[string]string
 	return record
 }
 
-// settingsNow are the settings kept, or the defaults; the caller holds mu.
+// settingsNow are the settings kept, or share.Schema16Settings; the caller
+// holds mu.
 func (m *MemEmailShares) settingsNow() share.Settings {
 	if m.settings == nil {
-		return share.DefaultSettings()
+		return share.Schema16Settings()
 	}
 	return *m.settings
+}
+
+// SharingSettingsStored implements ports.SharingSettingsStore.
+func (m *MemEmailShares) SharingSettingsStored(context.Context) (bool, error) {
+	var stored bool
+	err := m.read(func() error {
+		stored = m.settings != nil
+		return nil
+	})
+	return stored, err
+}
+
+// StoreSharingDefaults implements ports.SharingSettingsStore: the settings
+// are kept only while none are, and the record appended only then.
+func (m *MemEmailShares) StoreSharingDefaults(_ context.Context, settings share.Settings, record audit.Record) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if level := m.level(); level < ports.Level17 {
+		return false, &ports.BelowLevelError{At: level, Needs: ports.Level17, What: "the defaults of sharing are stored"}
+	}
+	if m.FailWrites != nil {
+		return false, m.FailWrites
+	}
+	if record.Actor != "" {
+		if err := record.Validate(); err != nil {
+			return false, err
+		}
+	}
+	if err := settings.Validate(); err != nil {
+		return false, err
+	}
+	if m.settings != nil {
+		return false, nil
+	}
+	m.settings = &settings
+	m.appendLocked(record)
+	return true, nil
 }
 
 // GetSharingSettings implements ports.SharingSettingsStore.
@@ -269,7 +318,7 @@ func (m *MemEmailShares) FailShareCode(_ context.Context, id string, record audi
 }
 
 // CreateShare implements ports.EmailShares.
-func (m *MemEmailShares) CreateShare(_ context.Context, s share.Share, codeID string, record audit.Record) (share.Share, error) {
+func (m *MemEmailShares) CreateShare(ctx context.Context, s share.Share, codeID string, record audit.Record) (share.Share, error) {
 	var out share.Share
 	err := m.change(record, func(now time.Time) error {
 		if err := s.ValidateNew(); err != nil {
@@ -289,7 +338,7 @@ func (m *MemEmailShares) CreateShare(_ context.Context, s share.Share, codeID st
 		if _, taken := m.tokens[s.TokenHash]; taken {
 			return fmt.Errorf("%w: the token of share %s", domain.ErrEntityExists, s.ID)
 		}
-		if limit := m.settingsNow().MaxSharesPerDay; m.sharesSince(s.SenderUser, now.Add(-24*time.Hour).Add(time.Nanosecond)) >= limit {
+		if limit := m.perDayOf(ctx, s).MaxSharesPerDay; m.sharesSince(s.SenderUser, now.Add(-24*time.Hour).Add(time.Nanosecond)) >= limit {
 			return fmt.Errorf("%w: %s sent %d files in 24 hours", domain.ErrTooManyAttempts, s.SenderUser, limit)
 		}
 		s = s.Made(now)
@@ -299,6 +348,21 @@ func (m *MemEmailShares) CreateShare(_ context.Context, s share.Share, codeID st
 		return nil
 	})
 	return out, err
+}
+
+// perDayOf returns the settings as they hold for the sender of s: their own
+// limits when Users has the user and the user is the one of the share's
+// SenderUserCreatedAt, the settings otherwise; the caller holds mu.
+func (m *MemEmailShares) perDayOf(ctx context.Context, s share.Share) share.Settings {
+	settings := m.settingsNow()
+	if m.Users == nil {
+		return settings
+	}
+	user, err := m.Users.GetUser(ctx, s.SenderUser)
+	if err != nil || !user.CreatedAt.Equal(s.SenderUserCreatedAt) {
+		return settings
+	}
+	return settings.ForUser(user.MaxShareBytes, user.MaxSharesPerDay)
 }
 
 // transition is one entry that moves a share by step.

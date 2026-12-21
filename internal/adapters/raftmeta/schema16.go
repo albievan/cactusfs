@@ -287,6 +287,9 @@ type sharePackageRecord struct {
 type shareCmd struct {
 	// Settings are those share.settings.put keeps.
 	Settings *sharingSettingsRecord `json:"settings,omitempty"`
+	// IfNone, of schema 17 (ADR-0053), keeps the settings of a
+	// share.settings.put only while none are stored (schema17.go).
+	IfNone bool `json:"if_none,omitempty"`
 	// Code is the request share.code.issue keeps.
 	Code *shareCodeRecord `json:"code,omitempty"`
 	// Share is the share share.create keeps, consuming the code CodeID.
@@ -402,15 +405,16 @@ func shareBuckets(tx *bbolt.Tx) error {
 }
 
 // readSharingSettings returns the settings in the state, or
-// share.DefaultSettings while none were kept.
+// share.Schema16Settings while none were kept: frozen, for a purge is
+// judged by them where it is applied (PLAN AY.3).
 func readSharingSettings(tx *bbolt.Tx) (share.Settings, error) {
 	holder := tx.Bucket(sharingSettingsBucket())
 	if holder == nil {
-		return share.DefaultSettings(), nil
+		return share.Schema16Settings(), nil
 	}
 	raw := holder.Get(sharingSettingsKey())
 	if raw == nil {
-		return share.DefaultSettings(), nil
+		return share.Schema16Settings(), nil
 	}
 	var record sharingSettingsRecord
 	if err := json.Unmarshal(raw, &record); err != nil {
@@ -537,6 +541,9 @@ type shareAnswer struct {
 	Share  *shareRecord     `json:"share,omitempty"`
 	Shares []shareRecord    `json:"shares,omitempty"`
 	Purged int              `json:"purged,omitempty"`
+	// Kept says that a share.settings.put with if_none kept its settings
+	// (schema 17).
+	Kept bool `json:"kept,omitempty"`
 }
 
 // applyShare is every command of schema 16, at the entry's time at.
@@ -734,6 +741,11 @@ func applyCreateShare(tx *bbolt.Tx, record shareRecord, codeID string, at time.T
 	}
 	settings, err := readSharingSettings(tx)
 	if err != nil {
+		return applyResult{}, err
+	}
+	// The sender's own limit, when the user of the name is the sender
+	// (schema 17, ADR-0053); below 17 no user has one.
+	if settings, err = senderSettings(tx, settings, s); err != nil {
 		return applyResult{}, err
 	}
 	if sharesSince(tx, s.SenderUser, at.Add(-24*time.Hour).Add(time.Nanosecond)) >= settings.MaxSharesPerDay {

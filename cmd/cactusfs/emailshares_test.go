@@ -14,10 +14,12 @@ import (
 
 // TestANodeWiresEmailShares holds the composition root to sending files by
 // email (PLAN AT.11, ADR-0051): a standalone node, with nothing outside it,
-// has the use cases over its replicated store at level 16; Settings ›
-// Sharing is kept and read back through Raft; without mail the feature says
-// so and refuses a code; the sweeper runs on the leader; and the metrics of
-// sharing and of its ports are exposed from the start.
+// has the use cases over its replicated store at level 17; Settings ›
+// Sharing reads the defaults of schema 16 until stored, is kept and read
+// back through Raft; without mail the feature says so and refuses a code;
+// the sweeper runs on the leader and keeps the settings an administrator
+// stored (PLAN AY.3); and the metrics of sharing and of its ports are
+// exposed from the start.
 func TestANodeWiresEmailShares(t *testing.T) {
 	t.Parallel()
 	n := mustStart(t, nodeConfig(t.TempDir())).node
@@ -26,10 +28,10 @@ func TestANodeWiresEmailShares(t *testing.T) {
 	if n.emailShares == nil || n.receive == nil || n.sharingSettings == nil || n.shareSweeper == nil {
 		t.Fatal("a use case of sharing by email is not wired")
 	}
-	if level, err := n.meta.MetadataLevel(); err != nil || level != ports.Level16 {
+	if level, err := n.meta.MetadataLevel(); err != nil || level != ports.Level17 {
 		t.Fatalf("a standalone node is at level %d, %v", level, err)
 	}
-	if got, err := n.sharingSettings.Get(ctx, root); err != nil || got != share.DefaultSettings() {
+	if got, err := n.sharingSettings.Get(ctx, root); err != nil || got != share.Schema16Settings() {
 		t.Fatalf("the settings of a new deployment = %+v, %v", got, err)
 	}
 	changed := share.DefaultSettings()
@@ -51,6 +53,9 @@ func TestANodeWiresEmailShares(t *testing.T) {
 		t.Errorf("a code for root = %v", err)
 	}
 	n.shareSweeper.Sweep(ctx)
+	if got, err := n.sharingSettings.Get(ctx, root); err != nil || got != changed {
+		t.Errorf("the settings after a sweep = %+v, %v; want those kept", got, err)
+	}
 	metrics := samples(t, n.telemetry)
 	for _, name := range []string{
 		`cactusfs_email_shares_total{outcome=sent}`, `cactusfs_email_share_downloads_total{outcome=completed}`,
@@ -58,6 +63,8 @@ func TestANodeWiresEmailShares(t *testing.T) {
 		`cactusfs_port_calls_total{method=GetSharingSettings,port=sharing_settings,result=ok}`,
 		// The sweep read that nothing is due, and proposed nothing.
 		`cactusfs_port_calls_total{method=SharesDue,port=email_shares,result=ok}`,
+		// It read that settings are stored, and stored no defaults.
+		`cactusfs_port_calls_total{method=SharingSettingsStored,port=sharing_settings,result=ok}`,
 	} {
 		if _, ok := metrics[name]; !ok {
 			t.Errorf("%s is not exposed", name)
@@ -65,5 +72,8 @@ func TestANodeWiresEmailShares(t *testing.T) {
 	}
 	if _, ok := metrics[`cactusfs_port_calls_total{method=ExpireShares,port=email_shares,result=ok}`]; ok {
 		t.Error("a sweep with nothing due proposed an expiry")
+	}
+	if _, ok := metrics[`cactusfs_port_calls_total{method=StoreSharingDefaults,port=sharing_settings,result=ok}`]; ok {
+		t.Error("a sweep stored the defaults over the settings kept")
 	}
 }

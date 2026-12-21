@@ -145,3 +145,19 @@ and `TestTheGoldenFileOfSchema16IsFrozen` holds it to its SHA-256 (`84f47a8b…0
 writer `TestWriteSchema16Golden` (`schema16_golden_gen_test.go`) is kept to show how it
 came to be. The files of schemas 7 to 15 are unchanged
 (`TestTheGoldenFilesOfSchema15AndBeforeAreUnchanged`).
+
+## Frozen: the bytes of entry schema 17
+
+`schema17.golden.txt` is **frozen from PLAN AY.8 on**, the step in which this release
+announced entry schema 17 (`MetadataVersion = 17`, ADR-0053): an `iam.user.put` that
+creates a user with sharing limits of their own (`max_share_bytes`,
+`max_shares_per_day`) and one that replaces it (`if_match`, `keep_password`); a
+`share.settings.put` with `if_none` and the sweeper's audit record that keeps the
+defaults of sharing while none are stored, and one that keeps nothing over stored
+settings; what each answered (`kept`); and the stored user and settings. A user without
+sharing limits, and settings an administrator puts, are written as before.
+`TestTheEntriesOfSchema17ArePinned` holds the code to it and
+`TestTheGoldenFileOfSchema17IsFrozen` holds it to its SHA-256 (`aa3f245e…552e`); the
+writer `TestWriteSchema17Golden` (`schema17_golden_gen_test.go`) is kept to show how it
+came to be. The files of schemas 7 to 16 are unchanged
+(`TestTheGoldenFilesOfSchema16AndBeforeAreUnchanged`).

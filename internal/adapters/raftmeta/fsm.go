@@ -686,6 +686,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema17 {
+			// And for the release of schema 16 (ADR-0053): no record of
+			// an older schema holds what 17 means, so nothing goes first
+			// (schema17.go).
+			if err := raiseStateSchema(tx, stateSchema17); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -779,6 +787,10 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		return audited(tx, e.PutUploadSettings.Audit)(applyPutUploadSettings(tx, *e.PutUploadSettings))
 	case cmdPutSharingSettings, cmdIssueShareCode, cmdFailShareCode, cmdCreateShare, cmdPackShare, cmdShareSent, cmdShareFailed,
 		cmdFailShareOTP, cmdClaimShare, cmdRenewShareClaim, cmdCompleteShare, cmdRevokeShare, cmdVoidShare:
+		if e.EmailShare.IfNone {
+			// Kept, and audited, only while none are stored (schema17.go).
+			return applySharingDefaults(tx, *e.EmailShare)
+		}
 		return audited(tx, e.EmailShare.Audit)(applyShare(tx, e.Type, *e.EmailShare, now.at))
 	case cmdExpireShares, cmdPurgeShares:
 		// A batch appends a record for each thing it did, in its own

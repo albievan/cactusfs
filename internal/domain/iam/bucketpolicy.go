@@ -304,6 +304,22 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
+// speaksOf reports whether an Allow statement of the policy about the
+// principal has an Action pattern that covers action, whatever its Resource
+// or Condition.
+func (p BucketPolicy) speaksOf(principal Principal, action Action) bool {
+	for i := range p.Document.Statements {
+		about := false
+		for _, name := range p.Principals[i] {
+			about = about || name == PrincipalAnyone || (principal.User != "" && name == principal.User)
+		}
+		if about && allowsSpeakOf(p.Document.Statements[i:i+1], action) {
+			return true
+		}
+	}
+	return false
+}
+
 // judge says what the policy says about a request by the principal, as the
 // package-level judge does: with a nil collector it stops at the first Deny
 // that matches; with one it reads every statement and tells the collector,

@@ -2698,15 +2698,21 @@ export interface components {
         /**
          * @description Whether files can be sent by email now (ADR-0051), and the bounds a sender meets. `enabled` is true only
          *     when sharing is on, mail is configured and every member of the cluster is at metadata level 16; `reason`
-         *     then is absent, and otherwise says which is missing.
+         *     then is absent, and otherwise says which is missing. `max_object_bytes` and `max_shares_per_day` are the
+         *     caller's own (ADR-0053): theirs when they have one, the global setting otherwise.
          */
         EmailSharingAvailability: {
             enabled: boolean;
             /** @enum {string} */
             reason?: "sharing-off" | "no-mail" | "below-level";
             link_ttl_minutes: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The largest file the caller may send, in bytes (their own limit, or the global setting); 0 below metadata level 16.
+             */
             max_object_bytes: number;
+            /** @description How many files the caller may send in 24 hours (their own limit, or the global setting); 0 below metadata level 16. */
+            max_shares_per_day: number;
             /**
              * @description The caller's own email address, masked (`a***@example.com`): where a security code would be
              *     mailed. Absent when the caller has none.
@@ -4342,6 +4348,19 @@ export interface components {
              */
             max_upload_bytes?: number;
             /**
+             * Format: int64
+             * @description The size of the largest file the user may send by email, in bytes, above or below the global
+             *     setting of Settings › Sharing (ADR-0053). Absent when the user has none of their own and the global
+             *     setting holds.
+             */
+            max_share_bytes?: number;
+            /**
+             * @description How many files the user may send by email in 24 hours, above or below the global setting of
+             *     Settings › Sharing (ADR-0053). Absent when the user has none of their own and the global setting
+             *     holds.
+             */
+            max_shares_per_day?: number;
+            /**
              * Format: date-time
              * @description When the user last signed in to the console successfully (ADR-0047): a new session opened with
              *     their password. Failed attempts and unlocking a locked session do not count. Absent when none is
@@ -4362,6 +4381,17 @@ export interface components {
              *     deployment's default (ADR-0046). Absent, the default holds. Needs metadata level 13.
              */
             max_upload_bytes?: number;
+            /**
+             * Format: int64
+             * @description The size of the largest file the user may send by email, in bytes, 1 byte to 64 GiB, above or below
+             *     the global setting (ADR-0053). Absent, the global setting holds. Needs metadata level 17.
+             */
+            max_share_bytes?: number;
+            /**
+             * @description How many files the user may send by email in 24 hours, 1 to 1000, above or below the global setting
+             *     (ADR-0053). Absent, the global setting holds. Needs metadata level 17.
+             */
+            max_shares_per_day?: number;
             name: components["schemas"]["Name"];
             groups?: components["schemas"]["Name"][];
             roles?: components["schemas"]["Name"][];
@@ -4457,6 +4487,19 @@ export interface components {
              *     the limit the user has is kept. Needs metadata level 13 when given.
              */
             max_upload_bytes?: number;
+            /**
+             * Format: int64
+             * @description When given, sets the size of the largest file the user may send by email, in bytes, 1 byte to
+             *     64 GiB, above or below the global setting (ADR-0053); 0 removes it, and the global setting holds.
+             *     When absent, the user's own is kept. Needs metadata level 17 when given other than 0.
+             */
+            max_share_bytes?: number;
+            /**
+             * @description When given, sets how many files the user may send by email in 24 hours, 1 to 1000, above or below
+             *     the global setting (ADR-0053); 0 removes it, and the global setting holds. When absent, the user's
+             *     own is kept. Needs metadata level 17 when given other than 0.
+             */
+            max_shares_per_day?: number;
             groups: components["schemas"]["Name"][];
             roles: components["schemas"]["Name"][];
             disabled: boolean;
@@ -8190,7 +8233,8 @@ export interface operations {
             };
             /**
              * @description `max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13
-             *     (ADR-0046), or the change could not be committed now. Nothing was created.
+             *     (ADR-0046), `max_share_bytes` or `max_shares_per_day` below metadata level 17 (ADR-0053), or the
+             *     change could not be committed now. Nothing was created.
              */
             503: {
                 headers: {
@@ -8279,7 +8323,8 @@ export interface operations {
             };
             /**
              * @description `max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13
-             *     (ADR-0046), or the change could not be committed now - nothing was changed; or, with the problem
+             *     (ADR-0046), the user would keep `max_share_bytes` or `max_shares_per_day` below metadata level 17
+             *     (ADR-0053), or the change could not be committed now - nothing was changed; or, with the problem
              *     code `OwnedNotStopped`, the change was made and the user's name transformations are not turned off
              *     yet (see above).
              */

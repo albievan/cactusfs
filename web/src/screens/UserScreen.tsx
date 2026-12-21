@@ -15,6 +15,10 @@ import { formatSize } from '../ui/size';
 import {
   defaultLimitWords,
   explainLimitUnavailable,
+  explainShareLimitUnavailable,
+  perDayOf,
+  ShareLimitFields,
+  useSharingDefaults,
   GROUPS_HELP,
   LIMITS_LEAD,
   limitBytesOf,
@@ -200,6 +204,26 @@ function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onS
     wantedLimit = undefined;
   }
   const limitChanged = wantedLimit !== savedLimit;
+  // The user's own limits of sending by email (ADR-0053); empty, the deployment's hold.
+  const sharingDefaults = useSharingDefaults();
+  const [shareSizeShown, setShareSizeShown] = useState(() => sizeTextOf(user.max_share_bytes));
+  const [shareSize, setShareSize] = useState(shareSizeShown);
+  const savedShareBytes = saved.max_share_bytes ?? 0;
+  const [sharePerDay, setSharePerDay] = useState(() => (user.max_shares_per_day === undefined ? '' : String(user.max_shares_per_day)));
+  const savedPerDay = saved.max_shares_per_day ?? 0;
+  let wantedShareBytes: number | undefined;
+  let wantedPerDay: number | undefined;
+  try {
+    wantedShareBytes = limitBytesOf(shareSize, shareSizeShown, savedShareBytes);
+  } catch {
+    wantedShareBytes = undefined;
+  }
+  try {
+    wantedPerDay = perDayOf(sharePerDay);
+  } catch {
+    wantedPerDay = undefined;
+  }
+  const shareLimitChanged = wantedShareBytes !== savedShareBytes || wantedPerDay !== savedPerDay;
 
   // Whether there is something to save: the same tests that decide what the
   // body carries. Names chosen again in another order are no change.
@@ -209,7 +233,8 @@ function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onS
     disabled !== saved.disabled ||
     password !== '' ||
     email.trim() !== (saved.email ?? '') ||
-    limitChanged;
+    limitChanged ||
+    shareLimitChanged;
   // A save that was made but not finished is sent again as it is, unchanged.
   const canSave = dirty || retry;
 
@@ -217,8 +242,12 @@ function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onS
     event.preventDefault();
     // What is typed is not a size: the rule is said, and nothing is sent.
     let maxUploadBytes: number;
+    let maxShareBytes: number;
+    let maxSharesPerDay: number;
     try {
       maxUploadBytes = limitBytesOf(limit, limitShown, savedLimit);
+      maxShareBytes = limitBytesOf(shareSize, shareSizeShown, savedShareBytes);
+      maxSharesPerDay = perDayOf(sharePerDay);
     } catch (error) {
       action.fail(error);
       return;
@@ -240,6 +269,9 @@ function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onS
             email: email.trim() === (saved.email ?? '') ? undefined : email.trim(),
             // Sent only when changed; 0 removes it, and the default holds.
             max_upload_bytes: maxUploadBytes === savedLimit ? undefined : maxUploadBytes,
+            // The same of the limits of sending by email (ADR-0053).
+            max_share_bytes: maxShareBytes === savedShareBytes ? undefined : maxShareBytes,
+            max_shares_per_day: maxSharesPerDay === savedPerDay ? undefined : maxSharesPerDay,
           },
         }),
       ).catch((error: unknown) => {
@@ -268,6 +300,10 @@ function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onS
       const nowShown = sizeTextOf(changed.max_upload_bytes);
       setLimitShown(nowShown);
       setLimit(nowShown);
+      const shareShown = sizeTextOf(changed.max_share_bytes);
+      setShareSizeShown(shareShown);
+      setShareSize(shareShown);
+      setSharePerDay(changed.max_shares_per_day === undefined ? '' : String(changed.max_shares_per_day));
       onSaved('Saved.');
     });
   };
@@ -380,10 +416,26 @@ function UserForm({ user, defaultLimit, action, busy, onReload, said, retry, onS
             </button>
           </MaxUploadField>
         </div>
+        <div className="form-section-pair">
+          <ShareLimitFields
+            id={id}
+            size={shareSize}
+            onSize={setShareSize}
+            perDay={sharePerDay}
+            onPerDay={setSharePerDay}
+            defaults={sharingDefaults}
+            stored={savedShareBytes > 0 ? { initial: shareSizeShown, bytes: savedShareBytes } : undefined}
+            savedPerDay={savedPerDay}
+            resettable
+          />
+        </div>
       </UserLimits>
 
       <div className="form-save">
-        <ProblemNotice error={action.error} explain={limitChanged ? explainLimitUnavailable : undefined} />
+        <ProblemNotice
+          error={action.error}
+          explain={shareLimitChanged ? explainShareLimitUnavailable : limitChanged ? explainLimitUnavailable : undefined}
+        />
         <div className="notice-region" role="status">
           {said === '' ? null : (
             <div className="alert alert-success notice form-saved">

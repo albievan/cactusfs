@@ -14,9 +14,11 @@ import (
 
 var shared = iam.Resource{Bucket: "photos", Key: "2026/report.pdf"}
 
-// TestShareByEmailIsNotInObjectWildcards: no grant of reading, writing or
-// "anything about objects" gives s3:ShareByEmail; "s3:*", "*" and
-// "s3:Share*" do.
+// TestShareByEmailIsNotInObjectWildcards: no pattern of reading, writing
+// or "anything about objects" names s3:ShareByEmail; "s3:*", "*" and
+// "s3:Share*" do. (Reading the version is taken away, so that what is
+// seen is the pattern's: reading alone lets one send, see
+// TestWhoMayReadMaySend.)
 func TestShareByEmailIsNotInObjectWildcards(t *testing.T) {
 	t.Parallel()
 	for pattern, want := range map[string]bool{
@@ -34,7 +36,8 @@ func TestShareByEmailIsNotInObjectWildcards(t *testing.T) {
 		"admin:*":            false,
 		"admin:ShareByEmail": false,
 	} {
-		policy := mustPolicy(t, `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["`+pattern+`"],"Resource":["*"]}]}`)
+		policy := mustPolicy(t, `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["`+pattern+`"],"Resource":["*"]},`+
+			`{"Effect":"Deny","Action":["s3:GetObjectVersion"],"Resource":["*"]}]}`)
 		err := decide(user("alice", policy), iam.ActionShareByEmail, shared)
 		if want != (err == nil) {
 			t.Errorf("%s: allowed %v, want %v (%v)", pattern, err == nil, want, err)
@@ -52,9 +55,12 @@ func TestBuiltInRolesAndShareByEmail(t *testing.T) {
 		resource iam.Resource
 		holders  []string
 	}{
-		{iam.ActionShareByEmail, shared, []string{iam.RoleClusterAdmin, iam.RoleBucketAdmin}},
-		{iam.ActionListEmailShares, iam.Resource{Admin: "email-shares"}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
-		{iam.ActionGetEmailShare, one, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
+		// Every role that reads objects (open question 107).
+		{iam.ActionShareByEmail, shared, []string{iam.RoleClusterAdmin, iam.RoleBucketAdmin, iam.RoleReadWrite, iam.RoleReadOnly}},
+		// The administrators and the auditor see every share (open
+		// question 108); the rest see their own.
+		{iam.ActionListEmailShares, iam.Resource{Admin: "email-shares"}, []string{iam.RoleClusterAdmin, iam.RoleBucketAdmin, iam.RoleAuditor}},
+		{iam.ActionGetEmailShare, one, []string{iam.RoleClusterAdmin, iam.RoleBucketAdmin, iam.RoleAuditor}},
 		{iam.ActionRevokeEmailShare, one, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetSharingSettings, iam.Resource{Admin: "sharing-settings"}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
 		{iam.ActionPutSharingSettings, iam.Resource{Admin: "sharing-settings"}, []string{iam.RoleClusterAdmin}},
@@ -73,6 +79,72 @@ func TestBuiltInRolesAndShareByEmail(t *testing.T) {
 			t.Errorf("%s is not in the catalogue, or not asked on %s", c.action, c.resource)
 		}
 	}
+}
+
+// TestWhoMayReadMaySend: whoever may read a version may send it by email
+// when no policy speaks of sending (Albie, 2026-12-21, open question 107),
+// from any source that lets them read and through an API key whose own
+// policy lets it read; a Deny of sending, or of reading, refuses it.
+func TestWhoMayReadMaySend(t *testing.T) {
+	t.Parallel()
+	policy := func(statements string) iam.Document {
+		return mustPolicy(t, `{"Version":"2012-10-17","Statement":[`+statements+`]}`)
+	}
+	readVersions := `{"Effect":"Allow","Action":["s3:GetObjectVersion"],"Resource":["arn:aws:s3:::photos/*"]}`
+	readAll := `{"Effect":"Allow","Action":["s3:GetObjectVersion"],"Resource":["*"]}`
+	for _, c := range []struct {
+		name   string
+		req    iam.Request
+		allows bool
+	}{
+		{"a reader of the version", iam.Request{Principal: user("alice", policy(readVersions))}, true},
+		{"a reader of the current object only", iam.Request{Principal: user("alice", policy(
+			`{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["*"]}`))}, false},
+		{"a reader elsewhere", iam.Request{Principal: user("alice", policy(
+			`{"Effect":"Allow","Action":["s3:GetObjectVersion"],"Resource":["arn:aws:s3:::other/*"]}`))}, false},
+		{"a writer who may not read", iam.Request{Principal: user("alice", policy(
+			`{"Effect":"Allow","Action":["s3:PutObject"],"Resource":["*"]}`))}, false},
+		{"a reader denied sending", iam.Request{Principal: user("alice", policy(readVersions+
+			`,{"Effect":"Deny","Action":["s3:ShareByEmail"],"Resource":["*"]}`))}, false},
+		{"a sender denied reading", iam.Request{Principal: user("alice", policy(
+			`{"Effect":"Allow","Action":["s3:*"],"Resource":["*"]},{"Effect":"Deny","Action":["s3:GetObjectVersion"],"Resource":["*"]}`))}, true},
+		{"a reader by the bucket's policy", iam.Request{Principal: user("alice"), BucketPolicy: mustBucketPolicy(t,
+			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/alice"},"Action":["s3:GetObjectVersion"],"Resource":["arn:aws:s3:::photos/*"]}]}`, "photos")}, true},
+		{"through a key whose own policy reads", iam.Request{Principal: withKey(user("alice", policy(readVersions)), policy(readVersions))}, true},
+		{"through a key whose own policy only writes", iam.Request{Principal: withKey(user("alice", policy(readVersions)), policy(
+			`{"Effect":"Allow","Action":["s3:PutObject"],"Resource":["*"]}`))}, false},
+		{"through a key whose own policy denies sending", iam.Request{Principal: withKey(user("alice", policy(readVersions)), policy(readVersions+
+			`,{"Effect":"Deny","Action":["s3:ShareByEmail"],"Resource":["*"]}`))}, false},
+		// A grant of sending fenced by resource or condition decides alone:
+		// reading does not widen it (ADR-0053).
+		{"a reader allowed sending elsewhere only", iam.Request{Principal: user("alice", policy(readAll+
+			`,{"Effect":"Allow","Action":["s3:ShareByEmail"],"Resource":["arn:aws:s3:::other/*"]}`))}, false},
+		{"a reader allowed sending here", iam.Request{Principal: user("alice", policy(readAll+
+			`,{"Effect":"Allow","Action":["s3:ShareByEmail"],"Resource":["arn:aws:s3:::photos/*"]}`))}, true},
+		{"a reader allowed sending from another network only", iam.Request{Principal: user("alice", policy(readAll+
+			`,{"Effect":"Allow","Action":["s3:ShareByEmail"],"Resource":["*"],"Condition":{"IpAddress":{"aws:SourceIp":"192.0.2.0/24"}}}`))}, false},
+		{"a reader allowed everything elsewhere only", iam.Request{Principal: user("alice", policy(readAll+
+			`,{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::other/*"]}`))}, false},
+		{"a reader the bucket's policy allows sending elsewhere only", iam.Request{Principal: user("alice", policy(readAll)), BucketPolicy: mustBucketPolicy(t,
+			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/alice"},"Action":["s3:ShareByEmail"],"Resource":["arn:aws:s3:::photos/private/*"]}]}`, "photos")}, false},
+		{"a reader the bucket's policy allows another to send", iam.Request{Principal: user("alice", policy(readAll)), BucketPolicy: mustBucketPolicy(t,
+			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/bob"},"Action":["s3:ShareByEmail"],"Resource":["arn:aws:s3:::photos/*"]}]}`, "photos")}, true},
+		{"through a key whose own policy allows sending elsewhere only", iam.Request{Principal: withKey(user("alice", policy(readAll)), policy(readAll+
+			`,{"Effect":"Allow","Action":["s3:ShareByEmail"],"Resource":["arn:aws:s3:::other/*"]}`))}, false},
+	} {
+		c.req.Action, c.req.Resource, c.req.Now = iam.ActionShareByEmail, shared, time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+		if err := iam.Decide(c.req); c.allows != (err == nil) {
+			t.Errorf("%s: allowed %v, want %v (%v)", c.name, err == nil, c.allows, err)
+		} else if err != nil && !errors.Is(err, domain.ErrAccessDenied) {
+			t.Errorf("%s: %v, want an access denial", c.name, err)
+		}
+	}
+}
+
+// withKey is p through an API key whose own policy is boundary.
+func withKey(p iam.Principal, boundary iam.Document) iam.Principal {
+	p.Boundary = &boundary
+	return p
 }
 
 // TestShareCapabilityIsNarrow: a share principal may receive its own share

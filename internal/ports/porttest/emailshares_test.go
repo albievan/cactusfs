@@ -48,3 +48,27 @@ func TestMemEmailSharesFailWrites(t *testing.T) {
 		t.Errorf("the trail after a failed write = %d, %v", n, err)
 	}
 }
+
+// memSchema17 is the fake of shares reading its senders from a fake of
+// identities, both at level.
+func memSchema17(level int) (porttest.Schema17, *porttest.Clock) {
+	clock := porttest.NewClock(sharesNow)
+	users := porttest.NewMemIAM()
+	users.IAMLevel = level
+	shares := porttest.NewMemEmailShares(clock)
+	shares.Level, shares.Users = level, users
+	return porttest.Schema17{Schema16: shares, Users: users}, clock
+}
+
+func TestMemSchema17Contract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema17Contract(t, func(*testing.T) (porttest.Schema17, *porttest.Clock) { return memSchema17(ports.Level17) })
+}
+
+func TestMemBelowLevel17Contract(t *testing.T) {
+	t.Parallel()
+	porttest.BelowLevel17Contract(t, func(*testing.T) porttest.Schema17 {
+		s, _ := memSchema17(ports.Level16)
+		return s
+	})
+}

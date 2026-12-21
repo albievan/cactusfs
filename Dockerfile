@@ -33,7 +33,7 @@ ARG PNPM_VERSION=12.9.1
 # where it is set, and a test of that package holds this default to it. BUILD
 # numbers the build (0: not numbered) and COMMIT is the commit it was made
 # from; both come from whoever builds.
-ARG VERSION=0.15.0
+ARG VERSION=0.16.0
 ARG BUILD=0
 ARG COMMIT=
 # What the S3 compatibility suite drives the server with, besides the AWS SDK

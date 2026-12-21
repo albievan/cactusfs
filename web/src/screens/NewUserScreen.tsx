@@ -11,6 +11,10 @@ import { parseSize } from '../ui/size';
 import {
   defaultLimitWords,
   explainLimitUnavailable,
+  explainShareLimitUnavailable,
+  perDayOf,
+  ShareLimitFields,
+  useSharingDefaults,
   GROUPS_HELP,
   LIMITS_LEAD,
   MaxUploadField,
@@ -46,6 +50,11 @@ export function NewUserScreen() {
   const defaultLimit = useDefaultUploadLimit();
   // Whether the last create named a limit: only then is a 503 said to be of the level.
   const [namedLimit, setNamedLimit] = useState(false);
+  // The user's own limits of sending by email (ADR-0053); empty, the deployment's hold.
+  const [shareSize, setShareSize] = useState(NO_SIZE);
+  const [sharePerDay, setSharePerDay] = useState('');
+  const sharingDefaults = useSharingDefaults();
+  const [namedShareLimit, setNamedShareLimit] = useState(false);
 
   const create = (event: FormEvent) => {
     event.preventDefault();
@@ -60,7 +69,19 @@ export function NewUserScreen() {
         return;
       }
     }
+    let maxShareBytes: number | undefined;
+    let maxSharesPerDay: number | undefined;
+    try {
+      if (shareSize.text.trim() !== '') {
+        maxShareBytes = parseSize(shareSize.text, shareSize.unit);
+      }
+      maxSharesPerDay = perDayOf(sharePerDay) || undefined;
+    } catch (error) {
+      action.fail(error);
+      return;
+    }
     setNamedLimit(maxUploadBytes !== undefined);
+    setNamedShareLimit(maxShareBytes !== undefined || maxSharesPerDay !== undefined);
     void action.run(async () => {
       const made = await unwrap(
         api.POST('/users', {
@@ -72,6 +93,8 @@ export function NewUserScreen() {
             password: password === '' ? undefined : password,
             email: email.trim() === '' ? undefined : email.trim(),
             max_upload_bytes: maxUploadBytes,
+            max_share_bytes: maxShareBytes,
+            max_shares_per_day: maxSharesPerDay,
           },
         }),
       );
@@ -85,7 +108,10 @@ export function NewUserScreen() {
         <a href={routeHref(['users'])}>Users</a>
       </p>
       <h1 id="create-user">Create a user</h1>
-      <ProblemNotice error={action.error} explain={namedLimit ? explainLimitUnavailable : undefined} />
+      <ProblemNotice
+        error={action.error}
+        explain={namedShareLimit ? explainShareLimitUnavailable : namedLimit ? explainLimitUnavailable : undefined}
+      />
 
       <section className="card card-body panel" aria-labelledby="create-user">
         <form className="user-form" onSubmit={create}>
@@ -176,6 +202,16 @@ export function NewUserScreen() {
                 onChange={setLimit}
                 defaultBytes={defaultLimit}
                 help={`Optional. Leave empty for ${defaultLimitWords(defaultLimit)}.`}
+              />
+            </div>
+            <div className="form-section-pair">
+              <ShareLimitFields
+                id={id}
+                size={shareSize}
+                onSize={setShareSize}
+                perDay={sharePerDay}
+                onPerDay={setSharePerDay}
+                defaults={sharingDefaults}
               />
             </div>
           </FormSection>

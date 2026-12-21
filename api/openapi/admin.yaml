@@ -2822,7 +2822,8 @@ paths:
         '503':
           description: |
             `max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13
-            (ADR-0046), or the change could not be committed now. Nothing was created.
+            (ADR-0046), `max_share_bytes` or `max_shares_per_day` below metadata level 17 (ADR-0053), or the
+            change could not be committed now. Nothing was created.
           content:
             application/problem+json:
               schema:
@@ -2898,7 +2899,8 @@ paths:
         '503':
           description: |
             `max_upload_bytes` was given while a member of the cluster is of a release below metadata level 13
-            (ADR-0046), or the change could not be committed now - nothing was changed; or, with the problem
+            (ADR-0046), the user would keep `max_share_bytes` or `max_shares_per_day` below metadata level 17
+            (ADR-0053), or the change could not be committed now - nothing was changed; or, with the problem
             code `OwnedNotStopped`, the change was made and the user's name transformations are not turned off
             yet (see above).
           content:
@@ -5175,8 +5177,9 @@ components:
       description: |
         Whether files can be sent by email now (ADR-0051), and the bounds a sender meets. `enabled` is true only
         when sharing is on, mail is configured and every member of the cluster is at metadata level 16; `reason`
-        then is absent, and otherwise says which is missing.
-      required: [enabled, link_ttl_minutes, max_object_bytes]
+        then is absent, and otherwise says which is missing. `max_object_bytes` and `max_shares_per_day` are the
+        caller's own (ADR-0053): theirs when they have one, the global setting otherwise.
+      required: [enabled, link_ttl_minutes, max_object_bytes, max_shares_per_day]
       properties:
         enabled:
           type: boolean
@@ -5191,6 +5194,12 @@ components:
           type: integer
           format: int64
           minimum: 0
+          description: The largest file the caller may send, in bytes (their own limit, or the global setting); 0 below metadata level 16.
+        max_shares_per_day:
+          type: integer
+          minimum: 0
+          maximum: 1000
+          description: How many files the caller may send in 24 hours (their own limit, or the global setting); 0 below metadata level 16.
         sender_email_masked:
           type: string
           description: |
@@ -7600,6 +7609,23 @@ components:
           description: |
             The size of the largest object the user may upload, in bytes, above or below the deployment's
             default (ADR-0046). Absent when the user has none of their own and the default holds.
+        max_share_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 68719476736
+          description: |
+            The size of the largest file the user may send by email, in bytes, above or below the global
+            setting of Settings › Sharing (ADR-0053). Absent when the user has none of their own and the global
+            setting holds.
+        max_shares_per_day:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: |
+            How many files the user may send by email in 24 hours, above or below the global setting of
+            Settings › Sharing (ADR-0053). Absent when the user has none of their own and the global setting
+            holds.
         last_sign_in_at:
           type: string
           format: date-time
@@ -7632,6 +7658,21 @@ components:
           description: |
             The size of the largest object the user may upload, in bytes, 1 to 5 TiB, above or below the
             deployment's default (ADR-0046). Absent, the default holds. Needs metadata level 13.
+        max_share_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 68719476736
+          description: |
+            The size of the largest file the user may send by email, in bytes, 1 byte to 64 GiB, above or below
+            the global setting (ADR-0053). Absent, the global setting holds. Needs metadata level 17.
+        max_shares_per_day:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: |
+            How many files the user may send by email in 24 hours, 1 to 1000, above or below the global setting
+            (ADR-0053). Absent, the global setting holds. Needs metadata level 17.
         name:
           $ref: '#/components/schemas/Name'
         groups:
@@ -7824,6 +7865,23 @@ components:
             When given, sets the size of the largest object the user may upload, in bytes, 1 to 5 TiB, above
             or below the deployment's default (ADR-0046); 0 removes it, and the default holds. When absent,
             the limit the user has is kept. Needs metadata level 13 when given.
+        max_share_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 68719476736
+          description: |
+            When given, sets the size of the largest file the user may send by email, in bytes, 1 byte to
+            64 GiB, above or below the global setting (ADR-0053); 0 removes it, and the global setting holds.
+            When absent, the user's own is kept. Needs metadata level 17 when given other than 0.
+        max_shares_per_day:
+          type: integer
+          minimum: 0
+          maximum: 1000
+          description: |
+            When given, sets how many files the user may send by email in 24 hours, 1 to 1000, above or below
+            the global setting (ADR-0053); 0 removes it, and the global setting holds. When absent, the user's
+            own is kept. Needs metadata level 17 when given other than 0.
         groups:
           type: array
           maxItems: 64

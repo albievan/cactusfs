@@ -731,6 +731,7 @@ The entry schema is at 16 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 14 | the last sign-in: a `session.put` carrying `signed_in_at`, kept in the bucket `usersignins`; sub-buckets without a depth limit: a `subbucket.settings.put` of `max_depth` 0 and a `subbucket.put` deeper than 15 levels (a path of at most 959 bytes); a `transformations` document of version 3 (sub-buckets before and after the item) | 0047 |
 | 15 | name builders, target templates and nested sub-buckets left out: a `transformations` document of version 4; numbered copies: `transform.numbers.claim` and `transform.numbers.sweep`, the buckets `transformcounters` and `transformnumbers` | 0049 |
 | 16 | files sent by email: the commands `share.*` (settings, codes, shares, claims, expiry, purge) in one entry field `email_share`, the buckets `emailsharesettings`, `emailsharecodes`, `emailshares`, `emailsharetokens`, `emailsharesbysender`, `emailsharesbytime` and `emailsharedata` | 0051 |
+| 17 | per-user limits of sending by email: `max_share_bytes` and `max_shares_per_day` of a user record (only when set), and `if_none` of `share.settings.put` (the defaults stored once, 120 days) | 0053 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -1549,7 +1550,10 @@ four at a time.
 - **The sender** (`app.EmailShareService`): a console session - never an API key or a
   presigned request - asks for a code for one object version (`POST
   /email-shares/codes`). The single authorizer judges `s3:GetObjectVersion` (and
-  `s3:GetObject` for the current version) and `s3:ShareByEmail` on the object first;
+  `s3:GetObject` for the current version) and `s3:ShareByEmail` on the object first -
+  a policy silent on `s3:ShareByEmail` answers it as reading the version (ADR-0053);
+  the size and the day's count are the user's own limits where set, the settings'
+  otherwise;
   then the user must have an email address and a local password, mail must be set up,
   sharing on, the object not under SSE-C and no larger than the limit. The code (8
   digits, Argon2id, 10 minutes, one use, the fifth wrong one voids it; 3 per user in 15

@@ -116,6 +116,10 @@ const (
 	// settings of sharing, the security codes of senders and the shares
 	// (schema16.go).
 	entrySchema16 = 16
+	// entrySchema17 is the schema of ADR-0053: a user's own sharing
+	// limits, and the settings of sharing kept only while none are stored
+	// (schema17.go).
+	entrySchema17 = 17
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -134,8 +138,9 @@ const (
 // testdata/schema13.golden.txt), then 14 (ADR-0047; pinned by
 // testdata/schema14.golden.txt), then 15 (ADR-0049; pinned by
 // testdata/schema15.golden.txt), then 16 (ADR-0051; pinned by
-// testdata/schema16.golden.txt).
-const MetadataVersion = entrySchema16
+// testdata/schema16.golden.txt), then 17 (ADR-0053; pinned by
+// testdata/schema17.golden.txt).
+const MetadataVersion = entrySchema17
 
 // Command types.
 const (
@@ -559,6 +564,12 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the seventeenth schema says (ADR-0053): a binary of the
+	// sixteenth would drop a user's sharing limits, and replace settings
+	// it should have kept.
+	if ofSchema17(e) {
+		return entrySchema17
+	}
 	// What only the sixteenth schema says (ADR-0051): a binary of the
 	// fifteenth would stop at the commands.
 	if ofSchema16(e) {
@@ -703,8 +714,9 @@ func versionOf(e entry) byte {
 // And so for schema 13 (ADR-0046): once every member knows it, the same
 // three are written as 13, and the first of them makes the state schema 13,
 // which the release of schema 12 does not open. And for 14 (ADR-0047) and
-// the release of 13, for 15 (ADR-0049) and the release of 14, and for 16
-// (ADR-0051) and the release of 15.
+// the release of 13, for 15 (ADR-0049) and the release of 14, for 16
+// (ADR-0051) and the release of 15, and for 17 (ADR-0053) and the release of
+// 16.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -712,7 +724,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, min(level, entrySchema16))
+			return max(needs, min(level, entrySchema17))
 		}
 	}
 	switch e.Type {
@@ -880,7 +892,10 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		ok = ok && e.SweepTransformNumbers != nil && data[0] >= entrySchema15
 	case cmdPutSharingSettings, cmdIssueShareCode, cmdFailShareCode, cmdCreateShare, cmdPackShare, cmdShareSent, cmdShareFailed,
 		cmdFailShareOTP, cmdClaimShare, cmdRenewShareClaim, cmdCompleteShare, cmdRevokeShare, cmdVoidShare, cmdExpireShares, cmdPurgeShares:
-		ok = ok && e.EmailShare != nil && data[0] >= entrySchema16 && shareCmdFits(e.Type, *e.EmailShare)
+		// Settings kept only while none are stored are of schema 17
+		// (ADR-0053): a binary of the sixteenth would replace them.
+		ok = ok && e.EmailShare != nil && data[0] >= entrySchema16 && shareCmdFits(e.Type, *e.EmailShare) &&
+			(!e.EmailShare.IfNone || e.Type == cmdPutSharingSettings && data[0] >= entrySchema17)
 	default:
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)
@@ -891,8 +906,10 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// The time of a sign-in is of schema 14 (ADR-0047), and only a
 		// session.put carries one: a binary of the thirteenth would drop
 		// it.
+		// A user's sharing limits are of schema 17 (ADR-0053), for the
+		// same reason.
 		ok = ok && e.IAM != nil && iamPayloadFits(e.Type, *e.IAM) && (data[0] >= entrySchema7 || !ofSchema7(e)) &&
-			(data[0] >= entrySchema13 || !ofSchema13(e)) &&
+			(data[0] >= entrySchema13 || !ofSchema13(e)) && (data[0] >= entrySchema17 || !ofSchema17(e)) &&
 			(e.IAM.SignedInAt.IsZero() || e.Type == cmdPutSession && data[0] >= entrySchema14)
 	}
 	if !ok {

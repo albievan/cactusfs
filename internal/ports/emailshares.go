@@ -19,6 +19,14 @@ import (
 // changed.
 const Level16 = 16
 
+// Level17 is the first metadata level at which a user may have sharing
+// limits of their own (PLAN Goal AY, ADR-0053): iam.User.MaxShareBytes and
+// MaxSharesPerDay are fields of the replicated user of entry schema 17.
+// Below it IAMStore.PutUser and ReplaceUser refuse a user with either with
+// a *BelowLevelError, and nothing is made or changed; and the share sweeper
+// does not store the defaults of sharing (StoreSharingDefaults).
+const Level17 = 17
+
 // MaxSharesExpiredAtOnce bounds how many shares one ExpireShares ends, and
 // MaxSharesPurgedAtOnce how many records one PurgeShares removes: each is
 // one replicated entry.
@@ -35,13 +43,25 @@ const MaxSharesListed = 1000
 // committed through Raft before the call returns and carries its audit
 // record in the same entry; a record without an actor is not appended.
 type SharingSettingsStore interface {
-	// GetSharingSettings returns the settings, or share.DefaultSettings
+	// GetSharingSettings returns the settings, or share.Schema16Settings
 	// while none were set.
 	GetSharingSettings(ctx context.Context) (share.Settings, error)
 	// PutSharingSettings replaces the settings. The error wraps
 	// domain.ErrInvalidArgument for settings that cannot be kept
 	// (share.Settings.Validate); nothing is changed then.
 	PutSharingSettings(ctx context.Context, settings share.Settings, record audit.Record) error
+	// SharingSettingsStored reports whether settings were stored - by an
+	// administrator, or by StoreSharingDefaults - so that the sweeper
+	// proposes nothing that would change nothing.
+	SharingSettingsStored(ctx context.Context) (bool, error)
+	// StoreSharingDefaults keeps settings only while none are stored,
+	// decided in the one entry that keeps them, and reports whether it
+	// did (PLAN AY.3): settings stored before - an administrator's - are
+	// never replaced, and the record is appended only when the settings
+	// were kept. Below Level17 it is refused with a *BelowLevelError, and
+	// nothing is proposed. The error wraps domain.ErrInvalidArgument for
+	// settings that cannot be kept.
+	StoreSharingDefaults(ctx context.Context, settings share.Settings, record audit.Record) (bool, error)
 }
 
 // ShareFilter chooses the shares ListShares returns. Every field that is
@@ -102,7 +122,10 @@ type EmailShares interface {
 	// only the code's own user may use it, once. It is refused with
 	// domain.ErrCodeSpent for a code that cannot be used, with
 	// domain.ErrTooManyAttempts when the sender has made
-	// share.Settings.MaxSharesPerDay shares less than 24 hours before it, and
+	// share.Settings.MaxSharesPerDay shares less than 24 hours before it -
+	// the sender's own (share.Settings.ForUser of their record) when the
+	// stored user's CreatedAt is the share's SenderUserCreatedAt
+	// (ADR-0053), the global one otherwise - and
 	// with domain.ErrEntityExists for an ID or a token hash that is taken.
 	CreateShare(ctx context.Context, s share.Share, codeID string, record audit.Record) (share.Share, error)
 	// PackShare records the stored package of a share still preparing

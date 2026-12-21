@@ -35,7 +35,9 @@ func NewSharingSettingsService(store ports.SharingSettingsStore, authz ports.Aut
 // sharingSettingsResource is what the settings are asked on.
 func sharingSettingsResource() iam.Resource { return iam.Resource{Admin: "sharing-settings"} }
 
-// Get returns the settings: share.DefaultSettings while none were set. The
+// Get returns the settings: share.Schema16Settings while none were set -
+// until the share sweeper stores share.DefaultSettings, once the cluster is
+// at metadata level 17 (ShareSweeper.Sweep). The
 // caller must hold admin:GetSharingSettings. Below metadata level 16 the
 // error wraps domain.ErrUnavailable.
 func (s *SharingSettingsService) Get(ctx context.Context, p iam.Principal) (share.Settings, error) {
@@ -65,15 +67,21 @@ func (s *SharingSettingsService) Put(ctx context.Context, p iam.Principal, setti
 	if s.auditor == nil {
 		return share.Settings{}, fmt.Errorf("sharingsettings.Put: %w: no audit trail to record the change in", domain.ErrUnavailable)
 	}
-	record := s.auditor.Record(p, iam.ActionPutSharingSettings, sharingSettingsResource(), audit.Succeeded, map[string]string{
+	record := s.auditor.Record(p, iam.ActionPutSharingSettings, sharingSettingsResource(), audit.Succeeded, sharingSettingsDetails(settings))
+	if err := s.store.PutSharingSettings(ctx, settings, record); err != nil {
+		return share.Settings{}, fmt.Errorf("sharingsettings.Put: %w", err)
+	}
+	return settings, nil
+}
+
+// sharingSettingsDetails are the details of the audit record of settings
+// kept: every value.
+func sharingSettingsDetails(settings share.Settings) map[string]string {
+	return map[string]string{
 		"enabled":               strconv.FormatBool(settings.Enabled),
 		"link_ttl_minutes":      strconv.Itoa(int(settings.LinkTTL / time.Minute)),
 		"max_object_bytes":      strconv.FormatInt(settings.MaxObjectBytes, 10),
 		"max_shares_per_day":    strconv.Itoa(settings.MaxSharesPerDay),
 		"record_retention_days": strconv.Itoa(int(settings.RecordRetention / (24 * time.Hour))),
-	})
-	if err := s.store.PutSharingSettings(ctx, settings, record); err != nil {
-		return share.Settings{}, fmt.Errorf("sharingsettings.Put: %w", err)
 	}
-	return settings, nil
 }

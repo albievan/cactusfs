@@ -195,6 +195,13 @@ func coveredByDecide(t *testing.T, effect iam.Effect, pattern string, action iam
 		named := iam.Statement{Effect: iam.Allow, Actions: []string{string(action)}, Resources: []string{"*"}}
 		policies = append(policies, iam.Document{Version: iam.PolicyVersion, Statements: []iam.Statement{named}})
 	}
+	if effect == iam.Allow && action == iam.ActionShareByEmail {
+		// Reading a version lets one send it (open question 107): a rule
+		// of Decide's, not a pattern's coverage, so reading is taken away
+		// to see what the pattern itself covers.
+		noRead := iam.Statement{Effect: iam.Deny, Actions: []string{string(iam.ActionGetObjectVersion)}, Resources: []string{"*"}}
+		policies = append(policies, iam.Document{Version: iam.PolicyVersion, Statements: []iam.Statement{noRead}})
+	}
 	err := iam.Decide(iam.Request{
 		Principal: iam.Principal{AccessKeyID: "K", User: "u", Policies: policies},
 		Action:    action, Resource: iam.Resource{Bucket: "b", Key: "k"}, Now: policyNow,

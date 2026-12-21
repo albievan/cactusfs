@@ -88,6 +88,11 @@ func TestEmailSharesAreInstrumented(t *testing.T) {
 		func() error { _, err := shares.PurgeShares(ctx, 1, audit.Record{}); return err },
 		func() error { return settings.PutSharingSettings(ctx, share.DefaultSettings(), audit.Record{}) },
 		func() error { _, err := settings.GetSharingSettings(ctx); return err },
+		func() error { _, err := settings.SharingSettingsStored(ctx); return err },
+		func() error {
+			_, err := settings.StoreSharingDefaults(ctx, share.DefaultSettings(), audit.Record{})
+			return err
+		},
 	} {
 		if err := call(); err != nil {
 			t.Fatal(err)
