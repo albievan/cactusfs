@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   canHoldSubBuckets,
+  canNameSubBucket,
   depthLimitOf,
   folderNameOf,
   isSubBucketPath,
@@ -170,5 +171,32 @@ describe("a path of sub-buckets around a transformation's item (PLAN Goal AQ)", 
     ['a path of 958 bytes', pathOfBytes(MAX_SUB_BUCKET_PARENT_BYTES + 1), false],
   ])('takes %s as one or not', (_, path, ok) => {
     expect(isSubBucketPath(path)).toBe(ok);
+  });
+});
+
+describe('whether a name can name a sub-bucket (PLAN BF.1)', () => {
+  it.each([
+    { name: '022614', can: true },
+    { name: 'inventory', can: true },
+    { name: 'a-b', can: true },
+    { name: 'a', can: true },
+    { name: '7', can: true },
+    { name: 'a--b', can: true },
+    { name: 'a'.repeat(63), can: true },
+    { name: 'CD03731', can: false },
+    { name: 'CD26980', can: false },
+    { name: 'Photos', can: false },
+    { name: '-a', can: false },
+    { name: 'a-', can: false },
+    { name: '-', can: false },
+    { name: '', can: false },
+    { name: 'a'.repeat(64), can: false },
+    { name: 'a_b', can: false },
+    { name: 'a.b', can: false },
+    { name: 'a b', can: false },
+    { name: 'a/b', can: false },
+    { name: 'é', can: false },
+  ])('"$name": $can', ({ name, can }) => {
+    expect(canNameSubBucket(name)).toBe(can);
   });
 });

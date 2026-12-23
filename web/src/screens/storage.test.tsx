@@ -66,27 +66,58 @@ function shownKeys(): string[] {
   return [...document.querySelectorAll('input[aria-label^="Select k"]')].map((box) => (box.getAttribute('aria-label') ?? '').slice('Select '.length));
 }
 
+/** The pager below the list (PLAN BE.1): the one above it is named "Pages, top". */
+function bottomPager(): HTMLElement {
+  const nav = document.querySelector<HTMLElement>('nav[aria-label="Pages"]');
+  if (nav === null) {
+    throw new Error('no pager below the list');
+  }
+  return nav;
+}
+
+/** The pager above the list (PLAN BE.1). */
+function topPager(): HTMLElement {
+  const nav = document.querySelector<HTMLElement>('nav[aria-label="Pages, top"]');
+  if (nav === null) {
+    throw new Error('no pager above the list');
+  }
+  return nav;
+}
+
 /**
- * A button of the pager by its words, found by the DOM: a page may hold
- * thousands of rows, and roles are slow to compute over them. That the
- * buttons have these names as their accessible names, other tests read.
+ * A button of a pager - the one below the list unless another is named - by
+ * its words, found by the DOM: a page may hold thousands of rows, and roles
+ * are slow to compute over them. That the buttons have these names as their
+ * accessible names, other tests read.
  */
-function pagerButton(name: 'First page' | 'Previous page' | 'Next page'): HTMLButtonElement {
-  const button = [...document.querySelectorAll<HTMLButtonElement>('.pager button')].find((one) => one.textContent?.trim() === name);
+function pagerButton(name: 'First page' | 'Previous page' | 'Next page' | 'Last page' | 'Go', pager: HTMLElement = bottomPager()): HTMLButtonElement {
+  const button = [...pager.querySelectorAll<HTMLButtonElement>('button')].find((one) => one.textContent?.trim() === name);
   if (button === undefined) {
     throw new Error(`no ${name} button`);
   }
   return button;
 }
 
-/** The pager's words: "Page 2", "Page 1 of 3". */
-function pagerSays(): string | null | undefined {
-  return pagerButton('Next page').parentElement?.querySelector(':scope > span:not(.pager-rows)')?.textContent;
+/** A pager's words: "Page 2", "Page 1 of 3". */
+function pagerSays(pager: HTMLElement = bottomPager()): string | null | undefined {
+  return pager.querySelector('.pager-says')?.textContent;
 }
 
-/** Chooses how many rows a page has. */
+/** What a pager says of the pages: "Reading…", or why a page could not be gone to. */
+function pagerNote(pager: HTMLElement = bottomPager()): string | undefined {
+  return [...pager.querySelectorAll('.pager-note')].map((note) => note.textContent).join(' ') || undefined;
+}
+
+/** Types a page into a pager and presses Enter. */
+function typePage(text: string, pager: HTMLElement = bottomPager()) {
+  const field = within(pager).getByLabelText('Go to page');
+  fireEvent.change(field, { target: { value: text } });
+  fireEvent.submit(field.closest('form') as HTMLFormElement);
+}
+
+/** Chooses how many rows a page has, in the pager below the list. */
 function chooseRows(value: string) {
-  fireEvent.change(screen.getByLabelText('Rows a page'), { target: { value } });
+  fireEvent.change(within(bottomPager()).getByLabelText('Rows a page'), { target: { value } });
 }
 
 /** What the API says of an object nobody has read and whose uploader was not recorded, with what a test adds. */
@@ -392,7 +423,7 @@ describe('object browser', () => {
     expect(pagerSays()).toBe('Page 1');
     expect(pagerButton('Previous page').disabled).toBe(true);
     expect(pagerButton('First page').disabled).toBe(true);
-    expect((screen.getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('100');
+    expect((within(bottomPager()).getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('100');
 
     next();
     await waitFor(() => {
@@ -458,6 +489,258 @@ describe('object browser', () => {
     expect(pagerButton('Next page').disabled).toBe(true);
   }, 20_000);
 
+  describe('the pager above the list too, the last page and a page typed (PLAN BE)', () => {
+    it('draws the same pager above the list and below it, and both move together (PLAN BE.1)', async () => {
+      fakeApi({ 'GET /buckets/photos/objects': pagedObjects(250) });
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+      expect(screen.getByRole('navigation', { name: 'Pages, top' })).toBe(topPager());
+      expect(screen.getByRole('navigation', { name: 'Pages' })).toBe(bottomPager());
+      expect(pagerSays(topPager())).toBe('Page 1 of 3');
+      expect(pagerSays()).toBe('Page 1 of 3');
+
+      // Turned on above, it is turned below as well.
+      fireEvent.click(pagerButton('Next page', topPager()));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00100');
+      });
+      expect(pagerSays()).toBe('Page 2 of 3');
+      expect(pagerSays(topPager())).toBe('Page 2 of 3');
+      // Turned below, above as well.
+      fireEvent.click(pagerButton('Previous page'));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00000');
+      });
+      expect(pagerSays(topPager())).toBe('Page 1 of 3');
+
+      // One size of page for both: chosen above, it is the size below.
+      fireEvent.change(within(topPager()).getByLabelText('Rows a page'), { target: { value: '50' } });
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(50);
+      });
+      expect((within(bottomPager()).getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('50');
+      expect(pagerSays()).toBe('Page 1 of 5');
+      // A number chosen below shows its field above too, with that number.
+      chooseRows('number');
+      fireEvent.change(within(bottomPager()).getByLabelText('Number of rows a page'), { target: { value: '70' } });
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(70);
+      });
+      expect((within(topPager()).getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('number');
+      expect((within(topPager()).getByLabelText('Number of rows a page') as HTMLInputElement).value).toBe('70');
+    });
+
+    it('goes to the last page, reading on 1000 a request to the end and saying so (PLAN BE.2)', async () => {
+      const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(2500) });
+      const reads = () => api.callsTo('GET', '/buckets/photos/objects');
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+      expect(reads()).toHaveLength(1);
+      // Not every object is read: the last page is read on for.
+      expect(pagerButton('Last page').disabled).toBe(false);
+
+      fireEvent.click(pagerButton('Last page', topPager()));
+      expect(pagerNote()).toBe('Reading… Stop');
+      expect(pagerNote(topPager())).toBe('Reading… Stop');
+      expect(pagerButton('Next page').disabled).toBe(true);
+      await waitFor(
+        () => {
+          expect(shownKeys().at(-1)).toBe('k02499');
+        },
+        { timeout: 15_000 },
+      );
+      expect(shownKeys()[0]).toBe('k02400');
+      expect(pagerSays()).toBe('Page 25 of 25');
+      expect(pagerNote()).toBeUndefined();
+      // Read 1000 a request, and no further than the end.
+      expect(reads().map((call) => call.query.get('continuation_token'))).toEqual([null, keyOf(999), keyOf(1999)]);
+      expect(reads().every((call) => call.query.get('limit') === '1000')).toBe(true);
+      // On the last page there is no last page to go to.
+      expect(pagerButton('Last page').disabled).toBe(true);
+      expect(pagerButton('Next page').disabled).toBe(true);
+
+      // Known now: from the first page, the last is turned to at once.
+      fireEvent.click(pagerButton('First page'));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00000');
+      });
+      fireEvent.click(pagerButton('Last page'));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k02400');
+      });
+      expect(reads()).toHaveLength(3);
+    }, 30_000);
+
+    it('goes to a page typed, reading on as far as it, and refuses one past the end in words (PLAN BE.2)', async () => {
+      const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(1500) });
+      const reads = () => api.callsTo('GET', '/buckets/photos/objects');
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+
+      // Within what is read: turned to at once, nothing read.
+      typePage('3', topPager());
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00200');
+      });
+      expect(pagerSays()).toBe('Page 3');
+      expect(reads()).toHaveLength(1);
+
+      // Beyond what is read: read on as far as it.
+      typePage('12');
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k01100');
+      });
+      expect(pagerSays()).toBe('Page 12 of 15');
+      expect(reads()).toHaveLength(2);
+
+      // Past the end, once everything is read: refused in words, nothing moves.
+      typePage('16');
+      expect(within(bottomPager()).getByRole('alert').textContent).toBe('There are only 15 pages.');
+      expect(shownKeys()[0]).toBe('k01100');
+      expect(pagerSays()).toBe('Page 12 of 15');
+      // Said by the pager it was typed in only.
+      expect(within(topPager()).queryByRole('alert')).toBeNull();
+    }, 20_000);
+
+    it('reads on for a page typed past what is read, stops at the end, and says there is no such page (PLAN BE.2)', async () => {
+      const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(1500) });
+      const reads = () => api.callsTo('GET', '/buckets/photos/objects');
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+
+      typePage('40');
+      expect(pagerNote()).toBe('Reading… Stop');
+      await waitFor(() => {
+        expect(pagerNote()).toBe('There are only 15 pages.');
+      });
+      // Read to the end and no further; the page shown stays.
+      expect(reads().map((call) => call.query.get('continuation_token'))).toEqual([null, keyOf(999)]);
+      expect(shownKeys()[0]).toBe('k00000');
+      expect(pagerSays()).toBe('Page 1 of 15');
+      // Turning a page puts it away.
+      fireEvent.click(pagerButton('Next page'));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00100');
+      });
+      expect(pagerNote()).toBeUndefined();
+    }, 20_000);
+
+    it('stops reading for the last page when asked, and lets the first pages be gone to meanwhile (PLAN BE.2)', async () => {
+      const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(60_000) });
+      const reads = () => api.callsTo('GET', '/buckets/photos/objects').length;
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+      fireEvent.click(pagerButton('Next page'));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00100');
+      });
+
+      fireEvent.click(pagerButton('Last page'));
+      // While it reads, the pages before stay within reach; the next and the last wait.
+      expect(pagerButton('Previous page').disabled).toBe(false);
+      expect(pagerButton('First page').disabled).toBe(false);
+      expect(pagerButton('Next page').disabled).toBe(true);
+      expect(pagerButton('Last page').disabled).toBe(true);
+      fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Stop' }));
+      expect(pagerNote()).toBeUndefined();
+      const stoppedAt = reads();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Nothing more is asked for, but what was on its way; the page shown stays.
+      expect(reads()).toBeLessThanOrEqual(stoppedAt + 1);
+      expect(reads()).toBeLessThan(10);
+      expect(shownKeys()[0]).toBe('k00100');
+      expect(pagerButton('Last page').disabled).toBe(false);
+
+      // Going to the first page while it reads gives the read up too.
+      fireEvent.click(pagerButton('Last page'));
+      fireEvent.click(pagerButton('First page', topPager()));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00000');
+      });
+      expect(pagerNote()).toBeUndefined();
+      const after = reads();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(reads()).toBeLessThanOrEqual(after + 1);
+    }, 20_000);
+
+    it('refuses, without reading, a page typed further than the next 10,000 objects while the end is not known (PLAN BE.2)', async () => {
+      const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(60_000) });
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+      // 1000 rows read: page 111 begins at row 11,000, past the 10,000 read next.
+      typePage('111');
+      expect(within(bottomPager()).getByRole('alert').textContent).toBe(
+        'Page 111 is further than the 10,000 objects read next; Last page reads to the end.',
+      );
+      expect(pagerNote()).not.toContain('Reading');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(api.callsTo('GET', '/buckets/photos/objects')).toHaveLength(1);
+      expect(shownKeys()[0]).toBe('k00000');
+    });
+
+    it('forgets a page refused when a search is begun (PLAN BE.2)', async () => {
+      fakeApi({
+        'GET /buckets/photos/objects': pagedObjects(1500),
+        'GET /search': () => json(200, { results: [], match: 'substring', examined: 1, complete: true }),
+      });
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+      typePage('40');
+      await waitFor(() => {
+        expect(pagerNote()).toBe('There are only 15 pages.');
+      });
+      fireEvent.change(screen.getByLabelText('Search objects in photos'), { target: { value: 'k0' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      await screen.findByText(/^Nothing found\./);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(100);
+      });
+      expect(pagerNote()).toBeUndefined();
+    });
+
+    it.each([
+      { typed: '0', said: 'Type a whole number from 1.' },
+      { typed: '-2', said: 'Type a whole number from 1.' },
+      { typed: '2.5', said: 'Type a whole number from 1.' },
+      { typed: 'two', said: 'Type a whole number from 1.' },
+      { typed: '', said: 'Type a whole number from 1.' },
+      { typed: '4', said: 'There are only 3 pages.' },
+    ])('refuses the page typed "$typed" in words and moves nothing (PLAN BE.2)', async ({ typed, said }) => {
+      fakeApi({ 'GET /buckets/photos/objects': pagedObjects(250) });
+      renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+      await waitFor(() => {
+        expect(pagerSays()).toBe('Page 1 of 3');
+      });
+      typePage(typed);
+      expect(within(bottomPager()).getByRole('alert').textContent).toBe(said);
+      expect(within(bottomPager()).getByLabelText('Go to page').getAttribute('aria-invalid')).toBe('true');
+      expect(shownKeys()[0]).toBe('k00000');
+      expect(pagerSays()).toBe('Page 1 of 3');
+      // A whole number in range goes, with Go as with Enter.
+      fireEvent.change(within(bottomPager()).getByLabelText('Go to page'), { target: { value: ' 3 ' } });
+      fireEvent.click(pagerButton('Go'));
+      await waitFor(() => {
+        expect(shownKeys()[0]).toBe('k00200');
+      });
+      expect(within(bottomPager()).queryByRole('alert')).toBeNull();
+    });
+  });
+
   it.each([
     { kept: null, select: '100', rows: 100 },
     { kept: '50', select: '50', rows: 50 },
@@ -475,7 +758,7 @@ describe('object browser', () => {
     fakeApi({ 'GET /buckets/photos/objects': pagedObjects(400) });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
     await screen.findByLabelText('Select k00000');
-    expect((screen.getByLabelText('Rows a page') as HTMLSelectElement).value).toBe(select);
+    expect((within(bottomPager()).getByLabelText('Rows a page') as HTMLSelectElement).value).toBe(select);
     expect(shownKeys()).toHaveLength(rows);
   });
 
@@ -483,7 +766,7 @@ describe('object browser', () => {
     fakeApi({ 'GET /buckets/photos/objects': pagedObjects(120) });
     const { unmount } = renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
     await screen.findByLabelText('Select k00000');
-    const select = screen.getByLabelText('Rows a page') as HTMLSelectElement;
+    const select = within(bottomPager()).getByLabelText('Rows a page') as HTMLSelectElement;
     expect([...select.options].map((option) => option.textContent)).toEqual(['50', '100', '300', '500', '700', 'A number…', 'All']);
     for (const [value, kept] of [
       ['50', '50'],
@@ -499,7 +782,7 @@ describe('object browser', () => {
 
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
     await screen.findByLabelText('Select k00000');
-    expect((screen.getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('50');
+    expect((within(bottomPager()).getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('50');
     expect(shownKeys()).toHaveLength(50);
   });
 
@@ -517,9 +800,9 @@ describe('object browser', () => {
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
     await screen.findByLabelText('Select k00000');
     chooseRows('50');
-    expect(screen.queryByLabelText('Number of rows a page')).toBeNull();
+    expect(within(bottomPager()).queryByLabelText('Number of rows a page')).toBeNull();
     chooseRows('number');
-    const field = screen.getByLabelText('Number of rows a page') as HTMLInputElement;
+    const field = within(bottomPager()).getByLabelText('Number of rows a page') as HTMLInputElement;
     expect(field.value).toBe('50');
     fireEvent.change(field, { target: { value: typed } });
     if (used) {
@@ -1080,13 +1363,13 @@ describe('object browser', () => {
     fireEvent.click(nameButton(await findRow('k00000'), 'k00000'));
     await within(screen.getByRole('region', { name: 'Details of k00000' })).findByText('Bucket', { selector: 'dt' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Next page' }));
     await findRow('k00050');
     expect(screen.queryByRole('region', { name: 'Details of k00000' })).toBeNull();
     expect(rowOf('k00050').nextElementSibling).toBeNull();
 
     // Back on the page it was opened on, it is closed.
-    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Previous page' }));
     const row = await findRow('k00000');
     expect(screen.queryByRole('region', { name: 'Details of k00000' })).toBeNull();
     expect(row.nextElementSibling?.className).not.toBe('grid-detail');
@@ -1249,7 +1532,7 @@ describe('object browser', () => {
 
     fireEvent.click(await screen.findByLabelText('Select k00000'));
     fireEvent.click(screen.getByLabelText('Select k00001'));
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Next page' }));
     fireEvent.click(await screen.findByLabelText('Select k00050'));
     expect(screen.getByText('1 selected')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
@@ -1260,7 +1543,7 @@ describe('object browser', () => {
       expect(server.tried).toEqual(['k00050']);
     });
     // Back on the first page nothing is ticked any more.
-    fireEvent.click(screen.getByRole('button', { name: 'First page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'First page' }));
     expect(((await screen.findByLabelText('Select k00000')) as HTMLInputElement).checked).toBe(false);
     expect(server.tried).toEqual(['k00050']);
   });
@@ -2049,10 +2332,140 @@ describe('searching the objects of a bucket (PLAN AH.4)', () => {
     expect(screen.queryByText('There is nothing here.')).toBeNull();
     expect(api.callsTo('GET', '/search')[0]?.query.has('prefix')).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Next page' }));
     expect(await screen.findByText('z/late.log')).toBeDefined();
     expect(api.callsTo('GET', '/search').at(-1)?.query.get('continuation')).toBe('more');
-    expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(bottomPager()).getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('pages a search above and below, goes to the pages reached, and to the last once it is known (PLAN BE)', async () => {
+    // Four pages of one key each: c1, c2, c3, then the last, c4.
+    const api = fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': (call) => {
+        const at = Number((call.query.get('continuation') ?? 'c0').slice(1)) + 1;
+        return json(200, {
+          results: [{ kind: 'object', bucket: 'photos', key: `found-${String(at)}.log`, size: 1, etag: '"e"', last_modified: CREATED }],
+          match: 'regex',
+          examined: 10,
+          complete: at === 4,
+          next_continuation: at === 4 ? undefined : `c${String(at)}`,
+        });
+      },
+    });
+    const searches = () => api.callsTo('GET', '/search').map((call) => call.query.get('continuation'));
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByText('2026/readme.txt');
+    searchOf(screen.getByLabelText('Search objects in photos'), 'rx:\\.log$');
+    expect(await screen.findByText('found-1.log')).toBeDefined();
+    expect(pagerSays(topPager())).toBe('Page 1');
+    // The end is not known: no last page, and no page typed past the next.
+    expect(pagerButton('Last page').disabled).toBe(true);
+    typePage('3');
+    expect(within(bottomPager()).getByRole('alert').textContent).toBe(
+      'Page 3 is not reached yet: pages 1 to 2 can be gone to; each Next page reads one more.',
+    );
+    expect(searches()).toEqual([null]);
+
+    // The next page, typed, is searched on to.
+    typePage('2', topPager());
+    expect(await screen.findByText('found-2.log')).toBeDefined();
+    expect(pagerSays()).toBe('Page 2');
+    fireEvent.click(pagerButton('Next page', topPager()));
+    expect(await screen.findByText('found-3.log')).toBeDefined();
+    fireEvent.click(pagerButton('Next page'));
+    expect(await screen.findByText('found-4.log')).toBeDefined();
+    // The last page is known now: four.
+    expect(pagerSays()).toBe('Page 4 of 4');
+    expect(pagerSays(topPager())).toBe('Page 4 of 4');
+    expect(pagerButton('Last page').disabled).toBe(true);
+
+    // A page reached is gone to by its token.
+    typePage('2');
+    expect(await screen.findByText('found-2.log')).toBeDefined();
+    expect(searches().at(-1)).toBe('c1');
+    expect(pagerSays()).toBe('Page 2 of 4');
+    typePage('5');
+    expect(within(bottomPager()).getByRole('alert').textContent).toBe('There are only 4 pages.');
+    fireEvent.click(pagerButton('Last page', topPager()));
+    expect(await screen.findByText('found-4.log')).toBeDefined();
+    expect(searches().at(-1)).toBe('c3');
+
+    // Another search has pages of its own.
+    searchOf(screen.getByLabelText('Search objects in photos'), 'rx:found');
+    await waitFor(() => {
+      expect(pagerSays()).toBe('Page 1');
+    });
+  });
+
+  it('counts the pages of the search asked for, never those of the search before it (PLAN BE.2)', async () => {
+    // "one" finds one page; "many" pages on with tokens.
+    fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': (call) =>
+        call.query.get('q') === 'one'
+          ? json(200, { results: [{ kind: 'object', bucket: 'photos', key: 'one.log', size: 1, etag: '"e"', last_modified: CREATED }], match: 'substring', examined: 1, complete: true })
+          : json(200, {
+              results: [{ kind: 'object', bucket: 'photos', key: `many-${call.query.get('continuation') ?? 'first'}.log`, size: 1, etag: '"e"', last_modified: CREATED }],
+              match: 'substring',
+              examined: 10,
+              complete: false,
+              next_continuation: `${call.query.get('continuation') ?? ''}n`,
+            }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByText('2026/readme.txt');
+    searchOf(screen.getByLabelText('Search objects in photos'), 'one');
+    expect(await screen.findByText('one.log')).toBeDefined();
+    expect(pagerSays()).toBe('Page 1 of 1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    await screen.findByText('2026/readme.txt');
+    searchOf(screen.getByLabelText('Search objects in photos'), 'many');
+    expect(await screen.findByText('many-first.log')).toBeDefined();
+    // Not "Page 1 of 1" from the search before: the end is not known, and the next page follows.
+    expect(pagerSays()).toBe('Page 1');
+    expect(pagerSays(topPager())).toBe('Page 1');
+    expect(pagerButton('Next page').disabled).toBe(false);
+    expect(pagerButton('Last page').disabled).toBe(true);
+  });
+
+  it('turns to the next page of a search once however often Next is pressed while it is read (PLAN BE.2)', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': listing,
+      'GET /search': (call) => {
+        const at = Number((call.query.get('continuation') ?? 'c0').slice(1)) + 1;
+        return json(200, {
+          results: [{ kind: 'object', bucket: 'photos', key: `found-${String(at)}.log`, size: 1, etag: '"e"', last_modified: CREATED }],
+          match: 'substring',
+          examined: 10,
+          complete: at === 4,
+          next_continuation: at === 4 ? undefined : `c${String(at)}`,
+        });
+      },
+    });
+    const searches = () => api.callsTo('GET', '/search').map((call) => call.query.get('continuation'));
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByText('2026/readme.txt');
+    searchOf(screen.getByLabelText('Search objects in photos'), 'found');
+    expect(await screen.findByText('found-1.log')).toBeDefined();
+
+    // Pressed twice before page 2 is in: the second waits, and nothing of page 1 is shown under "Page 2".
+    fireEvent.click(pagerButton('Next page'));
+    expect(pagerButton('Next page').disabled).toBe(true);
+    expect(screen.queryByText('found-1.log')).toBeNull();
+    // (The pager above waits for the list; the one below stays, waiting too.)
+    fireEvent.click(pagerButton('Next page'));
+    expect(await screen.findByText('found-2.log')).toBeDefined();
+    expect(pagerSays()).toBe('Page 2');
+    fireEvent.click(pagerButton('Next page'));
+    expect(await screen.findByText('found-3.log')).toBeDefined();
+    expect(pagerSays()).toBe('Page 3');
+    // Each page read once, by the token of the page before it.
+    expect(searches()).toEqual([null, 'c1', 'c2']);
+    fireEvent.click(pagerButton('Previous page'));
+    expect(await screen.findByText('found-2.log')).toBeDefined();
+    expect(searches().at(-1)).toBe('c1');
   });
 
   it('deletes what was found, by its whole key, and searches again once it is gone', async () => {
@@ -2140,6 +2553,132 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     json(200, { objects, common_prefixes: commonPrefixes, truncated: false, access_included: false, ...more });
   /** A sub-bucket as a page of them has it. */
   const sub = (path: string) => ({ name: path.split('/').at(-1) ?? path, path, created_at: CREATED });
+
+  it('reads this bucket again by Refresh beside its name, each part once, nothing of another bucket (PLAN BI.1)', async () => {
+    let objectsRead = 0;
+    const api = fakeApi({
+      'GET /buckets': () => json(200, [{ name: 'photos', created_at: CREATED }, { name: 'other', created_at: CREATED }]),
+      'GET /buckets/photos/usage': () => json(200, { object_count: 1, total_size: 10, complete: true }),
+      'GET /buckets/photos/objects': () => {
+        objectsRead += 1;
+        return listingOf([object(objectsRead === 1 ? 'old.txt' : 'new.txt')], ['videos/']);
+      },
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+      'POST /buckets/photos/counts': () => json(200, { counts: [] }),
+      'GET /buckets/photos/transformation-rules': () => json(200, { rules: [] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    expect(await screen.findByText('old.txt')).toBeDefined();
+    // The transformations, unfolded, are read again with the rest.
+    fireEvent.click(screen.getByTitle('Show the name transformations of this bucket'));
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(api.callsTo('POST', '/buckets/photos/counts').length).toBeGreaterThan(0);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const before = api.calls.length;
+
+    const refresh = screen.getByRole('button', { name: 'Refresh photos' });
+    expect(refresh.closest('.bucket-heading')?.querySelector('h1')?.textContent).toBe('photos');
+    fireEvent.click(refresh);
+    expect(refresh.getAttribute('aria-busy')).toBe('true');
+    expect((refresh as HTMLButtonElement).disabled).toBe(true);
+    expect(await screen.findByText('new.txt')).toBeDefined();
+    await waitFor(() => {
+      expect((refresh as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(refresh.getAttribute('aria-busy')).toBe('false');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const asked = api.calls.slice(before).map((call) => `${call.method} ${call.path}`);
+    const once = (what: string) => asked.filter((one) => one === what).length;
+    expect(once('GET /buckets')).toBe(1);
+    expect(once('GET /buckets/photos/usage')).toBe(1);
+    expect(once('GET /buckets/photos/objects')).toBe(1);
+    expect(once('GET /buckets/photos/subbucket-pages')).toBe(1);
+    expect(once('GET /buckets/photos/transformation-rules')).toBe(1);
+    expect(once('POST /buckets/photos/counts')).toBeGreaterThan(0);
+    // Nothing of another bucket, and nothing but these.
+    expect(asked.every((one) => one === 'GET /buckets' || one.includes(' /buckets/photos/'))).toBe(true);
+    expect(asked.some((one) => one.includes('/other'))).toBe(false);
+  });
+
+  it('ends its reading for a bucket the list does not name, and says a count again that failed (PLAN BI.1)', async () => {
+    let counted = 0;
+    fakeApi({
+      'GET /buckets': () => json(200, [{ name: 'other', created_at: CREATED }]),
+      'GET /buckets/photos/usage': () => {
+        counted += 1;
+        return counted === 1 ? json(200, { object_count: 4321, total_size: 10, complete: true, exact: true }) : problem(500, 'Internal error', 'The count failed.');
+      },
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    expect(await screen.findByText('a.txt')).toBeDefined();
+    await screen.findByText(/4,321 objects/);
+    const refresh = screen.getByRole('button', { name: 'Refresh photos' });
+    fireEvent.click(refresh);
+    expect((refresh as HTMLButtonElement).disabled).toBe(true);
+    // The bucket is not in the list before nor after: the button is free again all the same.
+    await waitFor(() => {
+      expect((refresh as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(refresh.getAttribute('aria-busy')).toBe('false');
+    expect(screen.getByText(/4,321 objects .*from before: could not count again/)).toBeDefined();
+    const region = screen.getByRole('region', { name: /^Bucket details/ });
+    fireEvent.click(within(region).getByTitle('Show the details of this bucket'));
+    expect(within(region).getByRole('alert').textContent).toMatch(/Could not count again: .*The count failed\..*from before/);
+  });
+
+  it('reads the transformations again on Refresh only while they are shown, else once they are unfolded (PLAN BI.1)', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+      'GET /buckets/photos/transformation-rules': () => json(200, { rules: [] }),
+    });
+    const rules = () => api.callsTo('GET', '/buckets/photos/transformation-rules').length;
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    expect(await screen.findByText('a.txt')).toBeDefined();
+    const toggle = () => screen.getByRole('button', { name: 'Transformations' });
+    fireEvent.click(toggle());
+    await waitFor(() => {
+      expect(rules()).toBe(1);
+    });
+    fireEvent.click(toggle());
+    const refresh = screen.getByRole('button', { name: 'Refresh photos' });
+    fireEvent.click(refresh);
+    await waitFor(() => {
+      expect((refresh as HTMLButtonElement).disabled).toBe(false);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(rules()).toBe(1);
+    fireEvent.click(toggle());
+    await waitFor(() => {
+      expect(rules()).toBe(2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(rules()).toBe(2);
+  });
+
+  it('says a part that could not be read again where it says it, and can be pressed again (PLAN BI.1)', async () => {
+    let fail = false;
+    fakeApi({
+      'GET /buckets/photos/objects': () => (fail ? problem(500, 'Internal error', 'The objects could not be listed.') : listingOf([object('a.txt')])),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    expect(await screen.findByText('a.txt')).toBeDefined();
+    fail = true;
+    const refresh = screen.getByRole('button', { name: 'Refresh photos' });
+    fireEvent.click(refresh);
+    expect(await screen.findByText(/The objects could not be listed\./)).toBeDefined();
+    await waitFor(() => {
+      expect((refresh as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
 
   it('lists an empty sub-bucket at the top of the bucket, marked as one, and calls nothing empty', async () => {
     const api = fakeApi({
@@ -2357,7 +2896,7 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(names().at(-1)).toBe('k00042');
     expect(pagerSays()).toBe('Page 1 of 3');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Next page' }));
     await screen.findByLabelText('Select k00043');
     expect(names()).toHaveLength(50);
     expect(names()[0]).toBe('k00043');
@@ -2365,13 +2904,13 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(screen.queryByRole('link', { name: 'north/' })).toBeNull();
     expect(pagerSays()).toBe('Page 2 of 3');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Next page' }));
     await screen.findByLabelText('Select k00093');
     expect(names()).toEqual(['k00093', 'k00094', 'k00095', 'k00096', 'k00097', 'k00098', 'k00099']);
     expect(pagerSays()).toBe('Page 3 of 3');
-    expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(bottomPager()).getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'First page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'First page' }));
     expect(await screen.findByRole('link', { name: 'north/' })).toBeDefined();
     // Turning the pages reads neither the sub-buckets nor the objects again.
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
@@ -2907,6 +3446,31 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(removals).toEqual([]);
   });
 
+  it('labels every plain folder "folder", saying why an upper-case one is no sub-bucket, and every sub-bucket "sub-bucket" (PLAN BF.1)', async () => {
+    fakeApi({
+      'GET /buckets/citydeep/objects': () => listingOf([], ['inventory/022614/', 'inventory/099999/', 'inventory/CD26980/']),
+      'GET /buckets/citydeep/subbucket-pages': () => json(200, { items: [sub('inventory/022614')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="citydeep" prefix="inventory/" />);
+    const rowOf = async (box: string) => within((await screen.findByRole('checkbox', { name: box })).closest('tr') as HTMLElement);
+
+    const plain = await rowOf('Select folder CD26980');
+    const label = plain.getByText('folder');
+    expect(label.getAttribute('title')).toBe(
+      'A folder: the names of objects that begin with CD26980/. Not a sub-bucket - a sub-bucket is named with lower-case letters, digits and hyphens.',
+    );
+    expect(label.className).toContain('badge-folder');
+    expect(plain.queryByText('sub-bucket')).toBeNull();
+
+    // A name that could be a sub-bucket's, and is not one: no reason given beyond that.
+    const could = await rowOf('Select folder 099999');
+    expect(could.getByText('folder').getAttribute('title')).toBe('A folder: the names of objects that begin with 099999/. Not a sub-bucket.');
+
+    const registered = await rowOf('Select sub-bucket 022614');
+    expect(registered.getByText('sub-bucket').className).not.toContain('badge-folder');
+    expect(registered.queryByText('folder')).toBeNull();
+  });
+
   it('ticks every row of a page of sub-buckets and folders with "Select all", half-checked when some are, and unticks them all (PLAN BA.1)', async () => {
     fakeApi({
       'GET /buckets/citydeep/objects': () =>
@@ -2984,7 +3548,7 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     // The next page is another choice: nothing on it is ticked.
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    fireEvent.click(within(bottomPager()).getByRole('button', { name: 'Next page' }));
     expect(((await screen.findByLabelText('Select k00046')) as HTMLInputElement).checked).toBe(false);
     expect(screen.getByText('0 selected')).toBeDefined();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));

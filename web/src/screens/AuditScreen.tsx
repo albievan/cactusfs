@@ -5,6 +5,7 @@ import { navigate, routeHref } from '../router';
 import { formatTime } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import { Pager, refuseOutOf, type PagerNames, type PagerPlace } from '../ui/Pager';
 import { ProblemNotice } from '../ui/ProblemNotice';
 
 const PAGE_SIZE = 50;
@@ -25,6 +26,70 @@ function fetchPage(after: number, limit: number, signal?: AbortSignal): Promise<
 
 function fetchNewest(before: number | undefined, signal?: AbortSignal): Promise<AuditPage> {
   return unwrap(api.GET('/audit', { params: { query: { order: 'desc', before, limit: PAGE_SIZE } }, signal }));
+}
+
+/**
+ * The number of the newest record there is, asked with one record newest
+ * first; undefined from a node of a release that cannot read newest first
+ * (it ignores the order, and says no newest number).
+ */
+async function fetchLatest(signal?: AbortSignal): Promise<number | undefined> {
+  const page = await unwrap(api.GET('/audit', { params: { query: { order: 'desc', limit: 1 } }, signal }));
+  return page.latest_sequence;
+}
+
+/** Where the last page oldest first begins, in a trail whose newest record is `latest`: after floor((latest - 1) / PAGE_SIZE) * PAGE_SIZE. */
+export function oldestFirstLastAfterOf(latest: number): number {
+  return latest <= 0 ? 0 : Math.floor((latest - 1) / PAGE_SIZE) * PAGE_SIZE;
+}
+
+/** The words of the pager newest first: the newest page is the first, the oldest records the last (PLAN BE.2). */
+const NEWEST_FIRST_NAMES: PagerNames = {
+  first: { name: 'Newest', title: 'Go to the newest records' },
+  previous: { name: 'Newer', title: 'Go to newer records' },
+  next: { name: 'Older', title: 'Go to older records' },
+  last: { name: 'Last page', title: 'Go to the last page: the oldest records' },
+};
+
+/** The words of the pager oldest first. */
+const OLDEST_FIRST_NAMES: PagerNames = {
+  first: { name: 'Oldest', title: 'Go to the oldest records' },
+  previous: { name: 'Older', title: 'Go to older records' },
+  next: { name: 'Newer', title: 'Go to newer records' },
+  last: { name: 'Last page', title: 'Go to the last page: the newest records' },
+};
+
+/**
+ * How many pages a trail of `latest` records makes newest first, 1 at least.
+ * The records are numbered from 1 without gaps, so the number of the newest
+ * says how many there are.
+ */
+export function newestFirstPagesOf(latest: number): number {
+  return Math.max(1, Math.ceil(latest / PAGE_SIZE));
+}
+
+/**
+ * The page, from 1, of the records below `before` newest first in a trail
+ * of `latest` records: page 1 is the newest; page p is the records below
+ * latest + 1 - (p - 1) * PAGE_SIZE. A place between two pages - records
+ * written since it was turned to - counts as the newer of the two.
+ */
+export function newestFirstPageOf(before: number | undefined, latest: number): number {
+  if (before === undefined) {
+    return 1;
+  }
+  const page = Math.floor((latest + 1 - before) / PAGE_SIZE) + 1;
+  return Math.min(Math.max(page, 1), newestFirstPagesOf(latest));
+}
+
+/** The number below which page `page` (from 1) of a trail of `latest` records begins newest first; undefined for the newest. */
+export function newestFirstBeforeOf(page: number, latest: number): number | undefined {
+  return page <= 1 ? undefined : latest + 1 - (page - 1) * PAGE_SIZE;
+}
+
+/** The page, from 1, of the records after `after` oldest first: page p is the records after (p - 1) * PAGE_SIZE. */
+export function oldestFirstPageOf(after: number): number {
+  return Math.floor(after / PAGE_SIZE) + 1;
 }
 
 /** The place of a page oldest first. */
@@ -83,51 +148,50 @@ function NewestFirst({ before }: { before?: number }) {
   const records = page.data === undefined ? [] : [...arrived, ...page.data.records];
   const newestShown = records[0]?.sequence ?? page.data?.latest_sequence ?? 0;
   const nextBefore = page.data?.next_before;
+  // The records are numbered from 1 without gaps: the newest number says how
+  // many pages there are, and where each begins (PLAN BE.2).
+  const latest = page.data?.latest_sequence;
+  const pages = latest === undefined ? undefined : newestFirstPagesOf(latest);
+  const shown = latest === undefined ? 1 : newestFirstPageOf(before, latest);
+  const toPage = (asked: number) => {
+    const below = latest === undefined ? undefined : newestFirstBeforeOf(asked, latest);
+    navigate(newestHref(below));
+  };
 
-  return (
-    <>
-      <h1>Audit log</h1>
-      <ProblemNotice error={page.error} />
-
-      <section className="card card-body panel" aria-labelledby="audit-records">
-        <h2 id="audit-records">{atNewest ? 'Newest records' : `Records before number ${String(before)}`}</h2>
-        <div className="pager">
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={atNewest}
-            onClick={() => {
-              navigate(newestHref());
-            }}
-            title="Go to the newest records"
-          >
-            <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">Newest</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={atNewest}
-            onClick={() => {
-              const newer = (before ?? 0) + PAGE_SIZE;
-              navigate(page.data?.latest_sequence !== undefined && newer > page.data.latest_sequence ? newestHref() : newestHref(newer));
-            }}
-            title="Go to newer records"
-          >
-            <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Newer</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={nextBefore === undefined}
-            onClick={() => {
-              if (nextBefore !== undefined) {
-                navigate(newestHref(nextBefore));
-              }
-            }}
-            title="Go to older records"
-          >
-            <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Older</span>
-          </button>
+  // The pager, above the records and below them (PLAN BE.1); the live view,
+  // the order and Refresh above them only.
+  const pagerOf = (place: PagerPlace) => (
+    <Pager
+      place={place}
+      page={shown}
+      pages={pages}
+      names={NEWEST_FIRST_NAMES}
+      hasPrevious={!atNewest}
+      hasNext={nextBefore !== undefined}
+      onFirst={() => {
+        navigate(newestHref());
+      }}
+      onPrevious={() => {
+        const newer = (before ?? 0) + PAGE_SIZE;
+        navigate(latest !== undefined && newer > latest ? newestHref() : newestHref(newer));
+      }}
+      onNext={() => {
+        if (nextBefore !== undefined) {
+          navigate(newestHref(nextBefore));
+        }
+      }}
+      onLast={
+        pages !== undefined && shown < pages
+          ? () => {
+              toPage(pages);
+            }
+          : undefined
+      }
+      refuse={(asked) => (pages === undefined ? 'The number of pages is not known yet.' : refuseOutOf(asked, pages))}
+      onGo={toPage}
+    >
+      {place === 'top' ? (
+        <>
           <button
             type="button"
             className="btn btn-outline-secondary"
@@ -136,7 +200,7 @@ function NewestFirst({ before }: { before?: number }) {
             }}
             title="Read the trail from its first record, oldest first"
           >
-            <i className="bi bi-chevron-double-right" aria-hidden="true" /> <span className="btn-text">Oldest first</span>
+            <i className="bi bi-sort-numeric-down" aria-hidden="true" /> <span className="btn-text">Oldest first</span>
           </button>
           <button
             type="button"
@@ -165,7 +229,19 @@ function NewestFirst({ before }: { before?: number }) {
               <span className="form-check-label">Live</span>
             </label>
           ) : null}
-        </div>
+        </>
+      ) : null}
+    </Pager>
+  );
+
+  return (
+    <>
+      <h1>Audit log</h1>
+      <ProblemNotice error={page.error} />
+
+      <section className="card card-body panel" aria-labelledby="audit-records">
+        <h2 id="audit-records">{atNewest ? 'Newest records' : `Records before number ${String(before)}`}</h2>
+        {pagerOf('top')}
         {live && page.data !== undefined ? (
           <LiveFeed
             since={newestShown}
@@ -188,6 +264,7 @@ function NewestFirst({ before }: { before?: number }) {
         {page.loading ? <Loading /> : null}
         {page.data !== undefined && records.length === 0 ? <p>There are no records here.</p> : null}
         {records.length > 0 ? <RecordTable records={records} marked={marked} /> : null}
+        {pagerOf('bottom')}
       </section>
     </>
   );
@@ -270,10 +347,13 @@ function LiveFeed({ since, onRecords, onUnmark, onError }: LiveFeedProps) {
  * address.
  */
 function OldestFirst({ after, olderNode = false }: { after: number; olderNode?: boolean }) {
-  const load = useCallback(() => fetchPage(after, PAGE_SIZE), [after]);
+  // Each page read keeps the `after` it was asked with: while the next is
+  // read, the one before is still on screen, and nothing of it is counted.
+  const load = useCallback(async () => ({ ...(await fetchPage(after, PAGE_SIZE)), after }), [after]);
   const page = useLoad(load);
   const action = useAction();
-  const nextAfter = page.data?.next_after;
+  const current = page.data?.after === after;
+  const nextAfter = current ? page.data?.next_after : undefined;
   // The walk to the newest records while it goes on. It is given up when
   // the screen goes away: its requests are aborted, and it goes nowhere.
   const walking = useRef<AbortController | null>(null);
@@ -283,17 +363,40 @@ function OldestFirst({ after, olderNode = false }: { after: number; olderNode?: 
     },
     [],
   );
-
-  // Oldest first there is no way to ask for the last page, so walk to it:
-  // follow next_after in the largest steps allowed, then show the tail of
-  // the last step. A next_after that does not lie ahead of the step it came
-  // with ends the walk where it is: following it would ask for the same
-  // records for ever.
-  const newest = () => {
+  // Starts what goes to another page - the walk, or the questions of a
+  // page typed - giving up the one before; given up with the screen too.
+  const begin = (): AbortController => {
     walking.current?.abort();
-    const walk = new AbortController();
-    walking.current = walk;
+    const going = new AbortController();
+    walking.current = going;
+    return going;
+  };
+
+  // Why the page typed could not be gone to, once asked about.
+  const [goRefused, setGoRefused] = useState<string | null>(null);
+  const shown = oldestFirstPageOf(after);
+  // A page with no next one is the last: then the number of pages is known.
+  const pages = current && nextAfter === undefined ? shown : undefined;
+
+  // The last page: that of the newest record, as a page typed would show it
+  // (PLAN BE.2). The number of the newest record is asked first; a node of a
+  // release that cannot say it is walked to the end instead: next_after
+  // followed in the largest steps allowed, and the page of the last record
+  // of the last step shown. A next_after that does not lie ahead of the step
+  // it came with ends the walk where it is: following it would ask for the
+  // same records for ever.
+  const newest = () => {
+    const walk = begin();
     void action.run(async () => {
+      const latest = await fetchLatest(walk.signal);
+      if (walk.signal.aborted) {
+        return;
+      }
+      if (latest !== undefined) {
+        walking.current = null;
+        navigate(ascendingHref(oldestFirstLastAfterOf(latest)));
+        return;
+      }
       let cursor = after;
       let last = await fetchPage(cursor, WALK_SIZE, walk.signal);
       while (!walk.signal.aborted && last.next_after !== undefined && last.next_after > cursor) {
@@ -304,10 +407,87 @@ function OldestFirst({ after, olderNode = false }: { after: number; olderNode?: 
         return;
       }
       walking.current = null;
-      const before = last.records.at(-PAGE_SIZE - 1);
-      navigate(ascendingHref(before === undefined ? cursor : before.sequence));
+      const newestRecord = last.records.at(-1)?.sequence ?? cursor;
+      navigate(ascendingHref(newestRecord === 0 ? 0 : Math.floor((newestRecord - 1) / PAGE_SIZE) * PAGE_SIZE));
     });
   };
+
+  // A page typed: the records are numbered from 1 without gaps, so page p
+  // is those after (p - 1) * PAGE_SIZE. Once the last page is shown the
+  // pager refuses one past it; otherwise the number of the newest record is
+  // asked first - or, of a node that cannot say it, one record of the page -
+  // and one past the end is refused in words, and nothing moves. What is
+  // asked is given up when the screen goes away, and leads nowhere then.
+  const toPage = (asked: number) => {
+    setGoRefused(null);
+    const from = (asked - 1) * PAGE_SIZE;
+    if (asked === 1 || pages !== undefined || asked <= shown) {
+      navigate(ascendingHref(from));
+      return;
+    }
+    const going = begin();
+    const beyond = `There is no page ${asked.toLocaleString('en')}: the trail ends before it.`;
+    void action.run(async () => {
+      const latest = await fetchLatest(going.signal);
+      if (going.signal.aborted) {
+        return;
+      }
+      const there = latest !== undefined ? from < latest : (await fetchPage(from, 1, going.signal)).records.length > 0;
+      if (going.signal.aborted) {
+        return;
+      }
+      walking.current = null;
+      if (!there) {
+        setGoRefused(beyond);
+        return;
+      }
+      navigate(ascendingHref(from));
+    });
+  };
+
+  // The pager, above the records and below them (PLAN BE.1); Refresh above them only.
+  const pagerOf = (place: PagerPlace) => (
+    <Pager
+      place={place}
+      page={shown}
+      pages={pages}
+      names={OLDEST_FIRST_NAMES}
+      hasPrevious={after > 0}
+      hasNext={nextAfter !== undefined}
+      onFirst={() => {
+        setGoRefused(null);
+        navigate(ascendingHref(0));
+      }}
+      onPrevious={() => {
+        setGoRefused(null);
+        navigate(ascendingHref(Math.max(0, after - PAGE_SIZE)));
+      }}
+      onNext={() => {
+        setGoRefused(null);
+        if (nextAfter !== undefined) {
+          navigate(ascendingHref(nextAfter));
+        }
+      }}
+      onLast={
+        action.busy || nextAfter === undefined
+          ? undefined
+          : () => {
+              setGoRefused(null);
+              newest();
+            }
+      }
+      refuse={(asked) => (pages === undefined ? undefined : refuseOutOf(asked, pages))}
+      onGo={toPage}
+      busy={action.busy}
+      note={goRefused ?? undefined}
+    >
+      {place === 'top' ? (
+        <button type="button" className="btn btn-outline-secondary" onClick={page.reload} title="Load this again">
+          <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Refresh</span>
+        </button>
+      ) : null}
+    </Pager>
+  );
 
   return (
     <>
@@ -323,52 +503,11 @@ function OldestFirst({ after, olderNode = false }: { after: number; olderNode?: 
 
       <section className="card card-body panel" aria-labelledby="audit-records">
         <h2 id="audit-records">{after === 0 ? 'Records from the beginning' : `Records after number ${String(after)}`}</h2>
-        <div className="pager">
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={after === 0}
-            onClick={() => {
-              navigate(ascendingHref(0));
-            }}
-            title="Go to the oldest records"
-          >
-            <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">Oldest</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={after === 0}
-            onClick={() => {
-              navigate(ascendingHref(Math.max(0, after - PAGE_SIZE)));
-            }}
-            title="Go to older records"
-          >
-            <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Older</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={nextAfter === undefined}
-            onClick={() => {
-              if (nextAfter !== undefined) {
-                navigate(ascendingHref(nextAfter));
-              }
-            }}
-            title="Go to newer records"
-          >
-            <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Newer</span>
-          </button>
-          <button type="button" className="btn btn-outline-secondary" disabled={action.busy} onClick={newest} title="Go to the newest records">
-            <i className="bi bi-chevron-double-right" aria-hidden="true" /> <span className="btn-text">Newest</span>
-          </button>
-          <button type="button" className="btn btn-outline-secondary" onClick={page.reload} title="Load this again">
-            <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Refresh</span>
-          </button>
-        </div>
+        {pagerOf('top')}
         {page.loading ? <Loading /> : null}
         {page.data !== undefined && page.data.records.length === 0 ? <p>There are no records here.</p> : null}
         {page.data !== undefined && page.data.records.length > 0 ? <RecordTable records={page.data.records} /> : null}
+        {pagerOf('bottom')}
       </section>
     </>
   );

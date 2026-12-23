@@ -2,7 +2,6 @@ import { useCallback, useId, useRef, useState, type FormEvent, type KeyboardEven
 
 import {
   api,
-  ApiError,
   unwrap,
   type Bucket,
   type BucketActivityEntry,
@@ -22,6 +21,7 @@ import {
   quotaBody,
 } from '../ui/format';
 import { useAction, useLoad, type Action, type Loaded } from '../ui/hooks';
+import { reasonOf } from '../ui/reason';
 import { limiter, type Limiter } from '../ui/limiter';
 import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
@@ -199,6 +199,17 @@ function BucketRow({ bucket, withAccess, withPolicy, columns, busy, queue, onRem
     [name, queue],
   );
   const usage = useLoad(load);
+  // What the usage was when Refresh was pressed (PLAN BI.1): until another
+  // answer - figures or a failure - is in, it reads.
+  const [refreshedFrom, setRefreshedFrom] = useState<{ data: unknown; error: unknown } | null>(null);
+  const refreshing = refreshedFrom !== null && refreshedFrom.data === usage.data && refreshedFrom.error === usage.error;
+  if (refreshedFrom !== null && !refreshing) {
+    setRefreshedFrom(null);
+  }
+  const refresh = () => {
+    setRefreshedFrom({ data: usage.data, error: usage.error });
+    usage.reload();
+  };
   // The API says of each bucket by itself what it tells this caller.
   const access = details?.access_included === true ? details : undefined;
   const policy = details?.policy_included === true ? details : undefined;
@@ -223,7 +234,19 @@ function BucketRow({ bucket, withAccess, withPolicy, columns, busy, queue, onRem
           <a className="btn btn-link-row" href={routeHref(['buckets', name])} title="Open this bucket">
             <i className="bi bi-bucket" aria-hidden="true" />
             {name}
-          </a>
+          </a>{' '}
+          {/* Reads again what this row asked for - its usage - and nothing of another row, nor the list (PLAN BI.1). */}
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            aria-label={`Refresh ${name}`}
+            aria-busy={refreshing}
+            disabled={refreshing}
+            onClick={refresh}
+            title="Read the usage of this bucket again"
+          >
+            <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Refresh</span>
+          </button>
         </td>
         <UsageCells usage={usage} />
         <td data-label="Created">{formatTime(bucket.created_at)}</td>
@@ -306,7 +329,9 @@ function BucketRow({ bucket, withAccess, withPolicy, columns, busy, queue, onRem
  * the API reports it. Whoever may not list the bucket is told nothing.
  */
 function UsageCells({ usage }: { usage: Loaded<BucketUsage> }) {
-  if (usage.data === undefined) {
+  // A refusal - of the first count or of a count again - shows no figure:
+  // those of before are not the caller's to see any more (PLAN BI.1).
+  if (usage.data === undefined || refused(usage.error)) {
     if (usage.loading) {
       return (
         <td data-label="Usage" colSpan={3} className="grid-number grid-note">
@@ -316,7 +341,7 @@ function UsageCells({ usage }: { usage: Loaded<BucketUsage> }) {
     }
     // Whoever may not list the bucket is told nothing; anything else is a
     // figure that could not be had just now, and can be asked for again.
-    if (usage.error instanceof ApiError && usage.error.problem.status === 403) {
+    if (refused(usage.error)) {
       return (
         <td data-label="Usage" colSpan={3} className="grid-number grid-note">
           Usage not shown
@@ -334,6 +359,8 @@ function UsageCells({ usage }: { usage: Loaded<BucketUsage> }) {
   }
   const { object_count: count, total_size: size, complete } = usage.data;
   const objects = count.toLocaleString('en');
+  // A count again that failed leaves the figures of before, said to be so.
+  const stale = usage.error !== null && usage.error !== undefined;
   return (
     <>
       <td
@@ -343,6 +370,11 @@ function UsageCells({ usage }: { usage: Loaded<BucketUsage> }) {
       >
         {complete ? null : <AtLeast />}
         {objects}
+        {stale ? (
+          <span className="grid-note d-block" role="alert">
+            Could not count again: {reasonOf(usage.error, 'the request failed')}. The figures are from before.
+          </span>
+        ) : null}
       </td>
       <td
         data-label="Size (GB)"

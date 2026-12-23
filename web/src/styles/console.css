@@ -1589,6 +1589,13 @@ textarea[readonly] {
   gap: 0.85rem;
 }
 
+/* A form whose fields carry hints of different lengths, and a field of an
+   input group taller than a plain box: the labels and the boxes line up at
+   the top, and the hints hang below them as long as they are (PLAN BH). */
+.form-grid.form-grid-top {
+  align-items: start;
+}
+
 .form-grid .field-full,
 .form-grid .form-actions,
 .form-grid .facts {
@@ -1605,6 +1612,27 @@ textarea[readonly] {
 
 .pager {
   margin: 1rem 0 0;
+}
+
+/* The same pager above the list (PLAN BE.1). */
+.pager-top {
+  margin: 0 0 1rem;
+}
+
+/* A page typed, and Go (PLAN BE.2). */
+.pager-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.pager-go .form-control {
+  width: 5rem;
+}
+
+.pager-note {
+  flex-basis: 100%;
+  margin: 0;
 }
 
 /* How many rows a page of the object browser has (PLAN BA.2). */
@@ -5234,4 +5262,57 @@ details[open] > summary .node-card-mark {
     grid-template-columns: 1fr;
     gap: 0;
   }
+}
+
+/* The label of a plain folder of the object browser (PLAN BF.1): the size of
+   the "sub-bucket" label, but an outline - no fill, a dashed edge - so that
+   the two are told apart at a glance. */
+.badge.badge-folder {
+  color: var(--muted);
+  background: transparent;
+  border: 1px dashed var(--muted);
+}
+
+/* What the node last found of releases, under the version line (PLAN BD.1):
+   "Up to date", "Not checked yet" and the like. Folded, and on a phone, not
+   shown; a release that may be installed is the badge above, which is. */
+.sidebar-latest {
+  display: block;
+  margin: 0.15rem 0 0;
+  padding: 0 0.5rem;
+  color: var(--dune);
+  font-size: 0.68rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: none;
+}
+
+a.sidebar-latest:hover,
+a.sidebar-latest:focus-visible {
+  color: var(--sand);
+  text-decoration: underline;
+}
+
+.layout-folded .sidebar-latest {
+  display: none;
+}
+
+@media (max-width: 47.99rem) {
+  .sidebar-latest {
+    display: none;
+  }
+}
+
+/* The name of a bucket on its page, with Refresh beside it (PLAN BI.1). */
+.bucket-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.bucket-heading h1 {
+  overflow-wrap: anywhere;
 }

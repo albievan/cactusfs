@@ -2606,6 +2606,15 @@ subject today and fails without it - a chart, a contract, a baseline, a dashboar
 value set, a test it names: `PLAN.md` ("Gates and what each fails without") says what
 each one fails on.
 
+- On GitHub (CI and the release workflow) `make check` is split in two kinds of job
+  (PLAN BJ.1): `make check-without-int`, every gate but `test-int`, and four jobs
+  `make test-int INT_SHARD=1|2|3|others` - three shards of `test/integration` by test
+  name (`test/integration/shards.txt`) and the integration build of every other
+  package. In one run `test-int` passes the 30 minutes a run of `go test` is given on a
+  runner. `make int-shards` (`scripts/int-shards.sh`), which both kinds run, fails when
+  a test is in no shard or in two, or a workflow's matrix is not the shards. Locally
+  `make check` runs `test-int` in one `go test ./...`.
+
 - `make test-chaos` and `make test-rolling` are outside `make check` and CI jobs of
   their own. The second builds the release before this entry schema from the history
   of the repository, which a clean export has not: commit 84334a7 for the upgrade from

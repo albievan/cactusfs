@@ -1156,7 +1156,14 @@ unless `K8S_ADMIN_SERVICE_TYPE` and `K8S_ADMIN_ALLOW_FROM` are both set. The pod
 nothing outside the cluster but DNS (and Vault, with `KMS=vault`) unless
 `K8S_EGRESS_TO` (address ranges, or `any`) and `K8S_EGRESS_PORTS` (ports) say where
 else - a mail relay for Settings > Email, a webhook or NATS target; each needs the other,
-and they become one more rule of the NetworkPolicy's egress. The image
+and they become one more rule of the NetworkPolicy's egress. `K8S_UPDATE_SOURCE` sets
+`CACTUSFS_UPDATE_SOURCE` on every node through the chart's `extraEnv`, checked as the node
+checks `update-source` (`https` only, a host by its name or IPv4 address, no user
+information, query or fragment; a refusal never repeats the value): as a rule names
+addresses and not the source's name, the install is refused unless `K8S_EGRESS_PORTS`
+holds `443` and `K8S_EGRESS_TO` the source's addresses - `any` for GitHub, whose addresses
+change. It is refused beside a `CACTUSFS_UPDATE_SOURCE` line, and on a Docker target,
+where the env file says `CACTUSFS_UPDATE_SOURCE` itself. The image
 reaches a cluster by a push to `K8S_REGISTRY`; by an import into k3s's containerd
 (`K3S_SSH`, the command `K3S_IMPORT`, or the k3s of this machine; a cluster of one node
 only); for the contexts `docker-desktop` and `rancher-desktop`, from the engine on this
@@ -3226,6 +3233,13 @@ console only with `upgrade-mode`. Until then it asks nobody anything.
 ```sh
 CACTUSFS_UPDATE_SOURCE=https://api.github.com/repos/albievan/cactusfs/releases cactusfs server ...
 ```
+
+With `deploy/deploy.sh` on Kubernetes, the env file says it as
+`K8S_UPDATE_SOURCE=https://api.github.com/repos/albievan/cactusfs/releases`, with
+`K8S_EGRESS_TO=any` and `443` in `K8S_EGRESS_PORTS` so that the NetworkPolicy lets the
+nodes reach it; with the chart alone, `extraEnv` and a rule of `networkPolicy.egressTo` on
+443. The console's sidebar then says, under the version line, what the node found: the
+newest release that may be installed, "Up to date", or "Not checked yet".
 
 The node asks within 5 minutes of its start and then once a day (`update-check-interval`,
 `0` for only when asked), at most once a minute however it is asked, and sends nothing but

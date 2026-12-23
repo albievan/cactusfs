@@ -88,20 +88,22 @@ ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 
 # Targets that run inside the builder image.
-BUILDER_TARGETS := gen settings-docs fmt fmt-check lint vet test cover test-int s3-compat \
+BUILDER_TARGETS := gen settings-docs fmt fmt-check lint vet test cover test-int int-shards s3-compat \
 	s3-compat-record test-chaos test-rolling test-k8s vuln contracts licences web-install web-lock web-check \
 	web-build build build-all image sbom sign-verify helm-lint observability-check verify-clone tidy \
-	trusted-root policy-corpus brand-png deploy-check check
+	trusted-root policy-corpus brand-png deploy-check check check-without-int
 
 .PHONY: help builder shell run up down clean release $(BUILDER_TARGETS)
 
 help:
 	@echo "CactusFS make targets (run inside the builder image; ENGINE=docker|podman):"
 	@echo "  check          the quality bar: every gate below"
+	@echo "  check-without-int  every gate but test-int, whose shards CI runs as jobs of their own"
 	@echo "  fmt            format Go sources          fmt-check   fail on unformatted Go"
 	@echo "  lint           golangci-lint              vet         go vet"
 	@echo "  test           unit tests, fast           cover       unit tests + coverage gate"
 	@echo "  test-int       integration tests          s3-compat   S3 compatibility vs baseline"
+	@echo "  int-shards     every test of test/integration in exactly one shard (test/integration/shards.txt)"
 	@echo "  vuln           govulncheck                licences    dependency licence allow-list; console notices file"
 	@echo "  contracts      generated code + API contracts in sync"
 	@echo "  web-check      console lint, typecheck, test"
@@ -172,7 +174,7 @@ SOCKET_MOUNT := $(if $(wildcard $(ENGINE_SOCKET)),-v $(ENGINE_SOCKET):/var/run/d
 # nothing and fail later, inside the builder, with a message about Docker; so
 # naming one of them stops here instead. Other targets (help, fmt, lint, ...)
 # do not need it.
-ENGINE_SOCKET_TARGETS := check test-int s3-compat s3-compat-record test-chaos test-rolling test-k8s \
+ENGINE_SOCKET_TARGETS := check check-without-int test-int s3-compat s3-compat-record test-chaos test-rolling test-k8s \
 	image image-binaries image-from-binaries sbom sign-verify verify-clone release
 # test-deploy is not among them: its own image and LIFECYCLE_IMAGE paths use
 # the podman CLI here, not the builder, and its binaries path runs `make
@@ -215,7 +217,7 @@ BUILDER_RUN = $(ENGINE) run --rm $(BUILDER_LABEL) \
 	-e HOST_GOOS=$(HOST_GOOS) -e HOST_GOARCH=$(HOST_GOARCH) \
 	-e CONTRACT_BASE -e CACTUSFS_TEST_IMAGE \
 	-e ROLLING_FROM_COMMIT=$(ROLLING_FROM_COMMIT) -e ROLLING_TEST=$(ROLLING_TEST) \
-	-e INT_RUN='$(INT_RUN)' \
+	-e INT_RUN='$(INT_RUN)' -e INT_SHARD='$(INT_SHARD)' \
 	$(if $(GO_P),-e GOFLAGS=-p=$(GO_P) -e GOMAXPROCS=$(GO_P))
 
 builder:
@@ -386,9 +388,20 @@ PNPM        := pnpm -C web
 builder:
 	@true
 
-check: fmt-check lint vet cover test-int s3-compat vuln contracts licences \
+CHECK_GATES := fmt-check lint vet cover test-int s3-compat vuln contracts licences \
 	web-check build-all image sbom sign-verify helm-lint deploy-check observability-check verify-clone
+
+check: $(CHECK_GATES)
 	@echo "make check: PASS"
+
+# The quality bar of the job "make check" of CI and of the release workflow:
+# every gate of check but test-int, which those workflows run in its shards,
+# as jobs of their own (make test-int INT_SHARD=<shard>, PLAN BJ.1) - in one
+# run it passes the 30 minutes a run of go test is given on GitHub's runners.
+# In its place, int-shards: the shards hold every test, each once. Not a gate
+# to run by hand in place of check.
+check-without-int: $(filter-out test-int,$(CHECK_GATES)) int-shards
+	@echo "make check-without-int: PASS (test-int: its shards are jobs of their own)"
 
 # The web client is generated with a package of web/, so those are installed.
 gen: web-install
@@ -455,16 +468,43 @@ cover:
 # INT_RUN narrows the run to the tests of test/integration whose names match
 # it (go test -run), verbosely, and fails when none does:
 #   make test-int INT_RUN=TestBucketNotifications
-# `make check` runs them all, and refuses INT_RUN.
-ifneq ($(and $(INT_RUN),$(filter check,$(MAKECMDGOALS))),)
+# INT_SHARD runs one shard (PLAN BJ.1): the tests test/integration/shards.txt
+# puts in it, verbosely, so that a run records what each test took; or, with
+# INT_SHARD=others, the integration build of every other package. CI and the
+# release workflow run each shard as a job of their own; together the shards
+# run what the run without INT_SHARD runs:
+#   make test-int INT_SHARD=2
+# `make check` runs them all in one run of go test, as before, and refuses
+# INT_RUN and INT_SHARD. int-shards (scripts/int-shards.sh) fails when a test
+# of test/integration is in no shard or in two, or a workflow's matrix is not
+# the shards; every form of test-int runs it first.
+ifneq ($(and $(INT_RUN),$(filter check check-without-int,$(MAKECMDGOALS))),)
 $(error INT_RUN narrows test-int to some tests; make check runs every one - unset it)
 endif
-test-int:
+ifneq ($(and $(INT_SHARD),$(filter check check-without-int,$(MAKECMDGOALS))),)
+$(error INT_SHARD narrows test-int to one shard; make check runs every one - unset it)
+endif
+ifneq ($(and $(INT_RUN),$(INT_SHARD)),)
+$(error INT_RUN and INT_SHARD both narrow test-int - name one of them)
+endif
+int-shards:
+	@scripts/int-shards.sh check
+
+test-int: int-shards
 ifneq ($(INT_RUN),)
 	@go test -tags=integration -list '$(INT_RUN)' ./test/integration/ | grep -q '^Test' || \
 		{ echo "test-int: FAIL - no test of test/integration matches $(INT_RUN): nothing would run" >&2; exit 1; }
 	go test -race -count=1 -timeout 30m -v -tags=integration -run '$(INT_RUN)' ./test/integration/
 	@echo "test-int: PASS ($(INT_RUN) only)"
+else ifeq ($(INT_SHARD),others)
+	pkgs=$$(go list -tags=integration ./... | grep -vx '$(MODULE)/test/integration') && \
+		go test -race -count=1 -timeout 30m -tags=integration $$pkgs
+	@echo "test-int: PASS (shard others: every package but test/integration)"
+else ifneq ($(INT_SHARD),)
+	@scripts/int-shards.sh regex '$(INT_SHARD)' >/dev/null
+	go test -race -count=1 -timeout 30m -v -tags=integration \
+		-run "$$(scripts/int-shards.sh regex '$(INT_SHARD)')" ./test/integration/
+	@echo "test-int: PASS (shard $(INT_SHARD) of test/integration)"
 else
 	go test -race -count=1 -timeout 30m -tags=integration ./...
 	@echo "test-int: PASS"

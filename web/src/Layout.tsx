@@ -4,7 +4,7 @@ import type { Identity, ServerVersion } from './api/client';
 import { navigate, routeHref, useRoute } from './router';
 import { ActivityBar } from './ui/ActivityBar';
 import { BrandLockup } from './ui/BrandLockup';
-import { UpdatesNoticeContext, useAskedUpdates } from './updates/context';
+import { UpdatesNoticeContext, useAskedUpdates, type LatestRelease } from './updates/context';
 import { useUploads } from './uploads/context';
 
 /** A place under a section of the navigation, under a group's heading or none. */
@@ -112,6 +112,68 @@ interface LayoutProps {
 }
 
 /**
+ * The words of the line under the version for what the node last found of
+ * releases (PLAN BD.1), and its hint; null for a release that may be
+ * installed, which is the badge, and for nothing known.
+ */
+export function latestWordsOf(latest: LatestRelease | null): { line: string; hint: string } | null {
+  switch (latest?.kind) {
+    case 'listed':
+      return {
+        line: `Latest v${latest.version} \u00b7 see Updates`,
+        hint: 'Newer releases are listed, none of which may be installed from the running one: see Updates for why',
+      };
+    case 'current':
+      return { line: 'Up to date', hint: 'The update source lists no newer release' };
+    case 'failed':
+      return { line: 'Not checked: the last check failed', hint: 'The update source could not be read: see Updates' };
+    case 'unchecked':
+      return { line: 'Not checked yet', hint: 'This node has not asked the update source since it started' };
+    case 'no-source':
+      return { line: 'Not checked: no update source', hint: 'No update source is set, so no release is ever looked for' };
+    default:
+      return null;
+  }
+}
+
+/**
+ * What the node last found of releases, under the version line (PLAN BD.1):
+ * the newest that may be installed as a badge leading to Updates, else a
+ * line of words; nothing while nothing is known, or the caller may not know.
+ */
+function LatestLine({ latest }: { latest: LatestRelease | null }) {
+  if (latest?.kind === 'offer') {
+    return (
+      <a
+        className="sidebar-update"
+        href={routeHref(['updates'])}
+        title={`Release ${latest.installable} may be installed: see Updates`}
+      >
+        <i className="bi bi-arrow-up-circle-fill" aria-hidden="true" />
+        <span className="sidebar-update-text">
+          {latest.newest === latest.installable
+            ? `Latest v${latest.newest} \u00b7 update available`
+            : `Latest v${latest.newest} \u00b7 v${latest.installable} may be installed`}
+        </span>
+      </a>
+    );
+  }
+  const words = latestWordsOf(latest);
+  if (words === null) {
+    return null;
+  }
+  return latest?.kind === 'listed' || latest?.kind === 'failed' ? (
+    <a className="sidebar-latest" href={routeHref(['updates'])} title={words.hint}>
+      {words.line}
+    </a>
+  ) : (
+    <p className="sidebar-latest" title={words.hint}>
+      {words.line}
+    </p>
+  );
+}
+
+/**
  * The frame around every screen: the navigation down the left side - the
  * logo, under it the version and the build of what answers, the search
  * field, the sections, who is signed in - and the screen beside it. The
@@ -128,10 +190,14 @@ interface LayoutProps {
  * Signing out ends the uploads with the session. While files are on their
  * way it is asked first, in the bar, where the uploads are.
  *
- * Under the version line is a badge, "update available", when the API
- * lists a release that may be installed from the running one. It is asked
- * once when the console is shown, and follows what the Updates screen
- * learns after; a refusal hides it without a word.
+ * Under the version line is what the node last found of releases (PLAN
+ * BD.1), for who may read updates: the newest release, and the newest
+ * that may be installed where they differ, as a badge leading to Updates
+ * ("Latest v0.19.0 · update available", "Latest v1.0.0 · v0.19.0 may be
+ * installed"), or "Up to date", "Not checked yet", "Not checked: no update
+ * source". It is asked once when the console is shown, and follows what
+ * the Updates screen learns after; a refusal hides it without a word. The
+ * sign-in page names no version (threat model).
  */
 export function Layout({ identity, onSignOut, children }: LayoutProps) {
   const route = useRoute();
@@ -221,12 +287,7 @@ export function Layout({ identity, onSignOut, children }: LayoutProps) {
                   {build.line}
                 </p>
               )}
-              {updates.available ? (
-                <a className="sidebar-update" href={routeHref(['updates'])} title="A newer release may be installed: see Updates">
-                  <i className="bi bi-arrow-up-circle-fill" aria-hidden="true" />
-                  <span className="sidebar-update-text">update available</span>
-                </a>
-              ) : null}
+              <LatestLine latest={updates.latest} />
             </div>
             <form className="sidebar-search" role="search" aria-label="Search" onSubmit={search}>
               <label className="visually-hidden" htmlFor="sidebar-search-field">

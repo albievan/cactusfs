@@ -12,6 +12,11 @@ export interface Loaded<T> {
   error: unknown;
   /** True until the first load has finished. */
   loading: boolean;
+  /**
+   * How many loads have finished, with data or with an error: it grows with
+   * each answer, even one equal to the last (a bucket not found twice).
+   */
+  answers?: number;
   /** Loads again. The data on screen stays until the new data arrives. */
   reload: () => void;
 }
@@ -20,6 +25,7 @@ interface LoadState<T> {
   data: T | undefined;
   error: unknown;
   loading: boolean;
+  answers: number;
 }
 
 /**
@@ -33,7 +39,7 @@ interface LoadState<T> {
  * takes no notice of it behaves as it always did.
  */
 export function useLoad<T>(load: (signal: AbortSignal) => Promise<T>): Loaded<T> {
-  const [state, setState] = useState<LoadState<T>>({ data: undefined, error: null, loading: true });
+  const [state, setState] = useState<LoadState<T>>({ data: undefined, error: null, loading: true, answers: 0 });
   const [round, setRound] = useState(0);
 
   useEffect(() => {
@@ -42,12 +48,12 @@ export function useLoad<T>(load: (signal: AbortSignal) => Promise<T>): Loaded<T>
     load(abandoned.signal).then(
       (data) => {
         if (current) {
-          setState({ data, error: null, loading: false });
+          setState((previous) => ({ data, error: null, loading: false, answers: previous.answers + 1 }));
         }
       },
       (error: unknown) => {
         if (current) {
-          setState((previous) => ({ data: previous.data, error, loading: false }));
+          setState((previous) => ({ data: previous.data, error, loading: false, answers: previous.answers + 1 }));
         }
       },
     );

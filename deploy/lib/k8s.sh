@@ -216,6 +216,7 @@ k8s_validate() {
 	if [ -n "$(setting K8S_EGRESS_PORTS)" ] && [ -z "$(setting K8S_EGRESS_TO)" ]; then
 		refuse "K8S_EGRESS_PORTS without K8S_EGRESS_TO: say which addresses the pods may reach on those ports - address ranges separated by commas, or 'any'"
 	fi
+	k8s_update_source_validate
 	if [ -n "$(setting HELM)" ] && [ -n "$(setting HELM_IMAGE)" ]; then
 		refuse "HELM and HELM_IMAGE are both set: say one - a helm program here, or the image helm renders in"
 	fi
@@ -232,6 +233,35 @@ k8s_validate() {
 			say "EXPORT=yes: the exporter reaches S3 at https://$(k8s_export_host):9000 - the certificate of TLS_CERT_FILE must name $(k8s_export_host)"
 		fi
 	fi
+}
+
+# k8s_update_source_validate: K8S_UPDATE_SOURCE (PLAN BD.2), the update
+# source the nodes are given as CACTUSFS_UPDATE_SOURCE - its form env.sh
+# has checked. The chart's NetworkPolicy lets the pods out only where
+# egressTo says, and a rule names addresses, never a host's name: the
+# script cannot turn the source's name into ranges that hold, so the env
+# file says where the pods may go, with 443 among the ports. A
+# CACTUSFS_UPDATE_SOURCE line beside it would be a second entry of one name
+# in extraEnv, which a server-side apply refuses.
+k8s_update_source_validate() {
+	[ -n "$(setting K8S_UPDATE_SOURCE)" ] || return 0
+	if lookup "$PASSED" CACTUSFS_UPDATE_SOURCE >/dev/null; then
+		refuse "K8S_UPDATE_SOURCE and CACTUSFS_UPDATE_SOURCE are both set: say K8S_UPDATE_SOURCE only - on Kubernetes it sets CACTUSFS_UPDATE_SOURCE on the nodes, with the check of the egress it needs"
+	fi
+	case ,$(setting K8S_EGRESS_PORTS), in
+	*,443,*) ;;
+	*)
+		refuse "K8S_UPDATE_SOURCE: the nodes ask the update source on port 443, and the NetworkPolicy lets them reach only what K8S_EGRESS_TO names on K8S_EGRESS_PORTS - add 443 to K8S_EGRESS_PORTS and say in K8S_EGRESS_TO the source's address ranges, or 'any' for a source whose addresses change (GitHub's do); the downloads of an upgrade come from its host too"
+		;;
+	esac
+}
+
+# k8s_update_source_env: the line of extraEnv K8S_UPDATE_SOURCE makes, as
+# a line of the env file would be ("CACTUSFS_UPDATE_SOURCE=<address>"), or
+# nothing.
+k8s_update_source_env() {
+	_k_us=$(setting K8S_UPDATE_SOURCE)
+	[ -z "$_k_us" ] || printf 'CACTUSFS_UPDATE_SOURCE=%s\n' "$_k_us"
 }
 
 # k8s_export_host: the name the exporter reaches S3 by - the Service's, in
@@ -470,7 +500,8 @@ k8s_values_service() {
 	fi
 }
 
-# k8s_values_settings: the CACTUSFS_* lines of the env file. The four the
+# k8s_values_settings: the CACTUSFS_* lines of the env file, and the update
+# source of K8S_UPDATE_SOURCE. The four the
 # chart sets from values of its own are given as those values (an extraEnv
 # of the same name would be a second entry of one name, which a server-side
 # apply refuses); the rest as extraEnv.
@@ -488,6 +519,9 @@ k8s_values_settings() {
 	done <<EOF
 $PASSED
 EOF
+	# The update source of K8S_UPDATE_SOURCE (PLAN BD.2), after the lines of
+	# the env file: k8s_validate has refused one of those beside it.
+	_k_extra="$_k_extra$(k8s_update_source_env)$NL"
 	_k_region=$(lookup "$PASSED" CACTUSFS_REGION) || _k_region=
 	_k_domain=$(lookup "$PASSED" CACTUSFS_S3_DOMAIN) || _k_domain=
 	if [ -n "$_k_region$_k_domain" ]; then

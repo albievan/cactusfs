@@ -7,6 +7,7 @@ import { STATUS_BADGES, STATUS_LABELS, STATUSES, VOID_REASONS, worded } from '..
 import { formatBytes, formatTime } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import { Pager, refuseBeyondReached, refuseOutOf, type PagerPlace } from '../ui/Pager';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { LoadFailure, NO_SUCH_ENDPOINT, refused, Said } from '../ui/sections';
 
@@ -51,10 +52,13 @@ function queryOf(filters: Filters, after: string | undefined) {
   };
 }
 
-/** The pages read so far: the shares, oldest page first, and the `after` of the next. */
+/** A page of the list: its shares, the `after` of the next page, and which page it is, from 0. */
 interface Read {
   shares: EmailShare[];
   next: string | undefined;
+  at: number;
+  /** The filters it was read with: other filters are another list. */
+  filters: Filters;
 }
 
 /**
@@ -65,50 +69,93 @@ interface Read {
  * sees every user's: the API decides which it gives, and this shows what it
  * gave. A share that is preparing or sent can be revoked, which the API
  * judges as well.
+ *
+ * The list is shown a page of SHARES_PAGE_SIZE at a time, with a pager above
+ * it and below it (PLAN Goal BE). The API pages by a token, so a page is
+ * reached by those before it: a page typed may be one reached or the next,
+ * and the last page is offered once a page without a next one was shown.
  */
 export function EmailSharesScreen() {
   const id = useId();
   const [typed, setTyped] = useState<Filters>(NO_FILTERS);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  const [more, setMore] = useState<Read | null>(null);
-  const moreAction = useAction();
+  // The `after` of each page reached after the first, the page shown from
+  // 0, and how many pages there are once the last was shown.
+  const [trail, setTrail] = useState<string[]>([]);
+  const [at, setAt] = useState(0);
+  const [pages, setPages] = useState<number | undefined>(undefined);
+  // The page shown as a revocation left it, until another is read.
+  const [revised, setRevised] = useState<Read | null>(null);
   const action = useAction();
   const [said, setSaid] = useState<string | null>(null);
+  const after = at === 0 ? undefined : trail[at - 1];
 
   const load = useCallback(
     async (signal: AbortSignal): Promise<Read> => {
-      const page = await unwrap(api.GET('/email-shares', { params: { query: queryOf(filters, undefined) }, signal }));
-      return { shares: page.shares, next: page.next };
+      const page = await unwrap(api.GET('/email-shares', { params: { query: queryOf(filters, after) }, signal }));
+      return { shares: page.shares, next: page.next, at, filters };
     },
-    [filters],
+    [filters, after, at],
   );
   const loaded = useLoad(load);
-  const read = more ?? loaded.data;
+  const read = revised ?? loaded.data;
+  // Whether what was read is the page asked for, of these filters: until it
+  // is, the page read before stays on screen, and nothing of it is counted
+  // or followed (PLAN BE.2).
+  const current = loaded.data !== undefined && loaded.data.at === at && loaded.data.filters === filters;
+  // Which page, of which filters, a failure is of: it comes from the read
+  // asked last, and is said only while that page is the one asked for -
+  // never as that of another page on its way.
+  const [failure, setFailure] = useState<{ error: unknown; at: number; filters: Filters } | null>(null);
+  if (loaded.error !== (failure?.error ?? null)) {
+    setFailure(loaded.error === null || loaded.error === undefined ? null : { error: loaded.error, at, filters });
+  }
+  const failedHere = failure !== null && failure.at === at && failure.filters === filters ? failure.error : null;
+  // The `after` of the next page, of the page asked for only.
+  const next = current ? (revised ?? loaded.data)?.next : undefined;
+  // A page with no next one is the last: from then on the pages are counted;
+  // should what was the last have a next one now, they are not.
+  if (current && next === undefined && pages !== at + 1) {
+    setPages(at + 1);
+  } else if (current && next !== undefined && pages !== undefined && at + 1 >= pages) {
+    setPages(undefined);
+  }
+
+  // Other filters are another list, from its first page.
+  const restart = () => {
+    setTrail([]);
+    setAt(0);
+    setPages(undefined);
+    setRevised(null);
+    setSaid(null);
+  };
 
   const apply = (event: FormEvent) => {
     event.preventDefault();
-    setMore(null);
-    setSaid(null);
+    restart();
     setFilters({ ...typed });
   };
 
   const clear = () => {
     setTyped(NO_FILTERS);
-    setMore(null);
-    setSaid(null);
+    restart();
     setFilters(NO_FILTERS);
   };
 
-  const readMore = () => {
-    const now = read;
-    if (now?.next === undefined) {
+  // A page reached before, from 0.
+  const turn = (page: number) => {
+    setRevised(null);
+    setSaid(null);
+    setAt(page);
+  };
+  // The page after the one shown, by the `after` it gave.
+  const turnOn = () => {
+    if (next === undefined) {
       return;
     }
-    const after = now.next;
-    void moreAction.run(async () => {
-      const page = await unwrap(api.GET('/email-shares', { params: { query: queryOf(filters, after) } }));
-      setMore({ shares: [...now.shares, ...page.shares], next: page.next });
-    });
+    const following: string = next;
+    setTrail((reached) => (reached[at] === following ? reached : [...reached.slice(0, at), following]));
+    turn(at + 1);
   };
 
   const revoke = (share: EmailShare) => {
@@ -118,12 +165,12 @@ export function EmailSharesScreen() {
         const now = await unwrap(api.POST('/email-shares/{id}/revoke', { params: { path: { id: share.id } } }));
         const shown = read;
         if (shown !== undefined) {
-          setMore({ shares: shown.shares.map((one) => (one.id === now.id ? now : one)), next: shown.next });
+          setRevised({ ...shown, shares: shown.shares.map((one) => (one.id === now.id ? now : one)) });
         }
         setSaid(`Revoked: the link of ${share.file_name} sent to ${share.destination_email} no longer works.`);
       } catch (error) {
         if (error instanceof ApiError && error.problem.status === 410) {
-          setMore(null);
+          setRevised(null);
           loaded.reload();
           throw worded(error, 'This share has ended already: it was downloaded, expired, voided or revoked.');
         }
@@ -134,6 +181,46 @@ export function EmailSharesScreen() {
       }
     });
   };
+
+  // Whether the list has more than one page: then it has a pager.
+  const paged = read !== undefined && (at > 0 || read.next !== undefined || trail.length > 0);
+  // The pager, above the list and below it (PLAN BE.1). The end is not known
+  // until it is shown, and nothing bounds how far it is: the last page is
+  // offered once it was reached, and a page typed may be one reached or
+  // the next (PLAN BE.2).
+  const pagerOf = (place: PagerPlace) => (
+    <Pager
+      place={place}
+      page={at + 1}
+      pages={pages}
+      hasNext={next !== undefined}
+      onFirst={() => {
+        turn(0);
+      }}
+      onPrevious={() => {
+        turn(at - 1);
+      }}
+      onNext={turnOn}
+      onLast={
+        pages !== undefined && at + 1 < pages
+          ? () => {
+              turn(pages - 1);
+            }
+          : undefined
+      }
+      refuse={(asked) =>
+        pages !== undefined ? refuseOutOf(asked, pages) : refuseBeyondReached(asked, trail.length + 1, at === trail.length && next !== undefined)
+      }
+      onGo={(asked) => {
+        if (asked - 1 <= trail.length) {
+          turn(asked - 1);
+        } else {
+          turnOn();
+        }
+      }}
+      busy={!current && failedHere === null}
+    />
+  );
 
   return (
     <>
@@ -257,8 +344,20 @@ export function EmailSharesScreen() {
           />
         ) : (
           <>
-            <ProblemNotice error={action.error ?? moreAction.error} />
+            <ProblemNotice error={action.error} />
+            {/* A page that could not be read - or read again - is said, with a way to ask again; the pager stays usable. */}
+            {failedHere === null ? null : (
+              <LoadFailure
+                error={failedHere}
+                explain={(problem) =>
+                  (problem.status === 404 && problem.code === NO_SUCH_ENDPOINT) || problem.status === 503 ? SHARES_NEED_LEVEL_16 : undefined
+                }
+                onRetry={loaded.reload}
+                what="this page of email shares"
+              />
+            )}
             <Said text={said} />
+            {paged ? pagerOf('top') : null}
             {read.shares.length === 0 ? (
               <p>No files were sent by email{filters === NO_FILTERS ? '' : ' that match these filters'}.</p>
             ) : (
@@ -266,19 +365,7 @@ export function EmailSharesScreen() {
                 <ShareTable shares={read.shares} busy={action.busy} onRevoke={revoke} />
               </div>
             )}
-            {read.next === undefined ? null : (
-              <div className="pager">
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  disabled={moreAction.busy}
-                  onClick={readMore}
-                  title="Show older shares"
-                >
-                  <i className="bi bi-chevron-down" aria-hidden="true" /> <span className="btn-text">Show more</span>
-                </button>
-              </div>
-            )}
+            {paged ? pagerOf('bottom') : null}
           </>
         )}
       </section>

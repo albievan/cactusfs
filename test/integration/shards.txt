@@ -1,0 +1,78 @@
+# The shards of test/integration (PLAN BJ.1): every test of the package, as
+# `go test -tags=integration -list '.*' ./test/integration/` names it, in
+# exactly one shard - "<shard> <test>", one test a line. CI and the release
+# workflow run each shard as a job of its own (make test-int INT_SHARD=<shard>,
+# whose -run is ^(<the shard's tests>)$), so that each finishes well inside
+# the 30 minutes a run of go test is given; `make check` still runs every
+# test in one run of go test ./..., as before. The shard "others" is not
+# here: it is the integration build of every other package
+# (internal/adapters/aeszip's test with 7-Zip, and the unit tests again).
+#
+# scripts/int-shards.sh check fails when a test is in no shard or in two, when
+# a name here is no test, and when the matrices of .github/workflows/ci.yml
+# and release.yml are not these shards and "others". A new test is put here,
+# in the shard whose time it fits.
+#
+# The minutes are those of CI run 51417750473 (2026-12-23, ubuntu-latest, the
+# whole of test-int in one run, its first ten minutes shared with the race
+# build of every other package), read from the containers each test started.
+# Each shard also builds the test image once (some 2.5 minutes).
+
+# Shard 1, some 11 minutes: the activities, the API keys, deep sub-buckets,
+# files sent by email.
+1 TestActivitiesAcrossTheCluster
+1 TestADeletionResumesAfterItsNodeStops
+1 TestEveryAPIKeyAcrossTheCluster
+1 TestBucketListShowsTheCallersBuckets
+1 TestDeepSubBucketsAcrossTheCluster
+1 TestSendingAFileByEmail
+1 TestADownloadOutlivesItsNode
+
+# Shard 2, some 10 minutes: export, notifications, password reset, quota,
+# replication, revocation, the upgrades of the binary from old schemas, the
+# session lock.
+2 TestExportToADirectory
+2 TestBucketNotifications
+2 TestResettingAPasswordByEmail
+2 TestPreviewOfAVersionWithoutAMaker
+2 TestBucketQuota
+2 TestSiteReplication
+2 TestRevokingAUserAcrossTheCluster
+2 TestUpgradeFromSchema2
+2 TestUpgradeFromSchema2ToSchema3
+2 TestUpgradeFromSchema3
+2 TestOpenSchema4Fixture
+2 TestUpgradeFromSchema3ToSchema4
+2 TestUpgradeFromSchema4
+2 TestSessionLock
+
+# Shard 3, some 9 minutes: share limits, sign-ins, sub-buckets, tag rules,
+# transformations, upload limits (5 minutes, one at a time); then the tests
+# that call t.Parallel, which run together after them (some 4 minutes).
+3 TestShareLimitsAcrossTheCluster
+3 TestLastSignInAcrossTheCluster
+3 TestSubBucketsAcrossTheCluster
+3 TestASubBucketMadeByWhoMayOnlyMakeOne
+3 TestManySubBucketsAcrossTheCluster
+3 TestNestedSubBucketsAcrossTheCluster
+3 TestTagRulesAcrossTheCluster
+3 TestNumberedTransformationsAcrossTheCluster
+3 TestTransformationsAcrossTheCluster
+3 TestTransformationsIntoANestedSubBucket
+3 TestUploadLimitsAcrossTheCluster
+3 TestObjectAccessAcrossTheCluster
+3 TestManagementAPIOfTheBinary
+3 TestTheBucketGridAcrossTheCluster
+3 TestCertificateRotation
+3 TestClusterOfContainers
+3 TestPolicyBuilderAcrossTheCluster
+3 TestPreviewAcrossTheCluster
+3 TestBucketActivityIsTheSameOnEveryMember
+3 TestVersionCommand
+3 TestServerRefusesToStartWithoutTLS
+3 TestServerProbesAndGracefulShutdown
+3 TestServerRefusesToStartWithoutAKMS
+3 TestSettingsOfEveryNode
+3 TestUpdates
+3 TestUpgradeFromThePreviousRelease
+3 TestVaultTransit

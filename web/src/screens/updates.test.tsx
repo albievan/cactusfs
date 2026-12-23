@@ -526,7 +526,7 @@ describe('Updates: through the restart', () => {
 
 describe('the "update available" badge', () => {
   function badge() {
-    return screen.queryByRole('link', { name: /update available/ });
+    return screen.queryByRole('link', { name: /update available|may be installed/ });
   }
 
   /** Signed in, on the buckets screen, with GET /updates answered so. */
@@ -540,10 +540,12 @@ describe('the "update available" badge', () => {
     return api.calls;
   }
 
-  it('is under the version line when a release may be installed, and leads to Updates', async () => {
+  it('is under the version line when a release may be installed, names it, and leads to Updates (PLAN BD.1)', async () => {
     await shown(() => json(200, view({ available: RELEASES, next_step: '0.8.1' })));
     const link = await screen.findByRole('link', { name: /update available/ });
+    expect(link.textContent).toBe('Latest v0.8.1 \u00b7 update available');
     expect(link.getAttribute('href')).toBe('#/updates');
+    expect(document.querySelector('.sidebar-latest')).toBeNull();
     expect(link.previousElementSibling?.className).toBe('sidebar-version');
     expect(screen.getByRole('link', { name: 'Updates' }).getAttribute('href')).toBe('#/updates');
   });
@@ -562,6 +564,41 @@ describe('the "update available" badge', () => {
     });
     expect(badge()).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    // The newest of those that may be installed, when the API names none.
+    { answer: view({ available: RELEASES }), words: 'Latest v0.8.1 \u00b7 update available', badge: true },
+    // The newest listed is named, and the newest that may be installed beside it where they differ.
+    {
+      answer: view({ available: [RELEASES[5], ...RELEASES.slice(0, 5)], next_step: '0.8.1' }),
+      words: 'Latest v1.0.0 \u00b7 v0.8.1 may be installed',
+      badge: true,
+    },
+    { answer: view(), words: 'Up to date', badge: false },
+    { answer: view({ source_configured: false, checked_at: undefined }), words: 'Not checked: no update source', badge: false },
+    { answer: view({ checked_at: undefined }), words: 'Not checked yet', badge: false },
+    { answer: view({ last_error: 'unreachable' }), words: 'Not checked: the last check failed', badge: false },
+    { answer: view({ available: RELEASES.filter((release) => !release.allowed) }), words: 'Latest v0.8.0 \u00b7 see Updates', badge: false },
+  ])('says "$words" under the version line (PLAN BD.1)', async ({ answer, words, badge: withBadge }) => {
+    await shown(() => json(200, answer));
+    expect(await screen.findByText(words)).toBeDefined();
+    expect(badge() !== null).toBe(withBadge);
+    const said = screen.getByText(words);
+    const line = said.closest('.sidebar-update, .sidebar-latest');
+    expect(line?.previousElementSibling?.className).toBe('sidebar-version');
+  });
+
+  it('says nothing of releases to who may not read updates (PLAN BD.1)', async () => {
+    // shown waits for GET /updates to be asked; its refusal is then given
+    // every chance to be drawn before nothing is looked for.
+    await shown(() => problem(403, 'Access denied'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(document.querySelector('.sidebar-latest')).toBeNull();
+    expect(screen.queryByText(/Latest|Up to date|Not checked/)).toBeNull();
+    expect(screen.getByText(/^v0\.7\.0/)).toBeDefined();
   });
 
   it('follows a check made on the Updates screen', async () => {

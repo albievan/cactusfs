@@ -105,6 +105,7 @@ K8S_ADMIN_NODE_PORT=
 K8S_ADMIN_ALLOW_FROM=
 K8S_EGRESS_TO=
 K8S_EGRESS_PORTS=
+K8S_UPDATE_SOURCE=
 EXPORT=no
 EXPORT_BUCKET=
 EXPORT_PREFIX=
@@ -897,6 +898,7 @@ env_validate() {
 	allow_from K8S_ADMIN_ALLOW_FROM
 	allow_from K8S_EGRESS_TO
 	chars K8S_EGRESS_PORTS '0123456789,' "port numbers separated by commas"
+	update_source K8S_UPDATE_SOURCE
 	image_ref HELM_IMAGE
 	word HELM
 	no_equals HELM
@@ -912,6 +914,44 @@ env_validate() {
 		# inspect" where each is used, and built with "docker build
 		# --pull=false" or "podman build --pull=never" (PLAN 10.4, 10.9).
 	fi
+}
+
+# update_source <key>: the address of the releases JSON the nodes ask
+# (update-source, ADR-0029), checked as the node checks it before it starts:
+# https, a host, and no user information, query or fragment - and, as it
+# goes into the chart's values, characters of an address only (a host by
+# its name or IPv4 address: an IPv6 literal is not taken). The value is
+# never repeated in a refusal: user information may hold a credential.
+update_source() {
+	_us=$(setting "$1")
+	[ -n "$_us" ] || return 0
+	case $_us in
+	https://*) ;;
+	*) refuse "$1 must be an https address, such as https://api.github.com/repos/albievan/cactusfs/releases (the value is not repeated here)" ;;
+	esac
+	case $_us in
+	*'#'*) refuse "$1 has a fragment ('#'): the address of the releases JSON has none (the value is not repeated here)" ;;
+	*'?'*) refuse "$1 has a query ('?'): the address of the releases JSON has none (the value is not repeated here)" ;;
+	esac
+	_us_rest=${_us#https://}
+	_us_host=${_us_rest%%/*}
+	case $_us_host in
+	*@*) refuse "$1 has user information ('user@' before the host): the source is asked with no credential, and none belongs in the env file (the value is not repeated here)" ;;
+	esac
+	case $_us_host in
+	'' | :*) refuse "$1 names no host after https:// (the value is not repeated here)" ;;
+	esac
+	case $_us_host in
+	*:*)
+		_us_port=${_us_host#*:}
+		case $_us_port in
+		'' | *[!0123456789]*) refuse "$1 has a port that is not a number after the host (the value is not repeated here)" ;;
+		esac
+		;;
+	esac
+	case $_us in
+	*[!A-Za-z0-9._~:/%@+=,-]*) refuse "$1 may hold the characters of an address only: letters, digits and ._~:/%@+=,- - a host by its name or IPv4 address (the value is not repeated here)" ;;
+	esac
 }
 
 # export_validate: the exporter (ADR-0050), "cactusfs export" beside the
@@ -1142,6 +1182,12 @@ target_validate() {
 	# share").
 	if [ "$(setting EXPORT)" = yes ] && ! on_kubernetes; then
 		refuse "EXPORT=yes runs the exporter on Kubernetes (k3s, k8s, or rancher with RANCHER_KUBERNETES=yes) only: on $TARGET, start the profile export of deploy/compose/compose.yaml yourself, or run cactusfs export (README, \"Exporting to a file share\")"
+	fi
+	# The nodes of a Kubernetes target are given the update source through
+	# the chart (CACTUSFS_UPDATE_SOURCE in extraEnv), with the egress it
+	# needs; on a Docker target the env file says CACTUSFS_UPDATE_SOURCE.
+	if [ -n "$(setting K8S_UPDATE_SOURCE)" ] && ! on_kubernetes; then
+		refuse "K8S_UPDATE_SOURCE is for Kubernetes (k3s, k8s, or rancher with RANCHER_KUBERNETES=yes): on $TARGET, set CACTUSFS_UPDATE_SOURCE in the env file instead"
 	fi
 	if [ "$TARGET" = k8s ] && [ -z "$(setting K8S_CONTEXT)" ]; then
 		refuse "--docker k8s needs K8S_CONTEXT: the context of your kubeconfig to deploy to is named, never taken from what is current"

@@ -15,6 +15,7 @@ import {
 import { countOf } from '../deletions/state';
 import { routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
+import { FoldCard } from '../ui/FoldCard';
 import { formatTime } from '../ui/format';
 import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
@@ -30,7 +31,7 @@ import {
   useSubBucketDepth,
 } from '../ui/subBucketPages';
 import { SubBucketTree } from '../ui/SubBucketTree';
-import { firstOf, Fold, LoadFailure, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
+import { firstOf, LoadFailure, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
 import { TargetTemplate } from '../ui/TargetTemplate';
 import {
   exampleOf,
@@ -296,25 +297,26 @@ function nameOf(rule: { label?: string }, index: number): string {
 }
 
 /**
- * The name transformations of a bucket (ADR-0044), folded until they are
- * asked for: one sentence per rule with an example name, a switch, Edit and
+ * The name transformations of a bucket (ADR-0044), a card of its own beside
+ * Bucket details on the page of a bucket (PLAN BG.1), folded at first and
+ * read only once it is unfolded: one sentence per rule with an example name, a switch, Edit and
  * Remove; a form that builds a rule from parts; a box to try a name; how the
  * copies are getting on; and Run now over the objects already there. Every
  * change sends the whole list as it is shown, for the API to keep or refuse;
  * removing the last rule removes the rules.
  */
-export function TransformationsSection({ bucket }: { bucket: string }) {
+export function TransformationsSection({ bucket, round = 0 }: { bucket: string; round?: number }) {
   return (
-    <Fold title="Transformations" what="the name transformations of this bucket">
-      <TransformationsBody bucket={bucket} />
-    </Fold>
+    <FoldCard title="Transformations" what="the name transformations of this bucket" className="bucket-transformations" startFolded lazy>
+      {(folded) => <TransformationsBody bucket={bucket} round={round} folded={folded} />}
+    </FoldCard>
   );
 }
 
 /** Which rule the form is open for: a new one, one of the list by its place, or none. */
 type Editing = { kind: 'new' } | { kind: 'edit'; index: number } | null;
 
-function TransformationsBody({ bucket }: { bucket: string }) {
+function TransformationsBody({ bucket, round, folded }: { bucket: string; round: number; folded: boolean }) {
   const load = useCallback(
     (signal: AbortSignal) =>
       unwrap(api.GET('/buckets/{bucket}/transformation-rules', { params: { path: { bucket } }, signal })),
@@ -330,6 +332,17 @@ function TransformationsBody({ bucket }: { bucket: string }) {
   // they are shown and not offered for change. The API has no way to tell
   // beforehand whether the caller holds s3:PutBucketTransformation.
   const [readOnly, setReadOnly] = useState(false);
+  // A Refresh of the bucket (PLAN BI.1) reads the rules again while they
+  // are shown; one pressed while they were folded, or while a rule was
+  // being edited, reads them once they are shown again, the form closed.
+  // The round they were first read in is not read twice.
+  const { reload: reloadRules } = loaded;
+  const [readRound, setReadRound] = useState(round);
+  if (round !== readRound && !folded && editing === null) {
+    setReadRound(round);
+    setKept(undefined);
+    reloadRules();
+  }
   const addRef = useRef<HTMLButtonElement>(null);
   const focusAddRef = useRef(false);
   useEffect(() => {

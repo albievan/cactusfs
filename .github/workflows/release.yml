@@ -30,10 +30,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The whole quality bar, on the tagged commit, by a job that can neither
-  # push nor sign.
+  # The quality bar, on the tagged commit, by jobs that can neither push nor
+  # sign: this one and the shards of test-int below.
   check:
-    name: make check
+    name: make check-without-int
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -55,7 +55,28 @@ jobs:
       # that is in the history of main is released.
       - name: The tagged commit is on main
         run: git merge-base --is-ancestor HEAD origin/main
-      - run: make check
+      # Every gate of make check but test-int, whose shards are the job
+      # below (PLAN BJ.1), as in ci.yml.
+      - run: make check-without-int
+
+  # As in ci.yml: test-int of make check in its shards, each a job of its
+  # own; publish needs every one of them (a job of a matrix is needed as
+  # a whole: one shard that fails, or is cancelled, stops the release).
+  int:
+    name: make test-int (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, others]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test-int INT_SHARD=${{ matrix.shard }}
 
   # As in ci.yml: fault injection against the built binary and a cluster.
   chaos:
@@ -91,7 +112,7 @@ jobs:
   # Build, publish, sign, verify - and only then the GitHub Release.
   release:
     name: publish
-    needs: [check, chaos, rolling]
+    needs: [check, int, chaos, rolling]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

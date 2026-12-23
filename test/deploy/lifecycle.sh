@@ -49,9 +49,10 @@
 #   LIFECYCLE_CONTEXT   the Docker context (default: default)
 #   LIFECYCLE_NAME      the deployment's name (default: cfs-lifecycle)
 #   LIFECYCLE_S3_PORT, LIFECYCLE_ADMIN_PORT
-#                       the ports on 127.0.0.1 (default: 19000 and 19001);
-#                       a cluster uses LIFECYCLE_S3_PORT to + 31, on every
-#                       address for S3
+#                       the ports (default: 19000 and 19001): S3 on every
+#                       address (the script's default BIND), the admin port
+#                       on 127.0.0.1; a cluster uses LIFECYCLE_S3_PORT to
+#                       + 31
 #   LIFECYCLE_KEEP=yes  leave everything in place when a step fails
 #
 # Everything it makes carries the deployment's name. It refuses to start
@@ -366,7 +367,7 @@ first_ctr() {
 	fi
 }
 
-say "deploying $lc_image (version $lc_version) with $lc_engine (target $lc_target) as $lc_name, S3 on 127.0.0.1:$lc_s3"
+say "deploying $lc_image (version $lc_version) with $lc_engine (target $lc_target) as $lc_name, S3 on port $lc_s3 of every address, the admin API on 127.0.0.1:$lc_admin"
 
 # 1. Install.
 settings "$lc_image" >"$lc_env"
@@ -665,9 +666,11 @@ else
 	eng ps -a --format '{{.Names}}' | grep -qx "$lc_name-previous" && fail "the upgrade left $lc_name-previous"
 	read_back "upgrade"
 
-	# 7. --status: the version, the addresses, /readyz 200.
+	# 7. --status: the version, the addresses, /readyz 200. S3 is published
+	# on every address of the machine (BIND=0.0.0.0, the default since PLAN
+	# AP), the admin port on the loopback address only (ADMIN_BIND).
 	deploy --status >"$lc_work/status.out"
-	for lc_text in "version $lc_version" "S3: https://127.0.0.1:$lc_s3" "admin API and console: https://127.0.0.1:$lc_admin" "/readyz: 200"; do
+	for lc_text in "version $lc_version" "S3: https://<any address of this machine>:$lc_s3 (on this machine: https://localhost:$lc_s3)" "admin API and console: https://127.0.0.1:$lc_admin" "/readyz: 200"; do
 		grep -qF "$lc_text" "$lc_work/status.out" || fail "--status does not say '$lc_text': $(cat "$lc_work/status.out")"
 	done
 	say "--status says the version, the addresses and /readyz 200"

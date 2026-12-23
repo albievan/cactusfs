@@ -447,10 +447,15 @@ replace_file() {
 
 # generate <file> <characters> <length>: a new secret of that many
 # characters drawn from /dev/urandom, every one of the set equally likely
-# (tr keeps the bytes of the set and drops the rest).
+# (tr keeps the bytes of the set and drops the rest). tr reads 4096 bytes,
+# not the endless device: of a set of 32 it keeps some 512 characters, of a
+# set of 62 some 990, for at most 48 - so it ends on its own after one write
+# instead of writing into a pipe head has closed ("tr: write error: Broken
+# pipe" where SIGPIPE is ignored, as on GitHub's runners). A short draw is
+# still refused by put_new's length check, never written.
 generate() {
 	mkdir -p "${1%/*}"
-	tr -dc "$2" </dev/urandom | head -c "$3" | put_new "$1" "$3"
+	head -c 4096 /dev/urandom | tr -dc "$2" | head -c "$3" | put_new "$1" "$3"
 }
 
 # files_of <directory>: the files under it, relative to it, one a line -

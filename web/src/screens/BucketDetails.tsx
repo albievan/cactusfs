@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, type ReactNode } from 'react';
 
 import { api, ApiError, unwrap, type Bucket, type BucketActivityEntry, type BucketUsage } from '../api/client';
 import { useDeletions } from '../deletions/context';
+import { FoldCard } from '../ui/FoldCard';
 import { formatExactBytes, formatGigabytes, formatTime } from '../ui/format';
 import { useLoad, type Loaded } from '../ui/hooks';
 import { PolicyToolsContext, usePolicyTools } from '../ui/policyHooks';
@@ -14,7 +15,6 @@ import { BucketReplicaSection, BucketReplicationSection } from './BucketReplicat
 import { ActivityLine, AtLeast, PolicySummary } from './BucketsScreen';
 import { BucketPolicySection, SubBucketsSection } from './SubBuckets';
 import { BucketTagsSection, TagRulesSection } from './TagSections';
-import { TransformationsSection } from './Transformations';
 
 /** What the API tells of one bucket, as the details of its page show it. */
 export interface BucketFacts {
@@ -86,8 +86,9 @@ function refused(error: unknown): boolean {
  * words. A figure the caller may not see is said to be so, one that is not
  * exact is said to be that: neither is ever shown as 0. Below them, folded
  * until asked for, the bucket's policy, its sub-buckets, its tags, its
- * tag rules, its lifecycle rules, its name transformations, its notification rules, its replication
- * and whether it is a replica.
+ * tag rules, its lifecycle rules, its notification rules, its replication
+ * and whether it is a replica. Its name transformations are a card of
+ * their own beside it (PLAN BG.1).
  */
 interface BucketDetailsProps {
   bucket: string;
@@ -101,15 +102,16 @@ interface BucketDetailsProps {
 }
 
 export function BucketDetails({ bucket: name, facts, startFolded = false }: BucketDetailsProps) {
-  const headingId = useId();
-  const { usage, bucket } = facts;
+  // A refusal - of the first read or of a read again (PLAN BI.1) - shows
+  // nothing of what was read before: not the figures, not who made the
+  // bucket, its policy or its activity.
+  const usage = refused(facts.usage.error) ? { ...facts.usage, data: undefined } : facts.usage;
+  const bucket = refused(facts.bucket.error) ? { ...facts.bucket, data: undefined } : facts.bucket;
   const found = bucket.data;
   const details = found?.details;
   const access = details?.access_included === true ? details : undefined;
   const policy = details?.policy_included === true ? details : undefined;
   const exact = usage.data?.exact === true ? usage.data : undefined;
-  const bodyId = useId();
-  const [folded, setFolded] = useState(startFolded);
   // What an older console remembered of the fold is of no use any more.
   useEffect(() => {
     try {
@@ -120,27 +122,12 @@ export function BucketDetails({ bucket: name, facts, startFolded = false }: Buck
   }, []);
   // The policy editors of the page share one catalogue: none of them names another bucket.
   const policyTools = usePolicyTools(false);
-  const toggle = () => {
-    setFolded(!folded);
-  };
 
   return (
-    <section className="card card-body panel bucket-details" aria-labelledby={headingId}>
-      <h2 id={headingId} className="bucket-details-heading">
-        <button
-          type="button"
-          className="bucket-details-toggle"
-          aria-expanded={!folded}
-          aria-controls={bodyId}
-          title={folded ? 'Show the details of this bucket' : 'Hide the details of this bucket'}
-          onClick={toggle}
-        >
-          <i className={`bi ${folded ? 'bi-chevron-right' : 'bi-chevron-down'}`} aria-hidden="true" />
-          Bucket details
-        </button>
-        {folded ? <FoldedSummary usage={usage} /> : null}
-      </h2>
-      <div id={bodyId} hidden={folded}>
+    <FoldCard title="Bucket details" what="the details of this bucket" summary={<FoldedSummary usage={usage} />} startFolded={startFolded}>
+      <>
+        <StaleNote loaded={usage} what="Could not count again" />
+        <StaleNote loaded={bucket} what="Could not read the bucket's details again" />
         <dl className="facts bucket-facts">
           <Fact name="Resource name">
             <CopyableName value={bucketArn(name)} label="the resource name of the bucket" />
@@ -216,12 +203,28 @@ export function BucketDetails({ bucket: name, facts, startFolded = false }: Buck
         <BucketTagsSection bucket={name} />
         <TagRulesSection bucket={name} />
         <LifecycleSection bucket={name} />
-        <TransformationsSection bucket={name} />
         <BucketNotificationsSection bucket={name} />
         <BucketReplicationSection bucket={name} exact={usage.data?.exact} />
         <BucketReplicaSection bucket={name} />
-      </div>
-    </section>
+      </>
+    </FoldCard>
+  );
+}
+
+/** Whether a read again failed while what was read before is still shown. */
+function staleOf(loaded: Loaded<unknown>): boolean {
+  return loaded.data !== undefined && loaded.error !== null && loaded.error !== undefined;
+}
+
+/** Says that a read again failed, and that what is shown is from before (PLAN BI.1). */
+function StaleNote({ loaded, what }: { loaded: Loaded<unknown>; what: string }) {
+  if (!staleOf(loaded)) {
+    return null;
+  }
+  return (
+    <p className="bucket-facts-note" role="alert">
+      {what}: {reasonOf(loaded.error, 'the request failed')}. What is shown is from before.
+    </p>
   );
 }
 
@@ -241,6 +244,7 @@ function FoldedSummary({ usage }: { usage: Loaded<BucketUsage> }) {
     <span className="bucket-details-summary">
       {objects} · {formatGigabytes(data.total_size)}
       {data.exact ? '' : ' (not exact)'}
+      {staleOf(usage) ? ' (from before: could not count again)' : ''}
     </span>
   );
 }
@@ -294,6 +298,7 @@ function UsageFigure({ usage, figure, hint }: UsageFigureProps) {
         {figure(data)}
       </span>
       {data.exact ? null : <span className="bucket-facts-note"> (not exact)</span>}
+      {staleOf(usage) ? <span className="bucket-facts-note"> (from before)</span> : null}
     </>
   );
 }
@@ -301,7 +306,12 @@ function UsageFigure({ usage, figure, hint }: UsageFigureProps) {
 /** When the bucket was made, as the list of buckets says; or why that is not shown. */
 function CreatedFigure({ bucket }: { bucket: Loaded<Bucket | undefined> }) {
   if (bucket.data !== undefined) {
-    return <>{formatTime(bucket.data.created_at)}</>;
+    return (
+      <>
+        {formatTime(bucket.data.created_at)}
+        {staleOf(bucket) ? <span className="bucket-facts-note"> (from before)</span> : null}
+      </>
+    );
   }
   if (bucket.loading) {
     return <span className="bucket-facts-note">Loading…</span>;

@@ -141,6 +141,22 @@ export const SUB_BUCKET_PARENT_PATTERN = '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-
 
 const PARENT_PATH = new RegExp(SUB_BUCKET_PARENT_PATTERN);
 
+/** The longest a sub-bucket's name can be. */
+export const MAX_SUB_BUCKET_NAME_LENGTH = 63;
+
+const SUB_BUCKET_NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+
+/**
+ * Whether a name can name a sub-bucket, by the node's rule
+ * (`ValidateSubBucketName`, part of the replicated format): 1 to 63
+ * lower-case letters, digits and hyphens, neither first nor last a hyphen.
+ * A folder whose name cannot is never a sub-bucket (PLAN BF.1); one whose
+ * name can may be one or not - only the API says which are.
+ */
+export function canNameSubBucket(name: string): boolean {
+  return name.length <= MAX_SUB_BUCKET_NAME_LENGTH && SUB_BUCKET_NAME.test(name);
+}
+
 /**
  * The sub-bucket whose sub-buckets are those of a level of the object
  * browser: "" at the top of the bucket, `a/b` under the prefix `a/b/`.

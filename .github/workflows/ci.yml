@@ -14,9 +14,11 @@ concurrency:
 
 jobs:
   # The quality bar. Everything runs inside the pinned builder image, so CI and
-  # developers use identical tool versions.
+  # developers use identical tool versions. make check's gates are this job
+  # and the shards of test-int below (PLAN BJ.1): test-int in one run passes
+  # the 30 minutes a run of go test is given on a runner.
   check:
-    name: make check
+    name: make check-without-int
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -26,9 +28,29 @@ jobs:
           # The contract gate compares the node RPC contract with the commit
           # this change is based on, so that commit must be present.
           fetch-depth: 0
-      - run: make check
+      - run: make check-without-int
         env:
           CONTRACT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+  # test-int of make check, in shards (test/integration/shards.txt): three of
+  # the tests of test/integration and "others", the integration build of
+  # every other package. scripts/int-shards.sh, which each job and the job
+  # above run, fails when a test is in no shard or in two, or when this
+  # matrix is not the shards. Each shard's go test keeps its 30 minutes; the
+  # job's limit adds the builder and the test image.
+  int:
+    name: make test-int (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, others]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test-int INT_SHARD=${{ matrix.shard }}
 
   # Fault injection: the built binary, and a four-node cluster of containers
   # with nodes killed, partitioned and corrupted.

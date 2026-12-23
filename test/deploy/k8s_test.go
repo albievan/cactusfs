@@ -492,6 +492,24 @@ func TestK8sValues(t *testing.T) {
 			},
 		},
 		{
+			// The update source of K8S_UPDATE_SOURCE (PLAN BD.2): one more
+			// setting of the nodes, after those of the env file, and the
+			// egress rule the env file says, 443 among its ports.
+			name: "update source", nodes: "1",
+			env: "K8S_S3_ALLOW_FROM=192.0.2.0/24\nCACTUSFS_SCRUB_INTERVAL=12h\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,443\n" +
+				"K8S_UPDATE_SOURCE=https://api.github.com/repos/albievan/cactusfs/releases\n",
+			want: []string{
+				"extraEnv:\n  - {name: CACTUSFS_SCRUB_INTERVAL, value: '12h'}\n" +
+					"  - {name: CACTUSFS_UPDATE_SOURCE, value: 'https://api.github.com/repos/albievan/cactusfs/releases'}\nnetworkPolicy:",
+				"        - ipBlock: {cidr: '8000::/1'}\n      ports: [587,443]\nupgrade:",
+			},
+		},
+		{
+			name: "no update source", nodes: "1", env: "K8S_S3_ALLOW_FROM=192.0.2.0/24\n",
+			want:    []string{"extraEnv: []\n"},
+			notWant: []string{"CACTUSFS_UPDATE_SOURCE"},
+		},
+		{
 			name: "image by digest", env: "K8S_S3_ALLOW_FROM=192.0.2.0/24\n", nodes: "1",
 			image: "registry.example.test/cactusfs@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			want:  []string{"image:\n  repository: 'registry.example.test/cactusfs'\n  tag: ''\n  digest: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\n"},
@@ -573,6 +591,22 @@ func TestK8sRefused(t *testing.T) {
 		{"egress port empty entry", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,,465", "K8S_EGRESS_PORTS=587,,465: has an empty entry"},
 		{"egress port by name", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=smtp", "K8S_EGRESS_PORTS=smtp: may hold"},
 		{"egress to every address", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=0.0.0.0/0\nK8S_EGRESS_PORTS=587", "'0.0.0.0/0' is every address: write 'any'"},
+		// The update source (PLAN BD.2): reached on 443 through the egress
+		// rule, and checked as the node checks update-source.
+		{"update source without egress", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://api.github.com/repos/albievan/cactusfs/releases", "add 443 to K8S_EGRESS_PORTS"},
+		{"update source without 443", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,4430\nK8S_UPDATE_SOURCE=https://api.github.com/repos/albievan/cactusfs/releases", "add 443 to K8S_EGRESS_PORTS"},
+		{"update source twice", "K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=443\nCACTUSFS_UPDATE_SOURCE=https://mirror.example.test/releases\nK8S_UPDATE_SOURCE=https://mirror.example.test/releases", "K8S_UPDATE_SOURCE and CACTUSFS_UPDATE_SOURCE are both set"},
+		{"update source over http", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=http://mirror.example.test/releases", "K8S_UPDATE_SOURCE must be an https address"},
+		{"update source in capitals", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=HTTPS://mirror.example.test/releases", "K8S_UPDATE_SOURCE must be an https address"},
+		{"update source with a query", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://mirror.example.test/releases?page=2", "K8S_UPDATE_SOURCE has a query"},
+		{"update source with an empty query", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://mirror.example.test/releases?", "K8S_UPDATE_SOURCE has a query"},
+		{"update source with a fragment", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://mirror.example.test/releases#top", "K8S_UPDATE_SOURCE has a fragment"},
+		{"update source with user information", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://reader:hunter2@mirror.example.test/releases", "K8S_UPDATE_SOURCE has user information"},
+		{"update source without a host", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https:///releases", "K8S_UPDATE_SOURCE names no host"},
+		{"update source with a port only", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://:8443/releases", "K8S_UPDATE_SOURCE names no host"},
+		{"update source with a port not a number", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://mirror.example.test:https/releases", "K8S_UPDATE_SOURCE has a port that is not a number"},
+		{"update source with a space", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://mirror.example.test/my releases", "K8S_UPDATE_SOURCE may hold the characters of an address only"},
+		{"update source with a quote", "K8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://mirror.example.test/it's", "K8S_UPDATE_SOURCE may hold the characters of an address only"},
 		{"helm image by tag", "K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm:4", "HELM_IMAGE=registry.example.test/helm:4: must name the image by its digest"},
 		{"helm image by a short digest", "K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm@sha256:abcd", "must name the image by its digest"},
 		{"helm image by a digest not in hex", "K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm@sha256:" + strings.Repeat("zz", 32), "must name the image by its digest"},
@@ -590,6 +624,8 @@ func TestK8sRefused(t *testing.T) {
 		"K8S_S3_ALLOW_FROM=any\nHELM_IMAGE=registry.example.test/helm" + digest + "\n",
 		"K8S_S3_ALLOW_FROM=any\nKMS=vault\nVAULT_ADDR=https://192.0.2.20\nVAULT_KEY=k\nVAULT_TOKEN_FILE=~/token\n",
 		"K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=587,465\n",
+		"K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=any\nK8S_EGRESS_PORTS=443\nK8S_UPDATE_SOURCE=https://api.github.com/repos/albievan/cactusfs/releases\n",
+		"K8S_S3_ALLOW_FROM=any\nK8S_EGRESS_TO=192.0.2.0/24\nK8S_EGRESS_PORTS=587,443\nK8S_UPDATE_SOURCE=https://192.0.2.10:8443/mirror/releases\n",
 	}
 	tableShells(t, func(t *testing.T, r *rig, all bool) {
 		for i, c := range cases {
@@ -3970,4 +4006,28 @@ func pvReads(t *testing.T, calls []call, names []string) {
 	if len(reads) != 1 || !slices.Equal(reads[0], want) {
 		t.Errorf("the PersistentVolumes were read as %q, want once as %q", reads, want)
 	}
+}
+
+// TestK8sUpdateSourceNotRepeated: a refused K8S_UPDATE_SOURCE is never
+// printed, as the node never repeats its update-source - user information
+// may hold a credential (PLAN BD.2) - and it is refused on a target that is
+// not Kubernetes, where CACTUSFS_UPDATE_SOURCE is the setting.
+func TestK8sUpdateSourceNotRepeated(t *testing.T) {
+	tableShells(t, func(t *testing.T, r *rig, _ bool) {
+		res := r.withEnv("KMS=local\nK8S_S3_ALLOW_FROM=any\nK8S_UPDATE_SOURCE=https://reader:hunter2@mirror.example.test/releases\n",
+			"--docker", "k3s", "--install")
+		res.want(t, 2, "K8S_UPDATE_SOURCE has user information")
+		if strings.Contains(res.output(), "hunter2") || strings.Contains(res.output(), "reader:") {
+			t.Errorf("the refusal repeats the update source:\n%s", res.output())
+		}
+		if len(res.calls) != 0 {
+			t.Fatalf("refused settings still ran %v", res.calls)
+		}
+
+		res = r.withEnv("KMS=local\nK8S_UPDATE_SOURCE=https://api.github.com/repos/albievan/cactusfs/releases\n", "--docker", "dd", "--install")
+		res.want(t, 2, "K8S_UPDATE_SOURCE is for Kubernetes", "set CACTUSFS_UPDATE_SOURCE in the env file instead")
+		if len(res.calls) != 0 {
+			t.Fatalf("refused settings still ran %v", res.calls)
+		}
+	})
 }

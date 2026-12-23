@@ -962,6 +962,9 @@ func TestDockerStatus(t *testing.T) {
 					res := dockerRun(r, e, imageEnv, "--status")
 					res.want(t, c.code, c.want...)
 					if c.name == "ready" {
+						// What the lifecycle on a real engine looks for in
+						// the same --status (PLAN BJ.2).
+						res.want(t, 0, lifecycleStatusTexts(t, "9000", "9001", "0.7.0-1")...)
 						res.want(t, 0, "data: /var/lib/cactusfs/meta is the volume cactusfs-meta, at /var/lib/docker/volumes/cactusfs-meta/_data",
 							"data: /var/lib/cactusfs/data1 is the volume cactusfs-data1, at /var/lib/docker/volumes/cactusfs-data1/_data")
 						if systemTool("openssl") != "" {
@@ -980,6 +983,53 @@ func TestDockerStatus(t *testing.T) {
 			}
 		}
 	})
+}
+
+// lifecycleStatusTexts are the texts test/deploy/lifecycle.sh looks for in
+// --status of a standalone deployment (its step 7), with the ports and the
+// version given in place of its variables. The lifecycle runs only against
+// a real engine (make test-deploy, a CI job of its own), so a change to
+// what --status prints would otherwise be found there first: from
+// 2026-12-19 to PLAN BJ.2 it looked for "S3: https://127.0.0.1:<port>"
+// after the default BIND had become 0.0.0.0, and failed on every runner.
+func lifecycleStatusTexts(t *testing.T, s3, admin, version string) []string {
+	t.Helper()
+	body, err := os.ReadFile("lifecycle.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, step, found := strings.Cut(string(body), "# 7. --status:")
+	if !found {
+		t.Fatal("lifecycle.sh has no step '# 7. --status:'")
+	}
+	var loop string
+	for line := range strings.SplitSeq(step, "\n") {
+		if l := strings.TrimSpace(line); strings.HasPrefix(l, "for lc_text in ") {
+			loop = strings.TrimSuffix(strings.TrimPrefix(l, "for lc_text in "), "; do")
+			break
+		}
+	}
+	if loop == "" {
+		t.Fatal("step 7 of lifecycle.sh has no 'for lc_text in' loop")
+	}
+	var texts []string
+	for i, part := range strings.Split(loop, `"`) {
+		if i%2 == 0 {
+			if strings.TrimSpace(part) != "" {
+				t.Fatalf("step 7 of lifecycle.sh: %q is outside the quoted texts of %s", part, loop)
+			}
+			continue
+		}
+		text := strings.NewReplacer("$lc_s3", s3, "$lc_admin", admin, "$lc_version", version).Replace(part)
+		if strings.Contains(text, "$") {
+			t.Fatalf("step 7 of lifecycle.sh looks for %q: a variable this test does not know", part)
+		}
+		texts = append(texts, text)
+	}
+	if len(texts) < 3 {
+		t.Fatalf("step 7 of lifecycle.sh looks for %d texts: %q", len(texts), texts)
+	}
+	return texts
 }
 
 // certExpiring is a self-signed certificate, as PEM, that expires at the

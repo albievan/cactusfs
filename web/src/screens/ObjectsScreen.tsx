@@ -27,6 +27,7 @@ import { Loading } from '../ui/Loading';
 import {
   boundsOf,
   MOST_ROWS_CHOSEN,
+  OBJECT_PAGE_LIMIT,
   pageCountOf,
   pageOfRow,
   pageShownOf,
@@ -40,9 +41,11 @@ import {
   type RowsPerPage,
 } from '../ui/objectPages';
 import { countHint, countLabel, usePrefixCounts } from '../ui/prefixCounts';
+import { Pager, refuseBeyondReached, refuseOutOf, type PagerPlace } from '../ui/Pager';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { reasonOf } from '../ui/reason';
 import {
+  canNameSubBucket,
   OlderNodeNesting,
   parentOfPrefix,
   pathOf,
@@ -63,6 +66,7 @@ import { DeleteAll } from './DeleteAll';
 import { DeleteSelected } from './DeleteSelected';
 import { READ_AS, searchPage } from './searchPage';
 import { ObjectTags } from './ObjectTags';
+import { TransformationsSection } from './Transformations';
 import { UploadTags } from './UploadTags';
 
 const DELIMITER = '/';
@@ -186,7 +190,38 @@ interface Shown {
   page: ObjectList;
   /** The search the page is of. */
   found: SearchResults;
+  /** Which page of the search it is, from 0. */
+  at: number;
+  /** Which search it is: the bucket, the prefix and the query (searchKeyOf). */
+  key: string;
 }
+
+/** What tells one search from another: the bucket, the prefix and the query. */
+function searchKeyOf(bucket: string, prefix: string, sought: string | null): string {
+  return `${bucket}\n${prefix}\n${sought ?? ''}`;
+}
+
+/** What each part a Refresh waits for had as its answer - data and error - when it was pressed (PLAN BI.1). */
+interface RefreshedFrom {
+  bucket: readonly [unknown, unknown];
+  usage: readonly [unknown, unknown];
+  listing: readonly [unknown, unknown];
+}
+
+/** Whether a part still has the answer it had: then its new one is not in yet. */
+function sameAnswer(before: readonly [unknown, unknown], now: readonly [unknown, unknown]): boolean {
+  return before[0] === now[0] && before[1] === now[1];
+}
+
+/** How many further reads of objects a page typed may ask for before the end of a level is known (PLAN BE.2). */
+const TYPED_PAGE_READS = 10;
+
+/**
+ * A page of rows of a level asked for that is not read yet (PLAN BE.2): a
+ * page typed, from 0, or the last page. The rows are read on until it is,
+ * or until there is nothing more to read.
+ */
+type PageGoal = { page: number } | { last: true };
 
 /**
  * A row of the Objects table of a level (PLAN BA.2): the sub-buckets come
@@ -229,14 +264,23 @@ function pageOfSearch(found: SearchResults): ObjectList {
  * it or a deletion of its objects is over.
  */
 export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession = false }: ObjectsScreenProps) {
-  // The continuation tokens of the pages of a search before this one and of
-  // this one; the first page has none. A search keeps its own pages.
-  const [tokens, setTokens] = useState<string[]>([]);
+  // The continuation tokens of the pages of a search reached so far - that
+  // of page 2 first; the first page has none - the page of it shown, from 0,
+  // and how many pages it has once a page without a next one was shown
+  // (PLAN BE.2). A search keeps its own pages.
+  const [searchTrail, setSearchTrail] = useState<string[]>([]);
+  const [searchAt, setSearchAt] = useState(0);
+  const [searchPages, setSearchPages] = useState<number | undefined>(undefined);
   // The page of rows of the level shown, from 0, and how many rows a page
   // has, as this browser keeps it (PLAN BA.2).
   const [viewPage, setViewPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState<RowsPerPage>(readRowsPerPage);
-  const token = tokens.at(-1);
+  const token = searchAt === 0 ? undefined : searchTrail[searchAt - 1];
+  // A page typed or the last page asked for that is not read yet: the rows
+  // of the level are read on until it is, or until the end (PLAN BE.2).
+  const [goal, setGoal] = useState<PageGoal | null>(null);
+  // Why the page asked for could not be gone to, once read on for.
+  const [goalRefused, setGoalRefused] = useState<string | null>(null);
   // What is typed into the search field, and the search shown - null while
   // the folder is listed (PLAN AH.4).
   const [typed, setTyped] = useState('');
@@ -259,9 +303,9 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
         { q: sought, bucket, prefix: prefix === '' ? undefined : prefix, continuation: token },
         signal,
       );
-      return { page: pageOfSearch(found), found };
+      return { page: pageOfSearch(found), found, at: searchAt, key: searchKeyOf(bucket, prefix, sought) };
     },
-    [bucket, prefix, token, sought],
+    [bucket, prefix, token, sought, searchAt],
   );
   const search = useLoad(load);
   // The objects and folders of the level, read 1000 a request as far as the
@@ -278,8 +322,17 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
     reloadObjects();
     setCountsRound((round) => round + 1);
   }, [reloadSearch, reloadObjects]);
+  // Which search, and which page of it, a failure is of: it comes from the
+  // read asked last, and is said only while that page is the one asked for
+  // - never as that of another page on its way.
+  const searchOf = `${searchKeyOf(bucket, prefix, sought)}\n${String(searchAt)}`;
+  const [searchFailure, setSearchFailure] = useState<{ error: unknown; of: string } | null>(null);
+  if (search.error !== (searchFailure?.error ?? null)) {
+    setSearchFailure(search.error === null || search.error === undefined ? null : { error: search.error, of: searchOf });
+  }
+  const searchError = searchFailure !== null && searchFailure.of === searchOf ? searchFailure.error : null;
   const listing = {
-    error: sought === null ? objectPages.error : search.error,
+    error: sought === null ? objectPages.error : searchError,
     loading: sought === null ? objectPages.loading : search.loading,
     reload,
   };
@@ -576,19 +629,38 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
     setOpen([]);
     setKnown(new Map());
   };
-  // A page of a search, by the tokens of the pages before it.
-  const turnTo = (pages: string[]) => {
+  // A search from its first page: its pages are those of another search.
+  const restartSearch = () => {
     leavePage();
-    setTokens(pages);
+    setGoal(null);
+    setGoalRefused(null);
+    setSearchTrail([]);
+    setSearchAt(0);
+    setSearchPages(undefined);
   };
-  // A page of rows of the level (PLAN BA.2).
+  // A page of a search reached before, from 0.
+  const turnSearch = (at: number) => {
+    leavePage();
+    setSearchAt(at);
+  };
+  // The page of a search after the one shown, by the token it gave.
+  const turnSearchOn = (next: string) => {
+    leavePage();
+    setSearchTrail((trail) => (trail[searchAt] === next ? trail : [...trail.slice(0, searchAt), next]));
+    setSearchAt(searchAt + 1);
+  };
+  // A page of rows of the level (PLAN BA.2); what was read on for is given up.
   const turnView = (page: number) => {
     leavePage();
+    setGoal(null);
+    setGoalRefused(null);
     setViewPage(page);
   };
   // Another size of page: from the first page, and kept in this browser.
   const chooseRows = (rows: RowsPerPage) => {
     leavePage();
+    setGoal(null);
+    setGoalRefused(null);
     setViewPage(0);
     setRowsPerPage(rows);
     rememberRowsPerPage(rows);
@@ -628,10 +700,19 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
   }, []);
 
   // While a search is shown, only what it found is: never the folder's rows
-  // of before it, while it runs or after it failed.
-  const searchShown = sought === null || searchRefused ? undefined : search.data;
+  // of before it, while it runs or after it failed - nor the page of another
+  // search, or another page of this one, while the page asked for is read
+  // (PLAN BE.2): what is shown, counted and followed is the page asked for.
+  const searchShown =
+    sought === null ||
+    searchRefused ||
+    search.data === undefined ||
+    search.data.key !== searchKeyOf(bucket, prefix, sought) ||
+    search.data.at !== searchAt
+      ? undefined
+      : search.data;
   const found = searchShown?.found;
-  const searchPending = sought !== null && searchShown === undefined && search.error === null;
+  const searchPending = sought !== null && searchShown === undefined && searchError === null;
   // The level as far as it is read (PLAN BA.2), while no search is shown.
   const read = sought === null ? objectPages.read : undefined;
   const { readMore: readMoreObjects } = objectPages;
@@ -641,6 +722,14 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
   const listedKnown = listedObjects !== undefined;
   // The token of the next page of a search, where one follows.
   const nextToken = searchShown?.page.truncated === true ? searchShown.page.next_continuation_token : undefined;
+  // A page of a search with none after it is its last: from then on its
+  // number of pages is known (PLAN BE.2).
+  if (searchShown !== undefined && nextToken === undefined && searchPages !== searchAt + 1) {
+    setSearchPages(searchAt + 1);
+  } else if (searchShown !== undefined && nextToken !== undefined && searchPages !== undefined && searchAt + 1 >= searchPages) {
+    // What was the last page has a next one now: the end is not known.
+    setSearchPages(undefined);
+  }
   // When the list was read again: the details of an object that is still in
   // it stay open, those of one that is gone close - and stay closed should a
   // key of that name come back.
@@ -712,12 +801,43 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
   const pageRows = rows.slice(start, end);
   const pageCount = pageCountOf(rows.length, viewRows);
   const hasNextView = viewRows !== 'all' && (rows.length > end || (sought === null && read !== undefined && !objectsComplete));
-  // The objects are read on, 1000 a request, only as far as the page shown needs.
+  // Whether nothing more of the level is read by itself: every object is
+  // read and the sub-buckets that come by themselves are in. Sub-buckets
+  // beyond those wait for "Load more sub-buckets".
+  const readEnded = objectsComplete && !subBucketsComing;
+  // How many pages the rows read make, and whether that is all there is to
+  // know of the number of pages: every row is read, or nothing more is read
+  // by itself.
+  const pagesKnown = viewRows === 'all' || allRead || readEnded;
+  // Past the last row a page asked for needs: Infinity for the last page.
+  const goalEnd = goal === null ? 0 : 'last' in goal ? Number.POSITIVE_INFINITY : boundsOf(goal.page, viewRows).end;
+  // A page asked for (PLAN BE.2) is turned to once its rows are read - all of
+  // them, or as many as there are - and refused in words when the level
+  // ends before it; a failed read gives it up, and says why as any read.
+  if (goal !== null && sought === null) {
+    if (objectPages.error !== null) {
+      setGoal(null);
+    } else if (!('last' in goal) && !subBucketsComing && rows.length >= goalEnd) {
+      turnView(goal.page);
+    } else if (readEnded) {
+      const count = pageCountOf(rows.length, viewRows);
+      if ('last' in goal) {
+        turnView(count - 1);
+      } else if (goal.page < count) {
+        turnView(goal.page);
+      } else {
+        setGoal(null);
+        setGoalRefused(refuseOutOf(goal.page + 1, count) ?? null);
+      }
+    }
+  }
+  // The objects are read on, 1000 a request, only as far as the page shown
+  // needs - or as a page asked for does.
   const wantsMore =
     sought === null &&
     readsMoreObjects({
       rows: rows.length,
-      end,
+      end: Math.max(end, goalEnd),
       more: read?.next !== undefined,
       reading: objectPages.loading || objectPages.readingMore,
       failed: objectPages.error !== null,
@@ -747,6 +867,39 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
     }
   }, [countsRound, reloadRowCounts, reloadLevelCounts]);
   const levelCount = sought === null ? levelCounts?.get(prefix) : undefined;
+
+  // Refresh beside the bucket's name (PLAN BI.1): reads this bucket again -
+  // its details and usage, the sub-buckets of the level, its folders and
+  // objects from the first page (the page shown, the rows a page and the
+  // folder stay), the counts of the page and, once opened, its
+  // transformations - and nothing of another bucket. It reads until each
+  // part it waits for has another answer, figures or a failure; a failure
+  // is said where each part says it.
+  const [refreshRound, setRefreshRound] = useState(0);
+  const [refreshedFrom, setRefreshedFrom] = useState<RefreshedFrom | null>(null);
+  const refreshParts: RefreshedFrom = {
+    // Counted by answers: a bucket not in the caller's list is undefined before and after.
+    bucket: [facts.bucket.answers, facts.bucket.error],
+    usage: [facts.usage.answers, facts.usage.error],
+    listing: sought === null ? [objectPages.read, objectPages.error] : [search.data, search.error],
+  };
+  const refreshing =
+    refreshedFrom !== null &&
+    ((['bucket', 'usage', 'listing'] as const).some((part) => sameAnswer(refreshedFrom[part], refreshParts[part])) ||
+      subBuckets.reloading);
+  if (refreshedFrom !== null && !refreshing) {
+    setRefreshedFrom(null);
+  }
+  const refreshBucket = () => {
+    setRefreshedFrom(refreshParts);
+    facts.bucket.reload();
+    facts.usage.reload();
+    if (level !== undefined) {
+      subBuckets.reload();
+    }
+    reload();
+    setRefreshRound((round) => round + 1);
+  };
   // "Load more sub-buckets" stays where the sub-buckets end: on the page that holds their end.
   const subBucketsEnd = subBucketRows.length;
   const withMoreSubBuckets =
@@ -848,14 +1001,139 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
     );
   };
 
+  // The pager, drawn above the list and below it from one state (PLAN BE.1):
+  // the pages of rows of the level, or those of a search. "Last page" and a
+  // page typed beyond what is read read on, 1000 objects a request, saying
+  // so, and stop at the end (PLAN BE.2).
+  const pagerOf = (place: PagerPlace) =>
+    sought === null ? (
+      <Pager
+        place={place}
+        page={shownPage + 1}
+        pages={pagesKnown ? pageCount : undefined}
+        says={allRead ? `Page ${String(shownPage + 1)} of ${String(pageCount)}` : `Page ${String(shownPage + 1)}`}
+        hasNext={hasNextView && goal === null}
+        onFirst={() => {
+          turnView(0);
+        }}
+        onPrevious={() => {
+          turnView(shownPage - 1);
+        }}
+        onNext={() => {
+          turnView(shownPage + 1);
+        }}
+        onLast={
+          viewRows === 'all' || goal !== null || (pagesKnown && shownPage === pageCount - 1)
+            ? undefined
+            : pagesKnown
+              ? () => {
+                  turnView(pageCount - 1);
+                }
+              : () => {
+                  setGoalRefused(null);
+                  setGoal({ last: true });
+                }
+        }
+        refuse={(asked) => {
+          if (pagesKnown) {
+            return refuseOutOf(asked, pageCount);
+          }
+          // The end is not known: a page typed is read on for only as far
+          // as TYPED_PAGE_READS further reads reach; Last page reads to the
+          // end, and can be stopped.
+          const further = TYPED_PAGE_READS * OBJECT_PAGE_LIMIT;
+          // (Every row on one page is a known number of pages.)
+          return (asked - 1) * viewRows >= rows.length + further
+            ? `Page ${asked.toLocaleString('en')} is further than the ${further.toLocaleString('en')} objects read next; Last page reads to the end.`
+            : undefined;
+        }}
+        onGo={(asked) => {
+          const bounds = boundsOf(asked - 1, viewRows);
+          if (pagesKnown || rows.length > bounds.start) {
+            turnView(asked - 1);
+            return;
+          }
+          setGoalRefused(null);
+          setGoal({ page: asked - 1 });
+        }}
+        note={goal !== null ? 'Reading…' : (goalRefused ?? undefined)}
+        noteAction={
+          goal === null
+            ? undefined
+            : {
+                name: 'Stop',
+                title: 'Stop reading: stay on the page shown',
+                onClick: () => {
+                  setGoal(null);
+                },
+              }
+        }
+      >
+        <RowsChoice rows={rowsPerPage} onChoose={chooseRows} />
+      </Pager>
+    ) : (
+      <Pager
+        place={place}
+        page={searchAt + 1}
+        pages={searchPages}
+        hasNext={nextToken !== undefined}
+        onFirst={() => {
+          turnSearch(0);
+        }}
+        onPrevious={() => {
+          turnSearch(searchAt - 1);
+        }}
+        onNext={() => {
+          if (nextToken !== undefined) {
+            turnSearchOn(nextToken);
+          }
+        }}
+        onLast={
+          searchPages !== undefined && searchAt + 1 < searchPages
+            ? () => {
+                turnSearch(searchPages - 1);
+              }
+            : undefined
+        }
+        refuse={(asked) =>
+          searchPages !== undefined
+            ? refuseOutOf(asked, searchPages)
+            : refuseBeyondReached(asked, searchTrail.length + 1, searchAt === searchTrail.length && nextToken !== undefined)
+        }
+        onGo={(asked) => {
+          if (asked - 1 <= searchTrail.length) {
+            turnSearch(asked - 1);
+          } else if (nextToken !== undefined) {
+            turnSearchOn(nextToken);
+          }
+        }}
+        busy={searchPending}
+      />
+    );
+
   return (
     <SubBucketsChanged.Provider value={subBuckets.reload}>
-      <h1>{bucket}</h1>
+      <div className="bucket-heading">
+        <h1>{bucket}</h1>
+        <button
+          type="button"
+          className="btn btn-outline-secondary btn-sm"
+          aria-label={`Refresh ${bucket}`}
+          aria-busy={refreshing}
+          disabled={refreshing}
+          onClick={refreshBucket}
+          title="Read this bucket again: its details, sub-buckets, folders and objects"
+        >
+          <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Refresh</span>
+        </button>
+      </div>
       <Breadcrumbs bucket={bucket} prefix={prefix} />
       {/* A listing refused is no failure: the caller may still upload, or make a sub-bucket (PLAN Goal U). */}
       <ProblemNotice error={action.error ?? (listingRefused || searchRefused ? null : listing.error)} />
       {/* Folded each time a bucket is browsed to: a page of its own per bucket. */}
       <BucketDetails key={bucket} bucket={bucket} facts={facts} startFolded />
+      {/* Its name transformations, a card of their own beside it, folded too (PLAN BG.1). */}
+      <TransformationsSection key={`transformations ${bucket}`} bucket={bucket} round={refreshRound} />
       <NewSubBucket bucket={bucket} prefix={prefix} />
 
       <section className="card card-body panel" aria-labelledby="upload-object">
@@ -934,7 +1212,7 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
             if (q === '') {
               return;
             }
-            turnTo([]);
+            restartSearch();
             if (q === sought) {
               reloadSearch();
             }
@@ -967,7 +1245,7 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
               className="btn btn-outline-secondary"
               title="Show the folder again"
               onClick={() => {
-                turnTo([]);
+                restartSearch();
                 setTyped('');
                 setSought(null);
               }}
@@ -1019,6 +1297,7 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
           focusId={focusDeletion}
           onFocused={focused}
         />
+        {listedKnown ? pagerOf('top') : null}
         {listedKnown && (choices > 0 || withDeleteAll) ? (
           <div className="toolbar">
             {choices > 0 ? (
@@ -1084,84 +1363,7 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
             </table>
           </div>
         ) : null}
-        {sought === null ? (
-          <div className="pager">
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              disabled={shownPage === 0}
-              onClick={() => {
-                turnView(0);
-              }}
-              title="Go to the first page"
-            >
-              <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">First page</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              disabled={shownPage === 0}
-              onClick={() => {
-                turnView(shownPage - 1);
-              }}
-              title="Go to the page before"
-            >
-              <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Previous page</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              disabled={!hasNextView}
-              onClick={() => {
-                turnView(shownPage + 1);
-              }}
-              title="Go to the next page"
-            >
-              <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Next page</span>
-            </button>
-            <span>{allRead ? `Page ${String(shownPage + 1)} of ${String(pageCount)}` : `Page ${String(shownPage + 1)}`}</span>
-            <RowsChoice rows={rowsPerPage} onChoose={chooseRows} />
-          </div>
-        ) : (
-          <div className="pager">
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              disabled={tokens.length === 0}
-              onClick={() => {
-                turnTo([]);
-              }}
-              title="Go to the first page"
-            >
-              <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">First page</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              disabled={tokens.length === 0}
-              onClick={() => {
-                turnTo(tokens.slice(0, -1));
-              }}
-              title="Go to the page before"
-            >
-              <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Previous page</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              disabled={nextToken === undefined}
-              onClick={() => {
-                if (nextToken !== undefined) {
-                  turnTo([...tokens, nextToken]);
-                }
-              }}
-              title="Go to the next page"
-            >
-              <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Next page</span>
-            </button>
-            <span>Page {tokens.length + 1}</span>
-          </div>
-        )}
+        {pagerOf('bottom')}
       </section>
       {emailing !== null && sharing !== undefined ? (
         <EmailShareDialog
@@ -1898,8 +2100,34 @@ const ROWS_NUMBER = 'number';
 function RowsChoice({ rows, onChoose }: { rows: RowsPerPage; onChoose: (rows: RowsPerPage) => void }) {
   const hintId = useId();
   const preset = rows === 'all' ? 'all' : ROWS_CHOICES.includes(rows) ? String(rows) : ROWS_NUMBER;
-  const [typing, setTyping] = useState(preset === ROWS_NUMBER);
-  const [typed, setTyped] = useState(preset === ROWS_NUMBER ? String(rows) : '');
+  // The field of a number is shown while one is typed here, and wherever the
+  // size is a number of none of the choices - chosen in the other pager too
+  // (PLAN BE.1): it then shows that number until something is typed here.
+  const [typingHere, setTypingHere] = useState(false);
+  const [typedHere, setTypedHere] = useState<string | null>(null);
+  const typing = typingHere || preset === ROWS_NUMBER;
+  const typed = typedHere ?? (preset === ROWS_NUMBER ? String(rows) : '');
+  const setTyping = (on: boolean) => {
+    setTypingHere(on);
+    if (!on) {
+      setTypedHere(null);
+    }
+  };
+  const setTyped = setTypedHere;
+  // A size chosen in the other pager closes what was typed here.
+  const [chosenHere, setChosenHere] = useState<RowsPerPage | null>(null);
+  const [seenRows, setSeenRows] = useState(rows);
+  if (rows !== seenRows) {
+    setSeenRows(rows);
+    if (chosenHere !== rows) {
+      setTypingHere(false);
+      setTypedHere(null);
+    }
+  }
+  const chooseHere = (chosen: RowsPerPage) => {
+    setChosenHere(chosen);
+    onChoose(chosen);
+  };
   const wrong = typing && rowsChoiceOf(typed) === undefined;
   return (
     <span className="pager-rows">
@@ -1916,7 +2144,7 @@ function RowsChoice({ rows, onChoose }: { rows: RowsPerPage; onChoose: (rows: Ro
               return;
             }
             setTyping(false);
-            onChoose(value === 'all' ? 'all' : Number(value));
+            chooseHere(value === 'all' ? 'all' : Number(value));
           }}
         >
           {ROWS_CHOICES.map((n) => (
@@ -1947,7 +2175,7 @@ function RowsChoice({ rows, onChoose }: { rows: RowsPerPage; onChoose: (rows: Ro
                 setTyped(text);
                 const n = rowsChoiceOf(text);
                 if (n !== undefined && n !== rows) {
-                  onChoose(n);
+                  chooseHere(n);
                 }
               }}
             />
@@ -1981,19 +2209,30 @@ interface FolderRowProps {
 }
 
 /**
+ * The hint of the label "folder" of a plain folder named `name` (PLAN BF.1):
+ * what it is, that it is no sub-bucket, and - when its name could never
+ * name one - why.
+ */
+export function folderHint(name: string): string {
+  const why = canNameSubBucket(name) ? '' : ' - a sub-bucket is named with lower-case letters, digits and hyphens';
+  return `A folder: the names of objects that begin with ${name}${DELIMITER}. Not a sub-bucket${why}.`;
+}
+
+/**
  * The row of a plain folder of the level shown: a prefix objects are under
  * that is no sub-bucket. Opening it walks into the prefix. Ticked (PLAN
  * BA.1), "Delete selected" deletes every object under it; there is nothing
  * to remove after them.
  */
 function FolderRow({ bucket, commonPrefix, name, withAccess, count, chosen, onChoose }: FolderRowProps) {
+  const bare = name.endsWith(DELIMITER) ? name.slice(0, -DELIMITER.length) : name;
   return (
     <tr className={chosen ? 'grid-chosen' : undefined}>
       <td className="grid-check">
         <input
           className="form-check-input"
           type="checkbox"
-          aria-label={`Select folder ${name.endsWith(DELIMITER) ? name.slice(0, -DELIMITER.length) : name}`}
+          aria-label={`Select folder ${bare}`}
           checked={chosen}
           onChange={(event) => {
             onChoose(commonPrefix, event.target.checked);
@@ -2004,7 +2243,10 @@ function FolderRow({ bucket, commonPrefix, name, withAccess, count, chosen, onCh
         <a className="btn btn-link-row" href={routeHref(['buckets', bucket], { prefix: commonPrefix })} title="Open this folder">
           <i className="bi bi-folder" aria-hidden="true" />
           {name}
-        </a>
+        </a>{' '}
+        <span className="badge badge-folder" title={folderHint(bare)}>
+          folder
+        </span>
       </td>
       <td data-label="Size">-</td>
       <td data-label="Last modified">-</td>

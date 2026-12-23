@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest';
 
 import type { TransformRule, TransformRuleV2, TransformStatus } from '../api/client';
+import { App } from '../App';
 import { CSRF_TOKEN, json, noContent, refusal, signedIn, type Call, type Handler } from '../test/fakeApi';
 import { MAX_TARGET_SUB_BUCKET_DEPTH } from '../ui/subBucketPages';
 import { targetTooDeepWords } from '../ui/SubBucketTree';
@@ -357,6 +358,53 @@ describe('the sentence of a name transformation', () => {
     expect(skipReasonOf('sub_bucket_too_deep')).toBe("the item's sub-bucket would be deeper than the deployment allows");
     expect(skipReasonOf('toString')).toBe('toString');
     expect(skipReasonOf('brand_new')).toBe('brand_new');
+  });
+});
+
+describe('Transformations, a card beside Bucket details (PLAN BG.1)', () => {
+  it('follows Bucket details on the page of a bucket, folded at first, reads nothing until unfolded, and Bucket details no longer holds it', async () => {
+    const api = node([ALBIE, SCANS], {
+      'GET /buckets/photos/objects': () => json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
+    });
+    window.location.hash = '#/buckets/photos';
+    render(<App />);
+
+    const card = await screen.findByRole('region', { name: 'Transformations' });
+    // Its name is its heading: the title, and the summary while folded.
+    const details = screen.getByRole('region', { name: /^Bucket details/ });
+    // Right after Bucket details, a card of its own with the same header.
+    expect(details.nextElementSibling).toBe(card);
+    expect(card.className).toContain('card');
+    expect(card.querySelector('h2')).not.toBeNull();
+    expect(within(details).queryByRole('button', { name: 'Transformations' })).toBeNull();
+    expect(within(details).queryByText('Transformations')).toBeNull();
+
+    const toggle = within(card).getByRole('button', { name: 'Transformations' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('title')).toBe('Show the name transformations of this bucket');
+    const body = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+    expect(body?.hidden).toBe(true);
+    expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(0);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(body?.hidden).toBe(false);
+    expect(await within(card).findByRole('list', { name: 'Name transformations of bucket photos' })).toBeDefined();
+    expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(1);
+
+    // Folded again, what was read stays, and is not read again.
+    fireEvent.click(toggle);
+    expect(body?.hidden).toBe(true);
+    fireEvent.click(toggle);
+    expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(1);
+  });
+
+  it('shows who may not read the rules what the section showed them', async () => {
+    signedIn({ 'GET /buckets/photos/transformation-rules': DENIED });
+    render(<TransformationsSection bucket="photos" />);
+    unfold();
+    expect(await screen.findByText('You may not see the name transformations of this bucket.')).toBeDefined();
+    expect(screen.getByRole('region', { name: 'Transformations' })).toBeDefined();
   });
 });
 

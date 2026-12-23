@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it } from 'vitest';
 
 import { App } from '../App';
-import { CSRF_TOKEN, json, refusal, signedIn, type Call } from '../test/fakeApi';
+import { CSRF_TOKEN, json, problem, refusal, signedIn, type Call } from '../test/fakeApi';
 import { EmailSharesScreen, SHARES_NEED_LEVEL_16, SHARES_PAGE_SIZE } from './EmailShares';
 import { SHARING_BELOW_LEVEL_16, SHARING_RULES, SharingSettingsCard } from './SharingSettings';
 
@@ -82,6 +82,17 @@ describe('Settings › Sharing', () => {
     save();
     expect(await screen.findByText(/Saved: files cannot be sent by email/)).toBeDefined();
     expect(JSON.parse(api.callsTo('PUT', '/settings/sharing')[1]?.body ?? 'null')).toMatchObject({ enabled: false });
+  });
+
+  it('lines its fields up at the top, whatever the length of their hints (PLAN BH)', async () => {
+    signedIn({ 'GET /settings/sharing': () => json(200, SETTINGS) });
+    render(<SharingSettingsCard />);
+    await waitFor(() => {
+      expect(field('Link expiry (minutes)').value).toBe('60');
+    });
+    const form = screen.getByRole('form', { name: 'Settings of sharing' });
+    expect(form.classList.contains('form-grid')).toBe(true);
+    expect(form.classList.contains('form-grid-top')).toBe(true);
   });
 
   it('sends the largest file as it was read when it is saved unchanged, though it is shown rounded', async () => {
@@ -285,19 +296,113 @@ describe('Email shares', () => {
     expect(api.callsTo('GET', '/email-shares')[2]?.query.has('sender')).toBe(false);
   });
 
-  it('shows more with the next page', async () => {
+  it('pages with the next page, above and below the list, to the pages reached and the last once known (PLAN BE)', async () => {
+    // Three pages: s1 (bob), s2 (carol), s3 (dave).
     const api = signedIn({
+      'GET /email-shares': (call) => {
+        const after = call.query.get('after');
+        if (after === 'cursor-1') {
+          return json(200, { shares: [shareOf('s2', { destination_email: 'carol@example.com' })], next: 'cursor-2' });
+        }
+        if (after === 'cursor-2') {
+          return json(200, { shares: [shareOf('s3', { destination_email: 'dave@example.com' })] });
+        }
+        return json(200, { shares: [shareOf('s1')], next: 'cursor-1' });
+      },
+    });
+    const pager = (name: string) => within(screen.getByRole('navigation', { name }));
+    const typePage = (text: string, name = 'Pages') => {
+      const input = pager(name).getByLabelText('Go to page');
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.submit(input.closest('form') as HTMLFormElement);
+    };
+    const afters = () => api.callsTo('GET', '/email-shares').map((call) => call.query.get('after'));
+    render(<EmailSharesScreen />);
+    expect(await screen.findByText('bob@example.com')).toBeDefined();
+    expect(pager('Pages, top').getByText('Page 1')).toBeDefined();
+    expect(pager('Pages').getByText('Page 1')).toBeDefined();
+    // The end is not known, and nothing bounds it: no last page yet, and no page typed past the next.
+    expect((pager('Pages').getByRole('button', { name: 'Last page' }) as HTMLButtonElement).disabled).toBe(true);
+    typePage('3');
+    expect(pager('Pages').getByRole('alert').textContent).toBe(
+      'Page 3 is not reached yet: pages 1 to 2 can be gone to; each Next page reads one more.',
+    );
+
+    // Turned above, the page is the one below as well: a page, not more of the same.
+    fireEvent.click(pager('Pages, top').getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText('carol@example.com')).toBeDefined();
+    expect(screen.queryByText('bob@example.com')).toBeNull();
+    expect(pager('Pages').getByText('Page 2')).toBeDefined();
+    typePage('3', 'Pages, top');
+    expect(await screen.findByText('dave@example.com')).toBeDefined();
+    // The last page is known now.
+    expect(pager('Pages').getByText('Page 3 of 3')).toBeDefined();
+    expect((pager('Pages').getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(afters()).toEqual([null, 'cursor-1', 'cursor-2']);
+
+    // A page reached is gone to by the after it gave; the last at once.
+    typePage('1');
+    expect(await screen.findByText('bob@example.com')).toBeDefined();
+    typePage('4');
+    expect(pager('Pages').getByRole('alert').textContent).toBe('There are only 3 pages.');
+    fireEvent.click(pager('Pages').getByRole('button', { name: 'Last page' }));
+    expect(await screen.findByText('dave@example.com')).toBeDefined();
+    expect(afters().at(-1)).toBe('cursor-2');
+  });
+
+  it('counts the pages of the filters asked for, never those of the list before (PLAN BE.2)', async () => {
+    // Unfiltered, one page; for carol, pages that go on.
+    signedIn({
       'GET /email-shares': (call) =>
-        call.query.get('after') === 'cursor-1'
-          ? json(200, { shares: [shareOf('s2', { destination_email: 'carol@example.com' })] })
-          : json(200, { shares: [shareOf('s1')], next: 'cursor-1' }),
+        call.query.get('sender') === 'carol'
+          ? json(200, { shares: [shareOf(`c-${call.query.get('after') ?? 'first'}`, { destination_email: `${call.query.get('after') ?? 'first'}@example.com` })], next: `${call.query.get('after') ?? ''}n` })
+          : json(200, { shares: [shareOf('s1')] }),
+    });
+    const pager = (name: string) => within(screen.getByRole('navigation', { name }));
+    render(<EmailSharesScreen />);
+    expect(await screen.findByText('bob@example.com')).toBeDefined();
+    fireEvent.change(screen.getByLabelText('Sender'), { target: { value: 'carol' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    expect(await screen.findByText('first@example.com')).toBeDefined();
+    expect(pager('Pages').getByText('Page 1')).toBeDefined();
+    expect(pager('Pages').queryByText('Page 1 of 1')).toBeNull();
+    expect((pager('Pages').getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(false);
+    // Pressed twice while the next page is read: it is turned to once, by the after of page 1.
+    fireEvent.click(pager('Pages').getByRole('button', { name: 'Next page' }));
+    fireEvent.click(pager('Pages, top').getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText('n@example.com')).toBeDefined();
+    expect(pager('Pages').getByText('Page 2')).toBeDefined();
+  });
+
+  it('says that a page could not be read, offers to ask again, and keeps the pager usable (PLAN BE.2)', async () => {
+    let fail = true;
+    const api = signedIn({
+      'GET /email-shares': (call) => {
+        if (call.query.get('after') !== 'cursor-1') {
+          return json(200, { shares: [shareOf('s1')], next: 'cursor-1' });
+        }
+        return fail ? problem(500, 'Internal error', 'The list could not be read.') : json(200, { shares: [shareOf('s2', { destination_email: 'carol@example.com' })] });
+      },
     });
     render(<EmailSharesScreen />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    const pager = within(await screen.findByRole('navigation', { name: 'Pages' }));
+    fireEvent.click(pager.getByRole('button', { name: 'Next page' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The list could not be read.');
+    expect((pager.getByRole('button', { name: 'Previous page' }) as HTMLButtonElement).disabled).toBe(false);
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('carol@example.com')).toBeDefined();
-    expect(screen.getByText('bob@example.com')).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
-    expect(api.callsTo('GET', '/email-shares')).toHaveLength(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(api.callsTo('GET', '/email-shares').filter((call) => call.query.get('after') === 'cursor-1')).toHaveLength(2);
+  });
+
+  it('has no pager while the list is one page', async () => {
+    signedIn({ 'GET /email-shares': () => json(200, { shares: [shareOf('s1')] }) });
+    render(<EmailSharesScreen />);
+    expect(await screen.findByText('bob@example.com')).toBeDefined();
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Pages, top' })).toBeNull();
   });
 
   it('revokes a share once it is confirmed, and shows it revoked', async () => {
@@ -326,6 +431,40 @@ describe('Email shares', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, revoke' }));
     expect((await screen.findByRole('alert')).textContent).toMatch(words);
+  });
+
+  it('says a failed read again of the page shown, after a share that had ended (PLAN BE.2)', async () => {
+    let reads = 0;
+    signedIn({
+      'GET /email-shares': () => {
+        reads += 1;
+        return reads === 1 ? json(200, { shares: [shareOf('s1')] }) : problem(500, 'Internal error', 'The list could not be read again.');
+      },
+      'POST /email-shares/s1/revoke': () => refusal(410, 'ShareGone', 'Refused'),
+    });
+    render(<EmailSharesScreen />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, revoke' }));
+    expect(await screen.findByText(/The list could not be read again\./)).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
+  });
+
+  it("never says a failed page's failure as that of the page asked next (PLAN BE.2)", async () => {
+    signedIn({
+      'GET /email-shares': (call) =>
+        call.query.get('after') === 'cursor-1' ? problem(500, 'Internal error', 'Page two failed.') : json(200, { shares: [shareOf('s1')], next: 'cursor-1' }),
+    });
+    render(<EmailSharesScreen />);
+    const pager = within(await screen.findByRole('navigation', { name: 'Pages' }));
+    fireEvent.click(pager.getByRole('button', { name: 'Next page' }));
+    expect(await screen.findByText(/Page two failed\./)).toBeDefined();
+    fireEvent.click(pager.getByRole('button', { name: 'Previous page' }));
+    // At once, while page 1 is read: page 2's failure is not said of it.
+    expect(screen.queryByText(/Page two failed\./)).toBeNull();
+    await waitFor(() => {
+      expect(pager.getByText('Page 1')).toBeDefined();
+    });
+    expect(screen.queryByText(/Page two failed\./)).toBeNull();
   });
 
   it('says a node below level 16', async () => {

@@ -185,7 +185,7 @@ function SharingForm({ saved }: { saved: SharingSettings }) {
 
   const stored = { initial: shownSize, bytes: current.max_object_bytes };
   return (
-    <form className="form-grid" onSubmit={save} noValidate aria-label="Settings of sharing">
+    <form className="form-grid form-grid-top" onSubmit={save} noValidate aria-label="Settings of sharing">
       <div className="field field-full">
         <div className="form-check form-switch">
           <input

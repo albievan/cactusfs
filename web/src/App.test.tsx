@@ -234,13 +234,16 @@ describe('session', () => {
     expect(document.querySelector('.sidebar-version')).toBeNull();
   });
 
-  it('does not say the version before anybody has signed in', async () => {
-    fakeApi({ 'GET /session': () => problem(401, 'Not signed in') });
+  it('does not say the version, nor the latest release, before anybody has signed in (PLAN BD.1)', async () => {
+    const api = fakeApi({ 'GET /session': () => problem(401, 'Not signed in') });
     render(<App />);
 
     await screen.findByRole('heading', { name: 'Sign in' });
     expect(document.querySelector('.sidebar-version')).toBeNull();
-    expect(document.body.textContent).not.toMatch(/v\d+\.\d+\.\d+|local build|build \d/);
+    expect(document.querySelector('.sidebar-latest')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/v\d+\.\d+\.\d+|local build|build \d|Latest|Up to date|Not checked/);
+    // Nothing of releases is asked for before sign-in.
+    expect(api.callsTo('GET', '/updates')).toHaveLength(0);
   });
 
   it('signs out with the CSRF token and forgets it', async () => {

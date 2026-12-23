@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { CSRF_TOKEN, fakeApi, json, noContent, problem, refusal, signedIn, type Call } from '../test/fakeApi';
 import { BucketsScreen, QUOTA_HINT, QUOTA_ROUGH_HINT } from './BucketsScreen';
@@ -44,6 +44,99 @@ function headings(table: HTMLElement): (string | null)[] {
 }
 
 describe('the grid of buckets', () => {
+  it.each([
+    { status: 500, said: /Could not count again: .*The count failed\..*from before/, figures: true },
+    { status: 403, said: null, figures: false },
+  ])('says a count again of a row that failed with $status, keeping figures only where they may be seen (PLAN BI.1)', async ({ status, said, figures }) => {
+    let counted = 0;
+    fakeApi({
+      'GET /buckets': () => json(200, [bucket('photos')]),
+      'GET /buckets/photos/usage': () => {
+        counted += 1;
+        return counted === 1 ? usage(4321, 3) : problem(status, status === 403 ? 'Access denied' : 'Internal error', 'The count failed.');
+      },
+    });
+    render(<BucketsScreen />);
+    const table = await screen.findByRole('table');
+    await within(table).findByText('4,321');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh photos' }));
+    await waitFor(() => {
+      expect(counted).toBe(2);
+    });
+    if (said === null) {
+      expect(await within(table).findByText('Usage not shown')).toBeDefined();
+      expect(within(table).queryByRole('alert')).toBeNull();
+    } else {
+      expect((await within(table).findByRole('alert')).textContent).toMatch(said);
+    }
+    expect(within(table).queryByText('4,321') !== null).toBe(figures);
+  });
+
+  it('says it reads while a slow count again is on its way (PLAN BI.1)', async () => {
+    let release: (() => void) | undefined;
+    let counted = 0;
+    fakeApi({
+      'GET /buckets': () => json(200, [bucket('photos')]),
+      'GET /buckets/photos/usage': () => {
+        counted += 1;
+        return usage(100 + counted, 3);
+      },
+    });
+    const answer = globalThis.fetch;
+    render(<BucketsScreen />);
+    const refresh = await screen.findByRole('button', { name: 'Refresh photos' });
+    await screen.findByText('101');
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        release = () => {
+          answer(input, init).then(resolve, reject);
+        };
+      }),
+    );
+    fireEvent.click(refresh);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(refresh.getAttribute('aria-busy')).toBe('true');
+    expect((refresh as HTMLButtonElement).disabled).toBe(true);
+    release?.();
+    await waitFor(() => {
+      expect(refresh.getAttribute('aria-busy')).toBe('false');
+    });
+    expect(screen.getByText('102')).toBeDefined();
+  });
+
+  it('reads one row again by Refresh beside its name, and no other row nor the list (PLAN BI.1)', async () => {
+    let counted = 0;
+    const api = fakeApi({
+      'GET /buckets': () => json(200, [bucket('photos'), bucket('videos')]),
+      'GET /buckets/photos/usage': () => {
+        counted += 1;
+        return usage(counted === 1 ? 1 : 7, 3);
+      },
+      'GET /buckets/videos/usage': () => usage(2, 3),
+    });
+    render(<BucketsScreen />);
+    const refresh = await screen.findByRole('button', { name: 'Refresh photos' });
+    expect(refresh.closest('td')?.getAttribute('data-label')).toBe('Name');
+    expect(refresh.querySelector('.bi-arrow-clockwise')).not.toBeNull();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/usage')).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/videos/usage')).toHaveLength(1);
+    });
+    const before = api.calls.length;
+
+    fireEvent.click(refresh);
+    expect(refresh.getAttribute('aria-busy')).toBe('true');
+    expect((refresh as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => {
+      expect((refresh as HTMLButtonElement).disabled).toBe(false);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(api.calls.slice(before).map((call) => `${call.method} ${call.path}`)).toEqual(['GET /buckets/photos/usage']);
+    expect(screen.getByRole('button', { name: 'Refresh videos' }).getAttribute('aria-busy')).toBe('false');
+  });
+
   it('is a table that scrolls inside its panel, with the columns in their order', async () => {
     const api = fakeApi({
       'GET /buckets': () =>
