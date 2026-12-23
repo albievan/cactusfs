@@ -28,7 +28,6 @@ import {
   OlderNodeNesting,
   parentOfPrefix,
   pathOf,
-  SUB_BUCKET_PAGE_SIZE,
   SubBucketsChanged,
   useSubBucketPages,
   type SubBucketPages,
@@ -245,7 +244,17 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // shown which is the API's to say; a level that cannot be a sub-bucket is
   // not asked about.
   const level = parentOfPrefix(prefix);
-  const subBuckets = useSubBucketPages(bucket, '', SUB_BUCKET_PAGE_SIZE, level ?? '', level !== undefined);
+  const subBuckets = useSubBucketPages(bucket, '', BROWSER_SUB_BUCKET_PAGE, level ?? '', level !== undefined);
+  // Every sub-bucket of the level is read by itself, a page after another,
+  // up to BROWSER_SUB_BUCKET_PAGES_READ pages (PLAN AZ.1): one not yet read
+  // would be shown as a plain folder, with no box to tick and no mark.
+  const readOn = readsOn(subBuckets);
+  const { loadMore: loadMoreSubs } = subBuckets;
+  useEffect(() => {
+    if (readOn) {
+      loadMoreSubs();
+    }
+  }, [readOn, loadMoreSubs]);
   // How the sub-buckets of the level are read again, for what the deletions
   // tell, which are listened to once.
   const reloadSubBuckets = useRef(subBuckets.reload);
@@ -1677,6 +1686,37 @@ function SubBucketRow({ bucket, path, name, withAccess, chosen, onChoose }: SubB
   );
 }
 
+/** How many sub-buckets of a level the object browser asks for at a time: the most the contract answers. */
+export const BROWSER_SUB_BUCKET_PAGE = 1000;
+
+/**
+ * How many pages of the sub-buckets of a level the object browser reads by
+ * itself (PLAN AZ.1), 10,000 names at most; beyond them "Load more
+ * sub-buckets" reads the next page. A bound of asks, not of names: a caller
+ * shown few of many may be answered few names a page.
+ */
+export const BROWSER_SUB_BUCKET_PAGES_READ = 10;
+
+/**
+ * Whether the object browser asks for the next page of the sub-buckets of a
+ * level by itself: the first page is read and not being read again, more
+ * follow, none is being asked for, the last ask did not fail (then "Load
+ * more sub-buckets" tries again), and fewer than
+ * BROWSER_SUB_BUCKET_PAGES_READ pages are read.
+ */
+export function readsOn(
+  read: Pick<SubBucketPages, 'items' | 'more' | 'pages' | 'reloading' | 'loadingMore' | 'moreError'>,
+): boolean {
+  return (
+    read.items !== undefined &&
+    read.more &&
+    !read.reloading &&
+    !read.loadingMore &&
+    read.moreError === null &&
+    read.pages < BROWSER_SUB_BUCKET_PAGES_READ
+  );
+}
+
 /**
  * The row under the sub-buckets of a level with "Load more" where another
  * page of them follows, and why the last ask for one failed. Nothing
@@ -1703,7 +1743,8 @@ function MoreSubBuckets({ pages, columns }: { pages: SubBucketPages; columns: nu
             title="Show the next sub-buckets of this level"
           >
             <i className="bi bi-chevron-down" aria-hidden="true" />{' '}
-            <span className="btn-text">{pages.loadingMore ? 'Loading…' : 'Load more sub-buckets'}</span>
+            {/* Said in words, not as a bare chevron (PLAN AZ.2): the cells' buttons show only their icons. */}
+            <span>{pages.loadingMore ? 'Loading…' : 'Load more sub-buckets'}</span>
           </button>
         ) : null}
       </td>

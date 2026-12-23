@@ -9,7 +9,7 @@ import { DeletionsProvider } from '../deletions/DeletionsProvider';
 import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn, type FakeApi, type Handler } from '../test/fakeApi';
 import { UploadsProvider } from '../uploads/UploadsProvider';
 import { BucketsScreen } from './BucketsScreen';
-import { deleteQuestionOf, ObjectsScreen } from './ObjectsScreen';
+import { BROWSER_SUB_BUCKET_PAGES_READ, deleteQuestionOf, ObjectsScreen, readsOn } from './ObjectsScreen';
 
 const CREATED = '2026-10-01T00:00:00Z';
 
@@ -1975,10 +1975,10 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(within(row).getByText('sub-bucket')).toBeDefined();
     expect(screen.queryByText('There is nothing here.')).toBeNull();
 
-    // The first level: asked without a parent, a page of 100.
+    // The first level: asked without a parent, a page of 1000 (PLAN AZ.1).
     const [call] = api.callsTo('GET', '/buckets/photos/subbucket-pages');
     expect(call?.query.has('parent')).toBe(false);
-    expect(call?.query.get('limit')).toBe('100');
+    expect(call?.query.get('limit')).toBe('1000');
     expect(call?.query.has('prefix')).toBe(false);
   });
 
@@ -2182,7 +2182,7 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
   });
 
-  it('reads the next page of sub-buckets when asked, after the last one shown', async () => {
+  it('reads every page of sub-buckets by itself, after the last one read', async () => {
     const api = fakeApi({
       'GET /buckets/photos/objects': () => listingOf([]),
       'GET /buckets/photos/subbucket-pages': (call) =>
@@ -2192,12 +2192,125 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    await screen.findByRole('link', { name: 'alpha/' });
-    fireEvent.click(screen.getByRole('button', { name: 'Load more sub-buckets' }));
     expect(await screen.findByRole('link', { name: 'beta/' })).toBeDefined();
     expect(screen.getByRole('link', { name: 'alpha/' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Load more sub-buckets' })).toBeNull();
-    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').at(-1)?.query.get('start_after')).toBe('alpha');
+    const asks = api.callsTo('GET', '/buckets/photos/subbucket-pages');
+    expect(asks).toHaveLength(2);
+    expect(asks[0]?.query.get('limit')).toBe('1000');
+    expect(asks.at(-1)?.query.get('start_after')).toBe('alpha');
+  });
+
+  it('lists a sub-bucket of a later page of sub-buckets as one, not as a plain folder (PLAN AZ)', async () => {
+    // Albie's inventory: the folder 022562/ is a sub-bucket the first page
+    // of sub-buckets does not reach; CD26980/ is a folder no sub-bucket can be.
+    fakeApi({
+      'GET /buckets/citydeep/objects': () => listingOf([], ['inventory/017292/', 'inventory/022562/', 'inventory/CD26980/']),
+      'GET /buckets/citydeep/subbucket-pages': (call) =>
+        call.query.get('start_after') === '017292'
+          ? json(200, { items: [sub('inventory/022562')] })
+          : json(200, { items: [sub('inventory/017292')], next_start_after: '017292' }),
+    });
+    renderObjects(<ObjectsScreen bucket="citydeep" prefix="inventory/" />);
+
+    expect(await screen.findByRole('checkbox', { name: 'Select sub-bucket 022562' })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Select sub-bucket 017292' })).toBeDefined();
+    expect(screen.getAllByRole('link', { name: '022562/' })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: '022562/' }).querySelector('.bi-folder-symlink')).not.toBeNull();
+    expect(screen.getByRole('link', { name: 'CD26980/' }).querySelector('.bi-folder')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load more sub-buckets' })).toBeNull();
+  });
+
+  it('asks for the next page of sub-buckets by itself only while fewer than its bound of pages are read', () => {
+    const read = { items: [], more: true, pages: 1, reloading: false, loadingMore: false, moreError: null };
+    expect(readsOn(read)).toBe(true);
+    expect(readsOn({ ...read, items: undefined })).toBe(false);
+    expect(readsOn({ ...read, more: false })).toBe(false);
+    expect(readsOn({ ...read, reloading: true })).toBe(false);
+    expect(readsOn({ ...read, loadingMore: true })).toBe(false);
+    expect(readsOn({ ...read, moreError: new Error('failed') })).toBe(false);
+    expect(readsOn({ ...read, pages: BROWSER_SUB_BUCKET_PAGES_READ - 1 })).toBe(true);
+    expect(readsOn({ ...read, pages: BROWSER_SUB_BUCKET_PAGES_READ })).toBe(false);
+  });
+
+  it('asks for at most its bound of pages by itself, however few names each holds, then offers the next in words', async () => {
+    // A caller shown few of many sub-buckets: one name a page, more always following.
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([]),
+      'GET /buckets/photos/subbucket-pages': (call) => {
+        const after = call.query.get('start_after');
+        const name = `s${String(after === null ? 0 : Number(after.slice(1)) + 1).padStart(2, '0')}`;
+        return json(200, { items: [sub(name)], next_start_after: name });
+      },
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    expect(await screen.findByRole('link', { name: 's09/' })).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(BROWSER_SUB_BUCKET_PAGES_READ);
+    expect(screen.queryByRole('link', { name: 's10/' })).toBeNull();
+    const more = await screen.findByRole('button', { name: 'Load more sub-buckets' });
+    expect(more.textContent).toContain('Load more sub-buckets');
+    fireEvent.click(more);
+    expect(await screen.findByRole('link', { name: 's10/' })).toBeDefined();
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(BROWSER_SUB_BUCKET_PAGES_READ + 1);
+  });
+
+  it('asks for no page after the earlier first one while the sub-buckets are read again', async () => {
+    let reread = false;
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([]),
+      'GET /buckets/photos/subbucket-pages': (call) =>
+        call.query.has('start_after')
+          ? json(200, { items: [sub('beta')] })
+          : json(200, reread ? { items: [sub('alpha'), sub('more')] } : { items: [sub('alpha')], next_start_after: 'alpha' }),
+      'PUT /buckets/photos/subbuckets/more': () => {
+        reread = true;
+        return json(200, sub('more'));
+      },
+    });
+    // Every read of a page after the first, and the first read again, is held.
+    const asked: string[] = [];
+    const held: (() => void)[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('/subbucket-pages')) {
+        asked.push(url.searchParams.get('start_after') ?? '');
+        if (url.searchParams.has('start_after') || reread) {
+          await new Promise<void>((resolve, reject) => {
+            request.signal.addEventListener('abort', () => {
+              reject(new DOMException('The request was given up', 'AbortError'));
+            });
+            held.push(resolve);
+          });
+        }
+      }
+      return inner(request);
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByRole('link', { name: 'alpha/' });
+    await waitFor(() => {
+      expect(asked).toEqual(['', 'alpha']);
+    });
+
+    // Making a sub-bucket reads them again while the second page is asked for.
+    fireEvent.click(screen.getByRole('button', { name: 'New sub-bucket' }));
+    fireEvent.change(screen.getByLabelText('Sub-bucket name'), { target: { value: 'more' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create sub-bucket' }));
+    await waitFor(() => {
+      expect(asked).toHaveLength(3);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // No page is asked for after the first page of the earlier read.
+    expect(asked).toEqual(['', 'alpha', '']);
+
+    for (const release of held) {
+      release();
+    }
+    expect(await screen.findByRole('link', { name: 'more/' })).toBeDefined();
+    expect(asked).toEqual(['', 'alpha', '']);
   });
 
   it('shows only what a search found while it is shown, and the sub-buckets again once it is cleared', async () => {
@@ -2287,7 +2400,7 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
   });
 
   it('says why the next page of sub-buckets could not be read, and keeps those it has', async () => {
-    fakeApi({
+    const api = fakeApi({
       'GET /buckets/photos/objects': () => listingOf([]),
       'GET /buckets/photos/subbucket-pages': (call) =>
         call.query.get('start_after') === 'alpha'
@@ -2296,10 +2409,15 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    await screen.findByRole('link', { name: 'alpha/' });
-    fireEvent.click(screen.getByRole('button', { name: 'Load more sub-buckets' }));
+    // Read by itself, the next page fails: it is said, and asked again with the button.
     expect(await screen.findByText(/^More sub-buckets could not be read/)).toBeDefined();
     expect(screen.getByRole('link', { name: 'alpha/' })).toBeDefined();
+    expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more sub-buckets' }));
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(3);
+    });
+    expect(await screen.findByText(/^More sub-buckets could not be read/)).toBeDefined();
     expect(screen.getByRole('button', { name: 'Load more sub-buckets' })).toBeDefined();
   });
 

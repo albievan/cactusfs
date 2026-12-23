@@ -407,6 +407,13 @@ export interface SubBucketPages {
   error: unknown;
   /** Whether more follow those read: a page without `next_start_after` is the last. */
   more: boolean;
+  /** How many pages were read: the first and those after it. */
+  pages: number;
+  /**
+   * True while the list is read again from its first page: what is shown is
+   * still the earlier read, and no page after it is asked for.
+   */
+  reloading: boolean;
   /** True while the next page is asked for. */
   loadingMore: boolean;
   /** Why the next page could not be read, or null. */
@@ -422,6 +429,8 @@ interface Further {
   of: SubBucketPage;
   items: SubBucketSummary[];
   next: string | undefined;
+  /** The pages read, the first included. */
+  pages: number;
 }
 
 /**
@@ -453,6 +462,9 @@ export function useSubBucketPages(
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
   const asking = useRef<AbortController | null>(null);
+  // The first page that was being shown when the list was asked to be read
+  // again: while it is still the one shown, the new read is not in.
+  const [reloadedFrom, setReloadedFrom] = useState<SubBucketPage | undefined>(undefined);
   useEffect(
     () => () => {
       asking.current?.abort();
@@ -464,9 +476,11 @@ export function useSubBucketPages(
   const current = further !== null && further.of === page ? further : null;
   const items = page === undefined ? undefined : current === null ? page.items : current.items;
   const next = page === undefined ? undefined : current === null ? page.next_start_after : current.next;
+  const pages = page === undefined ? 0 : current === null ? 1 : current.pages;
+  const reloading = page !== undefined && page === reloadedFrom && first.error === null;
 
   const loadMore = useCallback(() => {
-    if (page === undefined || next === undefined) {
+    if (page === undefined || next === undefined || reloading) {
       return;
     }
     asking.current?.abort();
@@ -478,7 +492,7 @@ export function useSubBucketPages(
     readSubBucketPage(bucket, { parent, prefix, limit, startAfter: next }, controller.signal).then(
       (answer) => {
         if (asking.current === controller) {
-          setFurther({ of: page, items: [...before, ...answer.items], next: answer.next_start_after });
+          setFurther({ of: page, items: [...before, ...answer.items], next: answer.next_start_after, pages: pages + 1 });
           setLoadingMore(false);
         }
       },
@@ -489,7 +503,7 @@ export function useSubBucketPages(
         }
       },
     );
-  }, [bucket, prefix, limit, parent, page, next, items]);
+  }, [bucket, prefix, limit, parent, page, next, items, pages, reloading]);
 
   const { reload: reloadFirst } = first;
   const reload = useCallback(() => {
@@ -497,14 +511,17 @@ export function useSubBucketPages(
     asking.current = null;
     setLoadingMore(false);
     setMoreError(null);
+    setReloadedFrom(page);
     reloadFirst();
-  }, [reloadFirst]);
+  }, [reloadFirst, page]);
 
   return {
     items,
     loading: first.loading,
     error: first.error,
     more: next !== undefined,
+    pages,
+    reloading,
     loadingMore,
     moreError,
     loadMore,
