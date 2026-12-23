@@ -101,6 +101,87 @@ describe('search', () => {
     expect(screen.queryByRole('button', { name: 'Search further' })).toBeNull();
   });
 
+  it('shows a sub-bucket found by its bucket and path, and opens each result where it is (PLAN BB.4)', async () => {
+    fakeApi({
+      'GET /search': () =>
+        json(
+          200,
+          page([
+            { kind: 'bucket', bucket: 'inventory' },
+            { kind: 'sub_bucket', bucket: 'photos', path: 'inv/q1' },
+            found('photos', 'inv/q1/list one.csv'),
+            found('photos', 'top.jpg'),
+          ]),
+        ),
+    });
+    render(<SearchScreen query="inv" />);
+
+    const table = within(await screen.findByRole('table'));
+    const [, bucketRow, subRow, objectRow, topRow] = table.getAllByRole('row');
+    if (bucketRow === undefined || subRow === undefined || objectRow === undefined || topRow === undefined) {
+      throw new Error('the table has fewer rows than results');
+    }
+
+    // A bucket opens the bucket, by its name too.
+    expect(within(bucketRow).getByRole('link', { name: 'inventory' }).getAttribute('href')).toBe('#/buckets/inventory');
+
+    // A sub-bucket: its kind, its bucket and its path, and the way into its folder.
+    expect(subRow.textContent).toContain('Sub-bucket');
+    expect(within(subRow).getByRole('link', { name: 'photos' }).getAttribute('href')).toBe('#/buckets/photos');
+    expect(within(subRow).getByRole('link', { name: 'inv/q1/' }).getAttribute('href')).toBe('#/buckets/photos?prefix=inv%2Fq1%2F');
+    const openSub = within(subRow).getByRole('link', { name: 'Open sub-bucket inv/q1 of photos' });
+    expect(openSub.getAttribute('href')).toBe('#/buckets/photos?prefix=inv%2Fq1%2F');
+    expect(openSub.getAttribute('title')).toBe('Open this sub-bucket');
+    expect(within(subRow).getByRole('link', { name: 'Open bucket photos' })).toBeDefined();
+    expect(within(subRow).queryByRole('link', { name: /Download/ })).toBeNull();
+
+    // An object opens in its folder with its details shown: by its key and by Details.
+    const shown = '#/buckets/photos?prefix=inv%2Fq1%2F&open=inv%2Fq1%2Flist%20one.csv';
+    expect(within(objectRow).getByRole('link', { name: 'inv/q1/list one.csv' }).getAttribute('href')).toBe(shown);
+    expect(within(objectRow).getByRole('link', { name: 'Show the details of inv/q1/list one.csv' }).getAttribute('href')).toBe(shown);
+    // One at the top of its bucket opens at the top.
+    expect(within(topRow).getByRole('link', { name: 'Show the details of top.jpg' }).getAttribute('href')).toBe(
+      '#/buckets/photos?open=top.jpg',
+    );
+
+    for (const control of screen.getAllByRole('link')) {
+      if (control.className.includes('btn')) {
+        expect(control.getAttribute('title'), control.textContent).toBeTruthy();
+      }
+    }
+    expect(screen.getByRole('status').textContent).toContain('4 found.');
+  });
+
+  it('shows a kind of result it does not know as it is, with no action but opening its bucket', async () => {
+    fakeApi({ 'GET /search': () => json(200, page([{ kind: 'replica', bucket: 'photos', path: 'far/away' }])) });
+    render(<SearchScreen query="far" />);
+
+    const table = within(await screen.findByRole('table'));
+    const row = table.getAllByRole('row')[1] as HTMLTableRowElement;
+    expect(within(row).getByText('replica')).toBeDefined();
+    expect(within(row).getByText('far/away')).toBeDefined();
+    expect(within(row).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(['Open bucket photos']);
+  });
+
+  it('names the scopes of a search under the field (PLAN BB.4)', () => {
+    fakeApi({});
+    render(<SearchScreen query="" />);
+
+    const hint = document.getElementById('search-hint');
+    expect(hint?.textContent).toContain('bucket:');
+    expect(hint?.textContent).toContain('obj:');
+    expect(hint?.textContent).toContain('bucket:rx:^inv');
+    expect(hint?.textContent).toContain('obj:*.jpg');
+  });
+
+  it('sends a scope as it was typed, and the API reads it', async () => {
+    const api = fakeApi({ 'GET /search': () => json(200, page([{ kind: 'sub_bucket', bucket: 'photos', path: 'inv' }])) });
+    render(<SearchScreen query="Bucket: inv" />);
+
+    expect(await screen.findByRole('link', { name: 'inv/' })).toBeDefined();
+    expect(api.callsTo('GET', '/search')[0]?.query.get('q')).toBe('Bucket: inv');
+  });
+
   it('explains the three ways to search under the field', async () => {
     fakeApi({ 'GET /search': () => json(200, page([], { match: 'regex' })) });
     render(<SearchScreen query="rx:^a" />);

@@ -1607,6 +1607,36 @@ textarea[readonly] {
   margin: 1rem 0 0;
 }
 
+/* How many rows a page of the object browser has (PLAN BA.2). */
+.pager-rows {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.pager-rows label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+}
+
+.pager-rows .form-select,
+.pager-rows .form-control {
+  width: auto;
+}
+
+.pager-rows .form-control {
+  max-width: 7rem;
+}
+
+.pager-rows .form-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .confirm-question {
   font-weight: 600;
 }
@@ -2409,6 +2439,18 @@ textarea[readonly] {
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
+}
+
+/* The foot of the grid of a level (PLAN BC.3): the objects and sub-buckets
+   under the whole level, set apart from its rows. */
+.grid tfoot .grid-total th,
+.grid tfoot .grid-total td {
+  border-top: 2px solid var(--bs-border-color);
+  font-weight: 600;
+}
+
+.grid tfoot .grid-total-label {
+  text-align: right;
 }
 
 /* A grid of many columns - the objects, with who uploaded them and how often

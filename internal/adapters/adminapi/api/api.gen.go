@@ -684,24 +684,6 @@ func (e PreviewKind) Valid() bool {
 	}
 }
 
-// Defines values for SearchResultKind.
-const (
-	SearchResultKindBucket SearchResultKind = "bucket"
-	SearchResultKindObject SearchResultKind = "object"
-)
-
-// Valid indicates whether the value is a known member of the SearchResultKind enum.
-func (e SearchResultKind) Valid() bool {
-	switch e {
-	case SearchResultKindBucket:
-		return true
-	case SearchResultKindObject:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for SearchResultsMatch.
 const (
 	Regex     SearchResultsMatch = "regex"
@@ -2675,6 +2657,39 @@ type PolicyValidationRequest struct {
 	Name *Name `json:"name,omitempty"`
 }
 
+// PrefixCount defines model for PrefixCount.
+type PrefixCount struct {
+	// Complete False when a bound of the request stopped it before it had decided or counted everything under
+	// the prefix, or its sub-buckets could not be read: the counts are then at least what they say. A
+	// prefix that was refused is not complete.
+	Complete bool `json:"complete"`
+
+	// Objects How many current objects have a key that begins with the prefix (so far, when not `complete`).
+	Objects int64 `json:"objects"`
+
+	// Prefix The prefix, as it was asked.
+	Prefix string `json:"prefix"`
+
+	// Refused True when the caller may not list the prefix; nothing is counted of it.
+	Refused *bool `json:"refused,omitempty"`
+
+	// SubBuckets How many sub-buckets, of every level, have a path under the prefix and are shown to the caller by
+	// the pages of sub-buckets (so far, when not `complete`).
+	SubBuckets int64 `json:"sub_buckets"`
+}
+
+// PrefixCounts defines model for PrefixCounts.
+type PrefixCounts struct {
+	// Counts One for each prefix asked, in the order asked.
+	Counts []PrefixCount `json:"counts"`
+}
+
+// PrefixCountsRequest defines model for PrefixCountsRequest.
+type PrefixCountsRequest struct {
+	// Prefixes The prefixes to count under; `""` is the whole bucket.
+	Prefixes []string `json:"prefixes"`
+}
+
 // PreviewKind What an object is shown as by the console (`X-CactusFS-Preview-Kind`). Values are only ever added to.
 type PreviewKind string
 
@@ -2830,27 +2845,28 @@ type ScrubStatus struct {
 
 // SearchResult defines model for SearchResult.
 type SearchResult struct {
-	// Bucket The bucket, or the bucket of the object.
+	// Bucket The bucket, or the bucket of the sub-bucket or the object.
 	Bucket string `json:"bucket"`
 
 	// Etag The entity tag of the object.
 	Etag *string `json:"etag,omitempty"`
 
-	// Key The key of the object. A bucket has none.
+	// Key The key of the object. A bucket and a sub-bucket have none.
 	Key *string `json:"key,omitempty"`
 
-	// Kind What was found - a bucket, by its name, or an object, by its key.
-	Kind SearchResultKind `json:"kind"`
+	// Kind What was found - `bucket`, by its name; `sub_bucket`, by its bucket and path (since 0.18.0); or
+	// `object`, by its key. More kinds may be added; a client shows one it does not know as it is.
+	Kind string `json:"kind"`
 
 	// LastModified When the object was stored.
 	LastModified *time.Time `json:"last_modified,omitempty"`
 
+	// Path The whole path of the sub-bucket, `a/b` for `b` inside `a`. A bucket and an object have none.
+	Path *string `json:"path,omitempty"`
+
 	// Size The size of the object, in bytes.
 	Size *int64 `json:"size,omitempty"`
 }
-
-// SearchResultKind What was found - a bucket, by its name, or an object, by its key.
-type SearchResultKind string
 
 // SearchResults defines model for SearchResults.
 type SearchResults struct {
@@ -4309,6 +4325,15 @@ type DeleteBucketParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// CountUnderPrefixesParams defines parameters for CountUnderPrefixes.
+type CountUnderPrefixesParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // StartDeletionParams defines parameters for StartDeletion.
 type StartDeletionParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -4936,10 +4961,12 @@ type UpdateRoleParams struct {
 
 // SearchParams defines parameters for Search.
 type SearchParams struct {
-	// Q What to search for - text, a wildcard, or `rx:` and a regular expression.
+	// Q What to search for: a scope or none - `bucket:` for buckets and sub-buckets, `obj:` for objects, in
+	// any case and with spaces allowed after the colon - then text, a wildcard, or `rx:` and a regular
+	// expression: `bucket:inv`, `obj:*.jpg`, `bucket:rx:^inv`, `report`.
 	Q string `form:"q" json:"q"`
 
-	// Bucket Search the keys of this bucket only. Its name is then no result.
+	// Bucket Search the keys of this bucket only. Neither its name nor its sub-buckets are then results.
 	Bucket *string `form:"bucket,omitempty" json:"bucket,omitempty"`
 
 	// Prefix With `bucket`: search only the keys that begin with this prefix - a folder of the bucket. The
@@ -5122,6 +5149,9 @@ type RevokeUserParams struct {
 // CreateBucketJSONRequestBody defines body for CreateBucket for application/json ContentType.
 type CreateBucketJSONRequestBody = BucketCreate
 
+// CountUnderPrefixesJSONRequestBody defines body for CountUnderPrefixes for application/json ContentType.
+type CountUnderPrefixesJSONRequestBody = PrefixCountsRequest
+
 // StartDeletionJSONRequestBody defines body for StartDeletion for application/json ContentType.
 type StartDeletionJSONRequestBody = DeletionRequest
 
@@ -5292,6 +5322,9 @@ type ServerInterface interface {
 	// GetBucket Get a bucket
 	// (GET /buckets/{bucket})
 	GetBucket(w http.ResponseWriter, r *http.Request, bucket BucketName)
+	// CountUnderPrefixes Count the objects and sub-buckets under prefixes of a bucket
+	// (POST /buckets/{bucket}/counts)
+	CountUnderPrefixes(w http.ResponseWriter, r *http.Request, bucket BucketName, params CountUnderPrefixesParams)
 	// StartDeletion Delete objects in the background
 	// (POST /buckets/{bucket}/deletions)
 	StartDeletion(w http.ResponseWriter, r *http.Request, bucket BucketName, params StartDeletionParams)
@@ -5576,7 +5609,7 @@ type ServerInterface interface {
 	// UpdateRole Change a role
 	// (PUT /roles/{name})
 	UpdateRole(w http.ResponseWriter, r *http.Request, name EntityName, params UpdateRoleParams)
-	// Search Search buckets and objects by name
+	// Search Search buckets, sub-buckets and objects by name
 	// (GET /search)
 	Search(w http.ResponseWriter, r *http.Request, params SearchParams)
 	// SignOut Sign out
@@ -6281,6 +6314,82 @@ func (siw *ServerInterfaceWrapper) GetBucket(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetBucket(w, r, bucket)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CountUnderPrefixes operation middleware
+func (siw *ServerInterfaceWrapper) CountUnderPrefixes(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bucket" -------------
+	var bucket BucketName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bucket", r.PathValue("bucket"), &bucket, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CountUnderPrefixesParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CountUnderPrefixes(w, r, bucket, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -13837,6 +13946,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/replica", wrapper.GetBucketReplicaMode)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/buckets/{bucket}/replica", wrapper.PutBucketReplicaMode)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/buckets/{bucket}/objects", wrapper.ListObjects)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/counts", wrapper.CountUnderPrefixes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/deletions", wrapper.StartDeletion)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/buckets/{bucket}/subbucket-removals", wrapper.RemoveSubBuckets)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/buckets/{bucket}/object", wrapper.DeleteObject)
@@ -14308,6 +14418,97 @@ type GetBucketdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetBucketdefaultApplicationProblemPlusJSONResponse) VisitGetBucketResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CountUnderPrefixesRequestObject struct {
+	Bucket BucketName `json:"bucket"`
+	Params CountUnderPrefixesParams
+	Body   *CountUnderPrefixesJSONRequestBody
+}
+
+type CountUnderPrefixesResponseObject interface {
+	VisitCountUnderPrefixesResponse(w http.ResponseWriter) error
+}
+
+type CountUnderPrefixes200JSONResponse PrefixCounts
+
+func (response CountUnderPrefixes200JSONResponse) VisitCountUnderPrefixesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CountUnderPrefixes400ApplicationProblemPlusJSONResponse Problem
+
+func (response CountUnderPrefixes400ApplicationProblemPlusJSONResponse) VisitCountUnderPrefixesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CountUnderPrefixes403ApplicationProblemPlusJSONResponse Problem
+
+func (response CountUnderPrefixes403ApplicationProblemPlusJSONResponse) VisitCountUnderPrefixesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CountUnderPrefixes404ApplicationProblemPlusJSONResponse Problem
+
+func (response CountUnderPrefixes404ApplicationProblemPlusJSONResponse) VisitCountUnderPrefixesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CountUnderPrefixes503ApplicationProblemPlusJSONResponse Problem
+
+func (response CountUnderPrefixes503ApplicationProblemPlusJSONResponse) VisitCountUnderPrefixesResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CountUnderPrefixesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CountUnderPrefixesdefaultApplicationProblemPlusJSONResponse) VisitCountUnderPrefixesResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -20638,6 +20839,9 @@ type StrictServerInterface interface {
 	// GetBucket Get a bucket
 	// (GET /buckets/{bucket})
 	GetBucket(ctx context.Context, request GetBucketRequestObject) (GetBucketResponseObject, error)
+	// CountUnderPrefixes Count the objects and sub-buckets under prefixes of a bucket
+	// (POST /buckets/{bucket}/counts)
+	CountUnderPrefixes(ctx context.Context, request CountUnderPrefixesRequestObject) (CountUnderPrefixesResponseObject, error)
 	// StartDeletion Delete objects in the background
 	// (POST /buckets/{bucket}/deletions)
 	StartDeletion(ctx context.Context, request StartDeletionRequestObject) (StartDeletionResponseObject, error)
@@ -20922,7 +21126,7 @@ type StrictServerInterface interface {
 	// UpdateRole Change a role
 	// (PUT /roles/{name})
 	UpdateRole(ctx context.Context, request UpdateRoleRequestObject) (UpdateRoleResponseObject, error)
-	// Search Search buckets and objects by name
+	// Search Search buckets, sub-buckets and objects by name
 	// (GET /search)
 	Search(ctx context.Context, request SearchRequestObject) (SearchResponseObject, error)
 	// SignOut Sign out
@@ -21303,6 +21507,40 @@ func (sh *strictHandler) GetBucket(w http.ResponseWriter, r *http.Request, bucke
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetBucketResponseObject); ok {
 		if err := validResponse.VisitGetBucketResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CountUnderPrefixes operation middleware
+func (sh *strictHandler) CountUnderPrefixes(w http.ResponseWriter, r *http.Request, bucket BucketName, params CountUnderPrefixesParams) {
+	var request CountUnderPrefixesRequestObject
+
+	request.Bucket = bucket
+	request.Params = params
+
+	var body CountUnderPrefixesJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CountUnderPrefixes(ctx, request.(CountUnderPrefixesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CountUnderPrefixes")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CountUnderPrefixesResponseObject); ok {
+		if err := validResponse.VisitCountUnderPrefixesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

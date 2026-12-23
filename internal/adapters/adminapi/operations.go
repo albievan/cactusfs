@@ -593,12 +593,17 @@ func (o *operations) Search(ctx context.Context, request api.SearchRequestObject
 		Examined: found.Examined, Complete: found.Complete, NextContinuation: stringOrNil(found.NextContinuation),
 	}
 	for i, r := range found.Results {
-		if r.Kind == app.SearchResultBucket {
-			out.Results[i] = api.SearchResult{Kind: api.SearchResultKindBucket, Bucket: r.Bucket}
+		switch r.Kind {
+		case app.SearchResultBucket:
+			out.Results[i] = api.SearchResult{Kind: app.SearchResultBucket, Bucket: r.Bucket}
+			continue
+		case app.SearchResultSubBucket:
+			path := r.Path
+			out.Results[i] = api.SearchResult{Kind: app.SearchResultSubBucket, Bucket: r.Bucket, Path: &path}
 			continue
 		}
 		out.Results[i] = api.SearchResult{
-			Kind: api.SearchResultKindObject, Bucket: r.Bucket, Key: &r.Key, Size: &r.Size,
+			Kind: app.SearchResultObject, Bucket: r.Bucket, Key: &r.Key, Size: &r.Size,
 			LastModified: timeOrNil(r.ModifiedAt), Etag: stringOrNil(r.ETag),
 		}
 	}

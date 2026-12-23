@@ -1081,6 +1081,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/buckets/{bucket}/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Count the objects and sub-buckets under prefixes of a bucket
+         * @description For each of `prefixes` (1 to 1000) of the bucket, how many current objects have a key that begins with
+         *     it - an object whose current version is a delete marker is not counted - and how many sub-buckets, of
+         *     every level, have a path under it: whose path and a slash begin with the prefix and are longer than
+         *     it. `""` is the whole bucket. The counts come in the order the prefixes were asked, one for each, a
+         *     prefix asked twice counted twice.
+         *
+         *     **Who may count what.** Each prefix is decided as a listing of the bucket with that prefix is
+         *     (`listObjects`, `s3:ListBucket`; the policies of the bucket and of the sub-buckets the prefix is in
+         *     decide). A prefix the caller may not list is answered `refused: true`, and nothing is counted of it.
+         *     Under one they may list, the objects are those a listing of the prefix without a delimiter shows -
+         *     every key under it, whatever sub-bucket it is in, as `listObjects` decides on the prefix alone - and
+         *     the sub-buckets are those the pages of sub-buckets (`listSubBucketPages`) show them, walked from the
+         *     level of the prefix down through each sub-bucket shown: a Deny of `s3:ListSubBuckets` shows none of a
+         *     level to who may list its keys, and a level whose policies cannot be read shows nothing.
+         *
+         *     **Refusals are audited.** A request that asks for a prefix the caller may not list leaves one denial
+         *     in the audit trail - however many prefixes were refused - naming the bucket, how many were refused
+         *     and the first of them; the rest is counted. Who may list none of the prefixes is refused with 403,
+         *     audited, and is not told whether the bucket is there; who may list one is told 404 for a bucket that
+         *     is not there.
+         *
+         *     **Bounds.** One request looks at no more than 200 000 keys and sub-buckets together, for no more than
+         *     two seconds counted from its start - deciding the prefixes included - the prefixes one after the
+         *     other in the order asked. A prefix the request could not decide or count to its end is answered
+         *     `complete: false` with what it counted until then - a number to read as "at least" - and those after
+         *     it with nothing counted. So is a prefix whose sub-buckets could not be read. The sub-buckets are read
+         *     from the state of the node that answers, which may be a moment behind the cluster.
+         *
+         *     It changes nothing: it is a POST only because 1000 prefixes of up to 1024 bytes do not fit in a URL.
+         *     It leaves no audit record but a refusal's. `Idempotency-Key` is accepted and has no effect. With a
+         *     session the CSRF token is required, as for every POST.
+         */
+        post: operations["countUnderPrefixes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/buckets/{bucket}/deletions": {
         parameters: {
             query?: never;
@@ -1324,8 +1374,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search buckets and objects by name
-         * @description Finds the buckets whose name, and the objects whose key, answer to `q`.
+         * Search buckets, sub-buckets and objects by name
+         * @description Finds the buckets whose name, the sub-buckets whose bucket and path joined by `/` (`photos/2026/inv`),
+         *     and the objects whose key, answer to `q`.
          *
          *     **What is searched.** Only what the caller may list: the name of a bucket is a result for who may list
          *     the buckets (`s3:ListAllMyBuckets`), and the keys of a bucket are searched for who may list that bucket
@@ -1335,8 +1386,18 @@ export interface paths {
          *     With `prefix`, the folder is searched as a listing of that prefix would list it (a sub-bucket's own
          *     policy decides, and its Deny wins): who may list it searches all of it; who may list only some
          *     sub-buckets under it searches those; who may list none of it is refused with 403, as the listing is.
+         *     A sub-bucket, of any level, is found by who `listSubBucketPages` of its level shows it to, and of every
+         *     sub-bucket it is in - as the pages lead to it, one level after the other: who may list the sub-buckets
+         *     of the bucket (`s3:ListSubBuckets`) or the keys of the level is shown every one, unless denied
+         *     `s3:ListSubBuckets`; anybody else those whose keys they may list. Nothing inside a sub-bucket the
+         *     caller is not shown is found, as the counts of `countUnderPrefixes` leave it out. A search of one
+         *     `bucket` finds its objects only, never its sub-buckets.
          *
-         *     **The query** is read in one of three ways.
+         *     **The scope.** `q` may begin with `bucket:` - buckets and sub-buckets only, and no key is read - or with
+         *     `obj:` - objects only, and no bucket name nor sub-bucket is looked at. Without one, all three are
+         *     searched. The scope word is read whatever its case, and spaces may follow its colon: `bucket: rx:^inv`.
+         *
+         *     **The query**, after the scope, is read in one of three ways.
          *     Plain text is found anywhere in a name, whatever its case: `report` finds `2025/Annual-Report.pdf`.
          *     Text with `*` or `?` in it is a pattern for the whole name, whatever its case: `*` stands for any run
          *     of characters, `/` included, and `?` for exactly one, so `*.pdf` finds every key that ends so.
@@ -1344,7 +1405,7 @@ export interface paths {
          *     all - and found anywhere in a name unless it anchors itself: `rx:^logs/\d{4}/`. A regular expression
          *     that cannot be read is refused with 400, and `detail` says what the matter with it is.
          *
-         *     **Bounds.** One request looks at no more than 50 000 keys and 200 buckets, for no more than two
+         *     **Bounds.** One request looks at no more than 50 000 keys and sub-buckets together and 200 buckets, for no more than two
          *     seconds, and returns no more than `limit` results. When a bound stops it, `complete` is false and
          *     `next_continuation` goes on from there: send it as `continuation` with the same `q`, `bucket` and `prefix`.
          *     A page can be empty and still not be the last. Only buckets the caller may see count, and only such
@@ -1375,8 +1436,8 @@ export interface paths {
          *     A `continuation` says where to go on and grants nothing. It is refused with 400 when it is not one
          *     this API gave out for the same `q`, `bucket` and `prefix`.
          *
-         *     Results come in order: buckets by name, each followed by its objects by key. A search is a read and
-         *     leaves no audit record.
+         *     Results come in order: buckets by name, each followed by its sub-buckets by path - a sub-bucket before
+         *     those inside it - and then by its objects by key. A search is a read and leaves no audit record.
          */
         get: operations["search"];
         put?: never;
@@ -4287,15 +4348,48 @@ export interface components {
             /** Format: int64 */
             other_copies: number;
         };
+        PrefixCountsRequest: {
+            /** @description The prefixes to count under; `""` is the whole bucket. */
+            prefixes: string[];
+        };
+        PrefixCounts: {
+            /** @description One for each prefix asked, in the order asked. */
+            counts: components["schemas"]["PrefixCount"][];
+        };
+        PrefixCount: {
+            /** @description The prefix, as it was asked. */
+            prefix: string;
+            /**
+             * Format: int64
+             * @description How many current objects have a key that begins with the prefix (so far, when not `complete`).
+             */
+            objects: number;
+            /**
+             * Format: int64
+             * @description How many sub-buckets, of every level, have a path under the prefix and are shown to the caller by
+             *     the pages of sub-buckets (so far, when not `complete`).
+             */
+            sub_buckets: number;
+            /**
+             * @description False when a bound of the request stopped it before it had decided or counted everything under
+             *     the prefix, or its sub-buckets could not be read: the counts are then at least what they say. A
+             *     prefix that was refused is not complete.
+             */
+            complete: boolean;
+            /** @description True when the caller may not list the prefix; nothing is counted of it. */
+            refused?: boolean;
+        };
         SearchResult: {
             /**
-             * @description What was found - a bucket, by its name, or an object, by its key.
-             * @enum {string}
+             * @description What was found - `bucket`, by its name; `sub_bucket`, by its bucket and path (since 0.18.0); or
+             *     `object`, by its key. More kinds may be added; a client shows one it does not know as it is.
              */
-            kind: "bucket" | "object";
-            /** @description The bucket, or the bucket of the object. */
+            kind: string;
+            /** @description The bucket, or the bucket of the sub-bucket or the object. */
             bucket: string;
-            /** @description The key of the object. A bucket has none. */
+            /** @description The whole path of the sub-bucket, `a/b` for `b` inside `a`. A bucket and an object have none. */
+            path?: string;
+            /** @description The key of the object. A bucket and a sub-bucket have none. */
             key?: string;
             /**
              * Format: int64
@@ -7354,6 +7448,77 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    countUnderPrefixes: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                bucket: components["parameters"]["BucketName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrefixCountsRequest"];
+            };
+        };
+        responses: {
+            /** @description The counts, one for each prefix, in the order asked. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrefixCounts"];
+                };
+            };
+            /**
+             * @description The request is not one (`code` is `InvalidArgument`): a body that is not JSON, no `prefixes`, none
+             *     or more than 1000 of them, a prefix longer than 1024 bytes or that is not UTF-8.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller may list none of the prefixes (`code` is `AccessDenied`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bucket is not there (`code` is `NoSuchBucket`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The metadata cannot be read now (`code` is `ServiceUnavailable`); the request can be sent again. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     startDeletion: {
         parameters: {
             query?: never;
@@ -7927,9 +8092,13 @@ export interface operations {
     search: {
         parameters: {
             query: {
-                /** @description What to search for - text, a wildcard, or `rx:` and a regular expression. */
+                /**
+                 * @description What to search for: a scope or none - `bucket:` for buckets and sub-buckets, `obj:` for objects, in
+                 *     any case and with spaces allowed after the colon - then text, a wildcard, or `rx:` and a regular
+                 *     expression: `bucket:inv`, `obj:*.jpg`, `bucket:rx:^inv`, `report`.
+                 */
                 q: string;
-                /** @description Search the keys of this bucket only. Its name is then no result. */
+                /** @description Search the keys of this bucket only. Neither its name nor its sub-buckets are then results. */
                 bucket?: string;
                 /**
                  * @description With `bucket`: search only the keys that begin with this prefix - a folder of the bucket. The

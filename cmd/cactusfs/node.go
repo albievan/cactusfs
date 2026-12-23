@@ -84,6 +84,7 @@ type node struct {
 	subBuckets *app.SubBucketService
 	objects    *app.ObjectService
 	search     *app.SearchService
+	counts     *app.PrefixCountService
 	identities *app.IdentityService
 	authorizer *app.Authorizer
 	auditor    *app.Auditor
@@ -395,6 +396,17 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Buckets: meta, Index: meta, Policies: bucketPolicies,
 		SubBuckets: n.telemetry.InstrumentLocalSubBuckets(n.meta.LocalConfig()),
 		Authz:      n.authorizer, Clock: n.clock, Logger: logger,
+	})
+	if err != nil {
+		return err
+	}
+	// The counts under prefixes of a bucket (PLAN BC.1) read the index as a
+	// listing does, and the sub-buckets from this node's state as a search
+	// does: one question to the leader for each level of sub-buckets would
+	// cost a count of a deep tree its time.
+	n.counts, err = app.NewPrefixCountService(app.PrefixCountServiceConfig{
+		Buckets: meta, Index: meta, SubBuckets: n.telemetry.InstrumentLocalSubBuckets(n.meta.LocalConfig()),
+		Authz: n.authorizer, Auditor: n.auditor, Clock: n.clock,
 	})
 	if err != nil {
 		return err

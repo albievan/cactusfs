@@ -65,6 +65,9 @@ func requiredFields() map[string][]string {
 		// Name transformations of every version (PLAN AS.8).
 		"PUT " + BasePath + "/buckets/{bucket}/transformation-rules": {"rules"},
 		patternTestTransformationRules:                               {"name"},
+
+		// Counts under prefixes (PLAN BC.2).
+		patternCountUnderPrefixes: {"prefixes"},
 	}
 }
 

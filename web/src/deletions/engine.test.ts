@@ -292,6 +292,58 @@ describe('the deletions engine', () => {
       expect(notices[1]?.detail).not.toContain('a release that cannot remove them');
     });
 
+    // A plain folder (PLAN BA.1) is deleted as a sub-bucket's objects are,
+    // every object under its prefix, and nothing is removed for it.
+    it.each([
+      {
+        what: 'keys, a sub-bucket and folders',
+        keys: ['a.jpg'],
+        subs: ['north'],
+        folders: ['CD26980/', 'CD29115/'],
+        bodies: [{ keys: ['a.jpg'] }, { all: true, prefix: 'north/' }, { all: true, prefix: 'CD26980/' }, { all: true, prefix: 'CD29115/' }],
+        removals: [{ paths: ['north'] }],
+        title: 'Deleted 13 objects and 2 sub-buckets from photos',
+      },
+      {
+        what: 'folders alone',
+        keys: [],
+        subs: [],
+        folders: ['CD26980/'],
+        bodies: [{ all: true, prefix: 'CD26980/' }],
+        removals: [],
+        title: 'Deleted 4 objects from photos',
+      },
+      {
+        what: 'keys and a folder',
+        keys: ['a.jpg', 'b.jpg'],
+        subs: undefined,
+        folders: ['2026/'],
+        bodies: [{ keys: ['a.jpg', 'b.jpg'] }, { all: true, prefix: '2026/' }],
+        removals: [],
+        title: 'Deleted 6 objects from photos',
+      },
+    ])('deletes every object under each ticked folder and removes no sub-bucket for it: $what', async (c) => {
+      const { started, removals } = serverWithRemovals([
+        { results: [{ path: 'north', outcome: 'removed', removed: 2 }], removed: 2, kept: 0, truncated: false },
+      ]);
+      const notices: NoticeInput[] = [];
+      const events: DeletionEvent[] = [];
+      engine = createDeletions((n) => notices.push(n), { pollMs: 1 });
+      engine.listen((event) => events.push(event));
+      engine.deleteKeys('photos', c.keys, c.subs, c.folders);
+      await until(() => notices.length === 1, 'the notice');
+
+      expect(started).toEqual(c.bodies);
+      expect(removals).toEqual(c.removals);
+      expect(notices[0]).toMatchObject({ kind: 'success', title: c.title });
+      // Every object under the folders is counted as done, of as many as were listed.
+      const deletion = engine.getState().deletions[0];
+      expect(deletion).toMatchObject({ listedAll: true, refused: 0, notBegun: 0, running: false });
+      expect(deletion?.deleted).toBe(deletion?.listed);
+      const settled = events.find((event) => event.type === 'settled');
+      expect(settled?.type === 'settled' ? settled.folders : undefined).toEqual(c.folders);
+    });
+
     it('says why the sub-buckets could not be removed', async () => {
       serverWithRemovals([]);
       const notices: NoticeInput[] = [];

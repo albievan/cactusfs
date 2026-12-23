@@ -46,9 +46,17 @@ export function Screens({ passwordSession = false }: ScreensProps) {
         return <BucketsScreen />;
       }
       const prefix = route.query.get('prefix') ?? '';
+      // An object whose details are shown once it is found (PLAN BB.4).
+      const open = route.query.get('open') ?? undefined;
       // The key makes a fresh browser, back on its first page, for every prefix.
       return (
-        <ObjectsScreen key={`${item}\n${prefix}`} bucket={item} prefix={prefix} passwordSession={passwordSession} />
+        <ObjectsScreen
+          key={`${item}\n${prefix}\n${open ?? ''}`}
+          bucket={item}
+          prefix={prefix}
+          open={open}
+          passwordSession={passwordSession}
+        />
       );
     }
     case 'email-shares':

@@ -68,8 +68,10 @@ export type ActivityList = Schemas['ActivityList'];
 export type NodeLoad = Schemas['NodeLoad'];
 /** One page of what a search found. */
 export type SearchResults = Schemas['SearchResults'];
-/** A bucket or an object that a search found. */
+/** A bucket, a sub-bucket or an object that a search found. */
 export type SearchResult = Schemas['SearchResult'];
+/** How many objects and sub-buckets are under one prefix of a bucket (PLAN BC.2). */
+export type PrefixCount = Schemas['PrefixCount'];
 /** A user. */
 export type User = Schemas['User'];
 /** A group. */

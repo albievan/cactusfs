@@ -1253,3 +1253,13 @@ none of them is answered by the owner, and each stays open:
 121. **`original_filename` without `s3:PutObjectTagging`** (ADR-0052). **Answered
      2026-12-21:** yes - the tag is lineage, set as the metadata `cactusfs-source-name` is;
      the source's own tags still need the right (built: PLAN AX.2).
+122. **What the object count of a row counts** (PLAN BC.1). Under a prefix the caller may
+     list, `POST /buckets/{bucket}/counts` counts every current key, as a listing of the
+     prefix without a delimiter shows them (`listObjects` decides on the prefix alone),
+     while its sub-bucket count follows the pages of sub-buckets, which hide a sub-bucket
+     the caller may not list. Should the object count also leave out the keys of a
+     sub-bucket the caller is not shown? Built: the listing's reading, which shows no key a
+     listing would not. The sub-bucket count and the search (PLAN BB.2) follow the pages
+     strictly: neither goes into a sub-bucket the caller is not shown, so a sub-bucket they
+     may list inside one they are not shown is neither counted nor found, as the pages lead
+     to nothing inside it.

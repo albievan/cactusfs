@@ -251,7 +251,7 @@ export function Layout({ identity, onSignOut, children }: LayoutProps) {
               <button
                 type="submit"
                 className="btn btn-outline-light btn-sm sidebar-button"
-                title="Search buckets and objects: text, wild*card? or rx:regular expression"
+                title="Search buckets, sub-buckets and objects: text, wild*card? or rx:regular expression; bucket: or obj: first for one kind"
               >
                 <i className="bi bi-search" aria-hidden="true" />
                 <span className="visually-hidden">Search</span>

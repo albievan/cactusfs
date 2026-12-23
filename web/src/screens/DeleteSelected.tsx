@@ -13,6 +13,8 @@ interface DeleteSelectedProps {
   question: string;
   /** How many sub-buckets are ticked: with one or more, the password is asked for. */
   subBuckets: number;
+  /** How many plain folders are ticked (PLAN BA.1): with one or more, the password is asked for too. */
+  folders?: number;
   /** True while the button may not be pressed: nothing ticked, a password being checked, a deletion on its way. */
   disabled: boolean;
   /** True while a deletion is on its way: one that began while the password was checked begins nothing more. */
@@ -27,7 +29,9 @@ interface DeleteSelectedProps {
  * "Delete selected". Objects alone are deleted after one confirmation. A
  * ticked sub-bucket is deleted with everything in it, the sub-buckets inside
  * included, so then the password of whoever is signed in is asked for first,
- * as "Delete all" asks for it (Albie, 2026-12-21, open question 120).
+ * as "Delete all" asks for it (Albie, 2026-12-21, open question 120). So is
+ * it for a ticked plain folder (PLAN BA.1), which is deleted with every
+ * object under it: the stricter reading, as deleting a sub-bucket's objects.
  *
  * The password is judged by the SERVER through `POST /session/unlock`: the
  * check, throttle and audit trail of signing in. Only when it is accepted is
@@ -35,7 +39,9 @@ interface DeleteSelectedProps {
  * judged by the authorizer. The password is in the field and nowhere else,
  * and the field is emptied the moment it is sent.
  */
-export function DeleteSelected({ question, subBuckets, disabled, busy, onConfirmed, onChecking }: DeleteSelectedProps) {
+export function DeleteSelected({ question, subBuckets, folders = 0, disabled, busy, onConfirmed, onChecking }: DeleteSelectedProps) {
+  // Everything ticked that is deleted with all in it: sub-buckets and folders.
+  const whole = subBuckets + folders;
   const [asking, setAsking] = useState(false);
   const [checking, setChecking] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -70,15 +76,15 @@ export function DeleteSelected({ question, subBuckets, disabled, busy, onConfirm
       field.current?.focus();
     }
   }, [asking]);
-  // Once no sub-bucket is ticked, the question with the password is put aside.
+  // Once no sub-bucket or folder is ticked, the question with the password is put aside.
   useEffect(() => {
-    if (subBuckets === 0 && !sending.current) {
+    if (whole === 0 && !sending.current) {
       setAsking(false);
       setRefusal(null);
     }
-  }, [subBuckets]);
+  }, [whole]);
 
-  if (subBuckets === 0) {
+  if (whole === 0) {
     return <ConfirmButton label="Delete selected" question={question} disabled={disabled} onConfirm={onConfirmed} />;
   }
 
@@ -149,7 +155,7 @@ export function DeleteSelected({ question, subBuckets, disabled, busy, onConfirm
           setRefusal(null);
           setAsking(true);
         }}
-        title={`${question} A sub-bucket is ticked: it asks for your password first.`}
+        title={`${question} ${subBuckets > 0 ? 'A sub-bucket' : 'A folder'} is ticked: it asks for your password first.`}
       >
         <i className="bi bi-trash" aria-hidden="true" /> <span className="btn-text">Delete selected</span>
       </button>
@@ -159,11 +165,19 @@ export function DeleteSelected({ question, subBuckets, disabled, busy, onConfirm
             <i className="bi bi-exclamation-triangle" aria-hidden="true" /> {question}
           </h3>
           <div className="delete-all-what">
-            <p>
-              <strong>A ticked sub-bucket is deleted with everything in it</strong>, the sub-buckets inside included. If the
-              bucket keeps versions, they are kept, and a sub-bucket that still holds something stays. This cannot be
-              undone.
-            </p>
+            {subBuckets > 0 ? (
+              <p>
+                <strong>A ticked sub-bucket is deleted with everything in it</strong>, the sub-buckets inside included. If
+                the bucket keeps versions, they are kept, and a sub-bucket that still holds something stays. This cannot be
+                undone.
+              </p>
+            ) : null}
+            {folders > 0 ? (
+              <p>
+                <strong>A ticked folder is deleted with everything in it</strong>: every object under it, in the folders
+                inside it too. If the bucket keeps versions, they are kept. This cannot be undone.
+              </p>
+            ) : null}
           </div>
           <form className="delete-all-form" onSubmit={submit}>
             <div className="notice-region" aria-live="assertive">

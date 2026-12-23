@@ -468,6 +468,8 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"testBucketTransformationRules":   {path: "/buckets/some-bucket/transformation-rules/test", body: map[string]any{"name": "0231231.jpg"}},
 		"startBucketTransformationRun":    {path: "/buckets/some-bucket/transformations/runs", body: map[string]any{}},
 		"listSubBucketPages":              {path: "/buckets/some-bucket/subbucket-pages"},
+		// Counts under prefixes (PLAN BC.2).
+		"countUnderPrefixes": {path: "/buckets/some-bucket/counts", body: map[string]any{"prefixes": []string{"", "k/"}}},
 	}
 }
 
@@ -564,7 +566,7 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 	// of a name against the name transformations of a bucket (ADR-0044).
 	keyIgnored := []string{
 		"startUpgrade", "sendEmailShare", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations",
-		"testBucketTransformationRules",
+		"testBucketTransformationRules", "countUnderPrefixes",
 	}
 	// The calls that are refused for another action than the contract
 	// names for their operation: the first question the use case asks. A

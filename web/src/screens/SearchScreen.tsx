@@ -16,9 +16,12 @@ interface SearchScreenProps {
 }
 
 /**
- * Search: buckets by their name and objects by their key. What is found, how
- * the query is read and what the caller may see are the API's to decide; the
- * screen sends what was typed and shows the answer, page after page.
+ * Search: buckets by their name, sub-buckets by their bucket and path, and
+ * objects by their key - or only some of them, by a scope the query begins
+ * with (`bucket:`, `obj:`, PLAN BB.4). What is found, how the query is read
+ * and what the caller may see are the API's to decide; the screen sends what
+ * was typed and shows the answer, page after page, each result with the way
+ * to it.
  */
 export function SearchScreen({ query }: SearchScreenProps) {
   const [typed, setTyped] = useState(query);
@@ -123,6 +126,9 @@ export function SearchScreen({ query }: SearchScreenProps) {
           Three ways to search: <code>text</code> finds the names that contain it, whatever their case;{' '}
           <code>wild*card?</code> is a pattern for a whole name, where <code>*</code> is any run of characters and{' '}
           <code>?</code> exactly one; <code>rx:^regular expression$</code> is a regular expression, case as written.
+          Begin with <code>bucket:</code> to find only buckets and sub-buckets (by bucket and path,{' '}
+          <code>photos/2026</code>), or with <code>obj:</code> to find only objects: <code>bucket:rx:^inv</code>,{' '}
+          <code>obj:*.jpg</code>.
         </p>
         {/* Beside the field: a pattern the API could not read is said here, in its words. */}
         <ProblemNotice error={more.error ?? first.error} />
@@ -165,7 +171,7 @@ export function SearchScreen({ query }: SearchScreenProps) {
                     </thead>
                     <tbody>
                       {results.map((result) => (
-                        <ResultRow key={`${result.kind}\n${result.bucket}\n${result.key ?? ''}`} result={result} />
+                        <ResultRow key={`${result.kind}\n${result.bucket}\n${result.key ?? result.path ?? ''}`} result={result} />
                       ))}
                     </tbody>
                   </table>
@@ -192,16 +198,77 @@ export function SearchScreen({ query }: SearchScreenProps) {
   );
 }
 
-/** One bucket or object that was found, with the ways to go to it. */
+/** One bucket, sub-bucket or object that was found, with the ways to go to it. */
 function ResultRow({ result }: { result: SearchResult }) {
-  const { bucket, key } = result;
+  const { bucket, key, path } = result;
+  if (result.kind === 'sub_bucket' && path !== undefined) {
+    // A sub-bucket opens as the folder it is.
+    const folder = `${path}${DELIMITER}`;
+    const href = routeHref(['buckets', bucket], { prefix: folder });
+    return (
+      <tr>
+        <td data-label="Kind">
+          <i className="bi bi-folder-symlink search-kind" aria-hidden="true" />{' '}
+          <span className="visually-hidden">Sub-bucket</span>
+        </td>
+        <td data-label="Bucket">
+          <a href={routeHref(['buckets', bucket])} title="Open this bucket">
+            {bucket}
+          </a>
+        </td>
+        <td data-label="Key">
+          <a href={href} title="Open this sub-bucket">
+            {folder}
+          </a>
+        </td>
+        <td data-label="Size">-</td>
+        <td data-label="Last modified">-</td>
+        <td data-label="Actions">
+          <span className="d-flex flex-wrap gap-2">
+            <OpenBucket bucket={bucket} />
+            <a
+              className="btn btn-outline-secondary"
+              href={href}
+              aria-label={`Open sub-bucket ${path} of ${bucket}`}
+              title="Open this sub-bucket"
+            >
+              <i className="bi bi-folder-symlink" aria-hidden="true" /> <span className="btn-text">Open sub-bucket</span>
+            </a>
+          </span>
+        </td>
+      </tr>
+    );
+  }
+  if (result.kind !== 'bucket' && (result.kind !== 'object' || key === undefined)) {
+    // A kind of a later release (the contract may add kinds): shown as it
+    // is, with its bucket and what names it, and no action this console
+    // does not know to be right for it.
+    return (
+      <tr>
+        <td data-label="Kind">{result.kind}</td>
+        <td data-label="Bucket">{bucket}</td>
+        <td data-label="Key">{key ?? path ?? '-'}</td>
+        <td data-label="Size">-</td>
+        <td data-label="Last modified">-</td>
+        <td data-label="Actions">
+          <span className="d-flex flex-wrap gap-2">
+            <OpenBucket bucket={bucket} />
+          </span>
+        </td>
+      </tr>
+    );
+  }
   if (result.kind === 'bucket' || key === undefined) {
     return (
       <tr>
         <td data-label="Kind">
           <i className="bi bi-bucket search-kind" aria-hidden="true" /> <span className="visually-hidden">Bucket</span>
         </td>
-        <td data-label="Bucket">{bucket}</td>
+        <td data-label="Bucket">
+          <a href={routeHref(['buckets', bucket])} title="Open this bucket">
+            {bucket}
+          </a>
+        </td>
         <td data-label="Key">-</td>
         <td data-label="Size">-</td>
         <td data-label="Last modified">-</td>
@@ -213,15 +280,25 @@ function ResultRow({ result }: { result: SearchResult }) {
       </tr>
     );
   }
-  // The folder of a key is what stands before its last delimiter.
+  // The folder of a key is what stands before its last delimiter. The object
+  // opens in it, with its details shown (PLAN BB.4).
   const folder = key.slice(0, key.lastIndexOf(DELIMITER) + 1);
+  const shown = routeHref(['buckets', bucket], folder === '' ? { open: key } : { prefix: folder, open: key });
   return (
     <tr>
       <td data-label="Kind">
         <i className="bi bi-file-earmark search-kind" aria-hidden="true" /> <span className="visually-hidden">Object</span>
       </td>
-      <td data-label="Bucket">{bucket}</td>
-      <td data-label="Key">{key}</td>
+      <td data-label="Bucket">
+        <a href={routeHref(['buckets', bucket])} title="Open this bucket">
+          {bucket}
+        </a>
+      </td>
+      <td data-label="Key">
+        <a href={shown} title="Open its folder with its details shown">
+          {key}
+        </a>
+      </td>
       <td data-label="Size">{result.size === undefined ? '-' : formatBytes(result.size)}</td>
       <td data-label="Last modified">{formatTime(result.last_modified)}</td>
       <td data-label="Actions">
@@ -237,6 +314,14 @@ function ResultRow({ result }: { result: SearchResult }) {
               <i className="bi bi-folder2-open" aria-hidden="true" /> <span className="btn-text">Open folder</span>
             </a>
           )}
+          <a
+            className="btn btn-outline-secondary"
+            href={shown}
+            aria-label={`Show the details of ${key}`}
+            title="Open its folder with its details shown"
+          >
+            <i className="bi bi-info-circle" aria-hidden="true" /> <span className="btn-text">Details</span>
+          </a>
           <a
             className="btn btn-outline-secondary"
             href={objectDownloadUrl(bucket, key)}

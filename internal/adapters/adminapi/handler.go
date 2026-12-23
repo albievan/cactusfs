@@ -48,8 +48,12 @@ const (
 	headerReplayed    = "Idempotent-Replayed"
 	// headerTagging carries the tags of an upload (ADR-0018).
 	headerTagging = "X-CactusFS-Tagging"
-	// maxJSONBody bounds every request body but an upload.
+	// maxJSONBody bounds every request body but an upload and a count.
 	maxJSONBody = 1 << 20
+	// maxCountsBody bounds the body of a count under prefixes (PLAN BC.2):
+	// 1000 prefixes of 1024 bytes, each byte perhaps escaped as \u00XX
+	// (six bytes), with their quotes and commas.
+	maxCountsBody = 8 << 20
 	// maxIdempotencyKey is the longest idempotency key accepted.
 	maxIdempotencyKey = 128
 	// completeTimeout bounds storing the answer of an idempotent request
@@ -157,13 +161,14 @@ const patternTestTransformationRules = "POST " + BasePath + "/buckets/{bucket}/t
 // validations of a policy, which change nothing and so have nothing to
 // keep an answer of (ADR-0032), and the test of a name against the name
 // transformations of a bucket, which changes nothing either (ADR-0044), nor
-// does that of the rules of every version or of a draft (ADR-0049).
+// does that of the rules of every version or of a draft (ADR-0049), nor the
+// count of what is under prefixes of a bucket (PLAN BC.2).
 // Each is carried out again whatever key it comes with, and nothing of it is
 // reserved.
 func keyIgnored(pattern string) bool {
 	switch pattern {
 	case patternUnlock, patternUpgrade, patternSendEmailShare, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy,
-		patternTestTransformations, patternTestTransformationRules:
+		patternTestTransformations, patternTestTransformationRules, patternCountUnderPrefixes:
 		return true
 	}
 	return false
@@ -195,9 +200,12 @@ type Observation struct {
 
 // Config lists what a Handler depends on.
 type Config struct {
-	Buckets  *app.BucketService
-	Objects  *app.ObjectService
-	Search   *app.SearchService
+	Buckets *app.BucketService
+	Objects *app.ObjectService
+	Search  *app.SearchService
+	// Counts counts the objects and sub-buckets under prefixes of a bucket
+	// (PLAN BC.2). Nil answers its operation 501.
+	Counts   *app.PrefixCountService
 	IAM      *app.IAMService
 	Sessions *app.SessionService
 	Cluster  *app.ClusterService
@@ -506,7 +514,11 @@ func (h *Handler) pipeline(next http.Handler) http.Handler {
 					return
 				}
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+			limit := int64(maxJSONBody)
+			if r.Pattern == patternCountUnderPrefixes {
+				limit = maxCountsBody
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			_, required := requiredFields()[r.Pattern]
 			_, policy := policyFields()[r.Pattern]
 			if required || policy {

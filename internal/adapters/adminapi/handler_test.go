@@ -330,7 +330,13 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	}
 	f.index = &heldIndex{ObjectIndex: meta}
 	f.policies = &slowPolicies{next: meta, clock: f.clock}
-	search, err := app.NewSearchService(app.SearchServiceConfig{Buckets: meta, Index: f.index, Policies: f.policies, Authz: authz, Clock: f.clock, Logger: logger})
+	search, err := app.NewSearchService(app.SearchServiceConfig{
+		Buckets: meta, Index: f.index, Policies: f.policies, SubBuckets: meta, Authz: authz, Clock: f.clock, Logger: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := app.NewPrefixCountService(app.PrefixCountServiceConfig{Buckets: meta, Index: meta, SubBuckets: meta, Authz: authz, Auditor: f.auditor, Clock: f.clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +395,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		// The catalogue of tags carries its audit record to the trail, as
 		// targets do.
 		TagDefinitions: app.NewTagDefinitionService(app.TagDefinitionServiceConfig{Store: meta, Authz: authz, Auditor: f.auditor, Clock: f.clock}),
-		Buckets:        app.NewBucketService(meta, authz, f.clock).WithAuditor(f.auditor).WithDetails(meta, meta).WithUndo(meta, meta, logger), Objects: objects, Search: search, IAM: f.iam,
+		Buckets:        app.NewBucketService(meta, authz, f.clock).WithAuditor(f.auditor).WithDetails(meta, meta).WithUndo(meta, meta, logger), Objects: objects, Search: search, Counts: counts, IAM: f.iam,
 		Sessions: sessions, Cluster: clusterService, Settings: settings, Idempotency: app.NewIdempotencyService(f.watched, kms, f.clock, rand.Reader).WithAuthorizer(authz).WithHasher(f.concealer),
 		Identities: f.identities, Clock: f.clock, Logger: logger,
 		SpecYAML: openapi.AdminYAML(), SpecJSON: openapi.AdminJSON(), Build: testBuild,

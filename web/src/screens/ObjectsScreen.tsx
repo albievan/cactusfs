@@ -8,8 +8,10 @@ import {
   type ObjectAccessSummary,
   type ObjectList,
   type ObjectMetadata,
+  type PrefixCount,
   type RequiredTag,
   type SearchResults,
+  type SubBucketSummary,
 } from '../api/client';
 import { useDeleting, useDeletionList, useDeletions } from '../deletions/context';
 import { doneOf, outcomeOf, progressLineOf, totalOf } from '../deletions/state';
@@ -22,6 +24,22 @@ import { EmailShareDialog } from '../ui/EmailShareDialog';
 import { formatBytes, formatTime } from '../ui/format';
 import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
+import {
+  boundsOf,
+  MOST_ROWS_CHOSEN,
+  pageCountOf,
+  pageOfRow,
+  pageShownOf,
+  sortsAfter,
+  readRowsPerPage,
+  readsMoreObjects,
+  rememberRowsPerPage,
+  ROWS_CHOICES,
+  rowsChoiceOf,
+  useObjectPages,
+  type RowsPerPage,
+} from '../ui/objectPages';
+import { countHint, countLabel, usePrefixCounts } from '../ui/prefixCounts';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { reasonOf } from '../ui/reason';
 import {
@@ -54,6 +72,12 @@ interface ObjectsScreenProps {
   bucket: string;
   /** The prefix to list; empty for the top of the bucket. */
   prefix: string;
+  /**
+   * The key of an object of the level whose details are shown once it is
+   * found among the rows (`open=` in the address, PLAN BB.4): the page that
+   * holds it is turned to.
+   */
+  open?: string;
   /**
    * Whether the session was signed in to with a password, as the API says:
    * only then is "Delete all" offered, which asks for it again.
@@ -112,6 +136,9 @@ function columnsOf(withAccess: boolean): readonly Column[] {
     { label: 'Name', className: 'grid-name' },
     { label: 'Size' },
     { label: 'Last modified' },
+    // How many objects and sub-buckets each row holds (PLAN BC.3).
+    { label: 'Objects', className: 'grid-number' },
+    { label: 'Sub-buckets', className: 'grid-number' },
     ...(withAccess ? ACCESS_COLUMNS : []),
     { label: 'Actions' },
   ];
@@ -154,12 +181,22 @@ function subBucketsNote(error: unknown): string {
   return `The sub-buckets here could not be read (${reasonOf(error, 'the request failed')}): the folders are those the objects are under.`;
 }
 
-/** What the Objects table shows: a page of the folder, or of what a search found. */
+/** What a search shows in the Objects table: a page of what it found. */
 interface Shown {
   page: ObjectList;
-  /** The search, when the page is what it found. */
-  found?: SearchResults;
+  /** The search the page is of. */
+  found: SearchResults;
 }
+
+/**
+ * A row of the Objects table of a level (PLAN BA.2): the sub-buckets come
+ * first, then the plain folders, then the objects, and the table shows a
+ * page of them at a time.
+ */
+type Row =
+  | { kind: 'sub-bucket'; sub: SubBucketSummary; path: string }
+  | { kind: 'folder'; prefix: string }
+  | { kind: 'object'; object: ObjectSummary };
 
 /** The objects a search found, as a page of the table: no folders, no access columns. */
 function pageOfSearch(found: SearchResults): ObjectList {
@@ -191,10 +228,14 @@ function pageOfSearch(found: SearchResults): ObjectList {
  * Above it all, the details of the bucket, read again when an upload into
  * it or a deletion of its objects is over.
  */
-export function ObjectsScreen({ bucket, prefix, passwordSession = false }: ObjectsScreenProps) {
-  // The continuation tokens of the pages before this one and of this one; the
-  // first page has none.
+export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession = false }: ObjectsScreenProps) {
+  // The continuation tokens of the pages of a search before this one and of
+  // this one; the first page has none. A search keeps its own pages.
   const [tokens, setTokens] = useState<string[]>([]);
+  // The page of rows of the level shown, from 0, and how many rows a page
+  // has, as this browser keeps it (PLAN BA.2).
+  const [viewPage, setViewPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState<RowsPerPage>(readRowsPerPage);
   const token = tokens.at(-1);
   // What is typed into the search field, and the search shown - null while
   // the folder is listed (PLAN AH.4).
@@ -210,35 +251,38 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // A search nobody waits for any more is given up: the API runs one search
   // at a time for a caller.
   const load = useCallback(
-    async (signal: AbortSignal): Promise<Shown> => {
-      if (sought !== null) {
-        const found = await searchPage(
-          { q: sought, bucket, prefix: prefix === '' ? undefined : prefix, continuation: token },
-          signal,
-        );
-        return { page: pageOfSearch(found), found };
+    async (signal: AbortSignal): Promise<Shown | undefined> => {
+      if (sought === null) {
+        return undefined;
       }
-      const page = await unwrap(
-        api.GET('/buckets/{bucket}/objects', {
-          params: {
-            path: { bucket },
-            query: {
-              prefix: prefix === '' ? undefined : prefix,
-              delimiter: DELIMITER,
-              continuation_token: token,
-              // Who uploaded each object and how often it was downloaded,
-              // with the listing: the API says whether the caller may see it.
-              access: true,
-            },
-          },
-          signal,
-        }),
+      const found = await searchPage(
+        { q: sought, bucket, prefix: prefix === '' ? undefined : prefix, continuation: token },
+        signal,
       );
-      return { page };
+      return { page: pageOfSearch(found), found };
     },
     [bucket, prefix, token, sought],
   );
-  const listing = useLoad(load);
+  const search = useLoad(load);
+  // The objects and folders of the level, read 1000 a request as far as the
+  // page shown needs (PLAN BA.2); nothing while a search is shown.
+  const objectPages = useObjectPages(bucket, prefix, sought === null);
+  const { reload: reloadSearch } = search;
+  const { reload: reloadObjects } = objectPages;
+  // How many times the list was read again: the counts of its rows are
+  // asked for again with it (PLAN BC.3).
+  const [countsRound, setCountsRound] = useState(0);
+  // Reads the list shown again: the objects from their first page, or the search.
+  const reload = useCallback(() => {
+    reloadSearch();
+    reloadObjects();
+    setCountsRound((round) => round + 1);
+  }, [reloadSearch, reloadObjects]);
+  const listing = {
+    error: sought === null ? objectPages.error : search.error,
+    loading: sought === null ? objectPages.loading : search.loading,
+    reload,
+  };
   // The sub-buckets of this level, empty or not (PLAN AO.1): at the top of
   // the bucket those of the first level, under `a/` those inside `a`. Who is
   // shown which is the API's to say; a level that cannot be a sub-bucket is
@@ -330,9 +374,11 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // The sub-buckets ticked (PLAN Goal AW), by their paths: deleted with
   // everything in them, and then removed.
   const [chosenSubs, setChosenSubs] = useState<string[]>([]);
+  // The plain folders ticked (PLAN BA.1), by their prefixes: every object
+  // under them deleted; no sub-bucket removed.
+  const [chosenFolders, setChosenFolders] = useState<string[]>([]);
 
   const several = files.length > 1;
-  const { reload } = listing;
   // The files the API would refuse as larger than the session's upload limit
   // (or 5 GiB), said before anything is sent, and not sent (PLAN AM.7). The
   // API decides every upload; this only spares a request it would refuse.
@@ -456,6 +502,10 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
         setChosenSubs((left) => (asked === 'all' ? [] : left.filter((path) => !asked.includes(path))));
         reloadSubBuckets.current();
       }
+      const folders = event.folders;
+      if (folders !== undefined) {
+        setChosenFolders((left) => left.filter((folder) => !folders.includes(folder)));
+      }
       const gone = event.keys;
       if (gone !== undefined) {
         setChosen((left) => left.filter((k) => !gone.includes(k)));
@@ -510,7 +560,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
         );
         forget(objectKey);
         setChosen((left) => left.filter((k) => k !== objectKey));
-        listing.reload();
+        reload();
       },
       { done: `Deleted ${objectKey} from ${bucket}`, failed: `${objectKey} was not deleted from ${bucket}` },
     );
@@ -519,12 +569,29 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // Another page is another choice: what was ticked on the page left behind
   // is not carried along, where nobody can see it. Nor are the details that
   // were open on it.
-  const turnTo = (pages: string[]) => {
+  const leavePage = () => {
     setChosen([]);
     setChosenSubs([]);
+    setChosenFolders([]);
     setOpen([]);
     setKnown(new Map());
+  };
+  // A page of a search, by the tokens of the pages before it.
+  const turnTo = (pages: string[]) => {
+    leavePage();
     setTokens(pages);
+  };
+  // A page of rows of the level (PLAN BA.2).
+  const turnView = (page: number) => {
+    leavePage();
+    setViewPage(page);
+  };
+  // Another size of page: from the first page, and kept in this browser.
+  const chooseRows = (rows: RowsPerPage) => {
+    leavePage();
+    setViewPage(0);
+    setRowsPerPage(rows);
+    rememberRowsPerPage(rows);
   };
 
   const choose = (objectKey: string, on: boolean) => {
@@ -536,12 +603,16 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
   // several at once through the console's deletions. A refusal is counted
   // with its reason and the others go on. It goes on when another screen is
   // shown, and how it ended is said as a notice, here or not.
-  const removeChosen = (keys: string[], subs: string[]) => {
-    deletions.deleteKeys(bucket, keys, subs);
+  const removeChosen = (keys: string[], subs: string[], folders: string[]) => {
+    deletions.deleteKeys(bucket, keys, subs, folders);
   };
 
   const chooseSub = (path: string, on: boolean) => {
     setChosenSubs((paths) => (on ? [...paths.filter((p) => p !== path), path] : paths.filter((p) => p !== path)));
+  };
+
+  const chooseFolder = (folder: string, on: boolean) => {
+    setChosenFolders((folders) => (on ? [...folders.filter((f) => f !== folder), folder] : folders.filter((f) => f !== folder)));
   };
 
   const toggleDetails = useCallback((objectKey: string) => {
@@ -558,62 +629,224 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
 
   // While a search is shown, only what it found is: never the folder's rows
   // of before it, while it runs or after it failed.
-  const shown = searchRefused || (sought !== null && listing.data?.found === undefined) ? undefined : listing.data;
-  const page = shown?.page;
-  const found = shown?.found;
-  const searchPending = sought !== null && shown === undefined && listing.error === null;
+  const searchShown = sought === null || searchRefused ? undefined : search.data;
+  const found = searchShown?.found;
+  const searchPending = sought !== null && searchShown === undefined && search.error === null;
+  // The level as far as it is read (PLAN BA.2), while no search is shown.
+  const read = sought === null ? objectPages.read : undefined;
+  const { readMore: readMoreObjects } = objectPages;
+  // The objects listed: of the level, or of the page of a search.
+  const listedObjects = sought === null ? read?.objects : searchShown?.page.objects;
+  // Whether there is a listing to show at all, of the level or of a search.
+  const listedKnown = listedObjects !== undefined;
+  // The token of the next page of a search, where one follows.
+  const nextToken = searchShown?.page.truncated === true ? searchShown.page.next_continuation_token : undefined;
   // When the list was read again: the details of an object that is still in
   // it stay open, those of one that is gone close - and stay closed should a
   // key of that name come back.
-  const [listed, setListed] = useState(page);
-  if (page !== listed) {
-    setListed(page);
-    const there = new Set(page?.objects.map((object) => object.key) ?? []);
+  const [listed, setListed] = useState(listedObjects);
+  if (listedObjects !== listed) {
+    setListed(listedObjects);
+    const there = new Set(listedObjects?.map((object) => object.key) ?? []);
     setOpen((keys) => keys.filter((k) => there.has(k)));
     setKnown((old) => new Map([...old].filter(([k]) => there.has(k))));
   }
-  const nextToken = page?.truncated === true ? page.next_continuation_token : undefined;
-  const empty = page !== undefined && page.objects.length === 0 && page.common_prefixes.length === 0;
+  const objectsComplete = read !== undefined && read.next === undefined;
+  const empty = objectsComplete && read.objects.length === 0 && read.prefixes.length === 0;
   // The sub-buckets of the level are listed above its folders and objects,
-  // on the first page of the folder and not while a search is shown (PLAN
-  // AO.1). A folder that is one of them is listed as it, once - on every
-  // page, so that the level names it once.
-  const withSubBuckets = sought === null && tokens.length === 0;
+  // and not while a search is shown (PLAN AO.1). A folder that is one of
+  // them is listed as it, once.
+  const withSubBuckets = sought === null;
   // What the last read said: none while it failed - the rows of an earlier
   // read may be of sub-buckets that are gone - and the folders then are
   // those the listing has.
   const subBucketsRead = subBuckets.error === null ? (subBuckets.items ?? []) : [];
   const subBucketPrefixes = new Set(subBucketsRead.map((sub) => `${pathOf(sub)}${DELIMITER}`));
   const subBucketRows = withSubBuckets ? subBucketsRead : [];
-  const folders = page?.common_prefixes.filter((commonPrefix) => !subBucketPrefixes.has(commonPrefix)) ?? [];
-  // Whether the table would have no row: a page whose only folders are
-  // sub-buckets listed on the first page shows nothing on a later one.
-  const nothingShown =
-    (page === undefined || (page.objects.length === 0 && folders.length === 0)) && subBucketRows.length === 0;
+  const folders = sought === null ? (read?.prefixes ?? []).filter((commonPrefix) => !subBucketPrefixes.has(commonPrefix)) : [];
+  // Every row of the level, in the order they are shown: sub-buckets, then
+  // folders, then objects (PLAN BA.2).
+  const rows: Row[] = [
+    ...subBucketRows.map((sub): Row => ({ kind: 'sub-bucket', sub, path: pathOf(sub) })),
+    ...folders.map((commonPrefix): Row => ({ kind: 'folder', prefix: commonPrefix })),
+    ...(listedObjects ?? []).map((object): Row => ({ kind: 'object', object })),
+  ];
   const subBucketsFailed =
     withSubBuckets && subBuckets.error !== null && !noSubBucketsHere(subBuckets.error) ? subBuckets.error : null;
   const subBucketsPending = withSubBuckets && level !== undefined && subBuckets.loading;
+  // Whether sub-buckets of the level are still on their way by themselves:
+  // they fill the first rows, so objects are read on only once they are in.
+  const subBucketsComing =
+    withSubBuckets &&
+    level !== undefined &&
+    subBuckets.error === null &&
+    (subBuckets.items === undefined || subBuckets.loadingMore || readOn);
+  // Whether every row of the level is read: then the pages are counted.
+  const allRead = objectsComplete && !subBucketsComing && !(subBuckets.error === null && subBuckets.more);
+  // The object the address names (PLAN BB.4) is looked for among the rows,
+  // read on as far as it takes, until it is found - its page is turned to
+  // and its details open - or it is known not to be there: every object is
+  // read, or the last one read comes after it (a listing is in key order),
+  // and that is said. The sub-buckets come first: it is placed once they
+  // are in.
+  const [seeking, setSeeking] = useState(openKey);
+  const [missing, setMissing] = useState<string | undefined>(undefined);
+  if (seeking !== undefined && sought === null && !subBucketsComing) {
+    const at = rows.findIndex((row) => row.kind === 'object' && row.object.key === seeking);
+    const lastRead = read?.objects.at(-1)?.key;
+    if (at >= 0) {
+      setSeeking(undefined);
+      setViewPage(pageOfRow(at, rowsPerPage));
+      setOpen([seeking]);
+    } else if (objectPages.error !== null) {
+      setSeeking(undefined);
+    } else if (objectsComplete || (lastRead !== undefined && sortsAfter(lastRead, seeking))) {
+      setSeeking(undefined);
+      setMissing(seeking);
+    }
+  }
+  // The page of rows shown. A search shows the page it found whole.
+  const viewRows: RowsPerPage = sought === null ? rowsPerPage : 'all';
+  const shownPage = pageShownOf(viewPage, rows.length, viewRows, allRead);
+  const { start, end } = boundsOf(shownPage, viewRows);
+  const pageRows = rows.slice(start, end);
+  const pageCount = pageCountOf(rows.length, viewRows);
+  const hasNextView = viewRows !== 'all' && (rows.length > end || (sought === null && read !== undefined && !objectsComplete));
+  // The objects are read on, 1000 a request, only as far as the page shown needs.
+  const wantsMore =
+    sought === null &&
+    readsMoreObjects({
+      rows: rows.length,
+      end,
+      more: read?.next !== undefined,
+      reading: objectPages.loading || objectPages.readingMore,
+      failed: objectPages.error !== null,
+      subBucketsComing,
+      seeking: seeking !== undefined,
+    });
+  useEffect(() => {
+    if (wantsMore) {
+      readMoreObjects();
+    }
+  }, [wantsMore, readMoreObjects]);
+  // How many objects and sub-buckets are under the sub-buckets and folders
+  // of the page shown, asked for once the page is in - all of them in one
+  // request - and under the level itself, all of it, for the total
+  // (PLAN BC.3). Both are asked for again when the list is.
+  const pageSettled =
+    sought === null && !subBucketsComing && !objectPages.loading && !objectPages.readingMore && !wantsMore;
+  const countedPrefixes = pageRows.flatMap((row) =>
+    row.kind === 'sub-bucket' ? [`${row.path}${DELIMITER}`] : row.kind === 'folder' ? [row.prefix] : [],
+  );
+  const { counts: rowCounts, reload: reloadRowCounts } = usePrefixCounts(bucket, countedPrefixes, pageSettled);
+  const { counts: levelCounts, reload: reloadLevelCounts } = usePrefixCounts(bucket, [prefix], sought === null);
+  useEffect(() => {
+    if (countsRound > 0) {
+      reloadRowCounts();
+      reloadLevelCounts();
+    }
+  }, [countsRound, reloadRowCounts, reloadLevelCounts]);
+  const levelCount = sought === null ? levelCounts?.get(prefix) : undefined;
+  // "Load more sub-buckets" stays where the sub-buckets end: on the page that holds their end.
+  const subBucketsEnd = subBucketRows.length;
+  const withMoreSubBuckets =
+    withSubBuckets && subBuckets.error === null && subBucketsEnd <= end && (subBucketsEnd > start || start === 0);
+  // Whether the table would have no row.
+  const nothingShown = pageRows.length === 0 && !(withMoreSubBuckets && (subBuckets.more || subBuckets.moreError !== null));
+  const nothingHere =
+    sought === null && empty && rows.length === 0 && objectPages.error === null && !subBucketsPending;
   // Whether the bucket holds nothing to delete, as far as is known: its usage
   // counted no object to the end, or the top of it lists nothing.
   const bucketEmpty =
     (facts.usage.data?.complete === true && facts.usage.data.object_count === 0) || (prefix === '' && empty);
   // Everything under the prefix is no choice made from what a search found.
-  const withDeleteAll = passwordSession && page !== undefined && !bucketEmpty && sought === null;
-  const pageKeys = page?.objects.map((object) => object.key) ?? [];
-  // Only what is still on the page counts as chosen.
-  const selected = chosen.filter((k) => pageKeys.includes(k));
-  const subPaths = subBucketRows.map(pathOf);
-  const selectedSubs = chosenSubs.filter((path) => subPaths.includes(path));
-  const choices = pageKeys.length + subPaths.length;
-  const selectedCount = selected.length + selectedSubs.length;
-  // "Select all on this page" ticks the objects; a sub-bucket, deleted
-  // with everything in it, is ticked one at a time (PLAN Goal AW).
-  const allChosen = pageKeys.length > 0 && selected.length === pageKeys.length;
+  const withDeleteAll = passwordSession && read !== undefined && !bucketEmpty && sought === null;
+  const pageKeys = pageRows.flatMap((row) => (row.kind === 'object' ? [row.object.key] : []));
+  const pageSubs = pageRows.flatMap((row) => (row.kind === 'sub-bucket' ? [row.path] : []));
+  const pageFolders = pageRows.flatMap((row) => (row.kind === 'folder' ? [row.prefix] : []));
+  // Only what is still on the page shown counts as chosen.
+  const keysHere = new Set(pageKeys);
+  const subsHere = new Set(pageSubs);
+  const foldersHere = new Set(pageFolders);
+  const selected = chosen.filter((k) => keysHere.has(k));
+  const selectedSubs = chosenSubs.filter((path) => subsHere.has(path));
+  const selectedFolders = chosenFolders.filter((folder) => foldersHere.has(folder));
+  const selectedKeys = new Set(selected);
+  const selectedSubPaths = new Set(selectedSubs);
+  const selectedFolderPrefixes = new Set(selectedFolders);
+  const choices = pageRows.length;
+  const selectedCount = selected.length + selectedSubs.length + selectedFolders.length;
+  // "Select all on this page" ticks every row of the page shown - sub-buckets,
+  // folders and objects - and unticks them all again (PLAN BA.1).
+  const allChosen = choices > 0 && selectedCount === choices;
+  const someChosen = selectedCount > 0 && !allChosen;
   // Whether the listing says who uploaded its objects and how often they were
   // downloaded. Whether the caller may see that is for the API to decide:
   // without it the columns are not there at all.
-  const withAccess = page?.access_included === true;
+  const withAccess = sought === null ? read?.accessIncluded === true : searchShown?.page.access_included === true;
   const columns = columnsOf(withAccess);
+
+  // Where "Load more sub-buckets" goes among the rows of the page: where the sub-buckets end.
+  const moreAt = Math.min(Math.max(subBucketsEnd - start, 0), pageRows.length);
+  // The row of the table of one row of the level; `index` is its place on the page.
+  const rowOf = (row: Row, index: number) => {
+    if (row.kind === 'sub-bucket') {
+      return (
+        <SubBucketRow
+          key={`sub-bucket ${row.path}`}
+          bucket={bucket}
+          path={row.path}
+          name={row.sub.name}
+          withAccess={withAccess}
+          count={rowCounts?.get(`${row.path}${DELIMITER}`)}
+          chosen={selectedSubPaths.has(row.path)}
+          onChoose={chooseSub}
+        />
+      );
+    }
+    if (row.kind === 'folder') {
+      return (
+        <FolderRow
+          key={`prefix ${row.prefix}`}
+          bucket={bucket}
+          commonPrefix={row.prefix}
+          name={row.prefix.slice(prefix.length)}
+          withAccess={withAccess}
+          count={rowCounts?.get(row.prefix)}
+          chosen={selectedFolderPrefixes.has(row.prefix)}
+          onChoose={chooseFolder}
+        />
+      );
+    }
+    const { object } = row;
+    return (
+      <ObjectRow
+        key={`object ${object.key}`}
+        bucket={bucket}
+        object={object}
+        name={object.key.slice(prefix.length)}
+        regionId={`${detailsId}-details-${String(index)}`}
+        columns={columns.length}
+        withAccess={withAccess}
+        chosen={selectedKeys.has(object.key)}
+        open={open.includes(object.key)}
+        known={known.get(object.key)}
+        busy={action.busy}
+        onChoose={choose}
+        onToggle={toggleDetails}
+        onClose={closeDetails}
+        onKnown={remember}
+        onRemove={remove}
+        onEmail={
+          sharing?.enabled === true
+            ? (objectKey, name, size) => {
+                setEmailing({ key: objectKey, name, size });
+              }
+            : undefined
+        }
+      />
+    );
+  };
 
   return (
     <SubBucketsChanged.Provider value={subBuckets.reload}>
@@ -703,7 +936,7 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             }
             turnTo([]);
             if (q === sought) {
-              listing.reload();
+              reloadSearch();
             }
             setSought(q);
           }}
@@ -752,17 +985,17 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
         {searchRefused ? <ProblemNotice error={listing.error} /> : null}
         {found === undefined ? null : (
           <p className="search-figures" role="status">
-            {page === undefined || page.objects.length === 0
+            {searchShown === undefined || searchShown.page.objects.length === 0
               ? found.complete
                 ? 'Nothing found.'
                 : 'Nothing found on this page; Next page searches on.'
-              : `${page.objects.length.toLocaleString('en')} found on this page${found.complete ? '' : '; Next page searches on'}.`}{' '}
+              : `${searchShown.page.objects.length.toLocaleString('en')} found on this page${found.complete ? '' : '; Next page searches on'}.`}{' '}
             Examined {found.examined.toLocaleString('en')} {found.examined === 1 ? 'key' : 'keys'}, reading the search as{' '}
             {READ_AS[found.match]}.
           </p>
         )}
-        {listing.loading || searchPending ? <Loading /> : null}
-        {listing.error !== null && page !== undefined && !searchRefused ? (
+        {listing.loading || searchPending || (sought === null && objectPages.readingMore) ? <Loading /> : null}
+        {listing.error !== null && listedKnown && !searchRefused ? (
           <p className="list-stale" role="status">
             The list could not be read again: what is shown is the last one that could.{' '}
             <button type="button" className="btn btn-outline-secondary btn-sm" onClick={listing.reload} title="Read the list of objects again">
@@ -770,11 +1003,15 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
             </button>
           </p>
         ) : null}
-        {page !== undefined && nothingShown && listing.error === null && sought === null && !subBucketsPending ? (
-          <p>There is nothing here.</p>
+        {missing !== undefined && sought === null ? (
+          <p className="list-stale" role="status">
+            {missing.slice(prefix.length)} is not in this folder: it may have been deleted, or moved, since it was
+            found.
+          </p>
         ) : null}
+        {nothingHere ? <p>There is nothing here.</p> : null}
         {subBucketsFailed === null ? null : <p className="form-hint">{subBucketsNote(subBucketsFailed)}</p>}
-        {listingRefused && page === undefined ? (
+        {listingRefused && !listedKnown ? (
           <p role="status">You may not list the objects of this bucket. You can still upload, and make a sub-bucket, where you are allowed to.</p>
         ) : null}
         <BucketDeletions
@@ -782,33 +1019,31 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
           focusId={focusDeletion}
           onFocused={focused}
         />
-        {page !== undefined && (choices > 0 || withDeleteAll) ? (
+        {listedKnown && (choices > 0 || withDeleteAll) ? (
           <div className="toolbar">
             {choices > 0 ? (
               <>
-                <label className="check">
-                  <input
-                    className="form-check-input"
-                    type="checkbox"
-                    checked={allChosen}
-                    disabled={pageKeys.length === 0}
-                    onChange={(event) => {
-                      setChosen(event.target.checked ? pageKeys : []);
-                    }}
-                  />
-                  <span>Select all on this page</span>
-                </label>
+                <SelectAll
+                  checked={allChosen}
+                  mixed={someChosen}
+                  onChange={(on) => {
+                    setChosen(on ? pageKeys : []);
+                    setChosenSubs(on ? pageSubs : []);
+                    setChosenFolders(on ? pageFolders : []);
+                  }}
+                />
                 <span className="toolbar-count" aria-live="polite">
                   {selectedCount} selected
                 </span>
                 <DeleteSelected
-                  question={deleteQuestionOf(selected.length, selectedSubs.length)}
+                  question={deleteQuestionOf(selected.length, selectedSubs.length, selectedFolders.length)}
                   subBuckets={selectedSubs.length}
+                  folders={selectedFolders.length}
                   disabled={action.busy || deleting || checkingPassword || selectedCount === 0}
                   busy={action.busy || deleting}
                   onChecking={setCheckingPassword}
                   onConfirmed={() => {
-                    removeChosen(selected, selectedSubs);
+                    removeChosen(selected, selectedSubs, selectedFolders);
                   }}
                 />
               </>
@@ -841,106 +1076,92 @@ export function ObjectsScreen({ bucket, prefix, passwordSession = false }: Objec
                 </tr>
               </thead>
               <tbody>
-                {subBucketRows.map((sub) => (
-                  <SubBucketRow
-                    key={`sub-bucket ${pathOf(sub)}`}
-                    bucket={bucket}
-                    path={pathOf(sub)}
-                    name={sub.name}
-                    withAccess={withAccess}
-                    chosen={selectedSubs.includes(pathOf(sub))}
-                    onChoose={chooseSub}
-                  />
-                ))}
-                {withSubBuckets && subBuckets.error === null ? <MoreSubBuckets pages={subBuckets} columns={columns.length} /> : null}
-                {folders.map((commonPrefix) => (
-                  <tr key={`prefix ${commonPrefix}`}>
-                    <td className="grid-check" />
-                    <td data-label="Name">
-                      <a
-                        className="btn btn-link-row"
-                        href={routeHref(['buckets', bucket], { prefix: commonPrefix })}
-                        title="Open this folder"
-                      >
-                        <i className="bi bi-folder" aria-hidden="true" />
-                        {commonPrefix.slice(prefix.length)}
-                      </a>
-                    </td>
-                    <td data-label="Size">-</td>
-                    <td data-label="Last modified">-</td>
-                    {withAccess ? <AccessCells access={undefined} /> : null}
-                    <td data-label="Actions">-</td>
-                  </tr>
-                ))}
-                {page?.objects.map((object, index) => (
-                  <ObjectRow
-                    key={`object ${object.key}`}
-                    bucket={bucket}
-                    object={object}
-                    name={object.key.slice(prefix.length)}
-                    regionId={`${detailsId}-details-${String(index)}`}
-                    columns={columns.length}
-                    withAccess={withAccess}
-                    chosen={selected.includes(object.key)}
-                    open={open.includes(object.key)}
-                    known={known.get(object.key)}
-                    busy={action.busy}
-                    onChoose={choose}
-                    onToggle={toggleDetails}
-                    onClose={closeDetails}
-                    onKnown={remember}
-                    onRemove={remove}
-                    onEmail={
-                      sharing?.enabled === true
-                        ? (objectKey, name, size) => {
-                            setEmailing({ key: objectKey, name, size });
-                          }
-                        : undefined
-                    }
-                  />
-                ))}
+                {pageRows.slice(0, moreAt).map((row, index) => rowOf(row, index))}
+                {withMoreSubBuckets ? <MoreSubBuckets pages={subBuckets} columns={columns.length} /> : null}
+                {pageRows.slice(moreAt).map((row, index) => rowOf(row, moreAt + index))}
               </tbody>
+              {sought === null ? <LevelTotal count={levelCount} withAccess={withAccess} /> : null}
             </table>
           </div>
         ) : null}
-        <div className="pager">
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={tokens.length === 0}
-            onClick={() => {
-              turnTo([]);
-            }}
-            title="Go to the first page"
-          >
-            <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">First page</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={tokens.length === 0}
-            onClick={() => {
-              turnTo(tokens.slice(0, -1));
-            }}
-            title="Go to the page before"
-          >
-            <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Previous page</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline-secondary"
-            disabled={nextToken === undefined}
-            onClick={() => {
-              if (nextToken !== undefined) {
-                turnTo([...tokens, nextToken]);
-              }
-            }}
-            title="Go to the next page"
-          >
-            <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Next page</span>
-          </button>
-          <span>Page {tokens.length + 1}</span>
-        </div>
+        {sought === null ? (
+          <div className="pager">
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={shownPage === 0}
+              onClick={() => {
+                turnView(0);
+              }}
+              title="Go to the first page"
+            >
+              <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">First page</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={shownPage === 0}
+              onClick={() => {
+                turnView(shownPage - 1);
+              }}
+              title="Go to the page before"
+            >
+              <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Previous page</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={!hasNextView}
+              onClick={() => {
+                turnView(shownPage + 1);
+              }}
+              title="Go to the next page"
+            >
+              <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Next page</span>
+            </button>
+            <span>{allRead ? `Page ${String(shownPage + 1)} of ${String(pageCount)}` : `Page ${String(shownPage + 1)}`}</span>
+            <RowsChoice rows={rowsPerPage} onChoose={chooseRows} />
+          </div>
+        ) : (
+          <div className="pager">
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={tokens.length === 0}
+              onClick={() => {
+                turnTo([]);
+              }}
+              title="Go to the first page"
+            >
+              <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">First page</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={tokens.length === 0}
+              onClick={() => {
+                turnTo(tokens.slice(0, -1));
+              }}
+              title="Go to the page before"
+            >
+              <i className="bi bi-chevron-left" aria-hidden="true" /> <span className="btn-text">Previous page</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={nextToken === undefined}
+              onClick={() => {
+                if (nextToken !== undefined) {
+                  turnTo([...tokens, nextToken]);
+                }
+              }}
+              title="Go to the next page"
+            >
+              <i className="bi bi-chevron-right" aria-hidden="true" /> <span className="btn-text">Next page</span>
+            </button>
+            <span>Page {tokens.length + 1}</span>
+          </div>
+        )}
       </section>
       {emailing !== null && sharing !== undefined ? (
         <EmailShareDialog
@@ -1268,6 +1489,13 @@ function ObjectRow({
         </td>
         <td data-label="Size">{formatBytes(object.size)}</td>
         <td data-label="Last modified">{formatTime(object.last_modified)}</td>
+        {/* An object is one object, and holds no sub-bucket (PLAN BC.3). */}
+        <td data-label="Objects" className="grid-number">
+          1
+        </td>
+        <td data-label="Sub-buckets" className="grid-number">
+          0
+        </td>
         {withAccess ? <AccessCells access={object.access} /> : null}
         <td data-label="Actions">
           <span className="d-flex flex-wrap gap-2">
@@ -1610,19 +1838,181 @@ function ObjectAccessFacts({ bucket, objectKey }: { bucket: string; objectKey: s
 
 /**
  * The question of "Delete selected": "Delete 3 objects?", "Delete 2
- * sub-buckets with everything in them?", or both (PLAN Goal AW).
+ * sub-buckets with everything in them?", "Delete 4 folders with everything
+ * in them?", or several of them (PLAN Goal AW, BA.1). The folders are named
+ * before the sub-buckets, whose words end the question.
  */
-export function deleteQuestionOf(objects: number, subBuckets: number): string {
+export function deleteQuestionOf(objects: number, subBuckets: number, folders = 0): string {
   const parts: string[] = [];
-  if (objects > 0 || subBuckets === 0) {
+  if (objects > 0 || (subBuckets === 0 && folders === 0)) {
     parts.push(`${String(objects)} ${objects === 1 ? 'object' : 'objects'}`);
+  }
+  if (folders > 0) {
+    parts.push(`${String(folders)} ${folders === 1 ? 'folder' : 'folders'} with everything in ${folders === 1 ? 'it' : 'them'}`);
   }
   if (subBuckets > 0) {
     parts.push(
       `${String(subBuckets)} ${subBuckets === 1 ? 'sub-bucket' : 'sub-buckets'} with everything in ${subBuckets === 1 ? 'it' : 'them'} - the sub-buckets inside included`,
     );
   }
-  return `Delete ${parts.join(' and ')}?`;
+  const last = parts.pop() ?? '';
+  return `Delete ${parts.length === 0 ? last : `${parts.join(', ')} and ${last}`}?`;
+}
+
+/**
+ * "Select all on this page" (PLAN BA.1): ticks every row of the page shown -
+ * sub-buckets, folders and objects - and, ticked again, unticks them all.
+ * Checked when every row is ticked, half-checked when some are.
+ */
+function SelectAll({ checked, mixed, onChange }: { checked: boolean; mixed: boolean; onChange: (on: boolean) => void }) {
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (box.current !== null) {
+      box.current.indeterminate = mixed;
+    }
+  }, [mixed]);
+  return (
+    <label className="check">
+      <input
+        ref={box}
+        className="form-check-input"
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => {
+          onChange(event.target.checked);
+        }}
+      />
+      <span>Select all on this page</span>
+    </label>
+  );
+}
+
+/** The value of the choice of a size of page that reveals the field of a number. */
+const ROWS_NUMBER = 'number';
+
+/**
+ * How many rows a page of the object browser has (PLAN BA.2): 50, 100,
+ * 300, 500, 700, a number typed - a whole number from 1 to 10,000, used only
+ * once it is one - or all of them.
+ */
+function RowsChoice({ rows, onChoose }: { rows: RowsPerPage; onChoose: (rows: RowsPerPage) => void }) {
+  const hintId = useId();
+  const preset = rows === 'all' ? 'all' : ROWS_CHOICES.includes(rows) ? String(rows) : ROWS_NUMBER;
+  const [typing, setTyping] = useState(preset === ROWS_NUMBER);
+  const [typed, setTyped] = useState(preset === ROWS_NUMBER ? String(rows) : '');
+  const wrong = typing && rowsChoiceOf(typed) === undefined;
+  return (
+    <span className="pager-rows">
+      <label>
+        <span>Rows a page</span>
+        <select
+          className="form-select form-select-sm"
+          value={typing ? ROWS_NUMBER : preset}
+          onChange={(event) => {
+            const value = event.target.value;
+            if (value === ROWS_NUMBER) {
+              setTyping(true);
+              setTyped(rows === 'all' ? '' : String(rows));
+              return;
+            }
+            setTyping(false);
+            onChoose(value === 'all' ? 'all' : Number(value));
+          }}
+        >
+          {ROWS_CHOICES.map((n) => (
+            <option key={n} value={String(n)}>
+              {n}
+            </option>
+          ))}
+          <option value={ROWS_NUMBER}>A number…</option>
+          <option value="all">All</option>
+        </select>
+      </label>
+      {typing ? (
+        <>
+          <label>
+            <span className="visually-hidden">Number of rows a page</span>
+            <input
+              className="form-control form-control-sm"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={MOST_ROWS_CHOSEN}
+              step={1}
+              value={typed}
+              aria-invalid={wrong}
+              aria-describedby={hintId}
+              onChange={(event) => {
+                const text = event.target.value;
+                setTyped(text);
+                const n = rowsChoiceOf(text);
+                if (n !== undefined && n !== rows) {
+                  onChoose(n);
+                }
+              }}
+            />
+          </label>
+          <span className="form-hint" id={hintId}>
+            {wrong
+              ? `A whole number from 1 to ${MOST_ROWS_CHOSEN.toLocaleString('en')}: the pages keep ${rows === 'all' ? 'every row' : `${rows.toLocaleString('en')} rows`} until then.`
+              : `A whole number from 1 to ${MOST_ROWS_CHOSEN.toLocaleString('en')}.`}
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
+}
+
+interface FolderRowProps {
+  /** The bucket it is a folder of. */
+  bucket: string;
+  /** Its whole prefix, as the listing has it: `a/b/`. */
+  commonPrefix: string;
+  /** Its name below the prefix shown: `b/`. */
+  name: string;
+  /** Whether the grid has the columns of who uploaded and downloaded. */
+  withAccess: boolean;
+  /** How many objects and sub-buckets are under it, once the API said (PLAN BC.3). */
+  count: PrefixCount | undefined;
+  /** Whether it is ticked. */
+  chosen: boolean;
+  /** Ticks it, or not, by its prefix. */
+  onChoose: (commonPrefix: string, on: boolean) => void;
+}
+
+/**
+ * The row of a plain folder of the level shown: a prefix objects are under
+ * that is no sub-bucket. Opening it walks into the prefix. Ticked (PLAN
+ * BA.1), "Delete selected" deletes every object under it; there is nothing
+ * to remove after them.
+ */
+function FolderRow({ bucket, commonPrefix, name, withAccess, count, chosen, onChoose }: FolderRowProps) {
+  return (
+    <tr className={chosen ? 'grid-chosen' : undefined}>
+      <td className="grid-check">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          aria-label={`Select folder ${name.endsWith(DELIMITER) ? name.slice(0, -DELIMITER.length) : name}`}
+          checked={chosen}
+          onChange={(event) => {
+            onChoose(commonPrefix, event.target.checked);
+          }}
+        />
+      </td>
+      <td data-label="Name">
+        <a className="btn btn-link-row" href={routeHref(['buckets', bucket], { prefix: commonPrefix })} title="Open this folder">
+          <i className="bi bi-folder" aria-hidden="true" />
+          {name}
+        </a>
+      </td>
+      <td data-label="Size">-</td>
+      <td data-label="Last modified">-</td>
+      <CountCells count={count} />
+      {withAccess ? <AccessCells access={undefined} /> : null}
+      <td data-label="Actions">-</td>
+    </tr>
+  );
 }
 
 interface SubBucketRowProps {
@@ -1634,6 +2024,8 @@ interface SubBucketRowProps {
   name: string;
   /** Whether the grid has the columns of who uploaded and downloaded. */
   withAccess: boolean;
+  /** How many objects and sub-buckets are in it, once the API said (PLAN BC.3). */
+  count: PrefixCount | undefined;
   /** Whether it is ticked. */
   chosen: boolean;
   /** Ticks it, or not, by its path. */
@@ -1647,7 +2039,7 @@ interface SubBucketRowProps {
  * Ticked, "Delete selected" deletes everything in it and then removes it,
  * with the sub-buckets inside it (PLAN Goal AW).
  */
-function SubBucketRow({ bucket, path, name, withAccess, chosen, onChoose }: SubBucketRowProps) {
+function SubBucketRow({ bucket, path, name, withAccess, count, chosen, onChoose }: SubBucketRowProps) {
   return (
     <tr className="grid-sub-bucket">
       <td className="grid-check">
@@ -1680,9 +2072,47 @@ function SubBucketRow({ bucket, path, name, withAccess, chosen, onChoose }: SubB
       </td>
       <td data-label="Size">-</td>
       <td data-label="Last modified">-</td>
+      <CountCells count={count} />
       {withAccess ? <AccessCells access={undefined} /> : null}
       <td data-label="Actions">-</td>
     </tr>
+  );
+}
+
+/**
+ * The cells of the Objects and the Sub-buckets columns of a sub-bucket or a
+ * folder (PLAN BC.3): "12", "1,000+" where not all could be counted, "-"
+ * where the caller may not list there, and nothing until the API said.
+ */
+function CountCells({ count }: { count: PrefixCount | undefined }) {
+  return (
+    <>
+      <td data-label="Objects" className="grid-number" title={countHint('objects', count)}>
+        {count === undefined ? '' : countLabel(count.objects, count.complete, count.refused === true)}
+      </td>
+      <td data-label="Sub-buckets" className="grid-number" title={countHint('sub-buckets', count)}>
+        {count === undefined ? '' : countLabel(count.sub_buckets, count.complete, count.refused === true)}
+      </td>
+    </>
+  );
+}
+
+/**
+ * The foot of the grid of a level (PLAN BC.3): how many objects and
+ * sub-buckets are under the level - all of it, not only the page shown -
+ * under the Objects and the Sub-buckets columns.
+ */
+function LevelTotal({ count, withAccess }: { count: PrefixCount | undefined; withAccess: boolean }) {
+  return (
+    <tfoot>
+      <tr className="grid-total">
+        <th scope="row" colSpan={4} className="grid-total-label">
+          Total in this level
+        </th>
+        <CountCells count={count} />
+        <td colSpan={withAccess ? ACCESS_COLUMNS.length + 1 : 1} />
+      </tr>
+    </tfoot>
   );
 }
 

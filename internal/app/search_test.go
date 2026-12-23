@@ -147,13 +147,17 @@ func (f *searchFixture) denials(ctx context.Context, t *testing.T) []audit.Recor
 	return denied
 }
 
-// found names results: "b:name" for a bucket, "o:bucket/key" for an object.
+// found names results: "b:name" for a bucket, "s:bucket/path" for a
+// sub-bucket, "o:bucket/key" for an object.
 func found(results []app.SearchResult) []string {
 	names := []string{}
 	for _, r := range results {
-		if r.Kind == app.SearchResultBucket {
+		switch r.Kind {
+		case app.SearchResultBucket:
 			names = append(names, "b:"+r.Bucket)
-		} else {
+		case app.SearchResultSubBucket:
+			names = append(names, "s:"+r.Bucket+"/"+r.Path)
+		default:
 			names = append(names, "o:"+r.Bucket+"/"+r.Key)
 		}
 	}
@@ -356,7 +360,7 @@ func TestSearchRefusesWhatIsNoSearch(t *testing.T) {
 		"a limit too large":                        {app.SearchInput{Query: "a", Limit: app.MaxSearchLimit + 1}, "limit"},
 		"a token that is none":                     {app.SearchInput{Query: "report", Continuation: "!!not base64!!"}, "continuation"},
 		"a token that is not JSON":                 {app.SearchInput{Query: "report", Continuation: raw("report")}, "continuation"},
-		"a token of another version":               {app.SearchInput{Query: "report", Continuation: raw(`{"v":2,"q":"` + hash + `","b":"alpha","k":"","n":true}`)}, "version"},
+		"a token of another version":               {app.SearchInput{Query: "report", Continuation: raw(`{"v":3,"q":"` + hash + `","b":"alpha","k":"","n":true}`)}, "version"},
 		"a token with more in it":                  {app.SearchInput{Query: "report", Continuation: raw(`{"v":1,"q":"` + hash + `","b":"alpha","k":"","n":true,"admin":true}`)}, "continuation"},
 		"a token and more after it":                {app.SearchInput{Query: "report", Continuation: raw(`{"v":1,"q":"` + hash + `","b":"alpha","k":"","n":true}{}`)}, "continuation"},
 		"a token without a bucket":                 {app.SearchInput{Query: "report", Continuation: raw(`{"v":1,"q":"` + hash + `","b":"","k":"","n":true}`)}, "continuation"},
@@ -1909,8 +1913,16 @@ func TestSearchNarrowedToSubBuckets(t *testing.T) {
 				t.Errorf("the authorizer read the store consistently %d and %d times in %d pages, want %d and none",
 					reads, f.policies.one.Load(), len(pages), wantReads)
 			}
-			if tt.principal.Root && local.reads.Load() != 0 {
-				t.Errorf("a search by root read the sub-buckets %d times", local.reads.Load())
+			if tt.principal.Root {
+				// Root decides nothing from the sub-buckets: a search of
+				// objects alone reads none (one of all finds them by
+				// their paths, PLAN BB.2).
+				local.reads.Store(0)
+				in.Query, in.Continuation = "obj:"+query, ""
+				drain(ctx, t, s, tt.principal, in)
+				if local.reads.Load() != 0 {
+					t.Errorf("a search of objects by root read the sub-buckets %d times", local.reads.Load())
+				}
 			}
 		})
 	}

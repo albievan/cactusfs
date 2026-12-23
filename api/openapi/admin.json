@@ -2393,6 +2393,93 @@
         }
       }
     },
+    "/buckets/{bucket}/counts": {
+      "post": {
+        "operationId": "countUnderPrefixes",
+        "tags": [
+          "objects"
+        ],
+        "summary": "Count the objects and sub-buckets under prefixes of a bucket",
+        "description": "For each of `prefixes` (1 to 1000) of the bucket, how many current objects have a key that begins with\nit - an object whose current version is a delete marker is not counted - and how many sub-buckets, of\nevery level, have a path under it: whose path and a slash begin with the prefix and are longer than\nit. `\"\"` is the whole bucket. The counts come in the order the prefixes were asked, one for each, a\nprefix asked twice counted twice.\n\n**Who may count what.** Each prefix is decided as a listing of the bucket with that prefix is\n(`listObjects`, `s3:ListBucket`; the policies of the bucket and of the sub-buckets the prefix is in\ndecide). A prefix the caller may not list is answered `refused: true`, and nothing is counted of it.\nUnder one they may list, the objects are those a listing of the prefix without a delimiter shows -\nevery key under it, whatever sub-bucket it is in, as `listObjects` decides on the prefix alone - and\nthe sub-buckets are those the pages of sub-buckets (`listSubBucketPages`) show them, walked from the\nlevel of the prefix down through each sub-bucket shown: a Deny of `s3:ListSubBuckets` shows none of a\nlevel to who may list its keys, and a level whose policies cannot be read shows nothing.\n\n**Refusals are audited.** A request that asks for a prefix the caller may not list leaves one denial\nin the audit trail - however many prefixes were refused - naming the bucket, how many were refused\nand the first of them; the rest is counted. Who may list none of the prefixes is refused with 403,\naudited, and is not told whether the bucket is there; who may list one is told 404 for a bucket that\nis not there.\n\n**Bounds.** One request looks at no more than 200 000 keys and sub-buckets together, for no more than\ntwo seconds counted from its start - deciding the prefixes included - the prefixes one after the\nother in the order asked. A prefix the request could not decide or count to its end is answered\n`complete: false` with what it counted until then - a number to read as \"at least\" - and those after\nit with nothing counted. So is a prefix whose sub-buckets could not be read. The sub-buckets are read\nfrom the state of the node that answers, which may be a moment behind the cluster.\n\nIt changes nothing: it is a POST only because 1000 prefixes of up to 1024 bytes do not fit in a URL.\nIt leaves no audit record but a refusal's. `Idempotency-Key` is accepted and has no effect. With a\nsession the CSRF token is required, as for every POST.\n",
+        "x-cactusfs-action": "s3:ListBucket",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BucketName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrefixCountsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The counts, one for each prefix, in the order asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrefixCounts"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not one (`code` is `InvalidArgument`): a body that is not JSON, no `prefixes`, none\nor more than 1000 of them, a prefix longer than 1024 bytes or that is not UTF-8.\n",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may list none of the prefixes (`code` is `AccessDenied`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The bucket is not there (`code` is `NoSuchBucket`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The metadata cannot be read now (`code` is `ServiceUnavailable`); the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/buckets/{bucket}/deletions": {
       "post": {
         "operationId": "startDeletion",
@@ -3146,15 +3233,15 @@
         "tags": [
           "search"
         ],
-        "summary": "Search buckets and objects by name",
-        "description": "Finds the buckets whose name, and the objects whose key, answer to `q`.\n\n**What is searched.** Only what the caller may list: the name of a bucket is a result for who may list\nthe buckets (`s3:ListAllMyBuckets`), and the keys of a bucket are searched for who may list that bucket\n(`s3:ListBucket`, the bucket's own policy included). Buckets the caller may not list are passed over\nwithout a word. Who may list neither the buckets nor any bucket is refused with 403, as is a `bucket`\nthe caller may not list. Current versions are searched; an object that was deleted is not found.\nWith `prefix`, the folder is searched as a listing of that prefix would list it (a sub-bucket's own\npolicy decides, and its Deny wins): who may list it searches all of it; who may list only some\nsub-buckets under it searches those; who may list none of it is refused with 403, as the listing is.\n\n**The query** is read in one of three ways.\nPlain text is found anywhere in a name, whatever its case: `report` finds `2025/Annual-Report.pdf`.\nText with `*` or `?` in it is a pattern for the whole name, whatever its case: `*` stands for any run\nof characters, `/` included, and `?` for exactly one, so `*.pdf` finds every key that ends so.\nText that begins with `rx:` is a regular expression in the RE2 syntax, taken as written - case and\nall - and found anywhere in a name unless it anchors itself: `rx:^logs/\\d{4}/`. A regular expression\nthat cannot be read is refused with 400, and `detail` says what the matter with it is.\n\n**Bounds.** One request looks at no more than 50 000 keys and 200 buckets, for no more than two\nseconds, and returns no more than `limit` results. When a bound stops it, `complete` is false and\n`next_continuation` goes on from there: send it as `continuation` with the same `q`, `bucket` and `prefix`.\nA page can be empty and still not be the last. Only buckets the caller may see count, and only such\na bucket is where a page stops: `examined`, `complete` and the number of pages say nothing of the\nothers. A caller runs one search at a time and a node eight; beyond that the answer is 429 with\n`Retry-After`.\n\n**What a page costs.** Before it looks at a key, every page decides again which buckets are the\ncaller's to see - all of them, whatever `continuation` says - from the bucket policies as the node\nthat answers has them, read page by page. That takes time in proportion to the number of buckets\nthere are and the size of their policies, not to how many of them the caller may see nor to where the\npage begins. The node remembers what a policy says for as long as the policy does not change, so a\npage checks every policy and reads anew only those that changed: some 0.2 seconds for 5 000 buckets\nwhose policies are 16 KiB each, 0.1 for 20 000 with policies of 1 KiB, on the machine it was measured\non.\n\n**503 from a search.** Deciding counts towards the two seconds. When it takes them all, the answer is\n503 with `Retry-After: 1` and a `detail` that says so, and no part of an answer. That 503 has two\ncauses, and only one of them passes. A node that was started not long ago remembers nothing yet and\nreads every policy in full - some ten times the work, 2.6 seconds for the 5 000 buckets above - but\nkeeps what it has read when it gives up, so the same request sent again gets further and is soon\nanswered. Past a size of the deployment, though, the two seconds are not enough even then: about\n10 000 buckets with policies of 16 KiB, or 150 000 with policies of 1 KiB, on that machine (the node\nremembers 128 MiB of policies and reads the others in full on every page). There the 503 is a limit\nand repeating the request does not help: search a `bucket` by name, which decides that bucket alone.\nThe root identity is bound by no bucket policy, reads none, and is not subject to this.\n\nA `continuation` says where to go on and grants nothing. It is refused with 400 when it is not one\nthis API gave out for the same `q`, `bucket` and `prefix`.\n\nResults come in order: buckets by name, each followed by its objects by key. A search is a read and\nleaves no audit record.\n",
+        "summary": "Search buckets, sub-buckets and objects by name",
+        "description": "Finds the buckets whose name, the sub-buckets whose bucket and path joined by `/` (`photos/2026/inv`),\nand the objects whose key, answer to `q`.\n\n**What is searched.** Only what the caller may list: the name of a bucket is a result for who may list\nthe buckets (`s3:ListAllMyBuckets`), and the keys of a bucket are searched for who may list that bucket\n(`s3:ListBucket`, the bucket's own policy included). Buckets the caller may not list are passed over\nwithout a word. Who may list neither the buckets nor any bucket is refused with 403, as is a `bucket`\nthe caller may not list. Current versions are searched; an object that was deleted is not found.\nWith `prefix`, the folder is searched as a listing of that prefix would list it (a sub-bucket's own\npolicy decides, and its Deny wins): who may list it searches all of it; who may list only some\nsub-buckets under it searches those; who may list none of it is refused with 403, as the listing is.\nA sub-bucket, of any level, is found by who `listSubBucketPages` of its level shows it to, and of every\nsub-bucket it is in - as the pages lead to it, one level after the other: who may list the sub-buckets\nof the bucket (`s3:ListSubBuckets`) or the keys of the level is shown every one, unless denied\n`s3:ListSubBuckets`; anybody else those whose keys they may list. Nothing inside a sub-bucket the\ncaller is not shown is found, as the counts of `countUnderPrefixes` leave it out. A search of one\n`bucket` finds its objects only, never its sub-buckets.\n\n**The scope.** `q` may begin with `bucket:` - buckets and sub-buckets only, and no key is read - or with\n`obj:` - objects only, and no bucket name nor sub-bucket is looked at. Without one, all three are\nsearched. The scope word is read whatever its case, and spaces may follow its colon: `bucket: rx:^inv`.\n\n**The query**, after the scope, is read in one of three ways.\nPlain text is found anywhere in a name, whatever its case: `report` finds `2025/Annual-Report.pdf`.\nText with `*` or `?` in it is a pattern for the whole name, whatever its case: `*` stands for any run\nof characters, `/` included, and `?` for exactly one, so `*.pdf` finds every key that ends so.\nText that begins with `rx:` is a regular expression in the RE2 syntax, taken as written - case and\nall - and found anywhere in a name unless it anchors itself: `rx:^logs/\\d{4}/`. A regular expression\nthat cannot be read is refused with 400, and `detail` says what the matter with it is.\n\n**Bounds.** One request looks at no more than 50 000 keys and sub-buckets together and 200 buckets, for no more than two\nseconds, and returns no more than `limit` results. When a bound stops it, `complete` is false and\n`next_continuation` goes on from there: send it as `continuation` with the same `q`, `bucket` and `prefix`.\nA page can be empty and still not be the last. Only buckets the caller may see count, and only such\na bucket is where a page stops: `examined`, `complete` and the number of pages say nothing of the\nothers. A caller runs one search at a time and a node eight; beyond that the answer is 429 with\n`Retry-After`.\n\n**What a page costs.** Before it looks at a key, every page decides again which buckets are the\ncaller's to see - all of them, whatever `continuation` says - from the bucket policies as the node\nthat answers has them, read page by page. That takes time in proportion to the number of buckets\nthere are and the size of their policies, not to how many of them the caller may see nor to where the\npage begins. The node remembers what a policy says for as long as the policy does not change, so a\npage checks every policy and reads anew only those that changed: some 0.2 seconds for 5 000 buckets\nwhose policies are 16 KiB each, 0.1 for 20 000 with policies of 1 KiB, on the machine it was measured\non.\n\n**503 from a search.** Deciding counts towards the two seconds. When it takes them all, the answer is\n503 with `Retry-After: 1` and a `detail` that says so, and no part of an answer. That 503 has two\ncauses, and only one of them passes. A node that was started not long ago remembers nothing yet and\nreads every policy in full - some ten times the work, 2.6 seconds for the 5 000 buckets above - but\nkeeps what it has read when it gives up, so the same request sent again gets further and is soon\nanswered. Past a size of the deployment, though, the two seconds are not enough even then: about\n10 000 buckets with policies of 16 KiB, or 150 000 with policies of 1 KiB, on that machine (the node\nremembers 128 MiB of policies and reads the others in full on every page). There the 503 is a limit\nand repeating the request does not help: search a `bucket` by name, which decides that bucket alone.\nThe root identity is bound by no bucket policy, reads none, and is not subject to this.\n\nA `continuation` says where to go on and grants nothing. It is refused with 400 when it is not one\nthis API gave out for the same `q`, `bucket` and `prefix`.\n\nResults come in order: buckets by name, each followed by its sub-buckets by path - a sub-bucket before\nthose inside it - and then by its objects by key. A search is a read and leaves no audit record.\n",
         "x-cactusfs-action": "s3:ListBucket",
         "parameters": [
           {
             "name": "q",
             "in": "query",
             "required": true,
-            "description": "What to search for - text, a wildcard, or `rx:` and a regular expression.",
+            "description": "What to search for: a scope or none - `bucket:` for buckets and sub-buckets, `obj:` for objects, in\nany case and with spaces allowed after the colon - then text, a wildcard, or `rx:` and a regular\nexpression: `bucket:inv`, `obj:*.jpg`, `bucket:rx:^inv`, `report`.\n",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -3164,7 +3251,7 @@
           {
             "name": "bucket",
             "in": "query",
-            "description": "Search the keys of this bucket only. Its name is then no result.",
+            "description": "Search the keys of this bucket only. Neither its name nor its sub-buckets are then results.",
             "schema": {
               "type": "string",
               "minLength": 3,
@@ -9904,6 +9991,75 @@
           }
         }
       },
+      "PrefixCountsRequest": {
+        "type": "object",
+        "required": [
+          "prefixes"
+        ],
+        "properties": {
+          "prefixes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "description": "The prefixes to count under; `\"\"` is the whole bucket.",
+            "items": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          }
+        }
+      },
+      "PrefixCounts": {
+        "type": "object",
+        "required": [
+          "counts"
+        ],
+        "properties": {
+          "counts": {
+            "type": "array",
+            "maxItems": 1000,
+            "description": "One for each prefix asked, in the order asked.",
+            "items": {
+              "$ref": "#/components/schemas/PrefixCount"
+            }
+          }
+        }
+      },
+      "PrefixCount": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "objects",
+          "sub_buckets",
+          "complete"
+        ],
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "description": "The prefix, as it was asked."
+          },
+          "objects": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How many current objects have a key that begins with the prefix (so far, when not `complete`)."
+          },
+          "sub_buckets": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How many sub-buckets, of every level, have a path under the prefix and are shown to the caller by\nthe pages of sub-buckets (so far, when not `complete`).\n"
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "False when a bound of the request stopped it before it had decided or counted everything under\nthe prefix, or its sub-buckets could not be read: the counts are then at least what they say. A\nprefix that was refused is not complete.\n"
+          },
+          "refused": {
+            "type": "boolean",
+            "description": "True when the caller may not list the prefix; nothing is counted of it."
+          }
+        }
+      },
       "SearchResult": {
         "type": "object",
         "required": [
@@ -9913,19 +10069,24 @@
         "properties": {
           "kind": {
             "type": "string",
-            "enum": [
+            "description": "What was found - `bucket`, by its name; `sub_bucket`, by its bucket and path (since 0.18.0); or\n`object`, by its key. More kinds may be added; a client shows one it does not know as it is.\n",
+            "x-extensible-enum": [
               "bucket",
+              "sub_bucket",
               "object"
-            ],
-            "description": "What was found - a bucket, by its name, or an object, by its key."
+            ]
           },
           "bucket": {
             "type": "string",
-            "description": "The bucket, or the bucket of the object."
+            "description": "The bucket, or the bucket of the sub-bucket or the object."
+          },
+          "path": {
+            "type": "string",
+            "description": "The whole path of the sub-bucket, `a/b` for `b` inside `a`. A bucket and an object have none."
           },
           "key": {
             "type": "string",
-            "description": "The key of the object. A bucket has none."
+            "description": "The key of the object. A bucket and a sub-bucket have none."
           },
           "size": {
             "type": "integer",

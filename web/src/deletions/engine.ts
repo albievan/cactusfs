@@ -60,6 +60,8 @@ export type DeletionEvent =
       keys?: readonly string[];
       /** The sub-buckets it was to remove: their paths, or 'all'. */
       subBuckets?: readonly string[] | 'all';
+      /** The plain folders of "Delete selected" whose objects it was to delete (PLAN BA.1): their prefixes. */
+      folders?: readonly string[];
     };
 
 /** What the console can do with deletions. None of it changes between renders. */
@@ -68,9 +70,17 @@ export interface DeletionsActions {
    * Deletes these keys of a bucket, on the server; returns the deletion.
    * With `subBuckets` (PLAN Goal AW) it deletes every object under each of
    * them as well, one after the other, and then asks the server to remove
-   * them with the sub-buckets inside them.
+   * them with the sub-buckets inside them. With `folders` (PLAN BA.1) - the
+   * prefixes of plain folders, each ending in `/` - it deletes every object
+   * under each of them too, after the sub-buckets' objects, and removes no
+   * sub-bucket for them: a folder is none.
    */
-  deleteKeys: (bucket: string, keys: readonly string[], subBuckets?: readonly string[]) => string;
+  deleteKeys: (
+    bucket: string,
+    keys: readonly string[],
+    subBuckets?: readonly string[],
+    folders?: readonly string[],
+  ) => string;
   /**
    * Deletes every object of a bucket, on the server, which walks its
    * listing. `expected` is what the bucket's usage said, for the progress.
@@ -114,12 +124,14 @@ type RemovalBody = { paths: string[] } | { all: true };
 interface Job {
   id: string;
   bucket: string;
-  /** The requests not yet sent: the keys of "Delete selected", at most KEYS_PER_REQUEST a request, then the sub-buckets' objects. */
+  /** The requests not yet sent: the keys of "Delete selected", at most KEYS_PER_REQUEST a request, then the sub-buckets' objects, then the folders'. */
   waiting: DeletionBody[];
   /** The sub-buckets removed once every request is done, where some are. */
   removal?: RemovalBody;
   /** Every key of "Delete selected". */
   keys?: readonly string[];
+  /** The prefixes of the plain folders of "Delete selected", whose objects are deleted after the sub-buckets'. */
+  folders?: readonly string[];
   /** The activities of the server it is, newest last, as they were last answered. */
   activities: Activity[];
   /** Set once it is cancelled here, or it ended. */
@@ -282,6 +294,7 @@ export function createDeletions(
       refused: deletion.refused,
       keys: job.keys !== undefined && deletion.refused === 0 && deletion.notBegun === 0 ? job.keys : undefined,
       subBuckets: job.removal === undefined ? undefined : 'all' in job.removal ? 'all' : job.removal.paths,
+      folders: job.folders,
     });
   };
 
@@ -396,6 +409,7 @@ export function createDeletions(
     deletion: Omit<NewDeletion, 'id' | 'bucket'>,
     keys?: readonly string[],
     subBuckets?: readonly string[],
+    folders?: readonly string[],
   ): Job => {
     const job: Job = { id: crypto.randomUUID(), bucket, waiting: [], keys, activities: [], stopping: false };
     if (keys !== undefined) {
@@ -408,6 +422,15 @@ export function createDeletions(
         job.waiting.push({ all: true, prefix: `${path}/` });
       }
       job.removal = { paths: [...subBuckets] };
+    }
+    // A plain folder's objects are deleted as a sub-bucket's are, through
+    // the same request of every object under a prefix; nothing is removed
+    // after them.
+    if (folders !== undefined && folders.length > 0) {
+      for (const folder of folders) {
+        job.waiting.push({ all: true, prefix: folder });
+      }
+      job.folders = [...folders];
     }
     jobs.set(job.id, job);
     apply({ type: 'begun', deletion: { id: job.id, bucket, ...deletion } });
@@ -448,13 +471,19 @@ export function createDeletions(
     });
   };
 
-  const deleteKeys = (bucket: string, keys: readonly string[], subBuckets?: readonly string[]): string => {
+  const deleteKeys = (
+    bucket: string,
+    keys: readonly string[],
+    subBuckets?: readonly string[],
+    folders?: readonly string[],
+  ): string => {
     const withSubs = subBuckets !== undefined && subBuckets.length > 0;
     const job = begin(
       bucket,
       { kind: 'selected', keys: keys.length, ...(withSubs ? { subBuckets: subBuckets.length } : {}) },
       keys,
       subBuckets,
+      folders,
     );
     const first = job.waiting.shift() ?? { keys: [] };
     run(job, first);

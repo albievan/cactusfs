@@ -97,6 +97,96 @@ func TestParseAndMatch(t *testing.T) {
 	}
 }
 
+// TestParseScopes: a scope word before the query says what kind of thing is
+// looked for (PLAN BB.1); the query after it is read as any other.
+func TestParseScopes(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		query   string
+		scope   search.Scope
+		kind    search.Kind
+		text    string
+		buckets bool
+		objects bool
+		matches []string
+		misses  []string
+	}{
+		"no scope is everything": {
+			query: "report", scope: search.ScopeAll, kind: search.Substring, text: "report", buckets: true, objects: true,
+			matches: []string{"reports"},
+		},
+		"buckets and sub-buckets": {
+			query: "bucket:inv", scope: search.ScopeBuckets, kind: search.Substring, text: "inv", buckets: true,
+			matches: []string{"inventory", "photos/Invoices"}, misses: []string{"bucket:x"},
+		},
+		"objects": {
+			query: "obj:*.jpg", scope: search.ScopeObjects, kind: search.Wildcard, text: "*.jpg", objects: true,
+			matches: []string{"a/b.JPG"}, misses: []string{"a/b.jpg.bak"},
+		},
+		"a regular expression among buckets": {
+			query: "bucket:rx:^inv", scope: search.ScopeBuckets, kind: search.Regex, text: "^inv", buckets: true,
+			matches: []string{"inventory"}, misses: []string{"x-inventory", "Inventory"},
+		},
+		"the scope word in any case": {
+			query: "BUCKET:inv", scope: search.ScopeBuckets, kind: search.Substring, text: "inv", buckets: true,
+		},
+		"the object word in any case": {
+			query: "Obj:a", scope: search.ScopeObjects, kind: search.Substring, text: "a", objects: true,
+		},
+		"spaces after the colon": {
+			query: "obj:   rx: q[12]", scope: search.ScopeObjects, kind: search.Regex, text: "q[12]", objects: true,
+			matches: []string{"q1"},
+		},
+		"spaces around it all": {
+			query: "  bucket:  photos  ", scope: search.ScopeBuckets, kind: search.Substring, text: "photos", buckets: true,
+		},
+		"a scope word not at the front is text": {
+			query: "my bucket:x", scope: search.ScopeAll, kind: search.Substring, text: "my bucket:x", buckets: true, objects: true,
+		},
+		"a word that only begins like a scope is text": {
+			query: "objects:x", scope: search.ScopeAll, kind: search.Substring, text: "objects:x", buckets: true, objects: true,
+		},
+		"a scope with no colon is text": {
+			query: "bucket x", scope: search.ScopeAll, kind: search.Substring, text: "bucket x", buckets: true, objects: true,
+		},
+		"only the first scope word is one": {
+			query: "obj:bucket:x", scope: search.ScopeObjects, kind: search.Substring, text: "bucket:x", objects: true,
+			matches: []string{"a/bucket:x"},
+		},
+		"the regular expression marker keeps its case after a scope": {
+			query: "obj:RX:abc", scope: search.ScopeObjects, kind: search.Substring, text: "RX:abc", objects: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			q, err := search.Parse(tt.query)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", tt.query, err)
+			}
+			if q.Scope() != tt.scope || q.Kind() != tt.kind || q.Text() != tt.text {
+				t.Errorf("Parse(%q) = scope %q, kind %q, text %q; want %q, %q, %q", tt.query, q.Scope(), q.Kind(), q.Text(), tt.scope, tt.kind, tt.text)
+			}
+			if q.Buckets() != tt.buckets || q.Objects() != tt.objects {
+				t.Errorf("Parse(%q) looks for buckets %v and objects %v; want %v and %v", tt.query, q.Buckets(), q.Objects(), tt.buckets, tt.objects)
+			}
+			for _, name := range tt.matches {
+				if !q.Match(name) {
+					t.Errorf("%q does not match %q", tt.query, name)
+				}
+			}
+			for _, name := range tt.misses {
+				if q.Match(name) {
+					t.Errorf("%q matches %q", tt.query, name)
+				}
+			}
+		})
+	}
+	// The zero query looks for nothing.
+	if zero := (search.Query{}); zero.Buckets() || zero.Objects() || zero.Scope() != "" {
+		t.Error("the zero query looks for something")
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	t.Parallel()
 	for name, query := range map[string]string{
@@ -110,6 +200,11 @@ func TestParseRefuses(t *testing.T) {
 		"a bad repetition":              "rx:a{5,2}",
 		"too much repetition":           "rx:((a{100}){100}){100}",
 		"a large program":               "rx:" + strings.Repeat("(a{1,500})", 10),
+		"a scope with nothing after":    "bucket:",
+		"a scope with spaces after":     "obj:   ",
+		"a scope in capitals, alone":    "OBJ:",
+		"a scope and rx: alone":         "bucket: rx:",
+		"a scope and a bad expression":  "obj:rx:(unclosed",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -227,7 +322,10 @@ func TestPlainTextAgreesWithAFoldedContains(t *testing.T) {
 }
 
 func FuzzParse(f *testing.F) {
-	for _, seed := range []string{"report", "*.txt", "rx:^a+$", "rx:(", "a?b", "rx:(?i)x{1,1000}", "\xff", "rx:\\p{Greek}+"} {
+	for _, seed := range []string{
+		"report", "*.txt", "rx:^a+$", "rx:(", "a?b", "rx:(?i)x{1,1000}", "\xff", "rx:\\p{Greek}+",
+		"bucket:inv", "OBJ: *.jpg", "bucket:rx:^a", "obj:", "Bucket:  ", "obj:bucket:x",
+	} {
 		f.Add(seed, "reports/2026/q1.txt")
 	}
 	f.Fuzz(func(t *testing.T, typed, name string) {
@@ -246,6 +344,31 @@ func FuzzParse(f *testing.F) {
 		}
 		// Whatever it is, matching ends and does not panic.
 		_ = q.Match(name)
+		// A scope is said by the word it begins with, and by nothing else;
+		// the query after it is read as it would be alone.
+		trimmed := strings.TrimSpace(typed)
+		lower := strings.ToLower(trimmed)
+		want := search.ScopeAll
+		rest := trimmed
+		switch {
+		case strings.HasPrefix(lower, search.BucketScopePrefix):
+			want, rest = search.ScopeBuckets, trimmed[len(search.BucketScopePrefix):]
+		case strings.HasPrefix(lower, search.ObjectScopePrefix):
+			want, rest = search.ScopeObjects, trimmed[len(search.ObjectScopePrefix):]
+		}
+		if q.Scope() != want {
+			t.Fatalf("Parse(%q) has the scope %q, want %q", typed, q.Scope(), want)
+		}
+		inner := strings.ToLower(strings.TrimSpace(rest))
+		nested := strings.HasPrefix(inner, search.BucketScopePrefix) || strings.HasPrefix(inner, search.ObjectScopePrefix)
+		if want != search.ScopeAll && !nested {
+			// What follows a scope is read as it would be alone - but a
+			// second scope word, which alone would be one, is text.
+			alone, err := search.Parse(rest)
+			if err != nil || alone.Kind() != q.Kind() || alone.Text() != q.Text() || alone.Match(name) != q.Match(name) {
+				t.Fatalf("Parse(%q) reads its query unlike Parse(%q): %v", typed, rest, err)
+			}
+		}
 		if q.Kind() == search.Substring && !q.Match("x"+q.Text()+"y") {
 			t.Fatalf("plain text %q is not found in a name that contains it", q.Text())
 		}

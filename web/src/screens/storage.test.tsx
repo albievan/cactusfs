@@ -6,10 +6,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { App } from '../App';
 import { DeletionsProvider } from '../deletions/DeletionsProvider';
-import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn, type FakeApi, type Handler } from '../test/fakeApi';
+import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn, type Call, type FakeApi, type Handler } from '../test/fakeApi';
+import { ROWS_KEY } from '../ui/objectPages';
 import { UploadsProvider } from '../uploads/UploadsProvider';
 import { BucketsScreen } from './BucketsScreen';
 import { BROWSER_SUB_BUCKET_PAGES_READ, deleteQuestionOf, ObjectsScreen, readsOn } from './ObjectsScreen';
+import { Screens } from './Screens';
 
 const CREATED = '2026-10-01T00:00:00Z';
 
@@ -28,6 +30,63 @@ function renderObjects(screenOfABucket: ReactElement) {
 
 function object(key: string, size = 10) {
   return { key, size, etag: '"e"', last_modified: CREATED };
+}
+
+/** The key of the object numbered `i` of pagedObjects: `k00042`. */
+function keyOf(i: number): string {
+  return `k${String(i).padStart(5, '0')}`;
+}
+
+/**
+ * A listing of one level that pages as the API does (PLAN BA.2): `limit`
+ * objects at a time after `continuation_token`, `count` objects named by
+ * keyOf, and the folders with the first page.
+ */
+function pagedObjects(count: number, prefixes: string[] = []): Handler {
+  const keys = Array.from({ length: count }, (_, i) => keyOf(i));
+  return (call: Call) => {
+    const limit = Number(call.query.get('limit') ?? '200');
+    const after = call.query.get('continuation_token');
+    const from = after === null ? 0 : keys.indexOf(after) + 1;
+    const page = keys.slice(from, from + limit);
+    const truncated = from + limit < keys.length;
+    return json(200, {
+      objects: page.map((k) => object(k)),
+      common_prefixes: from === 0 ? prefixes : [],
+      truncated,
+      access_included: false,
+      next_continuation_token: truncated ? page.at(-1) : undefined,
+    });
+  };
+}
+
+/** The objects of pagedObjects the table shows, by their boxes. */
+function shownKeys(): string[] {
+  // By the DOM, not by role: a page may hold thousands of rows, and the roles are slow to compute.
+  return [...document.querySelectorAll('input[aria-label^="Select k"]')].map((box) => (box.getAttribute('aria-label') ?? '').slice('Select '.length));
+}
+
+/**
+ * A button of the pager by its words, found by the DOM: a page may hold
+ * thousands of rows, and roles are slow to compute over them. That the
+ * buttons have these names as their accessible names, other tests read.
+ */
+function pagerButton(name: 'First page' | 'Previous page' | 'Next page'): HTMLButtonElement {
+  const button = [...document.querySelectorAll<HTMLButtonElement>('.pager button')].find((one) => one.textContent?.trim() === name);
+  if (button === undefined) {
+    throw new Error(`no ${name} button`);
+  }
+  return button;
+}
+
+/** The pager's words: "Page 2", "Page 1 of 3". */
+function pagerSays(): string | null | undefined {
+  return pagerButton('Next page').parentElement?.querySelector(':scope > span:not(.pager-rows)')?.textContent;
+}
+
+/** Chooses how many rows a page has. */
+function chooseRows(value: string) {
+  fireEvent.change(screen.getByLabelText('Rows a page'), { target: { value } });
 }
 
 /** What the API says of an object nobody has read and whose uploader was not recorded, with what a test adds. */
@@ -313,37 +372,170 @@ describe('object browser', () => {
     expect(api.callsTo('GET', '/buckets/photos/objects').at(-1)?.query.get('prefix')).toBe('2026/');
   });
 
-  it('pages with the continuation token, forwards and back', async () => {
-    const api = fakeApi({
-      'GET /buckets/photos/objects': (call) =>
-        call.query.get('continuation_token') === 'page-2'
-          ? json(200, { objects: [object('b.txt')], common_prefixes: [], truncated: false, access_included: false })
-          : json(200, {
-              objects: [object('a.txt')],
-              common_prefixes: [],
-              truncated: true,
-              access_included: false,
-              next_continuation_token: 'page-2',
-            }),
-    });
+  it('pages the rows of a level, reading objects 1000 a request only as far as the page shown needs (PLAN BA.2)', async () => {
+    const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(1500) });
+    const reads = () => api.callsTo('GET', '/buckets/photos/objects');
+    const next = () => {
+      fireEvent.click(pagerButton('Next page'));
+    };
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    await screen.findByText('a.txt');
-    expect(screen.getByText('Page 1')).toBeDefined();
-    expect((screen.getByRole('button', { name: 'Previous page' }) as HTMLButtonElement).disabled).toBe(true);
+    // 100 rows a page by default, of the first 1000 objects read.
+    await waitFor(() => {
+      expect(shownKeys()).toHaveLength(100);
+    });
+    expect(shownKeys().at(-1)).toBe('k00099');
+    expect(reads()).toHaveLength(1);
+    expect(reads()[0]?.query.get('limit')).toBe('1000');
+    expect(reads()[0]?.query.has('continuation_token')).toBe(false);
+    // Not all read: the pages are not counted yet.
+    expect(pagerSays()).toBe('Page 1');
+    expect(pagerButton('Previous page').disabled).toBe(true);
+    expect(pagerButton('First page').disabled).toBe(true);
+    expect((screen.getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('100');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    next();
+    await waitFor(() => {
+      expect(shownKeys()[0]).toBe('k00100');
+    });
+    expect(pagerSays()).toBe('Page 2');
+    // Turning to a page within what is read reads nothing.
+    expect(reads()).toHaveLength(1);
 
-    await screen.findByText('b.txt');
-    expect(screen.queryByText('a.txt')).toBeNull();
-    expect(screen.getByText('Page 2')).toBeDefined();
-    expect(api.calls.at(-1)?.query.get('continuation_token')).toBe('page-2');
-    expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
+    // 300 a page, from the first page: three pages are in the first 1000; the fourth needs the next 1000.
+    chooseRows('300');
+    await waitFor(() => {
+      expect(shownKeys()).toHaveLength(300);
+    });
+    expect(shownKeys()[0]).toBe('k00000');
+    next();
+    next();
+    await waitFor(() => {
+      expect(shownKeys()[0]).toBe('k00600');
+    });
+    expect(reads()).toHaveLength(1);
+    next();
+    await waitFor(() => {
+      expect(shownKeys().at(-1)).toBe('k01199');
+    });
+    expect(reads()).toHaveLength(2);
+    expect(reads()[1]?.query.get('continuation_token')).toBe(keyOf(999));
+    expect(reads()[1]?.query.get('limit')).toBe('1000');
+    expect(pagerSays()).toBe('Page 4 of 5');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    next();
+    await waitFor(() => {
+      expect(shownKeys().at(-1)).toBe('k01499');
+    });
+    expect(pagerSays()).toBe('Page 5 of 5');
+    expect(pagerButton('Next page').disabled).toBe(true);
+    fireEvent.click(pagerButton('Previous page'));
+    await waitFor(() => {
+      expect(shownKeys()[0]).toBe('k00900');
+    });
+    fireEvent.click(pagerButton('First page'));
+    await waitFor(() => {
+      expect(shownKeys()[0]).toBe('k00000');
+    });
+    expect(pagerSays()).toBe('Page 1 of 5');
+    expect(reads()).toHaveLength(2);
+  }, 20_000);
 
-    await screen.findByText('a.txt');
-    expect(api.calls.at(-1)?.query.has('continuation_token')).toBe(false);
+  it('reads every object for "All", 1000 a request, and shows them on one page', async () => {
+    window.localStorage.setItem(ROWS_KEY, 'all');
+    const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(1001) });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await waitFor(
+      () => {
+        expect(shownKeys()).toHaveLength(1001);
+      },
+      { timeout: 15_000 },
+    );
+    const reads = api.callsTo('GET', '/buckets/photos/objects');
+    expect(reads.map((call) => call.query.get('continuation_token'))).toEqual([null, keyOf(999)]);
+    expect(reads.every((call) => call.query.get('limit') === '1000')).toBe(true);
+    expect(pagerSays()).toBe('Page 1 of 1');
+    expect(pagerButton('Next page').disabled).toBe(true);
+  }, 20_000);
+
+  it.each([
+    { kept: null, select: '100', rows: 100 },
+    { kept: '50', select: '50', rows: 50 },
+    { kept: '300', select: '300', rows: 300 },
+    { kept: '7', select: 'number', rows: 7 },
+    { kept: 'all', select: 'all', rows: 400 },
+    // What this console did not keep is the default.
+    { kept: '0', select: '100', rows: 100 },
+    { kept: '10001', select: '100', rows: 100 },
+    { kept: 'lots', select: '100', rows: 100 },
+  ])('shows the size of page this browser kept: $kept', async ({ kept, select, rows }) => {
+    if (kept !== null) {
+      window.localStorage.setItem(ROWS_KEY, kept);
+    }
+    fakeApi({ 'GET /buckets/photos/objects': pagedObjects(400) });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    expect((screen.getByLabelText('Rows a page') as HTMLSelectElement).value).toBe(select);
+    expect(shownKeys()).toHaveLength(rows);
+  });
+
+  it('keeps the size of page chosen in this browser, and offers 50, 100, 300, 500, 700, a number and all', async () => {
+    fakeApi({ 'GET /buckets/photos/objects': pagedObjects(120) });
+    const { unmount } = renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    const select = screen.getByLabelText('Rows a page') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual(['50', '100', '300', '500', '700', 'A number…', 'All']);
+    for (const [value, kept] of [
+      ['50', '50'],
+      ['700', '700'],
+      ['all', 'all'],
+      ['300', '300'],
+    ]) {
+      chooseRows(value ?? '');
+      expect(window.localStorage.getItem(ROWS_KEY)).toBe(kept);
+    }
+    chooseRows('50');
+    unmount();
+
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    expect((screen.getByLabelText('Rows a page') as HTMLSelectElement).value).toBe('50');
+    expect(shownKeys()).toHaveLength(50);
+  });
+
+  it.each([
+    { typed: '0', used: false },
+    { typed: '10001', used: false },
+    { typed: '2.5', used: false },
+    { typed: '-3', used: false },
+    { typed: '', used: false },
+    { typed: '1', used: true },
+    { typed: '25', used: true },
+    { typed: '10000', used: true },
+  ])('uses a number typed for the rows of a page only when it is a whole number from 1 to 10,000: "$typed"', async ({ typed, used }) => {
+    fakeApi({ 'GET /buckets/photos/objects': pagedObjects(60) });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    chooseRows('50');
+    expect(screen.queryByLabelText('Number of rows a page')).toBeNull();
+    chooseRows('number');
+    const field = screen.getByLabelText('Number of rows a page') as HTMLInputElement;
+    expect(field.value).toBe('50');
+    fireEvent.change(field, { target: { value: typed } });
+    if (used) {
+      const n = Math.min(Number(typed), 60);
+      await waitFor(() => {
+        expect(shownKeys()).toHaveLength(n);
+      });
+      expect(window.localStorage.getItem(ROWS_KEY)).toBe(typed);
+      expect(field.getAttribute('aria-invalid')).toBe('false');
+    } else {
+      // Said, and the pages keep the size they had.
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByText(/^A whole number from 1 to 10,000: the pages keep 50 rows until then\./)).toBeDefined();
+      expect(shownKeys()).toHaveLength(50);
+      expect(window.localStorage.getItem(ROWS_KEY)).toBe('50');
+    }
   });
 
   it('downloads through a plain same-origin link', async () => {
@@ -738,12 +930,12 @@ describe('object browser', () => {
 
       const table = row.closest('table') as HTMLTableElement;
       const headings = table.tHead?.rows[0]?.cells.length;
-      expect(headings).toBe(withAccess ? 10 : 5);
+      expect(headings).toBe(withAccess ? 12 : 7);
       const detailRow = row.nextElementSibling as HTMLTableRowElement;
       expect(detailRow.cells).toHaveLength(1);
       expect(detailRow.cells[0]?.colSpan).toBe(headings);
       // The row of the object has a cell a column, as it had.
-      expect(row.cells).toHaveLength(withAccess ? 10 : 5);
+      expect(row.cells).toHaveLength(withAccess ? 12 : 7);
       // The row of the details has nothing to tick.
       expect(within(detailRow).queryByRole('checkbox')).toBeNull();
 
@@ -877,37 +1069,29 @@ describe('object browser', () => {
   });
 
   it('closes the details when another page is turned to', async () => {
+    window.localStorage.setItem(ROWS_KEY, '50');
     const api = fakeApi({
-      'GET /buckets/photos/objects': (call) =>
-        call.query.get('continuation_token') === 'page-2'
-          ? json(200, { objects: [object('b.txt')], common_prefixes: [], truncated: false, access_included: false })
-          : json(200, {
-              objects: [object('a.txt')],
-              common_prefixes: [],
-              truncated: true,
-              access_included: false,
-              next_continuation_token: 'page-2',
-            }),
+      'GET /buckets/photos/objects': pagedObjects(51),
       'GET /buckets/photos/object/metadata': (call) => json(200, metadataOf(call.query.get('key') ?? '')),
       'GET /buckets/photos/object/access': () => json(200, access()),
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    fireEvent.click(nameButton(await findRow('a.txt'), 'a.txt'));
-    await within(screen.getByRole('region', { name: 'Details of a.txt' })).findByText('Bucket', { selector: 'dt' });
+    fireEvent.click(nameButton(await findRow('k00000'), 'k00000'));
+    await within(screen.getByRole('region', { name: 'Details of k00000' })).findByText('Bucket', { selector: 'dt' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await findRow('b.txt');
-    expect(screen.queryByRole('region', { name: 'Details of a.txt' })).toBeNull();
-    expect(rowOf('b.txt').nextElementSibling).toBeNull();
+    await findRow('k00050');
+    expect(screen.queryByRole('region', { name: 'Details of k00000' })).toBeNull();
+    expect(rowOf('k00050').nextElementSibling).toBeNull();
 
     // Back on the page it was opened on, it is closed.
     fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
-    const row = await findRow('a.txt');
-    expect(screen.queryByRole('region', { name: 'Details of a.txt' })).toBeNull();
-    expect(row.nextElementSibling).toBeNull();
-    expect(nameButton(row, 'a.txt').getAttribute('aria-expanded')).toBe('false');
-    expect(detailsButton(row, 'a.txt').getAttribute('aria-expanded')).toBe('false');
+    const row = await findRow('k00000');
+    expect(screen.queryByRole('region', { name: 'Details of k00000' })).toBeNull();
+    expect(row.nextElementSibling?.className).not.toBe('grid-detail');
+    expect(nameButton(row, 'k00000').getAttribute('aria-expanded')).toBe('false');
+    expect(detailsButton(row, 'k00000').getAttribute('aria-expanded')).toBe('false');
     expect(api.callsTo('GET', '/buckets/photos/object/metadata')).toHaveLength(1);
   });
 
@@ -1058,38 +1242,27 @@ describe('object browser', () => {
   });
 
   it('deletes nothing that was ticked on another page', async () => {
+    window.localStorage.setItem(ROWS_KEY, '50');
     const server = serverDeletions('photos', () => noContent());
-    fakeApi({
-      'GET /buckets/photos/objects': (call) =>
-        call.query.get('continuation_token') === null
-          ? json(200, {
-              objects: [object('a.txt'), object('b.txt')],
-              common_prefixes: [],
-              truncated: true,
-              access_included: false,
-              next_continuation_token: 'b.txt',
-            })
-          : json(200, { objects: [object('z.txt')], common_prefixes: [], truncated: false, access_included: false }),
-      ...server.routes,
-    });
+    fakeApi({ 'GET /buckets/photos/objects': pagedObjects(51), ...server.routes });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    fireEvent.click(await screen.findByLabelText('Select a.txt'));
-    fireEvent.click(screen.getByLabelText('Select b.txt'));
+    fireEvent.click(await screen.findByLabelText('Select k00000'));
+    fireEvent.click(screen.getByLabelText('Select k00001'));
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    fireEvent.click(await screen.findByLabelText('Select z.txt'));
+    fireEvent.click(await screen.findByLabelText('Select k00050'));
     expect(screen.getByText('1 selected')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
     expect(screen.getByRole('group', { name: 'Delete 1 object?' })).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
 
     await waitFor(() => {
-      expect(server.tried).toEqual(['z.txt']);
+      expect(server.tried).toEqual(['k00050']);
     });
     // Back on the first page nothing is ticked any more.
     fireEvent.click(screen.getByRole('button', { name: 'First page' }));
-    expect(((await screen.findByLabelText('Select a.txt')) as HTMLInputElement).checked).toBe(false);
-    expect(server.tried).toEqual(['z.txt']);
+    expect(((await screen.findByLabelText('Select k00000')) as HTMLInputElement).checked).toBe(false);
+    expect(server.tried).toEqual(['k00050']);
   });
 
   it('ticks every object of the page at once, and counts a refusal with its reason while the rest go on', async () => {
@@ -1474,6 +1647,8 @@ describe('object browser', () => {
       'Name',
       'Size',
       'Last modified',
+      'Objects',
+      'Sub-buckets',
       'Uploaded by',
       'Uploaded',
       'Downloads',
@@ -1486,19 +1661,19 @@ describe('object browser', () => {
     expect(table.className).toContain('grid-keep');
     expect(table.parentElement?.className).toContain('table-responsive');
 
-    // The five cells after "Last modified" of the row of an object.
+    // The five cells after the counts of the row of an object.
     const facts = (name: string) => {
       const row = within(table).getByLabelText(`Select ${name}`).closest('tr') as HTMLTableRowElement;
       const cells = within(row).getAllByRole('cell');
-      expect(cells).toHaveLength(10);
-      expect(cells.map((cell) => cell.getAttribute('data-label')).slice(4, 9)).toEqual([
+      expect(cells).toHaveLength(12);
+      expect(cells.map((cell) => cell.getAttribute('data-label')).slice(6, 11)).toEqual([
         'Uploaded by',
         'Uploaded',
         'Downloads',
         'Copies',
         'Last downloaded',
       ]);
-      return cells.slice(4, 9).map((cell) => cell.textContent);
+      return cells.slice(6, 11).map((cell) => cell.textContent);
     };
     // Worded as the details of an object word the same facts.
     expect(facts('read.txt')).toEqual([
@@ -1513,9 +1688,9 @@ describe('object browser', () => {
     // A folder has none of it: its cells are there, and empty.
     const folder = within(table).getByRole('link', { name: 'dir/' }).closest('tr') as HTMLTableRowElement;
     const folderCells = within(folder).getAllByRole('cell');
-    expect(folderCells).toHaveLength(10);
-    expect(folderCells.slice(4, 9).map((cell) => cell.textContent)).toEqual(['', '', '', '', '']);
-    expect(folderCells[9]?.getAttribute('data-label')).toBe('Actions');
+    expect(folderCells).toHaveLength(12);
+    expect(folderCells.slice(6, 11).map((cell) => cell.textContent)).toEqual(['', '', '', '', '']);
+    expect(folderCells[11]?.getAttribute('data-label')).toBe('Actions');
     // The counts are figures in a column of figures.
     const downloads = within(table).getByRole('columnheader', { name: 'Downloads' });
     expect(downloads.className).toContain('grid-number');
@@ -1525,12 +1700,14 @@ describe('object browser', () => {
     // All of it came with the one listing: no question an object. The page's
     // other questions are of the bucket - its details, its usage and its
     // sub-buckets (PLAN AO.1) - and of the deployment - whether files can be
-    // sent by email (PLAN AT.12) - and of no object.
+    // sent by email (PLAN AT.12) - and of no object; and how many objects
+    // and sub-buckets the rows and the level hold (PLAN BC.3).
     const ofObjects = api.calls.filter(
       (call) =>
         call.path !== '/buckets' &&
         call.path !== '/buckets/photos/usage' &&
         call.path !== '/buckets/photos/subbucket-pages' &&
+        call.path !== '/buckets/photos/counts' &&
         call.path !== '/email-shares/availability',
     );
     expect(ofObjects).toHaveLength(1);
@@ -1549,14 +1726,15 @@ describe('object browser', () => {
     const headings = within(table)
       .getAllByRole('columnheader')
       .map((th) => th.textContent);
-    expect(headings).toEqual(['Select', 'Name', 'Size', 'Last modified', 'Actions']);
+    expect(headings).toEqual(['Select', 'Name', 'Size', 'Last modified', 'Objects', 'Sub-buckets', 'Actions']);
     for (const heading of ['Uploaded by', 'Uploaded', 'Downloads', 'Copies', 'Last downloaded']) {
       expect(headings).not.toContain(heading);
       expect(table.querySelector(`[data-label="${heading}"]`)).toBeNull();
     }
-    // No empty columns either: a row has the cells it always had.
-    for (const row of within(table).getAllByRole('row').slice(1)) {
-      expect(within(row).getAllByRole('cell')).toHaveLength(5);
+    // No empty columns either: a row has the cells it always had. The foot
+    // is the total of the level (PLAN BC.3).
+    for (const row of within(table).getAllByRole('row').slice(1, -1)) {
+      expect(within(row).getAllByRole('cell')).toHaveLength(7);
     }
     expect(table.className).not.toContain('grid-wide');
     // It was asked for all the same: the API said no, and that is no failure.
@@ -1624,6 +1802,8 @@ describe('object browser', () => {
       'Name',
       'Size',
       'Last modified',
+      'Objects',
+      'Sub-buckets',
       'Actions',
     ]);
   });
@@ -2052,14 +2232,12 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages').at(-1)?.query.get('parent')).toBe('videos');
   });
 
-  // A sub-bucket has a tick of its own (PLAN Goal AW), which "Select all"
-  // leaves alone: what it selects and deletes are the objects only.
-  it('ticks no sub-bucket with "Select all": what it selects and deletes are objects only', async () => {
-    const server = serverDeletions('photos', () => noContent());
+  // A sub-bucket has a tick of its own (PLAN Goal AW); "Select all on this
+  // page" ticks it too, with every other row of the page (PLAN BA.1).
+  it('ticks the sub-buckets with "Select all" too, and unticks them all again (PLAN BA.1)', async () => {
     fakeApi({
       'GET /buckets/photos/objects': () => listingOf([object('a.txt')]),
       'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
-      ...server.routes,
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
@@ -2068,14 +2246,12 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(within(row).queryByRole('button')).toBeNull();
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
-    expect(screen.getByText('1 selected')).toBeDefined();
+    expect(screen.getByText('2 selected')).toBeDefined();
+    expect(tick.checked).toBe(true);
+    expect((screen.getByLabelText('Select a.txt') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+    expect(screen.getByText('0 selected')).toBeDefined();
     expect(tick.checked).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
-    expect(screen.getByRole('group', { name: 'Delete 1 object?' })).toBeDefined();
-    fireEvent.click(screen.getByRole('button', { name: 'Yes, delete selected' }));
-    await waitFor(() => {
-      expect(server.tried).toEqual(['a.txt']);
-    });
   });
 
   it('lists the objects, and says nothing, when the sub-buckets may not be read (403)', async () => {
@@ -2151,35 +2327,55 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(screen.getByText(/You may not list the objects of this bucket/)).toBeDefined();
   });
 
-  it('lists the sub-buckets on the first page of a level only, and pages the objects as before', async () => {
+  it('pages the sub-buckets, then the folders, then the objects, and reads no sub-bucket again to turn a page (PLAN BA.2)', async () => {
+    window.localStorage.setItem(ROWS_KEY, '50');
     const api = fakeApi({
-      'GET /buckets/photos/objects': (call) =>
-        call.query.get('continuation_token') === 'page-2'
-          ? listingOf([object('b.txt')], ['videos/'])
-          : listingOf([object('a.txt')], [], { truncated: true, next_continuation_token: 'page-2' }),
-      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+      'GET /buckets/photos/objects': pagedObjects(100, ['CD03731/', 'CD26980/', 'north/', 'CD29115/', 'CD29399/']),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('east'), sub('north'), sub('west')] }),
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    await screen.findByText('a.txt');
-    expect(await screen.findByRole('link', { name: 'videos/' })).toBeDefined();
-    expect(screen.getByText('Page 1')).toBeDefined();
+    /** The names of the rows of the table, in order. */
+    const names = () =>
+      within(screen.getByRole('table'))
+        .getAllByRole('checkbox')
+        .map((box) => (box.getAttribute('aria-label') ?? '').replace(/^Select /, ''));
+    await screen.findByLabelText('Select sub-bucket west');
+    await screen.findByLabelText('Select k00042');
+    // Page 1: 3 sub-buckets, 4 folders (north/ is a sub-bucket, listed once as it), 43 objects.
+    expect(names().slice(0, 8)).toEqual([
+      'sub-bucket east',
+      'sub-bucket north',
+      'sub-bucket west',
+      'folder CD03731',
+      'folder CD26980',
+      'folder CD29115',
+      'folder CD29399',
+      'k00000',
+    ]);
+    expect(names()).toHaveLength(50);
+    expect(names().at(-1)).toBe('k00042');
+    expect(pagerSays()).toBe('Page 1 of 3');
 
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await screen.findByText('b.txt');
-    expect(screen.queryByText('a.txt')).toBeNull();
-    expect(screen.getByText('Page 2')).toBeDefined();
-    expect(api.callsTo('GET', '/buckets/photos/objects').at(-1)?.query.get('continuation_token')).toBe('page-2');
-    // Listed on the first page, it is not listed again as a folder of the second.
-    expect(screen.queryByRole('link', { name: 'videos/' })).toBeNull();
+    await screen.findByLabelText('Select k00043');
+    expect(names()).toHaveLength(50);
+    expect(names()[0]).toBe('k00043');
+    expect(names().at(-1)).toBe('k00092');
+    expect(screen.queryByRole('link', { name: 'north/' })).toBeNull();
+    expect(pagerSays()).toBe('Page 2 of 3');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByLabelText('Select k00093');
+    expect(names()).toEqual(['k00093', 'k00094', 'k00095', 'k00096', 'k00097', 'k00098', 'k00099']);
+    expect(pagerSays()).toBe('Page 3 of 3');
     expect((screen.getByRole('button', { name: 'Next page' }) as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
-    await screen.findByText('a.txt');
-    expect(screen.getByRole('link', { name: 'videos/' })).toBeDefined();
-    expect(api.callsTo('GET', '/buckets/photos/objects').at(-1)?.query.has('continuation_token')).toBe(false);
-    // Turning the pages of objects reads the sub-buckets no more.
+    fireEvent.click(screen.getByRole('button', { name: 'First page' }));
+    expect(await screen.findByRole('link', { name: 'north/' })).toBeDefined();
+    // Turning the pages reads neither the sub-buckets nor the objects again.
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(1);
+    expect(api.callsTo('GET', '/buckets/photos/objects')).toHaveLength(1);
   });
 
   it('reads every page of sub-buckets by itself, after the last one read', async () => {
@@ -2357,21 +2553,25 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     expect(screen.queryByText('There is nothing here.')).toBeNull();
   });
 
-  it('says that there is nothing here on a later page whose only folder is a sub-bucket listed on the first', async () => {
-    fakeApi({
+  it('lists once, as a sub-bucket, a folder of a later page of objects that is one (PLAN BA.2)', async () => {
+    const api = fakeApi({
       'GET /buckets/photos/objects': (call) =>
         call.query.get('continuation_token') === 'page-2'
-          ? listingOf([], ['videos/'])
+          ? listingOf([object('b.txt')], ['videos/'])
           : listingOf([object('a.txt')], [], { truncated: true, next_continuation_token: 'page-2' }),
       'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
-    await screen.findByRole('link', { name: 'videos/' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    expect(await screen.findByText('There is nothing here.')).toBeDefined();
-    expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.queryByRole('link', { name: 'videos/' })).toBeNull();
+    // The page of 100 rows is not full: the next page of objects is read by itself.
+    await screen.findByText('b.txt');
+    expect(screen.getByText('a.txt')).toBeDefined();
+    const videos = screen.getAllByRole('link', { name: 'videos/' });
+    expect(videos).toHaveLength(1);
+    expect(videos[0]?.querySelector('.bi-folder-symlink')).not.toBeNull();
+    expect(screen.queryByLabelText('Select folder videos')).toBeNull();
+    expect(api.callsTo('GET', '/buckets/photos/objects')).toHaveLength(2);
+    expect(pagerSays()).toBe('Page 1 of 1');
   });
 
   it('shows no sub-bucket of an earlier read once reading them again failed', async () => {
@@ -2573,13 +2773,13 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
       </UploadsProvider>,
     );
 
-    // Every row can be ticked, sub-buckets too; "Select all" ticks the
-    // objects only - a sub-bucket is ticked one at a time.
+    // Every row can be ticked, sub-buckets too; "Select all" ticks every
+    // row of the page (PLAN BA.1), and unticks them all again.
     const selectAll = await screen.findByLabelText('Select all on this page');
-    await screen.findByLabelText('Select sub-bucket north');
+    await screen.findByLabelText('Select sub-bucket south');
     fireEvent.click(selectAll);
-    expect(screen.getByText('1 selected')).toBeDefined();
-    expect((screen.getByLabelText('Select sub-bucket north') as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText('3 selected')).toBeDefined();
+    expect((screen.getByLabelText('Select sub-bucket north') as HTMLInputElement).checked).toBe(true);
     fireEvent.click(selectAll);
     expect(screen.getByText('0 selected')).toBeDefined();
 
@@ -2641,10 +2841,376 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     });
   });
 
-  it('asks about objects, sub-buckets or both, in words', () => {
-    expect(deleteQuestionOf(2, 0)).toBe('Delete 2 objects?');
-    expect(deleteQuestionOf(0, 0)).toBe('Delete 0 objects?');
-    expect(deleteQuestionOf(0, 2)).toBe('Delete 2 sub-buckets with everything in them - the sub-buckets inside included?');
-    expect(deleteQuestionOf(1, 1)).toBe('Delete 1 object and 1 sub-bucket with everything in it - the sub-buckets inside included?');
+  it('gives every plain folder a box, and deletes everything under a ticked one without removing a sub-bucket (PLAN BA.1)', async () => {
+    const server = serverDeletions('photos', () => noContent());
+    const started: unknown[] = [];
+    const removals: unknown[] = [];
+    const api = fakeApi({
+      'GET /buckets/citydeep/objects': () => listingOf([object('inventory/a.txt')], ['inventory/017292/', 'inventory/CD26980/', 'inventory/CD29115/']),
+      'GET /buckets/citydeep/subbucket-pages': () => json(200, { items: [sub('inventory/017292')] }),
+      'GET /activities/*': server.routes['GET /activities/*'] as Handler,
+      'POST /buckets/citydeep/deletions': (call) => {
+        started.push(JSON.parse(call.body));
+        const route = server.routes['POST /buckets/photos/deletions'];
+        if (route === undefined) {
+          throw new Error('no route of deletions');
+        }
+        return route(call);
+      },
+      'POST /buckets/citydeep/subbucket-removals': (call) => {
+        removals.push(JSON.parse(call.body));
+        return json(200, { results: [], removed: 0, kept: 0, truncated: false });
+      },
+      'POST /session/unlock': () => json(200, { user: 'alice', csrf_token: 'csrf-2', expires_at: '2026-10-15T12:00:00Z' }),
+    });
+    render(
+      <UploadsProvider>
+        <DeletionsProvider pollMs={1}>
+          <ObjectsScreen bucket="citydeep" prefix="inventory/" />
+        </DeletionsProvider>
+      </UploadsProvider>,
+    );
+
+    // Albie's inventory: the upper-case folders, no sub-buckets, have boxes too.
+    const box = (await screen.findByRole('checkbox', { name: 'Select folder CD26980' })) as HTMLInputElement;
+    expect(screen.getByRole('checkbox', { name: 'Select folder CD29115' })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Select sub-bucket 017292' })).toBeDefined();
+    expect(screen.queryByRole('checkbox', { name: 'Select folder 017292' })).toBeNull();
+    expect(box.closest('tr')?.querySelector('.bi-folder')).not.toBeNull();
+
+    fireEvent.click(box);
+    expect(box.checked).toBe(true);
+    expect(screen.getByText('1 selected')).toBeDefined();
+    // Everything under it goes: the password is asked for first, as for a sub-bucket.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete 1 folder with everything in it?' });
+    expect(within(dialog).getByText('A ticked folder is deleted with everything in it')).toBeDefined();
+    expect(within(dialog).queryByText(/A ticked sub-bucket/)).toBeNull();
+    const reads = api.callsTo('GET', '/buckets/citydeep/objects').length;
+    fireEvent.change(within(dialog).getByLabelText('Your password'), { target: { value: 'mine' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete selected' }));
+
+    await waitFor(() => {
+      expect(started).toEqual([{ all: true, prefix: 'inventory/CD26980/' }]);
+    });
+    // Once it is over the list is read again, from its first page; the box is no longer ticked.
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/buckets/citydeep/objects').length).toBeGreaterThan(reads);
+    });
+    const again = api.callsTo('GET', '/buckets/citydeep/objects').at(-1);
+    expect(again?.query.has('continuation_token')).toBe(false);
+    expect(again?.query.get('limit')).toBe('1000');
+    await waitFor(() => {
+      expect((screen.getByRole('checkbox', { name: 'Select folder CD26980' }) as HTMLInputElement).checked).toBe(false);
+    });
+    // A folder is no sub-bucket: nothing was asked to be removed.
+    expect(removals).toEqual([]);
+  });
+
+  it('ticks every row of a page of sub-buckets and folders with "Select all", half-checked when some are, and unticks them all (PLAN BA.1)', async () => {
+    fakeApi({
+      'GET /buckets/citydeep/objects': () =>
+        listingOf([], ['inventory/017292/', 'inventory/CD03731/', 'inventory/CD26980/', 'inventory/CD29115/', 'inventory/CD29399/']),
+      'GET /buckets/citydeep/subbucket-pages': () =>
+        json(200, { items: [sub('inventory/017292'), sub('inventory/022562'), sub('inventory/030001')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="citydeep" prefix="inventory/" />);
+
+    await screen.findByRole('checkbox', { name: 'Select folder CD29399' });
+    const selectAll = screen.getByRole('checkbox', { name: 'Select all on this page' }) as HTMLInputElement;
+    const boxes = () => within(screen.getByRole('table')).getAllByRole('checkbox') as HTMLInputElement[];
+    expect(selectAll.disabled).toBe(false);
+    expect(boxes()).toHaveLength(7);
+
+    fireEvent.click(selectAll);
+    expect(screen.getByText('7 selected')).toBeDefined();
+    expect(boxes().every((one) => one.checked)).toBe(true);
+    expect(selectAll.checked).toBe(true);
+    expect(selectAll.indeterminate).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    expect(
+      screen.getByRole('dialog', {
+        name: 'Delete 4 folders with everything in them and 3 sub-buckets with everything in them - the sub-buckets inside included?',
+      }),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Ticked again, it unticks them all.
+    fireEvent.click(selectAll);
+    expect(screen.getByText('0 selected')).toBeDefined();
+    expect(boxes().some((one) => one.checked)).toBe(false);
+    expect(selectAll.checked).toBe(false);
+
+    // Some ticked: half-checked; ticked then, every row is.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select folder CD03731' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select sub-bucket 022562' }));
+    expect(screen.getByText('2 selected')).toBeDefined();
+    expect(selectAll.checked).toBe(false);
+    expect(selectAll.indeterminate).toBe(true);
+    fireEvent.click(selectAll);
+    expect(screen.getByText('7 selected')).toBeDefined();
+    expect(selectAll.indeterminate).toBe(false);
+    expect(selectAll.checked).toBe(true);
+    // Every row unticked one at a time: not half-checked any more.
+    for (const one of boxes()) {
+      fireEvent.click(one);
+    }
+    expect(screen.getByText('0 selected')).toBeDefined();
+    expect(selectAll.indeterminate).toBe(false);
+  });
+
+  it('ticks with "Select all" only the rows of the page shown (PLAN BA.1)', async () => {
+    window.localStorage.setItem(ROWS_KEY, '50');
+    fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(120, ['CD03731/', 'CD26980/']),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('east'), sub('west')] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select sub-bucket west');
+    await screen.findByLabelText('Select k00045');
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+    expect(screen.getByText('50 selected')).toBeDefined();
+    expect((screen.getByLabelText('Select sub-bucket east') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Select folder CD26980') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Select k00045') as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText('Select k00046')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
+    expect(
+      screen.getByRole('dialog', {
+        name: 'Delete 46 objects, 2 folders with everything in them and 2 sub-buckets with everything in them - the sub-buckets inside included?',
+      }),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // The next page is another choice: nothing on it is ticked.
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(((await screen.findByLabelText('Select k00046')) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText('0 selected')).toBeDefined();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+    expect(screen.getByText('50 selected')).toBeDefined();
+    expect((screen.getByLabelText('Select k00095') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it.each([
+    { objects: 2, subs: 0, folders: 0, question: 'Delete 2 objects?' },
+    { objects: 0, subs: 0, folders: 0, question: 'Delete 0 objects?' },
+    { objects: 0, subs: 2, folders: 0, question: 'Delete 2 sub-buckets with everything in them - the sub-buckets inside included?' },
+    { objects: 1, subs: 1, folders: 0, question: 'Delete 1 object and 1 sub-bucket with everything in it - the sub-buckets inside included?' },
+    // Folders (PLAN BA.1): named before the sub-buckets, whose words end the question.
+    { objects: 0, subs: 0, folders: 1, question: 'Delete 1 folder with everything in it?' },
+    { objects: 0, subs: 0, folders: 4, question: 'Delete 4 folders with everything in them?' },
+    { objects: 3, subs: 0, folders: 1, question: 'Delete 3 objects and 1 folder with everything in it?' },
+    {
+      objects: 0,
+      subs: 3,
+      folders: 4,
+      question: 'Delete 4 folders with everything in them and 3 sub-buckets with everything in them - the sub-buckets inside included?',
+    },
+    {
+      objects: 1,
+      subs: 1,
+      folders: 2,
+      question:
+        'Delete 1 object, 2 folders with everything in them and 1 sub-bucket with everything in it - the sub-buckets inside included?',
+    },
+  ])('asks about $objects objects, $subs sub-buckets and $folders folders in words', ({ objects, subs, folders, question }) => {
+    expect(deleteQuestionOf(objects, subs, folders)).toBe(question);
+  });
+});
+
+describe('how many objects and sub-buckets the rows of a level hold (PLAN BC.3)', () => {
+  /** What the counts endpoint answers, by prefix; a prefix it does not name holds nothing. */
+  const countsOf = (known: Record<string, Record<string, unknown>>): Handler => (call: Call) => {
+    const { prefixes } = JSON.parse(call.body) as { prefixes: string[] };
+    return json(200, {
+      counts: prefixes.map((prefix) => ({ prefix, objects: 0, sub_buckets: 0, complete: true, ...known[prefix] })),
+    });
+  };
+  /** The prefixes each request for counts asked, in the order they were made. */
+  const askedCounts = (api: FakeApi) =>
+    api.callsTo('POST', '/buckets/photos/counts').map((call) => (JSON.parse(call.body) as { prefixes: string[] }).prefixes);
+  /** The Objects and Sub-buckets cells of a row. */
+  const countCells = (row: HTMLTableRowElement) =>
+    ['Objects', 'Sub-buckets'].map((label) => row.querySelector(`td[data-label="${label}"]`)?.textContent);
+
+  it('shows the counts of each sub-bucket and folder, 1 and 0 for an object, and the total of the level', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () =>
+        json(200, {
+          objects: [object('a.txt')],
+          common_prefixes: ['big/', 'dir/', 'secret/', 'videos/'],
+          truncated: false,
+          access_included: false,
+        }),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [{ name: 'videos', path: 'videos', created_at: CREATED }] }),
+      'POST /buckets/photos/counts': countsOf({
+        'videos/': { objects: 12, sub_buckets: 3 },
+        'big/': { objects: 1500, complete: false },
+        'dir/': { objects: 2 },
+        'secret/': { complete: false, refused: true },
+        '': { objects: 1515, sub_buckets: 4 },
+      }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    const rowOf = (name: string) => screen.getByRole('link', { name }).closest('tr') as HTMLTableRowElement;
+    await waitFor(() => {
+      expect(countCells(rowOf('videos/'))).toEqual(['12', '3']);
+    });
+    expect(countCells(rowOf('big/'))).toEqual(['1,500+', '0+']);
+    expect(rowOf('big/').querySelector('td[data-label="Objects"]')?.getAttribute('title')).toBe(
+      'At least this many objects: not all could be counted in the time of a request',
+    );
+    expect(countCells(rowOf('dir/'))).toEqual(['2', '0']);
+    expect(countCells(rowOf('secret/'))).toEqual(['-', '-']);
+    expect(rowOf('secret/').querySelector('td[data-label="Sub-buckets"]')?.getAttribute('title')).toBe(
+      'You may not list here: the sub-buckets are not counted',
+    );
+    expect(countCells(screen.getByLabelText('Select a.txt').closest('tr') as HTMLTableRowElement)).toEqual(['1', '0']);
+
+    // The foot: everything under the level, not only the page.
+    const table = screen.getByRole('table') as HTMLTableElement;
+    const total = table.tFoot?.rows[0] as HTMLTableRowElement;
+    expect(within(total).getByRole('rowheader').textContent).toBe('Total in this level');
+    await waitFor(() => {
+      expect(countCells(total)).toEqual(['1,515', '4']);
+    });
+    expect(table.querySelectorAll('tfoot td, tfoot th').length).toBe(4);
+
+    // One request for the rows of the page, all of them, and one for the level.
+    expect(askedCounts(api)).toHaveLength(2);
+    expect(askedCounts(api)).toContainEqual(['videos/', 'big/', 'dir/', 'secret/']);
+    expect(askedCounts(api)).toContainEqual(['']);
+    const [first] = api.callsTo('POST', '/buckets/photos/counts');
+    expect(first?.headers.get('Content-Type')).toContain('application/json');
+  });
+
+  it('asks once a page for the rows of that page, and for the level once', async () => {
+    window.localStorage.setItem(ROWS_KEY, '50');
+    const folders = Array.from({ length: 60 }, (_, i) => `f${String(i).padStart(2, '0')}/`);
+    const api = fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(0, folders),
+      'POST /buckets/photos/counts': countsOf({ 'f07/': { objects: 7 }, 'f55/': { objects: 55 } }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    const cellOf = (name: string) => screen.getByRole('link', { name }).closest('tr')?.querySelector('td[data-label="Objects"]')?.textContent;
+    await waitFor(() => {
+      expect(cellOf('f07/')).toBe('7');
+    });
+    expect(askedCounts(api)).toEqual(expect.arrayContaining([folders.slice(0, 50), ['']]));
+    expect(askedCounts(api)).toHaveLength(2);
+
+    fireEvent.click(pagerButton('Next page'));
+    await waitFor(() => {
+      expect(cellOf('f55/')).toBe('55');
+    });
+    expect(askedCounts(api)).toHaveLength(3);
+    expect(askedCounts(api).at(-1)).toEqual(folders.slice(50));
+  });
+
+  it('leaves the cells empty, and says nothing, when the counts cannot be read', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () =>
+        json(200, { objects: [object('a.txt')], common_prefixes: ['dir/'], truncated: false, access_included: false }),
+      'POST /buckets/photos/counts': () => problem(404, 'Not found'),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+
+    const row = (await screen.findByRole('link', { name: 'dir/' })).closest('tr') as HTMLTableRowElement;
+    await waitFor(() => {
+      expect(api.callsTo('POST', '/buckets/photos/counts')).toHaveLength(2);
+    });
+    expect(countCells(row)).toEqual(['', '']);
+    expect(countCells((screen.getByRole('table') as HTMLTableElement).tFoot?.rows[0] as HTMLTableRowElement)).toEqual(['', '']);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('counts nothing while a search is shown, and shows no total', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': () => json(200, { objects: [object('a.txt')], common_prefixes: [], truncated: false, access_included: false }),
+      'GET /search': () =>
+        json(200, { results: [{ kind: 'object', bucket: 'photos', key: 'b.txt', size: 1 }], match: 'substring', examined: 1, complete: true }),
+      'POST /buckets/photos/counts': countsOf({}),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select a.txt');
+    await waitFor(() => {
+      expect(askedCounts(api)).toEqual([['']]);
+    });
+
+    const field = screen.getByLabelText('Search objects in photos');
+    fireEvent.change(field, { target: { value: 'b' } });
+    fireEvent.submit(screen.getByRole('search', { name: 'Object search' }));
+    const row = (await screen.findByLabelText('Select b.txt')).closest('tr') as HTMLTableRowElement;
+    expect(countCells(row)).toEqual(['1', '0']);
+    expect((screen.getByRole('table') as HTMLTableElement).tFoot).toBeNull();
+    expect(askedCounts(api)).toEqual([['']]);
+  });
+});
+
+describe('an object a search result opens, with its details shown (PLAN BB.4)', () => {
+  it('turns to the page that holds it, reading on as far as it takes, and opens its details', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(1500),
+      'GET /buckets/photos/object/metadata': (call) => json(200, metadataOf(call.query.get('key') ?? '')),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" open="k01234" />);
+
+    const region = await screen.findByRole('region', { name: 'Details of k01234' });
+    expect(region).toBeDefined();
+    expect(shownKeys()[0]).toBe('k01200');
+    expect(pagerSays()).toBe('Page 13 of 15');
+    expect(api.callsTo('GET', '/buckets/photos/objects')).toHaveLength(2);
+    // Only that one is open.
+    expect(screen.getAllByRole('region', { name: /^Details of / })).toHaveLength(1);
+  });
+
+  it('opens an object of a folder by its key, and nothing for a key that is not there', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () =>
+        json(200, {
+          objects: [object('docs/a.txt'), object('docs/x.txt')],
+          common_prefixes: [],
+          truncated: false,
+          access_included: false,
+        }),
+      'GET /buckets/photos/object/metadata': (call) => json(200, metadataOf(call.query.get('key') ?? '')),
+    });
+    const { unmount } = renderObjects(<ObjectsScreen bucket="photos" prefix="docs/" open="docs/x.txt" />);
+    expect(await screen.findByRole('region', { name: 'Details of docs/x.txt' })).toBeDefined();
+    expect(screen.queryByRole('region', { name: 'Details of docs/a.txt' })).toBeNull();
+    unmount();
+
+    renderObjects(<ObjectsScreen bucket="photos" prefix="docs/" open="docs/gone.txt" />);
+    await screen.findByLabelText('Select a.txt');
+    expect((await screen.findByText(/is not in this folder/)).textContent).toContain('gone.txt is not in this folder');
+    await waitFor(() => {
+      expect(pagerSays()).toBe('Page 1 of 1');
+    });
+    expect(screen.queryByRole('region', { name: /^Details of / })).toBeNull();
+    expect(pagerSays()).toBe('Page 1 of 1');
+  });
+
+  it('reads on no further than the keys sort past a key that is not there, and says so', async () => {
+    const api = fakeApi({ 'GET /buckets/photos/objects': pagedObjects(3000) });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" open="k00999z" />);
+
+    expect((await screen.findByText(/is not in this folder/)).textContent).toContain('k00999z is not in this folder');
+    // The first 1000 end at k00999, before it; the next 1000 pass it: no third read.
+    expect(api.callsTo('GET', '/buckets/photos/objects')).toHaveLength(2);
+    expect(screen.queryByRole('region', { name: /^Details of / })).toBeNull();
+  });
+
+  it('reads the object to open from the address', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () =>
+        json(200, { objects: [object('docs/x.txt')], common_prefixes: [], truncated: false, access_included: false }),
+      'GET /buckets/photos/object/metadata': (call) => json(200, metadataOf(call.query.get('key') ?? '')),
+    });
+    window.location.hash = '#/buckets/photos?prefix=docs%2F&open=docs%2Fx.txt';
+    renderObjects(<Screens />);
+    expect(await screen.findByRole('region', { name: 'Details of docs/x.txt' })).toBeDefined();
   });
 });

@@ -34,9 +34,24 @@ func (s *SearchService) WithSearchBounds(examined, buckets, chunk int, d time.Du
 	return s
 }
 
-// EncodeSearchToken makes the continuation a search would give out.
+// WithCountBounds gives a count under prefixes bounds a test can reach.
+func (s *PrefixCountService) WithCountBounds(examined, chunk int, d time.Duration) *PrefixCountService {
+	s.bounds = countBounds{examined: examined, chunk: chunk, time: d}
+	return s
+}
+
+// EncodeSearchToken makes the continuation a search gives out when it
+// stopped at a bucket, having looked at its keys up to and including key -
+// and so at all of its sub-buckets when key is not empty.
 func EncodeSearchToken(query, bucketName, key string, named bool) (string, error) {
-	return encodeSearchToken(query, bucketName, key, named)
+	return encodeSearchStop(query, searchStop{bucket: bucketName, key: key, named: named, subsDone: key != ""})
+}
+
+// EncodeSearchStop makes the continuation of a search that stopped among
+// the sub-buckets of a bucket, after the one whose path is sub, or after
+// them all.
+func EncodeSearchStop(query, bucketName, sub string, subsDone bool) (string, error) {
+	return encodeSearchStop(query, searchStop{bucket: bucketName, named: true, sub: sub, subsDone: subsDone})
 }
 
 // ParsedPolicies says how many parsed bucket policies the authorizer

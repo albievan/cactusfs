@@ -8,6 +8,12 @@
 // the syntax of RE2, taken as written - case and all - and found anywhere in
 // a name unless it anchors itself.
 //
+// Before the query a scope may say what kind of thing is looked for:
+// "bucket:" for buckets and sub-buckets, "obj:" for objects; without one,
+// everything is. The scope word is read whatever its case, and spaces may
+// follow its colon: "Bucket: rx:^inv" is a regular expression looked for
+// among buckets and sub-buckets.
+//
 // Every query becomes one regular expression of RE2, whose matching takes
 // time linear in the name however the pattern is written: there is nothing
 // in it that backtracks.
@@ -36,6 +42,28 @@ const (
 // RegexPrefix begins a query that is a regular expression.
 const RegexPrefix = "rx:"
 
+// Scope says what kind of thing a query looks for.
+type Scope string
+
+// The scopes of a query.
+const (
+	// ScopeAll looks for buckets, sub-buckets and objects: a query without
+	// a scope word.
+	ScopeAll Scope = "all"
+	// ScopeBuckets looks for buckets and sub-buckets only.
+	ScopeBuckets Scope = "bucket"
+	// ScopeObjects looks for objects only.
+	ScopeObjects Scope = "obj"
+)
+
+// The words that begin a query with a scope, read whatever their case.
+const (
+	// BucketScopePrefix begins a query for buckets and sub-buckets.
+	BucketScopePrefix = "bucket:"
+	// ObjectScopePrefix begins a query for objects.
+	ObjectScopePrefix = "obj:"
+)
+
 // Bounds of a query.
 const (
 	// MaxLength is the longest query, in bytes.
@@ -47,14 +75,15 @@ const (
 
 // Query is a parsed query. The zero value matches nothing.
 type Query struct {
-	kind Kind
-	text string
-	re   *regexp.Regexp
+	kind  Kind
+	scope Scope
+	text  string
+	re    *regexp.Regexp
 }
 
-// Parse reads what was typed into the search field. The error wraps
-// domain.ErrInvalidArgument and says, for a regular expression, what the
-// matter with it is.
+// Parse reads what was typed into the search field: a scope, when it begins
+// with one, and the query. The error wraps domain.ErrInvalidArgument and
+// says, for a regular expression, what the matter with it is.
 func Parse(typed string) (Query, error) {
 	text := strings.TrimSpace(typed)
 	switch {
@@ -65,6 +94,36 @@ func Parse(typed string) (Query, error) {
 	case !utf8.ValidString(text):
 		return Query{}, fmt.Errorf("%w: a search is text", domain.ErrInvalidArgument)
 	}
+	scope, rest, word := cutScope(text)
+	if word != "" && rest == "" {
+		return Query{}, fmt.Errorf("%w: %s is followed by what to search for", domain.ErrInvalidArgument, word)
+	}
+	q, err := parseQuery(rest)
+	if err != nil {
+		return Query{}, err
+	}
+	q.scope = scope
+	return q, nil
+}
+
+// cutScope takes the scope word off the front of a query that begins with
+// one, whatever its case, and the spaces after it. It returns the scope,
+// what follows, and the word as it was typed - empty when there was none.
+func cutScope(text string) (scope Scope, rest, word string) {
+	for _, s := range []struct {
+		prefix string
+		scope  Scope
+	}{{BucketScopePrefix, ScopeBuckets}, {ObjectScopePrefix, ScopeObjects}} {
+		if len(text) >= len(s.prefix) && strings.EqualFold(text[:len(s.prefix)], s.prefix) {
+			return s.scope, strings.TrimSpace(text[len(s.prefix):]), text[:len(s.prefix)]
+		}
+	}
+	return ScopeAll, text, ""
+}
+
+// parseQuery reads a query without its scope: text, a wildcard or a regular
+// expression. text is trimmed and not empty.
+func parseQuery(text string) (Query, error) {
 	if pattern, ok := strings.CutPrefix(text, RegexPrefix); ok {
 		pattern = strings.TrimSpace(pattern)
 		if pattern == "" {
@@ -126,7 +185,17 @@ func compile(pattern string) (*regexp.Regexp, error) {
 // Kind returns how the query is read.
 func (q Query) Kind() Kind { return q.kind }
 
-// Text returns the query without what marked its kind.
+// Scope returns what kind of thing the query looks for. The zero query has
+// no scope.
+func (q Query) Scope() Scope { return q.scope }
+
+// Buckets reports whether the query looks for buckets and sub-buckets.
+func (q Query) Buckets() bool { return q.scope == ScopeAll || q.scope == ScopeBuckets }
+
+// Objects reports whether the query looks for objects.
+func (q Query) Objects() bool { return q.scope == ScopeAll || q.scope == ScopeObjects }
+
+// Text returns the query without its scope and what marked its kind.
 func (q Query) Text() string { return q.text }
 
 // Match reports whether a name - of a bucket, or the key of an object -
