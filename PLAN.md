@@ -64,7 +64,7 @@ A step is `done` only when its acceptance criterion holds **and** `make check` i
 | Goal AW | Delete ticked sub-buckets, or every one, with what is in them; every copy of a transformation tagged `original_filename` (ADR-0052) | done (2026-12-20) |
 | Goal AX | Albie's answers to open questions 114, 115, 117, 118, 120, 121; release 0.15.0 | done (2026-12-21; 0.15.0 build 496 on cactusfs-only) |
 | Goal AY | Albie's answers to open questions 107 to 113: who may send, who sees every share, retention, per-user sharing limits (metadata level 17, ADR-0053); release 0.16.0 | done (2026-12-21; 0.16.0 build 499 on cactusfs-only at metadata level 17, the metadata copied first; with PLAN AI.9) |
-| Goal AZ | The object browser lists every sub-bucket of a level as one, not those past the first 100 as plain folders; "Load more sub-buckets" said in words; release 0.17.0 | in_progress |
+| Goal AZ | The object browser lists every sub-bucket of a level as one, not those past the first 100 as plain folders; "Load more sub-buckets" said in words; release 0.17.0 | done (2026-12-23; 0.17.0 build 501 on cactusfs-only) |
 
 As of 2026-11-10.
 
@@ -1606,7 +1606,7 @@ box to tick and no mark. Folders such as CD26980/ (upper case) cannot be sub-buc
 |---|---|---|---|---|
 | AZ.1 | done | Read them all | The object browser asks for 1000 a page (the contract's most) and asks for the next page by itself until all are read or it has read 10 pages (`readsOn`, `BROWSER_SUB_BUCKET_PAGES_READ`), never while the first page is being read again (`reloading`); a failed page is said and "Load more sub-buckets" asks again. Known limit: past those 10 pages, a folder that is a sub-bucket not yet read shows as a plain folder on object pages after the first, until the first page's "Load more sub-buckets" reads it. Tests: `reads every page of sub-buckets by itself`, `lists a sub-bucket of a later page of sub-buckets as one, not as a plain folder (PLAN AZ)`, `readsOn` bounds, the failure test; `make web-check` 1944/1944 Evidence (2026-12-23, darwin, Docker Desktop): `make web-check` 1946/1946; the reload test fails with the guard taken out; `make check GO_P=2` PASS (domain 96.8 %, app 91.8 %, s3-compat 70/70; test-int 1704 s of its 30 min - a first run timed out at 30 min while the Mac was under load from another project, no test failed); reviewed (1 blocker: steps marked done before the gate, met; 1 major: the bound counted names not asks, now 10 pages; minor: the reload race, guarded and tested; the later-page limit stated; wt-base left as Albie keeps it) | `web/src/screens/ObjectsScreen.tsx`, `web/src/ui/subBucketPages.ts`, `web/src/screens/storage.test.tsx` |
 | AZ.2 | done | Said in words | "Load more sub-buckets" shows its words, not a bare chevron | `web/src/screens/ObjectsScreen.tsx` |
-| AZ.3 | in_progress | Release and deploy | 0.17.0; `make check`; reviewer; deployed to cactusfs-only (no schema change: no metadata copy needed) | `internal/buildinfo/VERSION`, `Dockerfile`, chart |
+| AZ.3 | done | Release and deploy | 0.17.0; `make check`; reviewer; deployed to cactusfs-only (no schema change: no metadata copy needed). Deployed 2026-12-23 from a clean worktree at ee11633 (dry run first): Ready on `cactusfs:0.17.0-501-7b49fe9a3547`, the log says 0.17.0 build 501, `/readyz` 200 at only.cactusfs.io, the served console carries "Load more sub-buckets" of this release. Not seen in a browser: the test browser holds no session, and Albie's password is his to type | `internal/buildinfo/VERSION`, `Dockerfile`, chart |
 
 ## Decisions
 
