@@ -28,17 +28,23 @@ interface Section {
 /**
  * The places under Settings (Albie, 2026-12-12): how the deployment sends
  * email, how deep sub-buckets nest (ADR-0039), how large an upload may be
- * (ADR-0046), how files are sent by email (ADR-0051), and - under Platform - what
+ * (ADR-0046), how files are sent by email (ADR-0051), where notifications and
+ * the audit trail are sent (the targets; Albie, 2026-12-24), and - under Platform - what
  * every node is configured with and the work the nodes do in the background
- * (PLAN Goal AG). The first is where Settings itself leads.
+ * (PLAN Goal AG), the cluster, updates and tags (Albie, 2026-12-24). The first
+ * is where Settings itself leads.
  */
 export const SETTINGS_PAGES: SubSection[] = [
   { segment: 'email', label: 'Email', icon: 'bi-envelope' },
   { segment: 'sub-buckets', label: 'Sub-buckets', icon: 'bi-diagram-3' },
   { segment: 'uploads', label: 'Uploads', icon: 'bi-cloud-arrow-up' },
   { segment: 'sharing', label: 'Sharing', icon: 'bi-send' },
+  { segment: 'notification', label: 'Notification', icon: 'bi-broadcast' },
   { segment: 'nodes', label: 'CactusFS Nodes', icon: 'bi-hdd-stack', group: 'Platform' },
   { segment: 'activities', label: 'Activities', icon: 'bi-activity', group: 'Platform' },
+  { segment: 'cluster', label: 'Cluster', icon: 'bi-hdd-network', group: 'Platform' },
+  { segment: 'updates', label: 'Updates', icon: 'bi-arrow-up-circle', group: 'Platform' },
+  { segment: 'tags', label: 'Tags', icon: 'bi-tags', group: 'Platform' },
 ];
 
 /** The places in order, those of one group together under its heading. */
@@ -63,11 +69,7 @@ const SECTIONS: Section[] = [
   { segment: 'roles', label: 'Roles', icon: 'bi-person-badge' },
   { segment: 'policies', label: 'Policies', icon: 'bi-shield-lock' },
   { segment: 'access', label: 'Who may do this?', icon: 'bi-person-check' },
-  { segment: 'tags', label: 'Tags', icon: 'bi-tags' },
-  { segment: 'targets', label: 'Targets', icon: 'bi-broadcast' },
-  { segment: 'cluster', label: 'Cluster', icon: 'bi-hdd-network' },
   { segment: 'settings', label: 'Settings', icon: 'bi-gear', children: SETTINGS_PAGES },
-  { segment: 'updates', label: 'Updates', icon: 'bi-arrow-up-circle' },
   { segment: 'audit', label: 'Audit log', icon: 'bi-journal-text' },
 ];
 
@@ -146,7 +148,7 @@ function LatestLine({ latest }: { latest: LatestRelease | null }) {
     return (
       <a
         className="sidebar-update"
-        href={routeHref(['updates'])}
+        href={routeHref(['settings', 'updates'])}
         title={`Release ${latest.installable} may be installed: see Updates`}
       >
         <i className="bi bi-arrow-up-circle-fill" aria-hidden="true" />
@@ -163,7 +165,7 @@ function LatestLine({ latest }: { latest: LatestRelease | null }) {
     return null;
   }
   return latest?.kind === 'listed' || latest?.kind === 'failed' ? (
-    <a className="sidebar-latest" href={routeHref(['updates'])} title={words.hint}>
+    <a className="sidebar-latest" href={routeHref(['settings', 'updates'])} title={words.hint}>
       {words.line}
     </a>
   ) : (

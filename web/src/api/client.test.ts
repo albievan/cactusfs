@@ -21,7 +21,6 @@ import {
   UNLOCK_TIMEOUT_MS,
   unlock,
   unwrap,
-  uploadObject,
   uploadObjectWithProgress,
   wrongPasswordCount,
 } from './client';
@@ -170,7 +169,7 @@ describe('the API client', () => {
     );
   });
 
-  it('uploads a file as it is, with its media type', async () => {
+  it('uploads a file as it is, with its media type and its size', async () => {
     storeCsrfToken('token');
     const fake = fakeApi({
       'PUT /buckets/photos/object': () =>
@@ -186,12 +185,14 @@ describe('the API client', () => {
     });
     const file = new NodeFile(['hello'], 'hello.txt', { type: 'text/plain' }) as unknown as File;
 
-    const stored = await uploadObject('photos', 'notes/hello.txt', file);
+    const stored = await uploadObjectWithProgress('photos', 'notes/hello.txt', file, () => undefined);
 
     expect(stored.size).toBe(5);
     const [call] = fake.calls;
     expect(call?.query.get('key')).toBe('notes/hello.txt');
     expect(call?.headers.get('Content-Type')).toBe('text/plain');
+    // How large the file is (PLAN Goal BK).
+    expect(call?.headers.get('X-CactusFS-Content-Length')).toBe('5');
     expect(call?.headers.get('X-CSRF-Token')).toBe('token');
     expect(call?.headers.get('Idempotency-Key')).toMatch(UUID);
     expect(call?.body).toBe('hello');
@@ -239,7 +240,7 @@ describe('the API client', () => {
   });
 
   it('sends an upload that is not stopped with the key it was given, and no longer listens to its signal', async () => {
-    const fake = fakeApi({ 'PUT /buckets/photos/object': () => json(200, { key: 'hello.txt' }) });
+    const fake = fakeApi({ 'PUT /buckets/photos/object': () => json(200, { key: 'hello.txt', size: 5 }) });
     const file = new NodeFile(['hello'], 'hello.txt', { type: 'text/plain' }) as unknown as File;
     const stop = new AbortController();
     const listened = vi.spyOn(stop.signal, 'addEventListener');

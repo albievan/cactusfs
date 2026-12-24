@@ -119,13 +119,26 @@ const cellOf = (name: string, label: string) =>
 const field = (label: string | RegExp) => screen.getByLabelText(label) as HTMLInputElement;
 
 describe('the targets', () => {
-  it('are a section of the navigation with the broadcast icon, at #/targets', async () => {
+  it('are the Notification page of Settings, at #/settings/notification', async () => {
+    signedIn(listed(HOOKS));
+    window.location.hash = '#/settings/notification';
+    render(<Screens />);
+
+    expect(await screen.findByRole('heading', { name: 'Notification', level: 1 })).toBeDefined();
+    const tabs = within(screen.getByRole('navigation', { name: 'Settings pages' }));
+    expect(tabs.getByRole('link', { name: 'Notification' }).getAttribute('aria-current')).toBe('page');
+    expect(await screen.findByText('hooks')).toBeDefined();
+  });
+
+  it('are still reached by a link to #/targets made before they moved', async () => {
     signedIn(listed(HOOKS));
     window.location.hash = '#/targets';
     render(<Screens />);
 
-    expect(await screen.findByRole('heading', { name: 'Targets', level: 1 })).toBeDefined();
-    expect(await screen.findByText('hooks')).toBeDefined();
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/settings/notification');
+    });
+    expect(await screen.findByRole('heading', { name: 'Notification', level: 1 })).toBeDefined();
   });
 
   it('are listed with their kind, the origin of the endpoint, the state, what waits and the class of the last error', async () => {

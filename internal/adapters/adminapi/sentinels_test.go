@@ -98,7 +98,8 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 	// The sentinels without a wire name, as they are answered today.
 	local := map[error]answer{
 		domain.ErrBadDigest:            {400, "InvalidArgument"},
-		domain.ErrIncompleteBody:       {400, "InvalidArgument"},
+		domain.ErrIncompleteBody:       {400, "IncompleteBody"},
+		domain.ErrBodyNotWhole:         {400, "IncompleteBody"},
 		domain.ErrInvalidRange:         {400, "InvalidArgument"},
 		domain.ErrKeyUnavailable:       {503, "ServiceUnavailable"},
 		domain.ErrInvalidTag:           {400, "InvalidArgument"},

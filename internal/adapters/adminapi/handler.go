@@ -48,6 +48,9 @@ const (
 	headerReplayed    = "Idempotent-Replayed"
 	// headerTagging carries the tags of an upload (ADR-0018).
 	headerTagging = "X-CactusFS-Tagging"
+	// headerFileLength is the size of the file an upload's client means to
+	// send (PLAN BK.1).
+	headerFileLength = "X-CactusFS-Content-Length"
 	// maxJSONBody bounds every request body but an upload and a count.
 	maxJSONBody = 1 << 20
 	// maxCountsBody bounds the body of a count under prefixes (PLAN BC.2):
@@ -373,6 +376,10 @@ type requestInfo struct {
 	// overUploadLimit is set when the request is refused for an upload
 	// larger than the caller's upload limit (ADR-0046).
 	overUploadLimit bool
+	// bodyNotWhole is set when the request is refused because its body
+	// did not arrive whole: ended before its Content-Length, or not the
+	// size of the file its client meant to send (PLAN BK.1).
+	bodyNotWhole bool
 }
 
 type infoKey struct{}
@@ -771,10 +778,14 @@ func (h *Handler) idempotent(w http.ResponseWriter, r *http.Request, info *reque
 	// is still there.
 	done, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
 	defer cancel()
-	if recorder.tooLarge || recorder.status == 0 || recorder.status == http.StatusLocked {
+	if recorder.tooLarge || recorder.status == 0 || recorder.status == http.StatusLocked || info.bodyNotWhole {
 		// Not an answer to keep. That of a locked session least of all: it
 		// is of the moment, and the repeat that comes once the session is
-		// unlocked is to be carried out, not told "locked" for a day.
+		// unlocked is to be carried out, not told "locked" for a day. Nor
+		// the refusal of a body that did not arrive whole (PLAN BK.1):
+		// nothing was stored, and the file sent again under the same key
+		// - with another length, which would otherwise be a reuse of the
+		// key - is to be stored, not told "incomplete" for a day.
 		err = h.cfg.Idempotency.Abandon(done, reservation)
 	} else {
 		err = h.cfg.Idempotency.Complete(done, reservation, app.IdempotentAnswer{
@@ -786,6 +797,10 @@ func (h *Handler) idempotent(w http.ResponseWriter, r *http.Request, info *reque
 			slog.String("request_id", info.id), slog.Any("error", err))
 	}
 }
+
+// codeIncompleteBody is the code of the problem that refuses an upload
+// whose body is not the size of the file its client meant to send.
+const codeIncompleteBody = "IncompleteBody"
 
 // codeOwnedNotStopped is the code of the problem that says a change of a
 // user was made but the name transformations they set were not stopped.
@@ -1012,7 +1027,21 @@ func problemOf(err error) problem {
 		// Why a code of a file sent by email cannot be issued (ADR-0051),
 		// each told apart for the console.
 		return problem{status: http.StatusBadRequest, code: shareRefusalCodes[shareRefused.Reason], title: "This file cannot be sent by email"}
-	case is(domain.ErrInvalidArgument), is(domain.ErrIncompleteBody), is(domain.ErrBadDigest), is(domain.ErrInvalidRange),
+	case (is(domain.ErrBodyNotWhole) || is(domain.ErrIncompleteBody)) && !is(domain.ErrOutcomeUnknown):
+		// A body that did not arrive whole: not the size of the file its
+		// client meant to send (PLAN BK.1), or ended before its
+		// Content-Length - an upload's or any other request's. The
+		// console tells it apart and sends the file again; nothing was
+		// stored or changed. An outcome that is not known is never said
+		// to be this refusal: it may have been committed.
+		p := problem{status: http.StatusBadRequest, code: codeIncompleteBody, title: "The request body did not arrive whole"}
+		var notWhole *bodyNotWholeError
+		if errors.As(err, &notWhole) {
+			p.title = "The upload did not arrive whole"
+			p.detail = notWhole.Error()
+		}
+		return p
+	case is(domain.ErrInvalidArgument), is(domain.ErrBadDigest), is(domain.ErrInvalidRange),
 		is(domain.ErrCustomerKeyRequired):
 		return problem{status: http.StatusBadRequest, code: "InvalidArgument", title: "Invalid request"}
 	case is(errNotImplemented):
@@ -1040,6 +1069,8 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	p := problemOf(err)
 	var overLimit *object.TooLargeError
 	info.overUploadLimit = errors.As(err, &overLimit)
+	// An outcome that is not known is no refusal, whatever else is said.
+	info.bodyNotWhole = (errors.Is(err, domain.ErrIncompleteBody) || errors.Is(err, domain.ErrBodyNotWhole)) && !errors.Is(err, domain.ErrOutcomeUnknown)
 	if info.sessionEnded && !info.started {
 		httpsession.Clear(w)
 	}
@@ -1120,9 +1151,10 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// A refusal says nothing about what it protects.
 	case p.code == codeEntityInUse:
 		p.detail = detailEntityInUse
-	case info.overUploadLimit:
-		// The limit, in bytes, as problemOf said it (ADR-0046): what the
-		// console tells its user.
+	case info.overUploadLimit, p.code == codeIncompleteBody && p.detail != "":
+		// The limit, in bytes, as problemOf said it (ADR-0046), or the
+		// sizes of a body that is not the whole file (PLAN BK.1): what
+		// the console tells its user.
 	case p.code == codeReleaseNotVerified:
 		// The whole chain to the log: it names no secret - the source's
 		// origin at most, never a path, a token or a password.

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { SETTINGS_PAGES } from '../Layout';
 import { routeHref, useRoute } from '../router';
 import { AccessScreen } from './AccessScreen';
@@ -91,14 +92,19 @@ export function Screens({ passwordSession = false }: ScreensProps) {
       return <AccessScreen key={user} user={user} />;
     }
     case 'tags':
-      return <TagsScreen />;
+      // Tags, Cluster and Updates moved under Settings, Platform (Albie,
+      // 2026-12-24): a link made before still leads there.
+      return <RedirectTo href={TAGS_HREF} />;
     case 'targets':
-      return <TargetsScreen />;
+      // Targets moved under Settings as Notification (Albie, 2026-12-24):
+      // a link made before still leads there.
+      return <RedirectTo href={NOTIFICATION_HREF} />;
     case 'cluster':
-      return <ClusterScreen />;
+      return <RedirectTo href={CLUSTER_HREF} />;
     case 'settings':
       // Settings has places of its own (Albie, 2026-12-12): Email, where
-      // Settings itself leads, Sub-buckets, Uploads, Sharing (PLAN AT.14), and under Platform the nodes' settings.
+      // Settings itself leads, Sub-buckets, Uploads, Sharing (PLAN AT.14), Notification (the targets),
+      // and under Platform the nodes' settings, Activities, Cluster, Updates and Tags.
       switch (item) {
         case undefined:
         case 'email':
@@ -136,6 +142,34 @@ export function Screens({ passwordSession = false }: ScreensProps) {
               <SettingsScreen />
             </>
           );
+        case 'notification':
+          return (
+            <>
+              <SettingsTabs current="notification" />
+              <TargetsScreen />
+            </>
+          );
+        case 'cluster':
+          return (
+            <>
+              <SettingsTabs current="cluster" />
+              <ClusterScreen />
+            </>
+          );
+        case 'updates':
+          return (
+            <>
+              <SettingsTabs current="updates" />
+              <UpdatesScreen passwordSession={passwordSession} />
+            </>
+          );
+        case 'tags':
+          return (
+            <>
+              <SettingsTabs current="tags" />
+              <TagsScreen />
+            </>
+          );
         case 'activities':
           return (
             <>
@@ -147,7 +181,7 @@ export function Screens({ passwordSession = false }: ScreensProps) {
           return <NotFound />;
       }
     case 'updates':
-      return <UpdatesScreen passwordSession={passwordSession} />;
+      return <RedirectTo href={UPDATES_HREF} />;
     case 'audit':
       return (
         <AuditScreen
@@ -169,6 +203,23 @@ function NotFound() {
       <p>There is no such screen in the console.</p>
     </>
   );
+}
+
+/** Where the Targets screen of before is now: Settings, Notification (#/settings/notification). */
+const NOTIFICATION_HREF = routeHref(['settings', 'notification']);
+const CLUSTER_HREF = routeHref(['settings', 'cluster']);
+const UPDATES_HREF = routeHref(['settings', 'updates']);
+const TAGS_HREF = routeHref(['settings', 'tags']);
+
+/**
+ * Replaces the address with `href`, which then draws its screen. `href` is a
+ * string, so that the effect runs once and not at every render.
+ */
+function RedirectTo({ href }: { href: string }) {
+  useEffect(() => {
+    window.location.replace(href);
+  }, [href]);
+  return null;
 }
 
 /**

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { fakeApi, json } from '../test/fakeApi';
 import { createUploads } from '../uploads/engine';
-import { ApiError, backgroundFetchStall, uploadObjectWithProgress, uploadsCarried } from './client';
+import { ApiError, backgroundFetchStall, UPLOAD_NOT_WHOLE, uploadObjectWithProgress, uploadsCarried } from './client';
 
 // Uploads carried by the browser's Background Fetch (PLAN Goal AG): they go
 // on after the tab is closed. jsdom has none: a fake stands for it.
@@ -33,12 +33,24 @@ class FakeRegistration extends EventTarget {
     return Promise.resolve(true);
   };
 
-  match = () => Promise.resolve({ responseReady: Promise.resolve(this.response) });
+  /** Whether the browser still holds the answer for the page to match. */
+  kept = true;
 
-  /** Moves the upload on: bytes sent, and how it ended when it has. */
+  match = () => Promise.resolve(this.kept ? { responseReady: Promise.resolve(this.response) } : undefined);
+
+  /**
+   * Moves the upload on: bytes sent, and how it ended when it has. 'success'
+   * is "the browser sent it and the server answered": as in Chromium (and
+   * the specification), an answer that is not 2xx ends it as a failure of
+   * reason 'bad-status', its answer still to be matched.
+   */
   step(uploaded: number, result: '' | 'success' | 'failure' = '') {
     this.uploaded = uploaded;
     this.result = result;
+    if (result === 'success' && !this.response.ok) {
+      this.result = 'failure';
+      this.failureReason = 'bad-status';
+    }
     this.dispatchEvent(new Event('progress'));
   }
 }
@@ -94,6 +106,8 @@ describe('an upload carried by Background Fetch', () => {
     expect(sent?.request.headers.get('Idempotency-Key')).toBe('key-1');
     expect(sent?.request.headers.get('Content-Type')).toBe('text/plain');
     expect(sent?.request.headers.get('X-CactusFS-Tagging')).toBe('team=a');
+    // How large the file is: the API refuses a body that is not (PLAN Goal BK).
+    expect(sent?.request.headers.get('X-CactusFS-Content-Length')).toBe('5');
     expect(sent?.options.uploadTotal).toBe(5);
     expect(sent?.options.title).toBe('Uploading hello.txt to CactusFS');
     // Carried by the browser: nothing is lost if the tab is closed.
@@ -114,6 +128,8 @@ describe('an upload carried by Background Fetch', () => {
     registration.step(1, 'success');
     const error: unknown = await done.catch((caught: unknown) => caught);
     expect(error instanceof ApiError && error.problem.code === 'AccessDenied').toBe(true);
+    // As a browser ends it: a failure of a bad status, whose answer is read.
+    expect(registration.failureReason).toBe('bad-status');
   });
 
   it('is refused as too large (413) as the API refuses it, and is not sent from the page instead (PLAN AM.7)', async () => {
@@ -205,7 +221,7 @@ describe('an upload carried by Background Fetch', () => {
     expect(api.callsTo('PUT', '/buckets/b/object').map((call) => call.headers.get('Idempotency-Key'))).toEqual(['key-3']);
     expect(uploadsCarried()).toBe(0);
     // Later uploads of this page are sent from it at once.
-    await expect(uploadObjectWithProgress('b', 'k2', new File(['x'], 'x.txt'), () => undefined)).resolves.toEqual(METADATA);
+    await expect(uploadObjectWithProgress('b', 'k2', new File(['12345'], 'x.txt'), () => undefined)).resolves.toEqual(METADATA);
     expect(requests).toHaveLength(1);
     expect(api.xhrs).toHaveLength(2);
   });
@@ -235,6 +251,181 @@ describe('an upload carried by Background Fetch', () => {
     expect(registration.aborted).toBe(false);
     registration.step(5, 'success');
     await expect(done).resolves.toEqual(METADATA);
+    expect(api.xhrs).toHaveLength(0);
+    expect(backgroundFetchStall.seen).toBe(false);
+  });
+});
+
+// Chrome on macOS sent the PUT without its body (2026-12-23): the objects
+// were stored empty, and the console called them stored (PLAN Goal BK).
+describe('an upload that does not arrive whole', () => {
+  const incomplete = (body: number, file: number) =>
+    new Response(
+      JSON.stringify({
+        type: 'about:blank',
+        title: 'The upload did not arrive whole',
+        status: 400,
+        code: 'IncompleteBody',
+        detail: `the body is ${String(body)} bytes; the file is ${String(file)}`,
+      }),
+      { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+
+  it('is refused when Background Fetch sends no body, and is sent from the page with the same key, whole', async () => {
+    const api = fakeApi({
+      'PUT /buckets/b/object': (call) =>
+        call.headers.get('X-CactusFS-Content-Length') === String(call.body.length)
+          ? json(200, { ...METADATA, size: call.body.length })
+          : incomplete(call.body.length, Number(call.headers.get('X-CactusFS-Content-Length'))),
+    });
+    offerBackgroundFetch();
+    // The browser "sent" it: every byte counted, no body on the wire.
+    registration.response = incomplete(0, 5);
+    const rekeyed: string[] = [];
+    const done = uploadObjectWithProgress(
+      'b',
+      'k',
+      new File(['hello'], 'hello.txt'),
+      () => undefined,
+      'key-bk',
+      undefined,
+      undefined,
+      (key) => rekeyed.push(key),
+    );
+    await until(() => requests.length === 1);
+    expect(requests[0]?.request.headers.get('X-CactusFS-Content-Length')).toBe('5');
+    registration.step(5, 'success');
+    await expect(done).resolves.toEqual({ ...METADATA, size: 5 });
+    // The browser ended it as a failure of a bad status; its answer was read.
+    expect(registration.result).toBe('failure');
+    expect(registration.failureReason).toBe('bad-status');
+    // Sent from the page, under the same key: the refusal was not kept.
+    expect(api.xhrs).toHaveLength(1);
+    const puts = api.callsTo('PUT', '/buckets/b/object');
+    expect(puts.map((call) => call.headers.get('Idempotency-Key'))).toEqual(['key-bk']);
+    expect(puts.map((call) => call.headers.get('X-CactusFS-Content-Length'))).toEqual(['5']);
+    expect(puts.map((call) => call.body)).toEqual(['hello']);
+    expect(rekeyed).toEqual([]);
+    expect(backgroundFetchStall.seen).toBe(true);
+    expect(uploadsCarried()).toBe(0);
+    // Later uploads of this page are sent from it at once.
+    await expect(uploadObjectWithProgress('b', 'k2', new File(['world'], 'w.txt'), () => undefined)).resolves.toEqual({
+      ...METADATA,
+      size: 5,
+    });
+    expect(requests).toHaveLength(1);
+    expect(api.xhrs).toHaveLength(2);
+  });
+
+  it('is sent from the page under a new key when a node stored another size than the file', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': (call) => json(200, { ...METADATA, size: call.body.length }) });
+    offerBackgroundFetch();
+    // A node of a release before the refusal stored what it got: nothing.
+    registration.response = json(200, { ...METADATA, size: 0 });
+    const rekeyed: string[] = [];
+    const done = uploadObjectWithProgress(
+      'b',
+      'k',
+      new File(['hello'], 'hello.txt'),
+      () => undefined,
+      'key-old',
+      undefined,
+      undefined,
+      (key) => rekeyed.push(key),
+    );
+    await until(() => requests.length === 1);
+    registration.step(5, 'success');
+    await expect(done).resolves.toEqual({ ...METADATA, size: 5 });
+    // The old key holds the answer of the empty object; the whole file is a
+    // new upload, and whoever keeps the key is told.
+    const keys = api.callsTo('PUT', '/buckets/b/object').map((call) => call.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).not.toBe('key-old');
+    expect(rekeyed).toEqual(keys);
+    expect(backgroundFetchStall.seen).toBe(true);
+  });
+
+  it('is a failure in words when the page is answered with another size than the file', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, { ...METADATA, size: 0 }) });
+    const progress: number[] = [];
+    const error: unknown = await uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), (sent) =>
+      progress.push(sent),
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).problem).toMatchObject({
+      code: UPLOAD_NOT_WHOLE,
+      title: 'Stored 0 bytes of 5: the upload was not whole',
+    });
+    // Never said to be all sent.
+    expect(progress).not.toContain(5);
+    expect(api.callsTo('PUT', '/buckets/b/object')[0]?.headers.get('X-CactusFS-Content-Length')).toBe('5');
+  });
+
+  it('is shown failed by the uploads, and sent again as a new upload', async () => {
+    let size = 0;
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, { ...METADATA, size }) });
+    const notices: unknown[] = [];
+    const engine = createUploads((notice) => {
+      notices.push(notice);
+    });
+    engine.start('b', [{ file: new File(['hello'], 'hello.txt'), key: 'k' }]);
+    await until(() => notices.length === 1);
+    expect(engine.getState().uploads[0]).toMatchObject({
+      state: 'failed',
+      reason: 'Stored 0 bytes of 5: the upload was not whole',
+    });
+    // Not tried again by itself: the answer is no failure of the connection.
+    expect(api.xhrs).toHaveLength(1);
+    size = 5;
+    engine.retryFailed();
+    await until(() => engine.getState().uploads[0]?.state === 'stored');
+    expect(engine.getState().uploads[0]?.state).toBe('stored');
+    const keys = api.callsTo('PUT', '/buckets/b/object').map((call) => call.headers.get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
+    engine.dispose();
+  });
+
+  it('is stored by the uploads from the page when Background Fetch sends no body', async () => {
+    const api = fakeApi({
+      'PUT /buckets/b/object': (call) =>
+        call.body.length === 5 ? json(200, { ...METADATA, size: 5 }) : incomplete(call.body.length, 5),
+    });
+    offerBackgroundFetch();
+    registration.response = incomplete(0, 5);
+    const engine = createUploads(() => undefined);
+    engine.start('b', [{ file: new File(['hello'], 'hello.txt'), key: 'k' }]);
+    await until(() => requests.length === 1);
+    registration.step(5, 'success');
+    await until(() => engine.getState().uploads[0]?.state === 'stored');
+    expect(engine.getState().uploads[0]?.state).toBe('stored');
+    expect(api.xhrs).toHaveLength(1);
+    engine.dispose();
+  });
+
+  it('is sent from the page with the same key when the browser ends it with a bad status and keeps no answer', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': (call) => json(200, { ...METADATA, size: call.body.length }) });
+    offerBackgroundFetch();
+    registration.response = incomplete(0, 5);
+    registration.kept = false;
+    const done = uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), () => undefined, 'key-lost');
+    await until(() => requests.length === 1);
+    registration.step(5, 'success');
+    await expect(done).resolves.toEqual({ ...METADATA, size: 5 });
+    expect(api.callsTo('PUT', '/buckets/b/object').map((call) => call.headers.get('Idempotency-Key'))).toEqual(['key-lost']);
+    expect(backgroundFetchStall.seen).toBe(true);
+  });
+
+  it('is a failure, not sent again, when a 2xx answer says no size', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    offerBackgroundFetch();
+    registration.response = json(200, { key: 'k' });
+    const done = uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), () => undefined);
+    await until(() => requests.length === 1);
+    registration.step(5, 'success');
+    const error: unknown = await done.catch((caught: unknown) => caught);
+    expect(error instanceof ApiError && error.problem.code === 'UnexpectedResponse').toBe(true);
+    // Not sent again under a new key: it may have been stored.
     expect(api.xhrs).toHaveLength(0);
     expect(backgroundFetchStall.seen).toBe(false);
   });

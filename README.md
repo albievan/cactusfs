@@ -167,7 +167,7 @@ control and a hash-chained audit trail.
   breadcrumb, and make new ones there while the deployment's depth allows (ADR-0039).
   An object's tags are edited in its details, and the upload form takes tags, says which
   the bucket requires and begins with them. The **Tags** screen keeps the catalogue of
-  tags users are offered; the **Targets** screen the places notifications and the audit
+  tags users are offered; Settings, **Notification** (the targets) the places notifications and the audit
   trail are sent to, with how delivery to each stands. Every kind of policy - a named
   policy, the inline policy of a new API key, a bucket's and a sub-bucket's - is edited
   in a **visual policy builder** beside the JSON it comes to, checked by the node as you
@@ -2485,7 +2485,7 @@ webhook or to a NATS JetStream server, at least once and in the order the change
 made.
 
 - **Targets come first, and are the administrators'.** A target is a place the
-  deployment sends to: `PUT /api/v1/targets/{name}`, or the console's **Targets** screen,
+  deployment sends to: `PUT /api/v1/targets/{name}`, or the console's Settings, **Notification** page (`#/settings/notification`),
   with its kind (`webhook`: an `https://` URL; `nats`: a `tls://` server and the one
   subject it is published to), its credential (a bearer token; a NATS token, or a user
   and password), the CA certificates it must chain to when they are not public, and the
@@ -2536,7 +2536,7 @@ made.
   `--audit-export` writes (`cactusfs.audit.exported.v1`, ID `audit-<sequence>`), so that
   a receiver can verify the chain. No record is ever passed: a target that refuses one is
   held at it. Defining or changing such a target needs `admin:GetAuditLog` as well.
-- **Watching it.** The Targets screen, and `GET /api/v1/targets/{name}/status`, say of
+- **Watching it.** The console's Settings, Notification (`#/settings/notification`), and `GET /api/v1/targets/{name}/status`, say of
   each target its state (`ok`, `retrying`, `stalled`), what waits, what was lost and
   rejected, and the class of its last failure - never its words or the endpoint, which
   are in the log of the node that leads. `CactusFSDeliveryStalled` and

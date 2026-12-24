@@ -4418,6 +4418,12 @@ type PutObjectParams struct {
 	// body; required tags must fit in this header.
 	XCactusFSTagging *string `json:"X-CactusFS-Tagging,omitempty"`
 
+	// XCactusFSContentLength The size in bytes of the file the client means to send, 0 to 5 GiB. When it is given and is not the
+	// request's `Content-Length`, the upload is refused with 400 `IncompleteBody` and nothing is stored. A
+	// value that is not a whole number in that range is refused with 400 `InvalidArgument`. Given at most
+	// once.
+	XCactusFSContentLength *int64 `json:"X-CactusFS-Content-Length,omitempty"`
+
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 
@@ -7091,6 +7097,25 @@ func (siw *ServerInterfaceWrapper) PutObject(w http.ResponseWriter, r *http.Requ
 		}
 
 		params.XCactusFSTagging = &XCactusFSTagging
+
+	}
+
+	// ------------- Optional header parameter "X-CactusFS-Content-Length" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CactusFS-Content-Length")]; found {
+		var XCactusFSContentLength int64
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CactusFS-Content-Length", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CactusFS-Content-Length", valueList[0], &XCactusFSContentLength, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CactusFS-Content-Length", Err: err})
+			return
+		}
+
+		params.XCactusFSContentLength = &XCactusFSContentLength
 
 	}
 

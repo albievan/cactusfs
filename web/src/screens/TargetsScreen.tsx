@@ -106,7 +106,7 @@ export function TargetsScreen() {
   if (targets.data === undefined && targets.loading) {
     return (
       <>
-        <h1>Targets</h1>
+        <h1>Notification</h1>
         <Loading />
       </>
     );
@@ -114,7 +114,7 @@ export function TargetsScreen() {
   if (targets.data === undefined && refused(targets.error)) {
     return (
       <>
-        <h1>Targets</h1>
+        <h1>Notification</h1>
         <p className="bucket-facts-note">You may not see the targets.</p>
       </>
     );
@@ -172,7 +172,7 @@ export function TargetsScreen() {
 
   return (
     <>
-      <h1>Targets</h1>
+      <h1>Notification</h1>
       <p className="form-hint">
         The places outside the deployment that it sends to: webhooks and NATS JetStream servers for the notifications of
         buckets and for the audit trail, and other deployments for replication. A bucket&apos;s notification rules name a

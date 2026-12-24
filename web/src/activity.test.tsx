@@ -841,7 +841,7 @@ describe('the activity bar', () => {
     '#/roles',
     '#/roles/read-only',
     '#/policies',
-    '#/cluster',
+    '#/settings/cluster',
     '#/settings',
     '#/settings/nodes',
     '#/audit',

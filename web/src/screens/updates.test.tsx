@@ -544,10 +544,10 @@ describe('the "update available" badge', () => {
     await shown(() => json(200, view({ available: RELEASES, next_step: '0.8.1' })));
     const link = await screen.findByRole('link', { name: /update available/ });
     expect(link.textContent).toBe('Latest v0.8.1 \u00b7 update available');
-    expect(link.getAttribute('href')).toBe('#/updates');
+    expect(link.getAttribute('href')).toBe('#/settings/updates');
     expect(document.querySelector('.sidebar-latest')).toBeNull();
     expect(link.previousElementSibling?.className).toBe('sidebar-version');
-    expect(screen.getByRole('link', { name: 'Updates' }).getAttribute('href')).toBe('#/updates');
+    expect(screen.getByRole('link', { name: 'Updates' }).getAttribute('href')).toBe('#/settings/updates');
   });
 
   it.each([
@@ -602,7 +602,7 @@ describe('the "update available" badge', () => {
   });
 
   it('follows a check made on the Updates screen', async () => {
-    window.location.hash = '#/updates';
+    window.location.hash = '#/settings/updates';
     const api = signedIn({
       'GET /updates': () => json(200, view()),
       'GET /upgrade': () => json(200, IDLE),
@@ -624,7 +624,7 @@ describe('Updates: a session ended by wrong passwords', () => {
    * `Unauthenticated` either way: the console's count says why.
    */
   async function refusedThenEnded(wrong: number) {
-    window.location.hash = '#/updates';
+    window.location.hash = '#/settings/updates';
     let refused = 0;
     let ended = false;
     signedIn({

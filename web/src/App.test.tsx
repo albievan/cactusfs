@@ -144,26 +144,36 @@ describe('session', () => {
       'Roles',
       'Policies',
       'Who may do this?',
-      'Tags',
-      'Targets',
-      'Cluster',
       'Settings',
       'Email',
       'Sub-buckets',
       'Uploads',
       'Sharing',
+      'Notification',
       'CactusFS Nodes',
       'Activities',
+      'Cluster',
       'Updates',
+      'Tags',
       'Audit log',
     ]);
     for (const link of links) {
       expect(link.querySelector('i.bi')?.getAttribute('aria-hidden')).toBe('true');
     }
     expect(sections.getByRole('link', { name: 'Buckets' }).getAttribute('aria-current')).toBe('page');
-    const targets = sections.getByRole('link', { name: 'Targets' });
-    expect(targets.getAttribute('href')).toBe('#/targets');
+    // The targets are under Settings, as Notification (Albie, 2026-12-24).
+    expect(sections.queryByRole('link', { name: 'Targets' })).toBeNull();
+    const targets = sections.getByRole('link', { name: 'Notification' });
+    expect(targets.getAttribute('href')).toBe('#/settings/notification');
     expect(targets.querySelector('i.bi')?.className).toContain('bi-broadcast');
+    // Cluster, Updates and Tags are under Settings, Platform (Albie, 2026-12-24).
+    for (const [name, segment] of [
+      ['Cluster', 'cluster'],
+      ['Updates', 'updates'],
+      ['Tags', 'tags'],
+    ]) {
+      expect(sections.getByRole('link', { name }).getAttribute('href')).toBe(`#/settings/${segment}`);
+    }
 
     // Folded, the names are still there for whoever has the page read, the
     // mark stands in for the logo, and the choice is remembered.

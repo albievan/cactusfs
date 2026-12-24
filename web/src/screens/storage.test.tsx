@@ -1756,7 +1756,8 @@ describe('object browser', () => {
       'PUT /buckets/photos/object': (call) => {
         const key = call.query.get('key') ?? '';
         stored.push(key);
-        return json(200, metadataOf(key));
+        // Stored whole: the size of what was sent (PLAN Goal BK).
+        return json(200, { ...metadataOf(key), size: call.body.length });
       },
     });
     const answer = globalThis.fetch;

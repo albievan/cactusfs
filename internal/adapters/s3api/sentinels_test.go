@@ -100,6 +100,7 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 	local := map[error]answer{
 		domain.ErrBadDigest:            {400, "BadDigest"},
 		domain.ErrIncompleteBody:       {400, "IncompleteBody"},
+		domain.ErrBodyNotWhole:         {400, "IncompleteBody"},
 		domain.ErrInvalidRange:         {416, "InvalidRange"},
 		domain.ErrKeyUnavailable:       {500, "InternalError"},
 		domain.ErrInvalidTag:           {400, "InvalidTag"},

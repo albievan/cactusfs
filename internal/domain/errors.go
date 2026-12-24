@@ -73,6 +73,15 @@ var (
 	// ErrIncompleteBody reports that the payload ended before the declared
 	// length.
 	ErrIncompleteBody = errors.New("payload is shorter than declared")
+	// ErrBodyNotWhole reports a payload whose declared length is not the
+	// size of the file the client said it meant to send - shorter, as from a
+	// browser that sent the request without the file's bytes and a
+	// Content-Length true to what it did send, or longer. Either way the file
+	// did not arrive as itself, and nothing of it is stored. It is told apart
+	// from ErrIncompleteBody, whose payload ended before its own declared
+	// length, but answered alike; it is made and answered on the node that
+	// received the request.
+	ErrBodyNotWhole = errors.New("the body is not the size of the file")
 	// ErrEntityTooLarge reports a payload larger than the maximum object size.
 	ErrEntityTooLarge = errors.New("payload exceeds the maximum object size")
 )
@@ -429,6 +438,7 @@ func LocalSentinels() []error {
 	return []error{
 		ErrBadDigest,
 		ErrIncompleteBody,
+		ErrBodyNotWhole,
 		ErrInvalidRange,
 		ErrKeyUnavailable,
 		ErrInvalidTag,

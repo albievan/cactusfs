@@ -845,25 +845,6 @@ export function objectDownloadUrl(bucket: string, key: string): string {
   return `${API_BASE}${path.replace('{bucket}', encodeURIComponent(bucket))}?${query.toString()}`;
 }
 
-/**
- * Uploads a file as an object. The file is handed to fetch as it is, so the
- * browser streams it from disk and sets Content-Length itself.
- */
-export function uploadObject(bucket: string, key: string, file: File): Promise<ObjectMetadata> {
-  return unwrap(
-    api.PUT('/buckets/{bucket}/object', {
-      params: {
-        path: { bucket },
-        query: { key },
-        header: { 'Content-Type': file.type === '' ? 'application/octet-stream' : file.type },
-      },
-      // The generated type of a binary body is `string`; a File is what fetch
-      // wants, and it must not be turned into JSON on the way.
-      body: file as unknown as string,
-      bodySerializer: (body) => body,
-    }),
-  );
-}
 
 /** What an upload in progress reports: bytes sent, of how many. */
 export type UploadProgress = (sent: number, total: number) => void;
@@ -893,6 +874,15 @@ export type UploadProgress = (sent: number, total: number) => void;
  * An upload whose `signal` is aborted is given up: the request is aborted and
  * the promise rejects with an ApiError of status 0, "The upload was stopped".
  * Whoever aborted tells that from a failure by looking at the signal.
+ *
+ * Every request says how large the file is, as `X-CactusFS-Content-Length`
+ * (PLAN Goal BK): the API refuses a body that is not that size with 400
+ * `IncompleteBody` and stores nothing. An upload counts as stored only when
+ * the `size` the API answers is the file's; another size rejects with an
+ * ApiError of code UPLOAD_NOT_WHOLE, "Stored N bytes of M: the upload was not
+ * whole", and a 2xx without a size with one of code `UnexpectedResponse`. When the upload had to be sent again under another Idempotency-Key
+ * (see backgroundFetchStall), `onRekey` is told the key, so that a later
+ * attempt at the same upload uses it.
  */
 export function uploadObjectWithProgress(
   bucket: string,
@@ -902,6 +892,7 @@ export function uploadObjectWithProgress(
   idempotencyKey: string = crypto.randomUUID(),
   signal?: AbortSignal,
   tagging?: string,
+  onRekey?: (idempotencyKey: string) => void,
 ): Promise<ObjectMetadata> {
   const path: keyof paths = '/buckets/{bucket}/object';
   const query = new URLSearchParams({ key });
@@ -911,12 +902,64 @@ export function uploadObjectWithProgress(
   // browser offers Background Fetch it carries the upload, which then goes
   // on when the tab is closed (PLAN Goal AG); where it does not, or refuses
   // this request, it is sent from the page.
-  const fromPage = () => sendObject(url, file, onProgress, idempotencyKey, signal, tagging);
+  const fromPage = (withKey: string) => sendObject(url, file, onProgress, withKey, signal, tagging);
   const send = () =>
     typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-      ? sendInBackground(url, file, onProgress, idempotencyKey, signal, tagging).then((sent) => sent ?? fromPage())
-      : fromPage();
+      ? sendInBackground(url, file, onProgress, idempotencyKey, signal, tagging).then((sent) => {
+          if ('stored' in sent) {
+            return sent.stored;
+          }
+          if (sent.fromPage !== idempotencyKey) {
+            onRekey?.(sent.fromPage);
+          }
+          return fromPage(sent.fromPage);
+        })
+      : fromPage(idempotencyKey);
   return unlocking === null ? send() : unlocking.then(send);
+}
+
+/**
+ * The code of the ApiError of an upload the API answered as stored with
+ * another size than the file's: it was not stored whole. Made by the console,
+ * never by the API, whose own refusal of a body that is not the file is 400
+ * `IncompleteBody` (UPLOAD_INCOMPLETE).
+ */
+export const UPLOAD_NOT_WHOLE = 'UploadNotWhole';
+
+/** The problem code of the API's refusal of an upload whose body is not the size of the file. */
+export const UPLOAD_INCOMPLETE = 'IncompleteBody';
+
+/** The header that tells the API how large the file of an upload is. */
+export const FILE_LENGTH_HEADER = 'X-CactusFS-Content-Length';
+
+/**
+ * What the API answered an upload with, as stored, when it is the whole
+ * file: its `size` is the file's. Another size is an ApiError of
+ * UPLOAD_NOT_WHOLE that says how much was stored, of how much; no size at all
+ * is one of `UnexpectedResponse`.
+ */
+function storedWhole(body: unknown, file: File, status: number): ObjectMetadata {
+  const size = typeof body === 'object' && body !== null ? (body as { size?: unknown }).size : undefined;
+  if (typeof size !== 'number') {
+    // No answer of this API: what was stored, if anything, is not known.
+    // It is not taken for "not whole", which would send the file again
+    // under a new key and could store it twice.
+    throw new ApiError({
+      type: 'about:blank',
+      title: `The server answered ${String(status)} without the size it stored`,
+      status,
+      code: 'UnexpectedResponse',
+    });
+  }
+  if (size !== file.size) {
+    throw new ApiError({
+      type: 'about:blank',
+      title: `Stored ${String(size)} bytes of ${String(file.size)}: the upload was not whole`,
+      status,
+      code: UPLOAD_NOT_WHOLE,
+    });
+  }
+  return body as ObjectMetadata;
 }
 
 // How many uploads Background Fetch has taken and not yet finished: those go
@@ -943,6 +986,16 @@ export function uploadsCarried(): number {
  * page sends every later upload itself until it is loaded again. The upload
  * keeps its Idempotency-Key, so one that did reach the server is not stored
  * twice. Tests may change these.
+ *
+ * Chrome on macOS has also sent the PUT without its body (2026-12-23: empty
+ * objects with the tag of nothing, PLAN Goal BK). The API refuses such a
+ * request, which says the file's size, with 400 `IncompleteBody` and keeps no
+ * answer for its key; the page then sends the upload, with the same key, and
+ * `seen` is set as for a stall. An answer of another size than the file's -
+ * from a node of a release before that refusal, which stored what it got -
+ * is taken the same way, but the page sends it under a new key: the old one
+ * holds that answer, and a request of another length under it would be
+ * refused as a reuse of the key.
  */
 export const backgroundFetchStall = { firstByteMs: 10_000, stallMs: 60_000, seen: false };
 
@@ -982,10 +1035,17 @@ async function backgroundFetch(): Promise<BackgroundFetchManagerLike | null> {
   }
 }
 
+/**
+ * How an upload handed to Background Fetch ended: stored whole, or to be
+ * sent from the page under the Idempotency-Key `fromPage`.
+ */
+type Carried = { stored: ObjectMetadata } | { fromPage: string };
+
 // Makes the request of uploadObjectWithProgress through Background Fetch:
-// the browser carries it, also after the tab is closed. It resolves to null
-// where there is no Background Fetch or the browser will not take the
-// request - then it is sent from the page; otherwise as sendObject does.
+// the browser carries it, also after the tab is closed. It resolves to
+// `fromPage` where there is no Background Fetch, the browser will not take
+// the request, or took it and did not send it whole - then it is sent from
+// the page; otherwise as sendObject does.
 async function sendInBackground(
   url: string,
   file: File,
@@ -993,17 +1053,19 @@ async function sendInBackground(
   idempotencyKey: string,
   signal: AbortSignal | undefined,
   tagging: string | undefined,
-): Promise<ObjectMetadata | null> {
+): Promise<Carried> {
+  const fromPage: Carried = { fromPage: idempotencyKey };
   if (backgroundFetchStall.seen) {
-    return null;
+    return fromPage;
   }
   const manager = await backgroundFetch();
   if (manager === null || signal?.aborted === true) {
-    return null;
+    return fromPage;
   }
   const headers = new Headers({
     'Content-Type': file.type === '' ? 'application/octet-stream' : file.type,
     'Idempotency-Key': idempotencyKey,
+    [FILE_LENGTH_HEADER]: String(file.size),
   });
   if (tagging !== undefined && tagging !== '') {
     headers.set('X-CactusFS-Tagging', tagging);
@@ -1024,14 +1086,15 @@ async function sendInBackground(
   } catch {
     // This browser will not carry it (a method or a body it does not take,
     // no room): the page sends it.
-    return null;
+    return fromPage;
   }
   const stopped = () =>
     new ApiError({ type: 'about:blank', title: 'The upload was stopped', status: 0, code: 'UnexpectedResponse' });
   carried += 1;
-  // Resolves to null when the browser took the upload and then did not send
-  // it: the page sends it instead (see backgroundFetchStall).
-  const carriedUpload = new Promise<ObjectMetadata | null>((resolve, reject) => {
+  // Resolves to `fromPage` when the browser took the upload and then did not
+  // send it, or not whole: the page sends it instead (see
+  // backgroundFetchStall).
+  const carriedUpload = new Promise<Carried>((resolve, reject) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lastUploaded = -1;
@@ -1049,7 +1112,7 @@ async function sendInBackground(
       done();
       backgroundFetchStall.seen = true;
       void registration.abort();
-      resolve(null);
+      resolve(fromPage);
     };
     // Waits for the next byte; once every byte is sent, for the answer only.
     const watch = () => {
@@ -1072,7 +1135,12 @@ async function sendInBackground(
         return;
       }
       done();
-      if (registration.result !== 'success') {
+      // A server's answer that is not 2xx ends a Background Fetch as a
+      // failure of reason 'bad-status' (the specification, and Chromium):
+      // the answer is there all the same, and is judged as any other - a
+      // refusal of a body that was not whole among them.
+      const answered = registration.result === 'success' || registration.failureReason === 'bad-status';
+      if (!answered) {
         reject(
           new ApiError({
             type: 'about:blank',
@@ -1083,13 +1151,40 @@ async function sendInBackground(
         );
         return;
       }
+      // The server answered and the answer cannot be read: the browser's
+      // way of sending is not to be trusted with this upload, as after a
+      // stall. The page sends it, under the same key - so that an upload the
+      // server stored is not stored twice, and a refusal it kept is given
+      // again - and every later upload of this page.
+      const unreadable = () => {
+        backgroundFetchStall.seen = true;
+        resolve(fromPage);
+      };
+      let response: Response | undefined;
       try {
         const record = await registration.match(request);
-        const response = await record?.responseReady;
-        if (response === undefined) {
-          throw new Error('no answer');
+        response = await record?.responseReady;
+      } catch {
+        response = undefined;
+      }
+      if (response === undefined) {
+        if (registration.failureReason === 'bad-status') {
+          unreadable();
+          return;
         }
-        resolve(await judgeUpload(response, file, onProgress, sent));
+        reject(new ApiError({ type: 'about:blank', title: 'The upload did not reach the server', status: 0, code: 'UnexpectedResponse' }));
+        return;
+      }
+      try {
+        const judged = await judgeUpload(response, file, onProgress, sent);
+        if (judged !== 'notWhole' && judged !== 'refusedNotWhole') {
+          resolve({ stored: judged });
+          return;
+        }
+        // The browser did not send the file whole (PLAN Goal BK). The page
+        // sends it, and every later upload of this page.
+        backgroundFetchStall.seen = true;
+        resolve(judged === 'refusedNotWhole' ? fromPage : { fromPage: crypto.randomUUID() });
       } catch (error) {
         reject(
           error instanceof ApiError
@@ -1127,8 +1222,16 @@ async function sendInBackground(
 }
 
 // Takes the answer to an upload carried by Background Fetch as sendObject
-// takes the answer to its own request.
-async function judgeUpload(response: Response, file: File, onProgress: UploadProgress, sent: number): Promise<ObjectMetadata> {
+// takes the answer to its own request - but for an answer that says the
+// browser did not send the file whole: 'refusedNotWhole' when the API
+// refused the body (400 IncompleteBody, nothing stored, no answer kept),
+// 'notWhole' when it stored another size than the file's.
+async function judgeUpload(
+  response: Response,
+  file: File,
+  onProgress: UploadProgress,
+  sent: number,
+): Promise<ObjectMetadata | 'notWhole' | 'refusedNotWhole'> {
   if (response.status === 401 && sent !== generation) {
     throw new ApiError(
       { type: 'about:blank', title: 'The upload was sent before the session was unlocked', status: 0, code: 'UnexpectedResponse' },
@@ -1152,8 +1255,20 @@ async function judgeUpload(response: Response, file: File, onProgress: UploadPro
     tellIfCsrfRefused(body);
   }
   if (response.status >= 200 && response.status < 300) {
+    let stored: ObjectMetadata;
+    try {
+      stored = storedWhole(body, file, response.status);
+    } catch (error) {
+      if (error instanceof ApiError && error.problem.code === UPLOAD_NOT_WHOLE) {
+        return 'notWhole';
+      }
+      throw error;
+    }
     onProgress(file.size, file.size);
-    return body as ObjectMetadata;
+    return stored;
+  }
+  if (response.status === 400 && isProblem(body) && body.code === UPLOAD_INCOMPLETE) {
+    return 'refusedNotWhole';
   }
   if (isProblem(body)) {
     throw new ApiError(body, response.headers.get(REPLAYED_HEADER) === 'true');
@@ -1197,6 +1312,9 @@ function sendObject(
     // The same key for every attempt at the same upload: an attempt that
     // was stored, though its answer was lost, is then not stored twice.
     request.setRequestHeader('Idempotency-Key', idempotencyKey);
+    // How large the file is: the API refuses a body that is not that size
+    // (PLAN Goal BK).
+    request.setRequestHeader(FILE_LENGTH_HEADER, String(file.size));
     // The tags of the version, as the contract's `X-CactusFS-Tagging`: a URL
     // query string (`taggingOf` in ui/tags.ts). None, no header.
     if (tagging !== undefined && tagging !== '') {
@@ -1254,8 +1372,16 @@ function sendObject(
         tellIfCsrfRefused(body);
       }
       if (request.status >= 200 && request.status < 300) {
+        // Stored only when stored whole (PLAN Goal BK).
+        let stored: ObjectMetadata;
+        try {
+          stored = storedWhole(body, file, request.status);
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
         onProgress(file.size, file.size);
-        resolve(body as ObjectMetadata);
+        resolve(stored);
       } else if (isProblem(body)) {
         // The console and the API are one origin: every header of the answer
         // can be read.

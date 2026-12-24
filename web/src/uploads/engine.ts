@@ -1,4 +1,4 @@
-import { ApiError, SESSION_LOCKED, uploadObjectWithProgress } from '../api/client';
+import { ApiError, SESSION_LOCKED, UPLOAD_NOT_WHOLE, uploadObjectWithProgress } from '../api/client';
 import type { NoticeInput } from '../notices/state';
 import { routeHref } from '../router';
 import { limiter } from '../ui/limiter';
@@ -392,11 +392,23 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
           job.idempotencyKey,
           job.stop.signal,
           job.tagging,
+          (renewedKey) => {
+            // Sent again from the page under another key (PLAN Goal BK):
+            // a later attempt at this upload is that one.
+            job.idempotencyKey = renewedKey;
+          },
         );
       } catch (error) {
         if (job.stop.signal.aborted) {
           // Cancelled: whoever cancelled it has said so already.
           return;
+        }
+        if (error instanceof ApiError && error.problem.code === UPLOAD_NOT_WHOLE) {
+          // Stored, but not whole (PLAN Goal BK): the key holds that answer,
+          // and would give it again to the file sent again. Sending it
+          // again is a new upload.
+          job.idempotencyKey = crypto.randomUUID();
+          job.tried = false;
         }
         const working = inProgress(error);
         if (working && busy < UPLOAD_BUSY_WAITS) {

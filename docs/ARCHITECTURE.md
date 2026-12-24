@@ -17,7 +17,7 @@ console (PLAN 8C; "Replication between sites" and "Delivery to targets" in secti
 has it yet. Bucket notifications (ADR-0025) are
 implemented end to end - the webhook and NATS publishers, the notifier that hands them
 the outbox, the export of the audit trail through them, S3's notification configuration,
-the management API and the console's Targets screen and a bucket's rules (PLAN 8B;
+the management API and the console's Settings, Notification (`#/settings/notification`) and a bucket's rules (PLAN 8B;
 "Delivery to targets", section 5); no published release has them yet. Quotas on buckets
 (ADR-0024) are implemented end to end - the usage of every bucket counted, the quota
 enforced where entries are applied and checked before a write, the management API, the
@@ -1715,7 +1715,14 @@ four at a time.
   `/session/unlock`; `/buckets`,
   `/buckets/{bucket}` and `/buckets/{bucket}/usage` (with, when asked, who created each
   bucket, what its policy is and who used it last); `/buckets/{bucket}/objects` (list),
-  `/buckets/{bucket}/object` (upload, download, delete), `/buckets/{bucket}/object/metadata`
+  `/buckets/{bucket}/object` (upload, download, delete; an upload that gives
+  `X-CactusFS-Content-Length` and whose `Content-Length` differs is refused 400
+  `IncompleteBody` before anything is stored, `domain.ErrBodyNotWhole`; a body that ends
+  before its `Content-Length`, `domain.ErrIncompleteBody`, is answered `IncompleteBody` too -
+  on every operation of the admin API, a JSON body cut short included - and neither refusal
+  is kept for its `Idempotency-Key` - PLAN Goal BK; the console sends
+  the header on every upload and counts one stored only at the file's size),
+  `/buckets/{bucket}/object/metadata`
   (with the replication status of the current version, `replication_status`, when a rule
   is about it; PLAN 8.1.10, ADR-0026 open 17),
   `/buckets/{bucket}/object/access` (who uploaded and who downloaded) and
@@ -2137,7 +2144,7 @@ four at a time.
   reading a bucket's or an object's tags or a bucket's rules offers no editor (they
   are replaced whole, and what cannot be seen is not replaced from here). The keys and
   values of the catalogue and of the rules are offered while a tag is typed, never
-  required. The **Targets** screen (PLAN 8.2.9; `web/src/screens/TargetsScreen.tsx`)
+  required. The **Notification** page under Settings (`#/settings/notification`, the targets; PLAN 8.2.9, BP; `web/src/screens/TargetsScreen.tsx`)
   lists every target with its kind, the origin of its endpoint (the API never gives the
   path), what it is sent, and - asked of `/targets/{name}/status` for each - its state,
   what waits (with what was lost or rejected) and the class of its last failure; it
@@ -2158,8 +2165,8 @@ four at a time.
   **Promote**, enabled only once the bucket's name is typed exactly, in a dialog that
   says what promotion does. The configuration and making a bucket a replica are shown,
   not edited. The object browser shows the replication status of an object's current
-  version, from `replication_status` of `/object/metadata`; the Targets screen names
-  the classes of another deployment.
+  version, from `replication_status` of `/object/metadata`; Settings, Notification
+  (`#/settings/notification`) names the classes of another deployment.
 - **Console sessions (implemented, ADR-0006, 0007, 0027).** A session is a record in
   the replicated `sessions` store under the SHA-256 of its token, with its user, the
   hash of its CSRF token, `created_at` and `expires_at`; the cookie is

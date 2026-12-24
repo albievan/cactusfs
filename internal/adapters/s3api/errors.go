@@ -70,6 +70,8 @@ func errorMappings() []mapping {
 		{errSHA256Mismatch, apiError{http.StatusBadRequest, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed."}},
 		{errInvalidDigest, apiError{http.StatusBadRequest, "InvalidDigest", "The Content-MD5 or checksum value that you specified is not valid."}},
 		{domain.ErrBadDigest, apiError{http.StatusBadRequest, "BadDigest", "The Content-MD5 or checksum value that you specified did not match what the server received."}},
+		// Never made for this API; answered as what it is (PLAN BK.1).
+		{domain.ErrBodyNotWhole, apiError{http.StatusBadRequest, "IncompleteBody", "The body is not the size of the file."}},
 		{domain.ErrIncompleteBody, apiError{http.StatusBadRequest, "IncompleteBody", "You did not provide the number of bytes specified by the Content-Length HTTP header."}},
 		{domain.ErrEntityTooLarge, apiError{http.StatusBadRequest, "EntityTooLarge", "Your proposed upload exceeds the maximum allowed object size."}},
 

@@ -58,7 +58,7 @@ function keysOf(rule: NotificationRule): string {
 /**
  * The notification rules of a bucket (ADR-0025), folded until they are asked
  * for: which changes, of which keys, are told to which target. A rule names a
- * target, never an address; the targets are defined on the Targets screen.
+ * target, never an address; the targets are defined under Settings, Notification.
  * Rules are added and removed here, each change sending the whole list - as
  * the API has it just before - for the API to keep or refuse; what it
  * answers is what is shown after.

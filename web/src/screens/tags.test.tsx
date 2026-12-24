@@ -655,7 +655,7 @@ describe('the tags of an upload', () => {
   function uploadRoutes(more: Record<string, (call: Call) => Response>): FakeApi {
     return signedIn({
       'GET /buckets/photos/objects': () => json(200, { ...LISTING, objects: [] }),
-      'PUT /buckets/photos/object': (call) => json(200, { ...METADATA, key: call.query.get('key') }),
+      'PUT /buckets/photos/object': (call) => json(200, { ...METADATA, key: call.query.get('key'), size: call.body.length }),
       ...more,
     });
   }
@@ -1014,7 +1014,7 @@ describe('the catalogue of tags', () => {
     });
   });
 
-  it('is a section of the navigation, with an icon, that opens the screen', async () => {
+  it('is a page of Settings, Platform, with an icon, that opens the screen', async () => {
     signedIn({
       'GET /buckets': () => json(200, []),
       'GET /tag-definitions': () => json(200, CATALOGUE),
@@ -1023,11 +1023,25 @@ describe('the catalogue of tags', () => {
 
     const sections = within(await screen.findByRole('navigation', { name: 'Sections' }));
     const link = sections.getByRole('link', { name: 'Tags' });
-    expect(link.getAttribute('href')).toBe('#/tags');
+    expect(link.getAttribute('href')).toBe('#/settings/tags');
     expect(link.querySelector('i.bi-tags')?.getAttribute('aria-hidden')).toBe('true');
 
-    window.location.hash = '#/tags';
+    window.location.hash = '#/settings/tags';
     expect(await screen.findByRole('heading', { name: 'Tags', level: 1 })).toBeDefined();
     expect(await screen.findByText('Stage of work')).toBeDefined();
+  });
+
+  it('is still reached by a link to #/tags made before it moved under Settings, Platform', async () => {
+    signedIn({
+      'GET /buckets': () => json(200, []),
+      'GET /tag-definitions': () => json(200, CATALOGUE),
+    });
+    window.location.hash = '#/tags';
+    render(<App />);
+
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/settings/tags');
+    });
+    expect(await screen.findByRole('heading', { name: 'Tags', level: 1 })).toBeDefined();
   });
 });

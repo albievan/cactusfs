@@ -246,7 +246,7 @@ networkPolicy:
 
 **Notification targets** ([ADR-0025](../../../docs/adr/0025-bucket-notifications.md)).
 The node that leads connects to every webhook and NATS server that is defined as a
-target (`/api/v1/targets`, the console's Targets screen), and the default deny stops it
+target (`/api/v1/targets`, the console's Settings, Notification page), and the default deny stops it
 until `networkPolicy.egressTo` names the target's address and port. A NetworkPolicy
 names addresses, not hosts: give the address range of the endpoint and its port - 443
 for an `https://` endpoint without one, the port of `tls://host:port` for NATS. Every
@@ -269,7 +269,7 @@ networkPolicy:
 ```
 
 A target the policy does not let the nodes reach is shown `retrying` with the class
-`connect` or `timeout` on the Targets screen, and its messages wait in the outbox.
+`connect` or `timeout` on the Settings, Notification page, and its messages wait in the outbox.
 
 ## Exporting to a file share
 

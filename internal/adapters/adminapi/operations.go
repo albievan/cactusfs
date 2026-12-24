@@ -526,11 +526,38 @@ func contentTag(sum hash.Hash) string {
 	return `"` + hex.EncodeToString(sum.Sum(nil))[:32] + `-1"`
 }
 
+// bodyNotWholeError refuses an upload whose body is not the size of the
+// file its client said it meant to send. Its sizes are the caller's own,
+// and are what the problem's detail says.
+type bodyNotWholeError struct {
+	body, file int64
+}
+
+// Error implements error.
+func (e *bodyNotWholeError) Error() string {
+	return fmt.Sprintf("the body is %d bytes; the file is %d", e.body, e.file)
+}
+
+// Unwrap makes it a domain.ErrBodyNotWhole.
+func (e *bodyNotWholeError) Unwrap() error { return domain.ErrBodyNotWhole }
+
 // PutObject implements api.StrictServerInterface.
 func (o *operations) PutObject(ctx context.Context, request api.PutObjectRequestObject) (api.PutObjectResponseObject, error) {
 	size := infoOf(ctx).contentLength
 	if size < 0 {
 		return nil, fmt.Errorf("%w: Content-Length is required", domain.ErrInvalidArgument)
+	}
+	// The size of the file the client means to send (PLAN BK.1): a body
+	// that is not that size is not the file, whatever Content-Length says of
+	// it, and is refused before any of it is read or stored. A browser has
+	// sent an upload so, with an empty body and Content-Length: 0.
+	if file := request.Params.XCactusFSContentLength; file != nil {
+		if *file < 0 || *file > object.MaxSize {
+			return nil, fmt.Errorf("%w: %s must be 0 to %d", domain.ErrInvalidArgument, headerFileLength, int64(object.MaxSize))
+		}
+		if *file != size {
+			return nil, &bodyNotWholeError{body: size, file: *file}
+		}
 	}
 	// The tags are passed on as they were given, a key given twice
 	// included: whether they may be given and kept is the use case's.

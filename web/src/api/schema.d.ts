@@ -1225,6 +1225,15 @@ export interface paths {
          *     A node of a release older than tags on this upload ignores `X-CactusFS-Tagging` and stores the object
          *     without tags, and checks no tag rule; while a cluster is being upgraded, an upload answered by such a
          *     node is stored so (see `putBucketTagRules`).
+         *
+         *     **A whole body.** `X-CactusFS-Content-Length` says how large the file is that the client means to send.
+         *     A client - a browser that hands the request to another part of itself, as Background Fetch does - can
+         *     send the request with a body shorter than the file, even an empty one, and a correct `Content-Length`
+         *     for what it did send: without this header that body is what is stored. With it, a request whose
+         *     `Content-Length` is not the size it gives is refused with 400 and the problem code `IncompleteBody`
+         *     before any of the body is stored; the object that was there, if any, is left as it was. The answer is
+         *     not kept for its `Idempotency-Key`, so the client can send the file again with the same key. Without
+         *     the header, nothing changes. A node of a release older than this header ignores it.
          */
         put: operations["putObject"];
         post?: never;
@@ -7646,6 +7655,13 @@ export interface operations {
                  *     body; required tags must fit in this header.
                  */
                 "X-CactusFS-Tagging"?: string;
+                /**
+                 * @description The size in bytes of the file the client means to send, 0 to 5 GiB. When it is given and is not the
+                 *     request's `Content-Length`, the upload is refused with 400 `IncompleteBody` and nothing is stored. A
+                 *     value that is not a whole number in that range is refused with 400 `InvalidArgument`. Given at most
+                 *     once.
+                 */
+                "X-CactusFS-Content-Length"?: number;
                 /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
@@ -7674,7 +7690,10 @@ export interface operations {
             /**
              * @description The bucket's tag rules do not allow the upload's tags, or their absence (`code` is
              *     `TagRuleViolated`), or the tags cannot be kept at all (`code` is `InvalidArgument`); `detail` says
-             *     why. Nothing was stored.
+             *     why. Or the body is not the size `X-CactusFS-Content-Length` gives (`code` is `IncompleteBody`;
+             *     `detail` says "the body is N bytes; the file is M"), or the body ended before `Content-Length`
+             *     bytes (`code` is `IncompleteBody` too): the file did not arrive whole and may be sent again, with
+             *     the same `Idempotency-Key`. Nothing was stored.
              */
             400: {
                 headers: {
