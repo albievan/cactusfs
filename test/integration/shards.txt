@@ -9,9 +9,12 @@
 # (internal/adapters/aeszip's test with 7-Zip, and the unit tests again).
 #
 # scripts/int-shards.sh check fails when a test is in no shard or in two, when
-# a name here is no test, and when the matrices of .github/workflows/ci.yml
-# and release.yml are not these shards and "others". A new test is put here,
-# in the shard whose time it fits.
+# a name here is no test, when go test -list prints a line that is no test
+# name it can read (a name has ASCII letters, digits and _ only), when the job
+# "int" of .github/workflows/ci.yml or release.yml does not run exactly these
+# shards and "others" with make test-int INT_SHARD=${{ matrix.shard }}, and
+# when the release's publish does not need it. A new test is put here, in the
+# shard whose time it fits.
 #
 # The minutes are those of CI run 51417750473 (2026-12-23, ubuntu-latest, the
 # whole of test-int in one run, its first ten minutes shared with the race

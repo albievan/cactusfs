@@ -476,8 +476,11 @@ cover:
 #   make test-int INT_SHARD=2
 # `make check` runs them all in one run of go test, as before, and refuses
 # INT_RUN and INT_SHARD. int-shards (scripts/int-shards.sh) fails when a test
-# of test/integration is in no shard or in two, or a workflow's matrix is not
-# the shards; every form of test-int runs it first.
+# of test/integration is in no shard or in two, or a workflow's job "int" does
+# not run every shard as it is, or the release's publish does not need it;
+# every form of test-int runs it first, after scripts/int-shards-test.sh, which
+# tries each way it must fail (PLAN BJ.4). The packages of INT_SHARD=others
+# are scripts/int-shards.sh others, which fails when go list does.
 ifneq ($(and $(INT_RUN),$(filter check check-without-int,$(MAKECMDGOALS))),)
 $(error INT_RUN narrows test-int to some tests; make check runs every one - unset it)
 endif
@@ -488,6 +491,7 @@ ifneq ($(and $(INT_RUN),$(INT_SHARD)),)
 $(error INT_RUN and INT_SHARD both narrow test-int - name one of them)
 endif
 int-shards:
+	@scripts/int-shards-test.sh
 	@scripts/int-shards.sh check
 
 test-int: int-shards
@@ -497,7 +501,7 @@ ifneq ($(INT_RUN),)
 	go test -race -count=1 -timeout 30m -v -tags=integration -run '$(INT_RUN)' ./test/integration/
 	@echo "test-int: PASS ($(INT_RUN) only)"
 else ifeq ($(INT_SHARD),others)
-	pkgs=$$(go list -tags=integration ./... | grep -vx '$(MODULE)/test/integration') && \
+	pkgs=$$(scripts/int-shards.sh others) && \
 		go test -race -count=1 -timeout 30m -tags=integration $$pkgs
 	@echo "test-int: PASS (shard others: every package but test/integration)"
 else ifneq ($(INT_SHARD),)

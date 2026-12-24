@@ -2656,8 +2656,15 @@ each one fails on.
   name (`test/integration/shards.txt`) and the integration build of every other
   package. In one run `test-int` passes the 30 minutes a run of `go test` is given on a
   runner. `make int-shards` (`scripts/int-shards.sh`), which both kinds run, fails when
-  a test is in no shard or in two, or a workflow's matrix is not the shards. Locally
-  `make check` runs `test-int` in one `go test ./...`.
+  a test is in no shard or in two, a line of `go test -list` is no test name it can
+  read, a workflow's job `int` does not run the shards as they are (its matrix; an
+  `exclude:`, `include:`, `if:`, `needs:`, `continue-on-error:`, `shell:`,
+  `defaults:`, `env:`, `working-directory:` or `container:` in it; a step other than
+  `make test-int INT_SHARD=${{ matrix.shard }}`; a workflow-level `defaults:` or
+  `env:` of any kind), or the release's publish does not need
+  `int` or has an `if:` of its own (PLAN BJ.4); `scripts/int-shards-test.sh`, run
+  first, tries each case.
+  Locally `make check` runs `test-int` in one `go test ./...`.
 
 - `make test-chaos` and `make test-rolling` are outside `make check` and CI jobs of
   their own. The second builds the release before this entry schema from the history

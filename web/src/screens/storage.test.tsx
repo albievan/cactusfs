@@ -2982,14 +2982,18 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
 
-    expect(await screen.findByRole('link', { name: 's09/' })).toBeDefined();
+    // Waited for by its text, which is cheap to look for while ten pages are
+    // read one after another; its role is checked once it is there (PLAN BJ.5).
+    await screen.findByText('s09/');
+    expect(screen.getByRole('link', { name: 's09/' })).toBeDefined();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(BROWSER_SUB_BUCKET_PAGES_READ);
     expect(screen.queryByRole('link', { name: 's10/' })).toBeNull();
     const more = await screen.findByRole('button', { name: 'Load more sub-buckets' });
     expect(more.textContent).toContain('Load more sub-buckets');
     fireEvent.click(more);
-    expect(await screen.findByRole('link', { name: 's10/' })).toBeDefined();
+    await screen.findByText('s10/');
+    expect(screen.getByRole('link', { name: 's10/' })).toBeDefined();
     expect(api.callsTo('GET', '/buckets/photos/subbucket-pages')).toHaveLength(BROWSER_SUB_BUCKET_PAGES_READ + 1);
   });
 
@@ -3719,16 +3723,23 @@ describe('how many objects and sub-buckets the rows of a level hold (PLAN BC.3)'
 
 describe('an object a search result opens, with its details shown (PLAN BB.4)', () => {
   it('turns to the page that holds it, reading on as far as it takes, and opens its details', async () => {
+    // 50 rows a page, the fewest there are: each page drawn on the way is cheap (PLAN BJ.5).
+    window.localStorage.setItem(ROWS_KEY, '50');
     const api = fakeApi({
       'GET /buckets/photos/objects': pagedObjects(1500),
       'GET /buckets/photos/object/metadata': (call) => json(200, metadataOf(call.query.get('key') ?? '')),
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" open="k01234" />);
 
-    const region = await screen.findByRole('region', { name: 'Details of k01234' });
-    expect(region).toBeDefined();
+    // Waited for by the DOM, then read once by its role: roles are slow to
+    // compute over a page of rows, and a wait would compute them on every
+    // change of the page (PLAN BJ.5).
+    await waitFor(() => {
+      expect(document.querySelector('[aria-label="Details of k01234"]')).not.toBeNull();
+    });
+    expect(screen.getByRole('region', { name: 'Details of k01234' })).toBeDefined();
     expect(shownKeys()[0]).toBe('k01200');
-    expect(pagerSays()).toBe('Page 13 of 15');
+    expect(pagerSays()).toBe('Page 25 of 30');
     expect(api.callsTo('GET', '/buckets/photos/objects')).toHaveLength(2);
     // Only that one is open.
     expect(screen.getAllByRole('region', { name: /^Details of / })).toHaveLength(1);
