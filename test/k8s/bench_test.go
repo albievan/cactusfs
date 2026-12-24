@@ -32,6 +32,8 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/albievan/cactusfs/test/hubmirror"
 )
 
 const (
@@ -42,12 +44,17 @@ const (
 	//
 	//	docker buildx imagetools inspect rancher/k3s:<tag>
 	//
-	// prints the digest of the index ("Digest: sha256:...").
+	// prints the digest of the index ("Digest: sha256:..."). It is pulled
+	// through HUB_MIRROR when make names one (hubmirror.Ref, PLAN BJ.8);
+	// check that the mirror serves a new pin:
+	//
+	//	docker buildx imagetools inspect mirror.gcr.io/rancher/k3s@sha256:<digest>
 	k3sImage = "rancher/k3s:v1.36.5-k3s1@sha256:057cfd5a9d51b89f1f0ee139c28d5d5fdd5aa7ddeac2742a0ba90c6dbc0329bb"
 
 	// probeImage has a shell and nc, which the product image has not: the
 	// image, and the digest, of the helper of test/clustertest. k3s pulls it
-	// itself, as it pulls its own pause and CoreDNS images.
+	// itself, as it pulls its own pause and CoreDNS images - through HUB_MIRROR
+	// when make names one (hubmirror.Ref, and k3sRegistries for its own).
 	probeImage = "docker.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8"
 
 	// release names the nodes: <release>-<pool>-<index>, with the pools of
@@ -232,7 +239,18 @@ func (b *bench) productImage(ctx context.Context) (string, error) {
 // buildImage builds this tree as the image name, with the Dockerfile's
 // build arguments given ("VERSION=0.7.1").
 func (b *bench) buildImage(ctx context.Context, name string, args ...string) error {
-	command := []string{"build", "--quiet", "-t", name}
+	root, err := os.OpenRoot(b.root)
+	if err != nil {
+		return err
+	}
+	dockerfile, err := root.ReadFile("Dockerfile")
+	_ = root.Close()
+	if err != nil {
+		return err
+	}
+	// The Dockerfile's Docker Hub images through HUB_MIRROR when make names
+	// one (PLAN BJ.8), as make builds it.
+	command := append([]string{"build", "--quiet", "-t", name}, hubmirror.BuildArgs(dockerfile)...)
 	for _, arg := range args {
 		command = append(command, "--build-arg", arg)
 	}
@@ -333,12 +351,25 @@ func fileOf(ctx context.Context, ctr *testcontainers.DockerContainer, path strin
 //
 // Left out is what the chart must not depend on, and does not: an ingress
 // controller, a load balancer, a storage driver.
+//
+// When make names HUB_MIRROR (PLAN BJ.8), k3s is pulled through it, and what
+// k3s pulls itself from Docker Hub - its pause and CoreDNS images - it asks
+// the mirror for first and Docker Hub only when the mirror fails.
 func runK3s(ctx context.Context, name, host string) (*testcontainers.DockerContainer, error) {
 	ports := []string{apiPort, s3NodePort}
 	for i := range nodeIDs() {
 		ports = append(ports, forwardPort(i))
 	}
-	return testcontainers.Run(ctx, k3sImage,
+	var files []testcontainers.ContainerFile
+	if yaml := k3sRegistries(hubmirror.Mirror()); yaml != "" {
+		files = append(files, testcontainers.ContainerFile{
+			Reader:            strings.NewReader(yaml),
+			ContainerFilePath: "/etc/rancher/k3s/registries.yaml",
+			FileMode:          0o644,
+		})
+	}
+	return testcontainers.Run(ctx, hubmirror.Ref(k3sImage),
+		testcontainers.WithFiles(files...),
 		testcontainers.WithName(name),
 		testcontainers.WithCmd("server",
 			"--node-name="+machine,
@@ -365,6 +396,16 @@ func runK3s(ctx context.Context, name, host string) (*testcontainers.DockerConta
 			hostConfig.CgroupnsMode = container.CgroupnsModeHost
 		}),
 	)
+}
+
+// k3sRegistries is k3s's registries.yaml for the mirror: what its
+// containerd pulls from Docker Hub it asks the mirror for first, and Docker
+// Hub when that fails. "" when no mirror is named.
+func k3sRegistries(mirror string) string {
+	if mirror == "" {
+		return ""
+	}
+	return "mirrors:\n  docker.io:\n    endpoint:\n      - \"https://" + mirror + "\"\n"
 }
 
 // devInit runs the product's own "dev-init" in a container of the image and
@@ -554,7 +595,7 @@ func probePod(ns, name string, labels map[string]string) object {
 			"seccompProfile": map[string]any{"type": "RuntimeDefault"},
 		},
 		"containers": []any{map[string]any{
-			"name": "probe", "image": probeImage, "imagePullPolicy": "IfNotPresent",
+			"name": "probe", "image": hubmirror.Ref(probeImage), "imagePullPolicy": "IfNotPresent",
 			"command": []string{"sleep", "3600"},
 			"securityContext": map[string]any{
 				"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,

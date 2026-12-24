@@ -99,17 +99,22 @@ if [ "${DOCKER_BUILDKIT:-1}" = 0 ]; then
 	done
 fi
 mkdir "$work/out"
+# The Dockerfile's Docker Hub images through HUB_MIRROR, which make names
+# (PLAN BJ.8); none when it is empty.
+hub_args=$(sh "$(dirname "$0")/hub-mirror-args.sh" <Dockerfile)
 for arch in $ARCHES; do
 	tag="cactusfs-$run:$arch"
 	echo "image-binaries: linux/$arch (commit ${COMMIT:-unknown})"
 	images="$images $tag"
 	if [ -n "$platform_args" ]; then
-		docker build --quiet --platform "linux/$arch" --target image-binaries \
+		# shellcheck disable=SC2086 # one word an argument; a reference has no space
+		docker build --quiet --platform "linux/$arch" --target image-binaries $hub_args \
 			--build-arg "BUILDPLATFORM=linux/$build_arch" --build-arg "BUILDOS=linux" --build-arg "BUILDARCH=$build_arch" \
 			--build-arg "TARGETPLATFORM=linux/$arch" --build-arg "TARGETOS=linux" --build-arg "TARGETARCH=$arch" \
 			--build-arg "VERSION=$VERSION" --build-arg "BUILD=$BUILD" --build-arg "COMMIT=$COMMIT" -t "$tag" . >/dev/null
 	else
-		docker build --quiet --platform "linux/$arch" --target image-binaries \
+		# shellcheck disable=SC2086 # one word an argument; a reference has no space
+		docker build --quiet --platform "linux/$arch" --target image-binaries $hub_args \
 			--build-arg "VERSION=$VERSION" --build-arg "BUILD=$BUILD" --build-arg "COMMIT=$COMMIT" -t "$tag" . >/dev/null
 	fi
 

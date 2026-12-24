@@ -315,6 +315,8 @@ sc_registry_start() {
 	*@sha256:*) ;;
 	*) sc_fail "REGISTRY_IMAGE in the Dockerfile is not pinned by digest" ;;
 	esac
+	# Through HUB_MIRROR, which make names (PLAN BJ.8): the same digest.
+	sc_image=$(sh scripts/hub-mirror-args.sh --ref "$sc_image") || sc_fail "scripts/hub-mirror-args.sh --ref $sc_image"
 
 	# The second and the process ID do not tell two runs apart: a container
 	# numbers its processes from one, and two builders on one engine start in

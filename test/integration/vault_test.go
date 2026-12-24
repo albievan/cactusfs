@@ -30,10 +30,12 @@ import (
 
 	"github.com/albievan/cactusfs/internal/adapters/kms/vault"
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/test/hubmirror"
 )
 
 // vaultImage is HashiCorp Vault, pinned by digest. It is an external service
 // the test talks to over its HTTP API; nothing of it is linked or shipped.
+// Pulled through HUB_MIRROR when make names one (hubmirror.Ref, PLAN BJ.8).
 const vaultImage = "hashicorp/vault:1.20@sha256:268bb80aa9c6d13d65fcfa05c0c268caca068952240a8087291a6ce0b66e3a10"
 
 func randomToken(t *testing.T) string {
@@ -70,7 +72,7 @@ type vaultServer struct {
 func startVault(ctx context.Context, t *testing.T) *vaultServer {
 	t.Helper()
 	rootToken := randomToken(t)
-	ctr, err := testcontainers.Run(ctx, vaultImage,
+	ctr, err := testcontainers.Run(ctx, hubmirror.Ref(vaultImage),
 		testcontainers.WithCmd("server", "-dev", "-dev-tls", "-dev-tls-cert-dir=/tmp",
 			"-dev-listen-address=0.0.0.0:8200", "-dev-root-token-id="+rootToken),
 		testcontainers.WithExposedPorts("8200/tcp"),

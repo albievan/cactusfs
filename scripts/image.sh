@@ -21,10 +21,15 @@ if ! docker version >/dev/null 2>&1; then
 	exit 1
 fi
 
+# The Dockerfile's Docker Hub images through HUB_MIRROR, which make names
+# (PLAN BJ.8); none when it is empty.
+hub_args=$(sh "$(dirname "$0")/hub-mirror-args.sh" <Dockerfile)
+
 for arch in amd64 arm64; do
 	tag="$IMAGE:$VERSION-$BUILD-$arch"
 	echo "image: building $tag (commit ${COMMIT:-unknown})"
-	docker build --quiet --platform "linux/$arch" \
+	# shellcheck disable=SC2086 # one word an argument; a reference has no space
+	docker build --quiet --platform "linux/$arch" $hub_args \
 		--build-arg "VERSION=$VERSION" --build-arg "BUILD=$BUILD" --build-arg "COMMIT=$COMMIT" -t "$tag" . >/dev/null
 
 	got=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tag")

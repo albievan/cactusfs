@@ -22,6 +22,8 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
+
+	"github.com/albievan/cactusfs/test/hubmirror"
 )
 
 // TestChartOnK3s installs the chart, with the value set of a development
@@ -327,7 +329,7 @@ func (b *bench) admittedAsRestricted() {
 	// The control: a pod that says nothing of how it runs is not admitted.
 	// Without it, pods that are admitted would prove nothing.
 	plain := named("Pod", namespace, "not-restricted", nil)
-	plain["spec"] = map[string]any{"containers": []any{map[string]any{"name": "main", "image": probeImage}}}
+	plain["spec"] = map[string]any{"containers": []any{map[string]any{"name": "main", "image": hubmirror.Ref(probeImage)}}}
 	err = b.apply(ctx, plain)
 	if err == nil {
 		t.Fatal("the namespace admitted a pod that does not meet the restricted standard: it enforces nothing")
@@ -546,7 +548,7 @@ func (b *bench) policyHolds() {
 	started, stop := context.WithTimeout(ctx, 5*time.Minute)
 	defer stop()
 	if err := b.waitReady(started, elsewhere, outsider); err != nil {
-		t.Fatalf("the probe did not start (k3s pulls its image, %s): %v", probeImage, err)
+		t.Fatalf("the probe did not start (k3s pulls its image, %s): %v", hubmirror.Ref(probeImage), err)
 	}
 	if err := b.waitReady(started, namespace, insider); err != nil {
 		t.Fatalf("the probe did not start: %v", err)

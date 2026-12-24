@@ -44,12 +44,15 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcnetwork "github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/albievan/cactusfs/test/hubmirror"
 )
 
 const (
 	// helperImage is a small public image with a shell, pinned by digest. It
 	// is used to look at and tamper with the files in a node's volumes: the
-	// product image has no shell.
+	// product image has no shell. Pulled through HUB_MIRROR when make names
+	// one (hubmirror.Ref, PLAN BJ.8).
 	helperImage = "alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8"
 
 	configDir = "/var/lib/cactusfs/config"
@@ -155,12 +158,30 @@ func image(ctx context.Context) (string, error) {
 		imageName = "cactusfs:test"
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildTimeout)
 		defer cancel()
-		build := exec.CommandContext(ctx, "docker", "build", "--quiet", "-t", imageName, root)
+		// The Dockerfile's Docker Hub images through HUB_MIRROR when make
+		// names one (PLAN BJ.8), as make builds it.
+		dockerfile, err := readDockerfile(root)
+		if err != nil {
+			errImage = err
+			return
+		}
+		args := append([]string{"build", "--quiet", "-t", imageName}, hubmirror.BuildArgs(dockerfile)...)
+		build := exec.CommandContext(ctx, "docker", append(args, root)...)
 		if out, err := build.CombinedOutput(); err != nil {
 			errImage = fmt.Errorf("docker build: %w\n%s", err, out)
 		}
 	})
 	return imageName, errImage
+}
+
+// readDockerfile reads the Dockerfile at the root of the repository dir.
+func readDockerfile(dir string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile("Dockerfile")
 }
 
 func repoRoot() (string, error) {
@@ -441,7 +462,7 @@ func (c *Cluster) MetaFile(id, name string) []byte {
 		c.t.Fatalf("the metadata of %s is read while it is stopped: state %v, %v", id, state, err)
 	}
 	// The helper only has to be there while the file is copied out of it.
-	helper, err := testcontainers.Run(ctx, helperImage,
+	helper, err := testcontainers.Run(ctx, hubmirror.Ref(helperImage),
 		testcontainers.WithCmd("sleep", "120"),
 		testcontainers.WithMounts(testcontainers.VolumeMount(c.volume(id+"-meta"), "/meta")),
 	)
@@ -883,7 +904,7 @@ func blackhole(ctx context.Context, t *testing.T, target, name string, addresses
 	if six {
 		script.WriteString("ip -f inet6 route\n")
 	}
-	helper, err := testcontainers.Run(ctx, helperImage,
+	helper, err := testcontainers.Run(ctx, hubmirror.Ref(helperImage),
 		testcontainers.WithCmd("sh", "-c", script.String()),
 		testcontainers.WithHostConfigModifier(func(host *container.HostConfig) {
 			host.NetworkMode = container.NetworkMode("container:" + target)
@@ -909,7 +930,7 @@ func (c *Cluster) Shell(id, script string) string {
 	c.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	helper, err := testcontainers.Run(ctx, helperImage,
+	helper, err := testcontainers.Run(ctx, hubmirror.Ref(helperImage),
 		testcontainers.WithCmd("sh", "-c", script),
 		testcontainers.WithMounts(
 			testcontainers.VolumeMount(c.volume(id+"-data1"), "/data1"),
@@ -951,7 +972,7 @@ func (c *Cluster) WriteConfig(files ...ConfigFile) {
 		fmt.Fprintf(&script, "echo '%s' | base64 -d > \"$t\"\n", base64.StdEncoding.EncodeToString(file.Data))
 		script.WriteString("mv \"$t\" \"$f\"\n")
 	}
-	helper, err := testcontainers.Run(ctx, helperImage,
+	helper, err := testcontainers.Run(ctx, hubmirror.Ref(helperImage),
 		testcontainers.WithCmd("sh", "-c", script.String()),
 		testcontainers.WithMounts(testcontainers.VolumeMount(c.volume("config"), "/config")),
 		testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(time.Minute)),

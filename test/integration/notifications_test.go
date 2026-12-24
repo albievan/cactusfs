@@ -44,12 +44,14 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/events/webhook"
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/test/clustertest"
+	"github.com/albievan/cactusfs/test/hubmirror"
 )
 
 const (
 	// natsImage is the NATS server, pinned by digest (the index of
 	// nats:2.15.3, every platform). An external service the nodes publish
-	// to; nothing of it is linked or shipped.
+	// to; nothing of it is linked or shipped. Pulled through HUB_MIRROR when
+	// make names one (hubmirror.Ref, PLAN BJ.8).
 	natsImage = "nats:2.15.3@sha256:9d85d87039bfba33baf48de4da32a2ee572bcd6c94f6365d05733a672de49253"
 
 	// notifyBucket is the bucket whose changes are told. It keeps
@@ -273,7 +275,7 @@ jetstream {
   store_dir: "/tmp/nats"
 }
 `
-	ctr, err := testcontainers.Run(ctx, natsImage,
+	ctr, err := testcontainers.Run(ctx, hubmirror.Ref(natsImage),
 		testcontainers.WithCmd("--config", "/etc/nats/nats.conf"),
 		testcontainers.WithFiles(
 			testcontainers.ContainerFile{Reader: strings.NewReader(config), ContainerFilePath: "/etc/nats/nats.conf", FileMode: 0o600},

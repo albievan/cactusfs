@@ -10,6 +10,17 @@
 # (tracked and untracked files, minus .gitignore), so the gate can run before
 # the commit it guards. The tree is built in a temporary index and object
 # directory: nothing is written into .git.
+#
+# Under make, HUB_MIRROR (default mirror.gcr.io, PLAN BJ.8) moves the Docker
+# Hub images of the exported Dockerfile - the stock Go image of step 1 and
+# the base images of step 2 - to Docker Hub's anonymous mirror, at the same
+# digests, as every build make runs does: CI's runners reach Docker Hub's
+# limit on anonymous pulls. The export, the Dockerfile and the build are
+# unchanged, and the engine checks each digest, so what is proven - the tree
+# builds from itself, with nothing installed - is the same; only the
+# registry that serves the identical images differs. `make verify-clone
+# HUB_MIRROR=` runs it exactly as a fresh clone's `docker build .` does,
+# against Docker Hub.
 set -eu
 
 if ! docker version >/dev/null 2>&1; then
@@ -39,6 +50,9 @@ if [ -z "$go_image" ]; then
 	echo "verify-clone: FAIL - GO_IMAGE pin not found in Dockerfile" >&2
 	exit 1
 fi
+here=$(dirname "$0")
+go_image=$(sh "$here/hub-mirror-args.sh" --ref "$go_image")
+hub_args=$(tar -xOf "$work/src.tar" Dockerfile | sh "$here/hub-mirror-args.sh")
 
 echo "verify-clone: 1/2 Go only - go build ./cmd/cactusfs in $go_image"
 docker run --rm -i "$go_image" sh -euc '
@@ -47,8 +61,9 @@ docker run --rm -i "$go_image" sh -euc '
 	./cactusfs version
 ' <"$work/src.tar"
 
-echo "verify-clone: 2/2 container engine only - docker build ."
-docker build --quiet -t cactusfs:verify-clone - <"$work/src.tar" >/dev/null
+echo "verify-clone: 2/2 container engine only - docker build .${HUB_MIRROR:+ (the Docker Hub images through $HUB_MIRROR)}"
+# shellcheck disable=SC2086 # one word an argument; a reference has no space
+docker build --quiet $hub_args -t cactusfs:verify-clone - <"$work/src.tar" >/dev/null
 docker run --rm cactusfs:verify-clone version
 docker image rm cactusfs:verify-clone >/dev/null
 

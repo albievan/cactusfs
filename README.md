@@ -3511,6 +3511,11 @@ Notes:
   is how many console test files vitest runs at once (unset, it picks the
   number of CPUs less one): on a machine busy with other work, fewer keep each
   test within its timeout. Every test still runs, and no timeout changes.
+- `make` pulls the Docker Hub images it builds from and tests with through
+  `HUB_MIRROR`, Docker Hub's anonymous mirror (default `mirror.gcr.io`), by the same
+  digests, since Docker Hub limits anonymous pulls. `HUB_MIRROR=` (empty) pulls them
+  from Docker Hub. A plain `docker build .` always uses Docker Hub, as the
+  `Dockerfile` names it.
 
 ## Verifying an image
 

@@ -19,6 +19,17 @@
 #
 # Every base image is public and pinned by digest. To move a pin, change the
 # tag AND the digest together.
+#
+# The Docker Hub images here are named on Docker Hub: a plain `docker build .`
+# pulls them from there, and the deployment script's default helm image
+# (HELM_IMAGE) is this pin, which operators preload or allow through. make,
+# and so CI, whose runners reach Docker Hub's limit on anonymous pulls, pulls
+# the same images through Docker Hub's anonymous mirror (HUB_MIRROR, default
+# mirror.gcr.io; PLAN BJ.8) with --build-arg's from scripts/hub-mirror-args.sh.
+# The mirror serves them under the same names (library/<name> for an
+# official image) and digests, and the engine checks the digest. To move a
+# pin, check that the mirror serves it too:
+#   docker buildx imagetools inspect mirror.gcr.io/<name>@sha256:<digest>
 
 ARG GO_IMAGE=docker.io/library/golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 ARG NODE_IMAGE=docker.io/library/node:24.21.0-trixie-slim@sha256:173f125896c3b47ddf056734c7ea789d04595a6a08769a8f78e0df642781fb66

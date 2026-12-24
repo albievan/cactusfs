@@ -16,6 +16,7 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 
 	"github.com/albievan/cactusfs/internal/ports"
+	"github.com/albievan/cactusfs/test/hubmirror"
 )
 
 // toolsImage is Debian's Python image, pinned by digest - the one the
@@ -23,7 +24,8 @@ import (
 // package 7zip, Igor Pavlov's 7-Zip; `7zz` is bookworm's name for it) and
 // libarchive's `bsdtar` (libarchive-tools) are installed
 // at the start of the test. They are test tools in a container: nothing of
-// them is linked or shipped (open question 27).
+// them is linked or shipped (open question 27). Pulled through HUB_MIRROR
+// when make names one (hubmirror.Ref, PLAN BJ.8).
 const toolsImage = "docker.io/library/python:3.13-slim-trixie@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f"
 
 // TestRealToolsOpenTheArchive seals files and has real 7-Zip and bsdtar -
@@ -35,7 +37,7 @@ const toolsImage = "docker.io/library/python:3.13-slim-trixie@sha256:70729b46c69
 func TestRealToolsOpenTheArchive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	ctr, err := testcontainers.Run(ctx, toolsImage, testcontainers.WithCmd("sleep", "infinity"))
+	ctr, err := testcontainers.Run(ctx, hubmirror.Ref(toolsImage), testcontainers.WithCmd("sleep", "infinity"))
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start the tools' container: %v", err)

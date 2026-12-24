@@ -28,6 +28,19 @@ IMAGE         ?= cactusfs
 BUILDER_IMAGE ?= cactusfs-builder:local
 CACHE_VOLUME  ?= cactusfs-builder-cache
 NODE_VOLUME   ?= cactusfs-builder-node-modules
+# Docker Hub's anonymous mirror, which every Docker Hub image make builds
+# from or pulls - and so CI, whose runners reach Docker Hub's limit on
+# anonymous pulls - comes through, by the same name and digest (PLAN BJ.8):
+# the base images of the Dockerfile and of the earlier commits test-rolling
+# builds (scripts/hub-mirror-args.sh, as --build-arg), the images the tests
+# start (test/hubmirror) and the reaper of testcontainers-go
+# (scripts/tc-reaper.sh). The Dockerfile itself names Docker Hub: a plain
+# `docker build .`, and the deployment script's helm image, are unchanged.
+# HUB_MIRROR= (empty) pulls everything from Docker Hub.
+HUB_MIRROR    ?= mirror.gcr.io
+export HUB_MIRROR
+# The --build-arg's that move the Dockerfile's Docker Hub images to HUB_MIRROR.
+HUB_BUILD_ARGS = $(shell HUB_MIRROR='$(HUB_MIRROR)' sh scripts/hub-mirror-args.sh < Dockerfile)
 
 # Which build this is (scripts/buildid.sh). VERSION is the release, read from
 # internal/buildinfo/VERSION, the one place it is set; BUILD numbers the build, by the
@@ -219,12 +232,12 @@ BUILDER_RUN = $(ENGINE) run --rm $(BUILDER_LABEL) \
 	-e CONTRACT_BASE -e CACTUSFS_TEST_IMAGE \
 	-e ROLLING_FROM_COMMIT=$(ROLLING_FROM_COMMIT) -e ROLLING_TEST=$(ROLLING_TEST) \
 	-e INT_RUN='$(INT_RUN)' -e INT_SHARD='$(INT_SHARD)' -e WEB_TESTS='$(WEB_TESTS)' \
-	-e WEB_P='$(WEB_P)' \
+	-e WEB_P='$(WEB_P)' -e HUB_MIRROR='$(HUB_MIRROR)' \
 	$(if $(GO_P),-e GOFLAGS=-p=$(GO_P) -e GOMAXPROCS=$(GO_P))
 
 builder:
 	@echo "builder: $(BUILDER_IMAGE) ($(ENGINE))"
-	@$(ENGINE) build --quiet --target builder -t $(BUILDER_IMAGE) . >/dev/null
+	@$(ENGINE) build --quiet --target builder $(HUB_BUILD_ARGS) -t $(BUILDER_IMAGE) . >/dev/null
 
 $(BUILDER_TARGETS): builder
 	@$(BUILDER_RUN) $(BUILDER_IMAGE) make $@
@@ -345,7 +358,7 @@ else ifeq ($(strip $(LIFECYCLE_IMAGE)),)
 		exit 1; \
 	fi
 	@echo "test-deploy: building $(LIFECYCLE_BUILD_TAG) for this host ($(ENGINE))"
-	@$(LIFECYCLE_ENGINE) build --quiet --build-arg VERSION=$(VERSION) --build-arg BUILD=$(BUILD) --build-arg COMMIT=$(COMMIT) \
+	@$(LIFECYCLE_ENGINE) build --quiet $(HUB_BUILD_ARGS) --build-arg VERSION=$(VERSION) --build-arg BUILD=$(BUILD) --build-arg COMMIT=$(COMMIT) \
 		-t $(LIFECYCLE_BUILD_TAG) . >/dev/null
 	@status=0; \
 	$(LIFECYCLE_RUN) LIFECYCLE_IMAGE=$(LIFECYCLE_BUILD_TAG) test/deploy/lifecycle.sh || status=$$?; \
@@ -501,7 +514,13 @@ int-shards:
 	@scripts/int-shards-test.sh
 	@scripts/int-shards.sh check
 
-test-int: int-shards
+# The reaper image of testcontainers-go, through HUB_MIRROR, before the
+# targets whose tests start containers (scripts/tc-reaper.sh; it never fails).
+.PHONY: tc-reaper
+tc-reaper:
+	@scripts/tc-reaper.sh
+
+test-int: int-shards tc-reaper
 ifneq ($(INT_RUN),)
 	@go test -tags=integration -list '$(INT_RUN)' ./test/integration/ | grep -q '^Test' || \
 		{ echo "test-int: FAIL - no test of test/integration matches $(INT_RUN): nothing would run" >&2; exit 1; }
@@ -539,7 +558,7 @@ else
 	@echo "test-int: PASS (every shard, one after another)"
 endif
 
-s3-compat:
+s3-compat: tc-reaper
 	@scripts/s3compat.sh check
 
 s3-compat-record:
@@ -550,7 +569,7 @@ s3-compat-record:
 # kill nodes during writes, kill the leader, partition the network, take two
 # nodes away, corrupt and delete shards on other nodes. Must pass before a
 # milestone that touches the write path, quorum, Raft or healing is marked done.
-test-chaos:
+test-chaos: tc-reaper
 	go test -count=1 -tags=chaos -timeout 40m ./test/chaos/...
 	@echo "test-chaos: PASS"
 
@@ -565,11 +584,13 @@ test-chaos:
 # test of the name itself is there is asked first.
 # It says `docker`, as the gates' own scripts do: inside the builder image that
 # is the client of whichever engine's socket was passed through.
-test-rolling:
+test-rolling: tc-reaper
 	@go test -tags=integration,rollingupgrade -list '^$(ROLLING_TEST)$$' ./test/integration/ | \
 		grep -qx '$(ROLLING_TEST)' || \
 		{ echo "test-rolling: FAIL - no test $(ROLLING_TEST) in test/integration: nothing would run" >&2; exit 1; }
-	git archive $(ROLLING_FROM_COMMIT) | docker build --quiet -t cactusfs-test:rolling-from - >/dev/null
+	git archive $(ROLLING_FROM_COMMIT) | docker build --quiet \
+		$$(git show $(ROLLING_FROM_COMMIT):Dockerfile | scripts/hub-mirror-args.sh) \
+		-t cactusfs-test:rolling-from - >/dev/null
 	CACTUSFS_TEST_IMAGE_ROLLING_FROM=cactusfs-test:rolling-from CACTUSFS_TEST_ROLLING_FROM_COMMIT=$(ROLLING_FROM_COMMIT) \
 		go test -race -count=1 -timeout 40m \
 		-tags=integration,rollingupgrade -run '$(ROLLING_TEST)' ./test/integration/
@@ -584,7 +605,7 @@ test-rolling:
 # upgrader's ten minutes for a node that does not come up: 100 minutes, and
 # the CI job is given 120. Verbose: what each step saw and how long it took
 # is the record of a run.
-test-k8s:
+test-k8s: tc-reaper
 	go test -v -count=1 -tags=k8s -timeout 100m ./test/k8s/...
 	@echo "test-k8s: PASS"
 
