@@ -1,4 +1,4 @@
-import type { RequiredTag, Tag, TagDefinition } from '../api/client';
+import type { AutomaticTagKey, RequiredTag, Tag, TagDefinition } from '../api/client';
 
 // Tags as the console edits them: rows of a key and a value, in the order
 // they were typed. Nothing here decides whether a tag may be kept - that is
@@ -17,6 +17,44 @@ export const MOST_BUCKET_TAGS = 50;
 
 /** How many tags a version of an object may have, as the contract says. */
 export const MOST_OBJECT_TAGS = 10;
+
+/**
+ * The keys of the tags CactusFS gives every upload of the console itself
+ * (ADR-0054, `AutomaticTagKey`): the path of the file as the browser gives
+ * it, the address the upload came from, and what kind of file it is. No
+ * client sets, changes or removes one; the API refuses a key of theirs, in
+ * any case.
+ */
+export const AUTOMATIC_TAG_KEYS: readonly AutomaticTagKey[] = ['original_filepath', 'original_clientuploadip', 'filetype'];
+
+/** How many tags of its own an upload may give: those CactusFS adds count in the ten. */
+export const MOST_UPLOAD_TAGS = MOST_OBJECT_TAGS - AUTOMATIC_TAG_KEYS.length;
+
+/** What is said of a tag CactusFS sets. */
+export const SET_BY_CACTUSFS = 'set by CactusFS';
+
+/** Whether a key is that of a tag CactusFS sets, in any case. */
+export function isAutomaticTag(key: string): boolean {
+  const lower = key.toLowerCase();
+  return AUTOMATIC_TAG_KEYS.some((automatic) => automatic === lower);
+}
+
+/**
+ * What is to be said of the tags an upload gives before it is sent, or null
+ * for nothing: a key CactusFS sets, or more tags than leave room for those it
+ * adds. Only said - the API judges every file, and refuses such tags with
+ * words of its own.
+ */
+export function uploadTagsProblem(tags: readonly Tag[]): string | null {
+  const reserved = tags.find((tag) => isAutomaticTag(tag.key));
+  if (reserved !== undefined) {
+    return `The tag ${reserved.key} is ${SET_BY_CACTUSFS}: remove it, or the server refuses the upload.`;
+  }
+  if (tags.length > MOST_UPLOAD_TAGS) {
+    return `An upload gives at most ${String(MOST_UPLOAD_TAGS)} tags of its own, not ${String(tags.length)}: ${String(AUTOMATIC_TAG_KEYS.length)} of the ${String(MOST_OBJECT_TAGS)} are ${SET_BY_CACTUSFS}.`;
+  }
+  return null;
+}
 
 /** How many tags a bucket's rules may require, as the contract says. */
 export const MOST_REQUIRED_TAGS = 10;

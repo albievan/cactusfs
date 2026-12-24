@@ -8,6 +8,10 @@
   decision is unchanged; where the first text said something the code does otherwise,
   the text was corrected and the section [Amended 2026-10-16](#amended-2026-10-16-as-built)
   says what it said before, what it says now and which code it was checked against.
+- **Amended:** 2026-12-24 (PLAN Goal BM) - BMP, ICO, AVIF and HEIC drawn by the browser,
+  TIFF converted on the server by ADR-0055, aliases of stored types, a typed PDF's header
+  within 1024 bytes; accepted as built 2026-12-24 (BM.9), section
+  [Amended 2026-12-24](#amended-2026-12-24-accepted-as-built-2026-12-24).
 - **Builds on:** ADR-0006 (identity and access), ADR-0007 (management API and console),
   ADR-0016 (who uploaded and who read an object), ADR-0011 (bucket policies)
 - **Refines:** ADR-0006, "a user may do what some policy of theirs allows": ownership of
@@ -452,3 +456,75 @@ and its range (`app.DefaultPreviewMaxSize`, `MinPreviewMaxSize`, `MaxPreviewMaxS
 the 1 MiB of text (`app.PreviewTextSize`), 2 and 16 at once (`PreviewsPerPrincipal`,
 `PreviewsPerNode`), the CSP (`internal/adapters/console/console.go`), the zip bounds
 and the 10 s (`OOXML_BOUNDS`, `OOXML_TIMEOUT_MS`), and the sentinels.
+
+## Amended 2026-12-24 (accepted, as built 2026-12-24)
+
+Proposed by PLAN BM.0 (Goal BM, Albie 2026-12-24: "make sure that the preview can view all
+types of images and pdf files"), built in PLAN BM.4 to BM.8 and accepted as built at BM.9;
+the defaults of open questions 131 to 134 stand until Albie answers them. What is written
+above holds for the kinds it names; this section adds to it. Items 1 to 6 are the proposal;
+"As built" below says where the code is stricter or says more.
+
+1. **New kinds, drawn by the viewer's browser** as the image kinds above are, each with a
+   signature and header bounds read within the first 256 KiB (`BoundsHeadSize`) and held
+   to 16 384 px a side and 40 MP (413 over them; 415 when the size is not found):
+   - `bmp` (`BM`; width and height of the info header, a negative height meaning
+     top-down);
+   - `ico` (`00 00 01 00`; every directory entry, 0 meaning 256, and each embedded PNG or
+     BMP judged by its own header);
+   - `avif` (an ISO-BMFF `ftyp` of brand `avif` or `avis`; the `ispe` property of the
+     primary item);
+   - `heic` (brand `heic`, `heix` or `mif1` with a HEIC item; `ispe` as for AVIF),
+     drawn only where the browser can (Safari); elsewhere the console says "this browser
+     cannot show HEIC images". There is no pure-Go decoder and cgo is not allowed.
+2. **`tiff`, converted to PNG on the server** - ADR-0055. This reverses, for TIFF alone,
+   the alternative "Rendering on the server" refused above (open question 134).
+3. **Aliases of stored types:** `image/x-ms-bmp`, `image/x-icon` and
+   `image/vnd.microsoft.icon`, `image/pjpeg`, `application/x-pdf`, and
+   `binary/octet-stream` (read as `application/octet-stream`: the bytes decide).
+4. **PDF:** a PDF stored as `application/pdf` (or `application/x-pdf`) may have `%PDF-`
+   anywhere within its first 1024 bytes, as readers accept (open question 133); an
+   untyped one still needs it at byte 0.
+5. **Unchanged:** SVG stays refused (it is script); JPEG XL is not added (open question
+   132); the other gaps of PDF are said, not changed - a PDF over `preview-max-size`, and
+   browsers without the built-ins pdf.js needs (`web/src/preview/pdf.ts`).
+6. **Rolling upgrades:** a node of the release before answers 415 for the new kinds,
+   which the console says as "not previewable". No metadata changes.
+
+### As built (PLAN BM.4 to BM.8)
+
+Checked against `internal/domain/preview/{preview.go,formats.go,stream.go}`,
+`internal/app/preview.go`, `internal/adapters/adminapi/operations.go` and
+`web/src/preview/{kinds.ts,fetch.ts,PreviewDialog.tsx}`.
+
+1. **Kinds** `bmp`, `ico`, `avif`, `heic` and `tiff` are added to `PreviewKind`; values
+   are only ever added. A kind needs its stored type (or an untyped one) and its
+   signature, as before.
+2. **BMP:** `BM` and a known information-header size (12, 40, 52, 56, 64, 108 or 124) at
+   byte 14; a negative height is top-down, read without a signed conversion, and the
+   most negative height is over the bounds.
+3. **ICO:** the signature, at least one image, and a first directory entry whose reserved
+   byte is 0 and whose colour planes are 0 or 1 (four bytes alone also begin an MP4). The
+   whole directory and every image's header must lie within the first 256 KiB; each
+   image - an embedded PNG by its IHDR, or a bitmap by its header, its height halved - is
+   judged against the bounds, whatever the directory says, and the largest is the
+   icon's size.
+4. **AVIF and HEIC:** AVIF by the brands `avif` or `avis`; HEIC by `heic`, `heix`, `heim`,
+   `heis`, `hevc` or `hevx`; a file whose brands name only a still image (`mif1`,
+   `msf1`) by the type of its items (`av01` or `hvc1`). `isom` and the `mp4` brands are
+   never an image. Every `ispe` of the file is judged, not only the primary item's (a
+   small canvas with a huge tile is refused). `image/heif` is read as HEIC.
+5. **PDF:** stored as `application/pdf` or `application/x-pdf`, `%PDF-` may stand within
+   the first 1024 bytes only with no `<` before it - an HTML/PDF polyglot stays refused
+   (stricter than item 4; open question 133). Untyped, it must be at byte 0.
+6. **The console** types the blob of each new native kind as its own image type
+   (`image/bmp`, `image/x-icon`, `image/avif`, `image/heic`) and a TIFF as `image/png`
+   only when `X-CactusFS-Preview-Converted: tiff` says it was converted. When the browser
+   cannot decode a WebP, BMP, ICO, AVIF or HEIC image it says "This browser cannot show
+   HEIC images." (with the kind's name). The aliases of item 3, `image/heif` and
+   `image/tiff` are offered a Preview button.
+7. **Tests:** `preview` (`formats_test.go`, the table and fuzz tests), 33 more files in
+   `previewtest.Cases()` run by the domain, the use case and the admin API, the console's
+   `preview.test.tsx`, and `TestEveryImageKindPreviewedAcrossTheCluster` (BMP, ICO, AVIF
+   and TIFF through node 3 of 4; a hostile ICO and a 30 MP TIFF refused).
+

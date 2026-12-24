@@ -6,7 +6,7 @@ import { useAction, useLoad } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
 import { reasonOf } from '../ui/reason';
 import { firstOf, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
-import { MOST_OBJECT_TAGS, suggestionsOf, TAG_RULE } from '../ui/tags';
+import { isAutomaticTag, MOST_OBJECT_TAGS, SET_BY_CACTUSFS, suggestionsOf, TAG_RULE } from '../ui/tags';
 import { TagListForm, TAGS_SAVED } from './TagSections';
 
 const OBJECT_TAGS_ON_AN_OLDER_NODE = olderNode('Object tags are');
@@ -39,6 +39,11 @@ interface ObjectTagsProps {
  * its own: a refusal is said in a line, and is no failure of the details. A
  * change the bucket's tag rules refuse is shown with the API's detail, which
  * names the rule; the tags the object had are kept.
+ *
+ * The tags CactusFS gave the upload itself (ADR-0054) are shown as the
+ * others are, marked "set by CactusFS", and are not in the editor: no
+ * client changes or removes them, and the server keeps them whatever list
+ * is saved.
  */
 export function ObjectTags({ bucket, objectKey }: ObjectTagsProps) {
   const load = useCallback(
@@ -99,6 +104,8 @@ export function ObjectTags({ bucket, objectKey }: ObjectTagsProps) {
     );
   } else {
     const shown = kept ?? tags.data.tags;
+    const own = shown.filter((tag) => !isAutomaticTag(tag.key));
+    const automatic = shown.filter((tag) => isAutomaticTag(tag.key));
     const save = async (list: Tag[]) => {
       setLast('save');
       const answer = await unwrap(
@@ -116,17 +123,23 @@ export function ObjectTags({ bucket, objectKey }: ObjectTagsProps) {
       await unwrap(
         api.DELETE('/buckets/{bucket}/object/tags', { params: { path: { bucket }, query: { key: objectKey } } }),
       );
-      setKept([]);
-      setSaid('Removed every tag of this object.');
+      // The server keeps the tags it set itself.
+      setKept(automatic);
+      setSaid(
+        automatic.length === 0
+          ? 'Removed every tag of this object.'
+          : `Removed every tag of this object but those ${SET_BY_CACTUSFS}.`,
+      );
       close();
     };
     body = editing ? (
       <ObjectTagsEditor
         objectKey={objectKey}
-        initial={shown}
+        initial={own}
+        automatic={automatic.length}
         explain={explainChange(bucket, objectKey, last)}
         onSave={save}
-        onRemove={shown.length === 0 ? undefined : remove}
+        onRemove={own.length === 0 ? undefined : remove}
         onClose={close}
       />
     ) : (
@@ -139,7 +152,10 @@ export function ObjectTags({ bucket, objectKey }: ObjectTagsProps) {
               // A key is given once, but the list is the API's: the place keeps two apart.
               <div className="facts-pair" key={`${String(index)} ${tag.key}`}>
                 <dt>{tag.key}</dt>
-                <dd>{tag.value === '' ? <span className="bucket-facts-note">(no value)</span> : tag.value}</dd>
+                <dd>
+                  {tag.value === '' ? <span className="bucket-facts-note">(no value)</span> : tag.value}
+                  {isAutomaticTag(tag.key) ? <span className="bucket-facts-note"> ({SET_BY_CACTUSFS})</span> : null}
+                </dd>
               </div>
             ))}
           </dl>
@@ -191,7 +207,10 @@ function explainChange(bucket: string, objectKey: string, last: 'save' | 'remove
 
 interface ObjectTagsEditorProps {
   objectKey: string;
+  /** The object's own tags: those CactusFS set are not edited. */
   initial: Tag[];
+  /** How many tags of the object CactusFS set, which count in its ten. */
+  automatic: number;
   explain: Explain;
   onSave: (tags: Tag[]) => Promise<void>;
   onRemove?: () => Promise<void>;
@@ -199,7 +218,7 @@ interface ObjectTagsEditorProps {
 }
 
 /** The editor of an object's tags; the catalogue is offered once it is open. */
-function ObjectTagsEditor({ objectKey, initial, explain, onSave, onRemove, onClose }: ObjectTagsEditorProps) {
+function ObjectTagsEditor({ objectKey, initial, automatic, explain, onSave, onRemove, onClose }: ObjectTagsEditorProps) {
   const catalogue = useCatalogue();
   // The editor's own: opened again, it does not show why the last attempt failed.
   const action = useAction();
@@ -207,13 +226,18 @@ function ObjectTagsEditor({ objectKey, initial, explain, onSave, onRemove, onClo
     <TagListForm
       initial={initial}
       label={`Tags of ${objectKey}`}
-      hint={`An object has at most ${String(MOST_OBJECT_TAGS)} tags. ${TAG_RULE} Saved, the list replaces the tags the object has; an empty list removes them. The bucket's tag rules may require some.`}
+      hint={
+        automatic === 0
+          ? `An object has at most ${String(MOST_OBJECT_TAGS)} tags. ${TAG_RULE} Saved, the list replaces the tags the object has; an empty list removes them. The bucket's tag rules may require some.`
+          : `An object has at most ${String(MOST_OBJECT_TAGS)} tags; ${String(automatic)} of this one's are ${SET_BY_CACTUSFS} and kept, which leaves ${String(MOST_OBJECT_TAGS - automatic)}. ${TAG_RULE} Saved, the list replaces the other tags the object has; an empty list removes them. The bucket's tag rules may require some.`
+      }
       suggestions={suggestionsOf(catalogue)}
       action={action}
       explain={explain}
       saveTitle="Set these tags in place of the ones the object has"
       onSave={onSave}
       remove={onRemove === undefined ? undefined : { question: `Remove every tag of ${objectKey}?`, run: onRemove }}
+      most={automatic === 0 ? undefined : Math.max(MOST_OBJECT_TAGS - automatic, 0)}
     >
       <button type="button" className="btn btn-outline-secondary" onClick={onClose} title="Close the editor of the tags">
         <i className="bi bi-x-lg" aria-hidden="true" /> <span className="btn-text">Close</span>

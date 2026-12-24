@@ -9,13 +9,13 @@ import (
 
 // Expected says what a stored type lets an object be, before any of its
 // bytes are read: the kind it names; "" for a type that leaves the kind to
-// the bytes (application/octet-stream, or none); or an error wrapping
+// the bytes (application/octet-stream or binary/octet-stream, or none); or an error wrapping
 // domain.ErrNotPreviewable for a type that names no kind a preview has -
 // SVG, HTML, XML and script among them. Such an object need not be read to
 // be refused. Classify decides, once the bytes are there.
 func Expected(storedType string) (Kind, error) {
 	mediaType := MediaType(storedType)
-	if mediaType == "" || mediaType == "application/octet-stream" {
+	if untyped(mediaType) {
 		return "", nil
 	}
 	kind, known := kindOf(mediaType)

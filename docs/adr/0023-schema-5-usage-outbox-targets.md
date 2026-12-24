@@ -1082,3 +1082,14 @@ host of the update source (or `github.com` for GitHub's API). Every other client
 replication - keeps the rules written above: no redirect, 64 KiB. The two values are
 fields of `egress.Policy` whose zero values are those rules (PLAN P.5). Nothing else of
 this ADR changes.
+
+## Amended by ADR-0056 and ADR-0057 (proposed 2026-12-24)
+
+Both proposed, released together at entry schema 18 (one rise). ADR-0056 (PLAN Goal BN)
+amends "Targets": `buckets` keeps names and `*` patterns and gains `bucket/sub/path`
+entries (not for kind `s3`), judged by `Admits` for a bucket's rules and by `AdmitsKey`
+where outbox rows are made and at delivery; an entry with `/` is schema 18, and an older
+member's `validPattern` refuses it (fail closed). ADR-0057 (PLAN Goal BO) amends "The
+outbox": `outbox.ack` may carry a delivery report, from which the state machine appends
+one audit record per notification in the transaction that moves the cursor. Nothing else
+of this ADR changes.

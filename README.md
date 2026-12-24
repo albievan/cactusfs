@@ -150,10 +150,11 @@ control and a hash-chained audit trail.
   download, an object's details opened in its own row, and who uploaded and how often an object was downloaded; uploads that go
   on while you use other screens, with a bar at the top of every screen that shows them
   and what the console did; search; users, groups, roles, policies and API keys; the
-  cluster; the settings of every node; the audit log. A bucket's page shows its details -
-  folded each time you come to the bucket, with how many objects and how much it holds
-  beside the heading - and can delete every object, after asking for your password. Its
-  details hold, folded until you open them, the bucket's policy - shown as JSON, edited with the policy
+  cluster; the settings of every node; the audit log. A bucket's page shows its details
+  and its transformations as tabs that drop down - both closed each time you come to the
+  bucket, with how many objects and how much it holds beside the details' tab - sorts its
+  object browser by any column, and can delete every object, after asking for your
+  password. Its details hold, folded until you open them, the bucket's policy - shown as JSON, edited with the policy
   builder or as JSON, saved and removed - and
   its sub-buckets: listed, created with or without a policy, each one's policy edited or
   removed, and an empty one deleted (ADR-0017) - and its tags and tag rules: lower case,
@@ -178,8 +179,9 @@ control and a hash-chained audit trail.
   rules, or from a sentence in plain words, says each rule back with advice, and applies
   and checks what it makes ([The policy composer](#the-policy-composer)).
   An object you may read and either uploaded
-  or may preview opens in a preview - images, text, CSV, JSON, PDF, DOCX and XLSX - drawn
-  by the console itself, never served inline (ADR-0028). A session that times out
+  or may preview opens in a preview - images (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF, HEIC
+  where the browser draws it, and TIFF converted on the server), text, CSV, JSON, PDF,
+  DOCX and XLSX - drawn by the console itself, never served inline (ADR-0028, ADR-0055). A session that times out
   while it uploads is locked, not ended, until your password unlocks it.
 - **Sending a file by email** ([ADR-0051](docs/adr/0051-sharing-by-email.md)): the
   **Email** button of an object sends it to any address as an AES-256 encrypted ZIP behind
@@ -1402,6 +1404,18 @@ sign-in](#first-sign-in)): every install says so. Change its password or delete 
 before the admin port is reachable from anywhere but this machine; a non-loopback
 `ADMIN_BIND` is warned about.
 
+**Behind a proxy, name it.** When the admin port is reached through a proxy - an
+ingress, Traefik, Cloudflare, a load balancer - set `CACTUSFS_TRUSTED_PROXIES` to the
+proxy's addresses and `CACTUSFS_CLIENT_IP_HEADER` to its header (`extraEnv` in the chart
+today), or every request seems to come from the proxy: the audit trail, the per-address
+limits of sign-in, `aws:SourceIp` and the automatic tag `original_clientuploadip` of an
+upload ([ADR-0054](docs/adr/0054-automatic-upload-tags.md)) then hold the proxy's
+address. Use `cf-connecting-ip` only when the origin is reachable through Cloudflare
+alone; otherwise `x-forwarded-for`, with Cloudflare's published ranges trusted too.
+**Pending (PLAN BL.8):** the deployment `cactusfs-only` sets neither yet - which ranges to
+trust and which header to read are Albie's to decide, a setting of that deployment -
+and a Helm value for them, in place of `extraEnv`, is part of the same step.
+
 ### Upgrade, uninstall, purge
 
 - **Upgrade**: `--install` again, with a new image (a new `make image-binaries`, an
@@ -1564,7 +1578,7 @@ What the API has, under `/api/v1` (the contract is
 | `/buckets`, `/buckets/{bucket}`, `/buckets/{bucket}/usage` | list, create, read and delete buckets; how many objects a bucket holds and their size - once its usage is counted (`exact`), also its versions, the bytes it stores and holds in uploads, and its quota |
 | `/buckets/{bucket}/quota`, `/buckets/{bucket}/usage/recount` | a bucket's quota: read, set and remove it ([Quotas](#quotas)); have its usage counted again (`202`) |
 | `/buckets/{bucket}/objects`, `/buckets/{bucket}/object`, `/object/metadata`, `/object/access` | list objects; upload, download and delete one; its metadata; who uploaded it and how often it was downloaded |
-| `/buckets/{bucket}/object/preview` | an object's bytes for the console to show it (ADR-0028): PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, text, CSV and JSON, decided by the stored type and the bytes together; for whoever may read the object and either uploaded the version shown or is allowed `admin:PreviewObject`; always an attachment, never served inline; up to `--preview-max-size`, text to its first MiB; counted as a download |
+| `/buckets/{bucket}/object/preview` | an object's bytes for the console to show it (ADR-0028): PNG, JPEG, GIF, WebP, BMP, ICO, AVIF, HEIC, TIFF (sent as a PNG converted on the node, `X-CactusFS-Preview-Converted: tiff`, ADR-0055), PDF, DOCX, XLSX, text, CSV and JSON, decided by the stored type and the bytes together; for whoever may read the object and either uploaded the version shown or is allowed `admin:PreviewObject`; always an attachment, never served inline; up to `--preview-max-size`, text to its first MiB; counted as a download |
 | `/buckets/{bucket}/policy` | a bucket's policy: the document S3's `GetBucketPolicy` and `PutBucketPolicy` read and write; one that cannot be kept answers `400 InvalidPolicy` |
 | `/buckets/{bucket}/links` | what is linked to a bucket (ADR-0035): its full resource names, the policies whose statements name it or its keys - wildcards decided by the node - with each statement's effect, actions and reach, the roles holding them, and the groups and users holding those roles, each part as far as the caller may list it (`admin:ListPolicies`; roles, groups and users with their List actions). In the console: **Resource name** and **Linked to** in a bucket's details |
 | `/buckets/{bucket}/subbucket-pages`, `/buckets/{bucket}/subbuckets/{name}` | sub-buckets (ADR-0017): list a page at a time (names and ages, never a policy; at most 1000 a page, after `start_after`, of names beginning with `prefix`; the old `/buckets/{bucket}/subbuckets` is deprecated and answers the first 10), read with the policy, create or set the policy - with `If-None-Match: *` create only, refused 412 `SubBucketExists` when one is there - delete an empty one; no limit of number from metadata level 11 (ADR-0043), at most 10 a bucket before. In the console: a bucket's details, and the object browser - **New sub-bucket** at the top of a bucket, **Make *p* a sub-bucket** at a first-level prefix (its keys stay where they are). A user who holds only `s3:PutSubBucket` can make one: the console creates only, and says what it made even when it may not list them. **A sub-bucket follows its bucket** (ADR-0038): who may list the bucket sees every sub-bucket, who may write its keys may make one without a policy, who may delete its keys may remove an empty one, who may read the bucket's policy may read a sub-bucket's - unless a Deny says otherwise; giving one a policy still needs `s3:PutSubBucket`. From metadata level 12 they nest ([Nested sub-buckets](#nested-sub-buckets)): `{name}` is a path sent percent-encoded (`a%2Fb%2Fc`), `subbucket-pages?parent=a/b` lists the sub-buckets inside `a/b` (each with its `path`, and `name` its last segment), a create deeper than the deployment's depth is `400 SubBucketTooDeep` and one inside a parent that is not there `404 NoSuchParentSubBucket`, and a sub-bucket with one inside it is not deleted (`409 SubBucketNotEmpty`) |
@@ -1616,6 +1630,32 @@ build it runs are shown under the logo.
   you typed them; the server lower-cases them where the rules say so, and its answer is
   what is shown. A tag a rule refuses is shown with the server's reason (it names the
   rule, never a value), beside the file for an upload.
+- **Automatic tags of an upload** ([ADR-0054](docs/adr/0054-automatic-upload-tags.md)).
+  Every upload through the management API - the console, or an API client with a key -
+  is given three tags by the server itself, beside its own: `original_filepath` (the
+  path the client sends in `X-CactusFS-Original-Path`, percent-encoded; backslashes
+  become `/`, characters a tag may not hold become `_`, and a path over 256 characters
+  keeps its end as `.../` and the last 252), `original_clientuploadip` (the client's
+  address as the listener decides it - the TCP peer, or a trusted proxy's header, never
+  a header of the client's choosing) and `filetype` (`empty`, `image`, `pdf`, `doc`,
+  `excel`, `powerpoint`, `text`, `csv`, `json`, `xml`, `html`, `archive`, `audio`,
+  `video` or `binary`, from the first 4 KiB of the file, refined by its type and
+  extension). They count in an object's 10 tags, so an upload gives at most 7 of its
+  own; no client may set, change or remove them on any path (S3 answers `400
+  InvalidTag`, the management API `400 InvalidArgument`), and a copy carries them. S3's
+  `PutObject` gives none. **A browser does not tell a web page where a file is on your
+  disk**: the console sends `File.webkitRelativePath` - the path below a picked folder,
+  "Holiday/2026/beach.jpg" - where the browser gives one, and otherwise the file's
+  name. Its upload form picks files, not folders (a folder picker is open question 125
+  of the threat model), so today the tag holds the file's name; the full path is there
+  only when an API client sends it. The path is the client's word, not checked. The console shows the three
+  read-only, "set by CactusFS". **A multipart upload drops them:** `CreateMultipartUpload`
+  (S3, or any client that uploads in parts) that is not a replication's own leaves out,
+  without an error, any automatic tag it is given - `aws s3 cp` of a large object sends
+  the tags it read back - so the object it makes holds the client's tags only and no
+  automatic ones (open question 183). **Behind a proxy** the address tag holds the
+  proxy's address unless the node names it in `--trusted-proxies`
+  ([Running a node](#running-a-node)).
 - **A session that locks while it uploads.** A console session lasts
   `--session-lifetime` (30 minutes) from sign-in, and nothing extends it. If it reaches
   that time while files are still being uploaded with it, it is **locked**, not ended:
@@ -1633,19 +1673,54 @@ build it runs are shown under the logo.
   storage, when it was made and by whom, its policy, and the last upload and download.
   A figure counted from the index rather than kept as the bucket changes says "not
   exact", and one you may not see says so - neither is shown as 0.
-  The details fold away with a click on their heading, which then still says how many
-  objects and how much storage the bucket holds; the browser remembers the choice.
-- **Previews** ([ADR-0028](docs/adr/0028-object-preview.md)). "Preview" in an object's
-  opened row shows its current version in a dialog: PNG, JPEG, GIF and WebP images;
+- **Tabs that drop down.** "Bucket details" and "Transformations" are two tabs in a
+  strip, "About this bucket", above the objects. Both are closed when you come to the
+  bucket - the details' tab still says beside it how many objects and how much storage
+  the bucket holds - and a click opens one below the strip, closing the other. A click
+  on the open tab, or Escape inside it (but not inside one of its dialogs), closes it
+  and puts the keyboard back on the tab. Transformations are read only when their tab is
+  first opened; a tab once opened keeps what was typed in it while it is closed. Nothing
+  of it is remembered between visits.
+- **Sorting by a column.** Every heading of the object browser but the tick and the
+  actions is a button: the first click sorts by that column ascending, the second
+  descending, the third gives back the listing's order (key order). A sort is of the
+  **whole level**, never only the pages read so far: the console first reads the rest of
+  the level - saying how many rows it has read, with **Stop** - and, to sort by Objects or
+  Sub-buckets, the counts of every sub-bucket and folder in batches; the rows are shown
+  sorted, from the first page with nothing ticked, once all of that is in. A level of
+  more than **50 000 rows** is not sorted (it says so, and keeps the listing's order: a
+  search narrows it), nor is one whose reading or counts failed. Sub-buckets stay above
+  folders and folders above objects, each sorted among themselves; rows that lack the
+  value come last both ways; names sort as people read them ("file2" before "file10").
+  A search is sorted only once its results are complete in one page. The sort is
+  dropped when you go to another level.
+- **Previews** ([ADR-0028](docs/adr/0028-object-preview.md),
+  [ADR-0055](docs/adr/0055-tiff-preview-conversion.md)). "Preview" in an object's
+  opened row shows its current version in a dialog: PNG, JPEG, GIF, WebP, BMP, ICO and
+  AVIF images, drawn by your browser; HEIC, which only Safari draws - elsewhere the
+  dialog says "This browser cannot show HEIC images." and offers the download; TIFF,
+  **converted to a PNG on the server** (its first image), since only Safari draws TIFF;
   PDF (with pdf.js, one page at a time, as pictures - no links, forms or scripts);
   DOCX (paragraphs, headings, lists, tables, emphasis and embedded PNG, JPEG and GIF -
   no page layout, styles or charts); XLSX (up to 20 sheets of 1 000 rows by 100
   columns, the values saved with the file - formulas are never evaluated); and the
-  first MiB of text and JSON, and of CSV as a table of up to 1 000 rows. Never
-  previewed: SVG, HTML, XML, anything with script, PPTX, `.doc`, `.xls`, HEIC, TIFF,
-  AVIF, audio, video, objects under SSE-C, and - but for text, CSV and JSON - objects
-  over `--preview-max-size` (32 MiB); what an object is shown as is decided by the
-  server from its stored type and its bytes together, never from its name. **Who may:** whoever may download the
+  first MiB of text and JSON, and of CSV as a table of up to 1 000 rows. What an object
+  is shown as is decided by the server from its stored type and its bytes together,
+  never from its name; types such as `image/x-icon`, `image/x-ms-bmp`, `image/pjpeg`,
+  `image/heif` and `application/x-pdf` count as the kind they name, and an object
+  stored untyped (or `application/octet-stream`, `binary/octet-stream`) is an image or
+  a PDF when its bytes prove it. A PDF stored as a PDF may have a few bytes before
+  `%PDF-` (a printer's job header) within its first KiB, but no markup. **Bounds:** an
+  image may have 16 384 pixels a side and 40 megapixels, read from its header before
+  it is sent (every image of an icon is judged); a TIFF at most 25 megapixels, 64 MiB,
+  and **256 MiB of the node's memory** for its conversion, reckoned from its header -
+  its pixels, samples and strips or tiles - before it is decoded; over them it is
+  `413`. A node converts **one TIFF at a time**: another asked meanwhile is `429`
+  (`Retry-After: 1`), refused before it is read, and the dialog offers to try again.
+  JPEG-compressed TIFF, BigTIFF and TIFF in tiles smaller than 64 × 64 are not
+  converted. Never previewed: SVG, HTML, XML, anything with script, JPEG XL, PPTX,
+  `.doc`, `.xls`, audio, video, objects under SSE-C, and - but for text, CSV and JSON -
+  objects over `--preview-max-size` (32 MiB). **Who may:** whoever may download the
   object (`s3:GetObject`) and either uploaded the version shown or is allowed
   `admin:PreviewObject` on it - which the built-in roles `bucket-admin`, `read-write`
   and `read-only` hold, `cluster-admin` through `admin:*`, and `auditor` does not. An

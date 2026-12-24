@@ -44,6 +44,8 @@ export type Tag = Schemas['Tag'];
 export type BucketTags = Schemas['BucketTags'];
 /** The tags of a version of an object, in key order. */
 export type ObjectTags = Schemas['ObjectTags'];
+/** The key of a tag the store gives an upload itself, which no client sets (ADR-0054). */
+export type AutomaticTagKey = Schemas['AutomaticTagKey'];
 /** The rules for the tags of a bucket's objects (ADR-0018). */
 export type TagRules = Schemas['TagRules'];
 /** A tag every object of a bucket - or of one of its sub-buckets - must carry. */
@@ -933,6 +935,26 @@ export const UPLOAD_INCOMPLETE = 'IncompleteBody';
 export const FILE_LENGTH_HEADER = 'X-CactusFS-Content-Length';
 
 /**
+ * The header that tells the API the path of the file an upload sends, for
+ * its automatic tag `original_filepath` (ADR-0054).
+ */
+export const ORIGINAL_PATH_HEADER = 'X-CactusFS-Original-Path';
+
+/**
+ * The value of ORIGINAL_PATH_HEADER for a file: as much of its path as a
+ * browser gives a page, percent-encoded. A browser never tells a page where
+ * a file is on the user's disk: of a file picked from a folder it gives the
+ * path below that folder (`webkitRelativePath`, "Holiday/2026/beach.jpg"),
+ * of any other only its name. The API makes the tag of it; nothing is
+ * decided here.
+ */
+export function originalPathOf(file: File): string {
+  // Some engines (and test DOMs) have no webkitRelativePath at all.
+  const relative: string | undefined = file.webkitRelativePath;
+  return encodeURIComponent(relative !== undefined && relative !== '' ? relative : file.name);
+}
+
+/**
  * What the API answered an upload with, as stored, when it is the whole
  * file: its `size` is the file's. Another size is an ApiError of
  * UPLOAD_NOT_WHOLE that says how much was stored, of how much; no size at all
@@ -1066,6 +1088,7 @@ async function sendInBackground(
     'Content-Type': file.type === '' ? 'application/octet-stream' : file.type,
     'Idempotency-Key': idempotencyKey,
     [FILE_LENGTH_HEADER]: String(file.size),
+    [ORIGINAL_PATH_HEADER]: originalPathOf(file),
   });
   if (tagging !== undefined && tagging !== '') {
     headers.set('X-CactusFS-Tagging', tagging);
@@ -1330,6 +1353,8 @@ function sendObject(
     // How large the file is: the API refuses a body that is not that size
     // (PLAN Goal BK).
     request.setRequestHeader(FILE_LENGTH_HEADER, String(file.size));
+    // The path of the file, as far as the browser gives it (ADR-0054).
+    request.setRequestHeader(ORIGINAL_PATH_HEADER, originalPathOf(file));
     // The tags of the version, as the contract's `X-CactusFS-Tagging`: a URL
     // query string (`taggingOf` in ui/tags.ts). None, no header.
     if (tagging !== undefined && tagging !== '') {

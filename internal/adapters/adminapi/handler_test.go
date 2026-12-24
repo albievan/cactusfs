@@ -106,6 +106,8 @@ type fixture struct {
 	access *app.AccessRecorder
 	// drive is the one drive the objects are stored on.
 	drive *porttest.MemShardStore
+	// converter converts a TIFF for a preview (ADR-0055).
+	converter *porttest.ImageConverter
 	// index is what a search walks: the metadata store, which a test can
 	// hold up; policies where it reads the policies of the buckets, which a
 	// test can make slow.
@@ -302,7 +304,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.meta, f.drive = meta, drive
+	f.meta, f.drive, f.converter = meta, drive, &porttest.ImageConverter{}
 	f.access, err = app.NewAccessRecorder(app.AccessRecorderConfig{Store: meta, Node: "node-a", Entropy: rand.Reader, Logger: logger})
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +325,7 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		Authz: authz, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
 		Access: f.access, AccessStore: meta, TagDefinitions: meta, Usage: meta, Quota: f.quotas,
 		// Upload limits are read where users are (ADR-0046).
-		UploadLimits: f.store,
+		UploadLimits: f.store, ImageConverter: f.converter,
 	})
 	if err != nil {
 		t.Fatal(err)

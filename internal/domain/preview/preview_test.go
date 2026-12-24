@@ -11,6 +11,7 @@ import (
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/preview"
+	"github.com/albievan/cactusfs/internal/domain/preview/previewtest"
 )
 
 // The first bytes of files of each kind, made here so that a test says what
@@ -186,7 +187,12 @@ func TestClassify(t *testing.T) {
 		{"png bytes declared text/plain", "text/plain", png, ""},
 		{"jpeg bytes declared image/png", "image/png", jpegHead(frame(0xC0, 1, 1)), ""},
 		{"png bytes declared application/pdf", "application/pdf", png, ""},
-		{"pdf not at the start", "application/pdf", []byte("\n%PDF-1.7"), ""},
+		{"pdf a little way in, stored as pdf", "application/pdf", []byte("\n%PDF-1.7"), preview.KindPDF},
+		{"pdf after a job header, stored as x-pdf", "application/x-pdf", []byte("\x1b%-12345X@PJL\n%PDF-1.7"), preview.KindPDF},
+		{"pdf a little way in, untyped", "", []byte("\n%PDF-1.7"), ""},
+		{"pdf after markup, stored as pdf", "application/pdf", []byte("<html></html>\n%PDF-1.7"), ""},
+		{"pdf past the first kilobyte, stored as pdf", "application/pdf", append(bytes.Repeat([]byte(" "), preview.PDFHeaderWindow), "%PDF-1.7"...), ""},
+		{"pdf after a png signature, stored as pdf", "application/pdf", append(pngHead(1, 1), "%PDF-1.7"...), ""},
 		{"html", "text/html", html, ""},
 		{"html with a charset", "text/html; charset=utf-8", []byte("hi"), ""},
 		{"xhtml", "application/xhtml+xml", html, ""},
@@ -215,7 +221,28 @@ func TestClassify(t *testing.T) {
 		{"text not utf-8", "text/csv", []byte("caf\xE9,1\n"), ""},
 		{"text with a bad byte at the end", "application/json", []byte("{}\xFF"), ""},
 		{"text with a stray continuation at the end", "text/plain", []byte("ab\x80"), ""},
-		{"a type that names nothing", "image/tiff", []byte("II*\x00"), ""},
+		{"a type that names nothing", "image/jxl", []byte("\xFF\x0A"), ""},
+		{"jpeg as image/pjpeg", "image/pjpeg", jpegHead(frame(0xC0, 10, 10)), preview.KindJPEG},
+		{"png as binary/octet-stream", "binary/octet-stream", png, preview.KindPNG},
+		{"bmp", "image/bmp", previewtest.BMPHeader(10, 10, false), preview.KindBMP},
+		{"bmp as image/x-ms-bmp", "image/x-ms-bmp", previewtest.BMPHeader(10, 10, true), preview.KindBMP},
+		{"bmp untyped", "", previewtest.BMPHeader(10, 10, false), preview.KindBMP},
+		{"BM and no bitmap header", "image/bmp", []byte("BM hello, world, this is text"), ""},
+		{"ico", "image/x-icon", previewtest.ICO(previewtest.ICOImage{Width: 16, Height: 16, Data: previewtest.ICOBitmap(16, 16)}), preview.KindICO},
+		{"ico as vnd.microsoft.icon", "image/vnd.microsoft.icon", previewtest.ICO(previewtest.ICOImage{Data: pngHead(256, 256)}), preview.KindICO},
+		{"ico of no image", "image/x-icon", []byte{0, 0, 1, 0, 0, 0}, ""},
+		{"avif", "image/avif", previewtest.AVIFHeader(10, 10), preview.KindAVIF},
+		{"avif untyped", "", previewtest.AVIFHeader(10, 10), preview.KindAVIF},
+		{"heic", "image/heic", previewtest.HEICHeader(10, 10), preview.KindHEIC},
+		{"heic as image/heif", "image/heif", previewtest.HEICHeader(10, 10), preview.KindHEIC},
+		{"mif1 of an hvc1 item", "image/heic", previewtest.ISOImage([]string{"mif1"}, "hvc1", [2]uint32{10, 10}), preview.KindHEIC},
+		{"mif1 of an av01 item", "image/avif", previewtest.ISOImage([]string{"mif1"}, "av01", [2]uint32{10, 10}), preview.KindAVIF},
+		{"mif1 of a jpeg item", "image/heic", previewtest.ISOImage([]string{"mif1"}, "jpeg", [2]uint32{10, 10}), ""},
+		{"an mp4", "image/avif", previewtest.ISOImage([]string{"isom", "mp41"}, "av01", [2]uint32{10, 10}), ""},
+		{"avif declared heic", "image/heic", previewtest.AVIFHeader(10, 10), ""},
+		{"tiff", "image/tiff", previewtest.TIFFHeader(false, 10, 10, 1, 0), preview.KindTIFF},
+		{"tiff big-endian untyped", "", previewtest.TIFFHeader(true, 10, 10, 5, 0), preview.KindTIFF},
+		{"bigtiff", "image/tiff", []byte("II+\x00\x08\x00\x00\x00"), ""},
 		{"a list of types", "image/png, text/html", png, ""},
 		{"a type without a subtype", "image", png, ""},
 	}
@@ -325,7 +352,7 @@ func TestImageBounds(t *testing.T) {
 func TestKinds(t *testing.T) {
 	t.Parallel()
 	kinds := preview.Kinds()
-	want := []preview.Kind{"png", "jpeg", "gif", "webp", "pdf", "docx", "xlsx", "text", "csv", "json"}
+	want := []preview.Kind{"png", "jpeg", "gif", "webp", "pdf", "docx", "xlsx", "text", "csv", "json", "bmp", "ico", "avif", "heic", "tiff"}
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("Kinds = %v; want %v (the values are part of the contract)", kinds, want)
 	}
@@ -341,11 +368,16 @@ func TestKinds(t *testing.T) {
 			texts = append(texts, kind)
 		}
 	}
-	if !slices.Equal(images, kinds[:4]) || !slices.Equal(texts, kinds[7:]) {
+	if !slices.Equal(images, append(slices.Clone(kinds[:4]), kinds[10:]...)) || !slices.Equal(texts, kinds[7:10]) {
 		t.Errorf("images %v, text %v", images, texts)
 	}
 	if preview.Kind("svg").Image() || preview.Kind("html").Textual() {
 		t.Error("a kind that is none is an image or text")
+	}
+	for _, kind := range kinds {
+		if kind.Converted() != (kind == preview.KindTIFF) {
+			t.Errorf("%s converted: %v", kind, kind.Converted())
+		}
 	}
 }
 
@@ -355,6 +387,8 @@ func heads() [][]byte {
 		pngHead(10, 10), jpegHead(frame(0xC0, 10, 10)), gifHead("GIF89a", 10, 10), webpLossy(10, 10), []byte("%PDF-1.7"),
 		zipHead, []byte("plain text"), []byte("a,b\n"), []byte(`{"a":1}`), []byte("<svg/>"), []byte("<html>"), polyglot, nil,
 		[]byte("a\x00b"), []byte("\xFF\xFE"),
+		previewtest.BMPHeader(10, 10, false), previewtest.ICO(previewtest.ICOImage{Data: pngHead(16, 16)}), previewtest.AVIFHeader(10, 10),
+		previewtest.HEICHeader(10, 10), previewtest.TIFFHeader(false, 10, 10, 1, 0), []byte("\n%PDF-1.7"),
 	}
 }
 
@@ -364,6 +398,8 @@ func storedTypes() []string {
 		"image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "application/pdf", docxType, xlsxType,
 		"text/plain", "text/csv", "application/json", "application/octet-stream", "", "text/html", "image/svg+xml",
 		"application/xml", "application/javascript", "application/zip",
+		"image/bmp", "image/x-ms-bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/avif", "image/heic", "image/heif",
+		"image/tiff", "image/pjpeg", "application/x-pdf", "binary/octet-stream",
 	}
 }
 
@@ -429,8 +465,17 @@ func checkClassify(t *testing.T, storedType string, head []byte) {
 			t.Fatalf("Classify(%q) = png of %x", storedType, head)
 		}
 	case preview.KindPDF:
-		if !bytes.HasPrefix(head, []byte("%PDF-")) {
+		// At the start, or - stored as a PDF - within the first kilobyte
+		// with no markup before it.
+		at := bytes.Index(head[:min(len(head), preview.PDFHeaderWindow)], []byte("%PDF-"))
+		typed := mediaType == "application/pdf" || mediaType == "application/x-pdf"
+		if at < 0 || (at > 0 && (!typed || bytes.IndexByte(head[:at], '<') >= 0)) {
 			t.Fatalf("Classify(%q) = pdf of %x", storedType, head)
+		}
+	case preview.KindJPEG, preview.KindGIF, preview.KindWebP, preview.KindBMP, preview.KindICO, preview.KindAVIF,
+		preview.KindHEIC, preview.KindTIFF:
+		if preview.Signature(head) != kind {
+			t.Fatalf("Classify(%q) = %s of %x", storedType, kind, head)
 		}
 	case preview.KindDOCX, preview.KindXLSX:
 		if !bytes.HasPrefix(head, []byte("PK\x03\x04")) || (mediaType != docxType && mediaType != xlsxType) {
@@ -472,6 +517,13 @@ func FuzzImageBounds(f *testing.F) {
 	f.Add("webp", webpLossless(100, 100))
 	f.Add("webp", webpExtended(100, 100))
 	f.Add("jpeg", jpegHead(app(100), frame(0xC2, 1, 1)))
+	f.Add("bmp", previewtest.BMPHeader(65535, 65535, true))
+	f.Add("ico", previewtest.ICO(previewtest.ICOImage{Width: 16, Height: 16, Data: pngHead(65535, 65535)}))
+	f.Add("ico", previewtest.ICO(previewtest.ICOImage{Data: previewtest.ICOBitmap(256, 256)}, previewtest.ICOImage{Data: pngHead(32, 32)}))
+	f.Add("avif", previewtest.ISOImage([]string{"avif"}, "av01", [2]uint32{10, 10}, [2]uint32{100000, 10}))
+	f.Add("heic", previewtest.ISOImage([]string{"mif1"}, "hvc1", [2]uint32{4000, 3000}))
+	f.Add("tiff", previewtest.TIFFHeader(true, 6000, 5000, 1, 8))
+	f.Add("tiff", previewtest.TIFFHeader(false, 100, 100, 7, 0))
 	f.Fuzz(func(t *testing.T, kind string, head []byte) {
 		b, err := preview.ImageBounds(preview.Kind(kind), head)
 		if err != nil {

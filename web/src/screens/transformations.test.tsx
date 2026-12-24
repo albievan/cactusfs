@@ -361,42 +361,60 @@ describe('the sentence of a name transformation', () => {
   });
 });
 
-describe('Transformations, a card beside Bucket details (PLAN BG.1)', () => {
-  it('follows Bucket details on the page of a bucket, folded at first, reads nothing until unfolded, and Bucket details no longer holds it', async () => {
+describe('Transformations, a tab beside Bucket details that drops down (PLAN BG.1, BM.1)', () => {
+  it('follows Bucket details in a strip of tabs, closed at first, reads nothing until opened, and keeps what it read', async () => {
     const api = node([ALBIE, SCANS], {
       'GET /buckets/photos/objects': () => json(200, { objects: [], common_prefixes: [], truncated: false, access_included: false }),
     });
     window.location.hash = '#/buckets/photos';
     render(<App />);
 
-    const card = await screen.findByRole('region', { name: 'Transformations' });
-    // Its name is its heading: the title, and the summary while folded.
-    const details = screen.getByRole('region', { name: /^Bucket details/ });
-    // Right after Bucket details, a card of its own with the same header.
-    expect(details.nextElementSibling).toBe(card);
-    expect(card.className).toContain('card');
-    expect(card.querySelector('h2')).not.toBeNull();
-    expect(within(details).queryByRole('button', { name: 'Transformations' })).toBeNull();
-    expect(within(details).queryByText('Transformations')).toBeNull();
-
-    const toggle = within(card).getByRole('button', { name: 'Transformations' });
+    const strip = await screen.findByRole('group', { name: 'About this bucket' });
+    // Two tabs, Bucket details first; both closed, no panel shown.
+    const tabs = within(strip).getAllByRole('button');
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['Bucket details', 'Transformations']);
+    const [details, toggle] = tabs as [HTMLElement, HTMLElement];
+    expect(details.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('title')).toBe('Show the name transformations of this bucket');
+    expect(screen.queryByRole('region', { name: 'Transformations' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Bucket details' })).toBeNull();
     const body = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
     expect(body?.hidden).toBe(true);
     expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(0);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.getAttribute('title')).toBe('Hide the name transformations of this bucket');
     expect(body?.hidden).toBe(false);
+    const card = screen.getByRole('region', { name: 'Transformations' });
+    expect(card).toBe(body);
     expect(await within(card).findByRole('list', { name: 'Name transformations of bucket photos' })).toBeDefined();
     expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(1);
 
-    // Folded again, what was read stays, and is not read again.
-    fireEvent.click(toggle);
+    // One panel at a time: opening Bucket details closes Transformations, and
+    // Bucket details does not hold the transformations.
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(body?.hidden).toBe(true);
+    const detailsPanel = screen.getByRole('region', { name: 'Bucket details' });
+    expect(within(detailsPanel).queryByText('Transformations')).toBeNull();
+    // Pressing the open tab closes it.
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('region', { name: 'Bucket details' })).toBeNull();
+
+    // Opened again, what was read stays, and is not read again.
     fireEvent.click(toggle);
+    expect(within(card).getByRole('list', { name: 'Name transformations of bucket photos' })).toBeDefined();
     expect(api.callsTo('GET', '/buckets/photos/transformation-rules')).toHaveLength(1);
+
+    // Escape, from inside the panel, closes it and gives the keyboard back to its tab.
+    fireEvent.keyDown(within(card).getByRole('button', { name: 'Add rule' }), { key: 'Escape' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(body?.hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
   });
 
   it('shows who may not read the rules what the section showed them', async () => {

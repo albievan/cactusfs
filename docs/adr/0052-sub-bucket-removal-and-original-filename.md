@@ -114,3 +114,11 @@ it gets transformed, e.g. CD26980001.webp."
 - **Removing versions with the sub-bucket.** Refused: it would make a sub-bucket's
   deletion a permanent deletion, which no role but those that may delete versions has,
   and which Object Lock forbids.
+
+## Amended by ADR-0054 (proposed 2026-12-24)
+
+ADR-0054 (PLAN Goal BL), proposed, amends item 6: a copy also carries the automatic tags of
+its source (`original_filepath`, `original_clientuploadip`, `filetype`) as lineage, without
+`s3:PutObjectTagging`, as `original_filename` is carried. They count in the 10, so a source
+of an admin upload with 7 tags of its own leaves no room for `original_filename`, and its
+copy is `rejected`. What is written above is otherwise unchanged.

@@ -51,6 +51,9 @@ const (
 	// headerFileLength is the size of the file an upload's client means to
 	// send (PLAN BK.1).
 	headerFileLength = "X-CactusFS-Content-Length"
+	// headerOriginalPath is the path of an uploaded file as its client
+	// knows it, for the automatic tag original_filepath (ADR-0054).
+	headerOriginalPath = "X-CactusFS-Original-Path"
 	// maxJSONBody bounds every request body but an upload and a count.
 	maxJSONBody = 1 << 20
 	// maxCountsBody bounds the body of a count under prefixes (PLAN BC.2):
@@ -725,6 +728,10 @@ func (h *Handler) idempotent(w http.ResponseWriter, r *http.Request, info *reque
 		content = "length:" + strconv.FormatInt(r.ContentLength, 10) + ";type:" + r.Header.Get("Content-Type")
 		if tagging := r.Header.Values(headerTagging); len(tagging) > 0 {
 			content += ";tagging:" + strings.Join(tagging, "\n")
+		}
+		// The path it gives (ADR-0054) is part of what it asks for too.
+		if path := r.Header.Values(headerOriginalPath); len(path) > 0 {
+			content += ";path:" + strings.Join(path, "\n")
 		}
 	} else {
 		body, err := io.ReadAll(r.Body)

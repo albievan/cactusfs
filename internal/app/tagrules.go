@@ -47,7 +47,9 @@ func readTagRules(ctx context.Context, buckets BucketPolicySource, name string) 
 // whose key is lineage (any case) is the store's own record of where the
 // version came from, as lineage metadata is: it alone asks for no
 // s3:PutObjectTagging (Albie, 2026-12-21, open question 121), though the
-// rules still judge it.
+// rules still judge it. So are the automatic tags of the store (ADR-0054),
+// which a client never gives: the store's account of an upload, or a
+// copy's lineage.
 func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, resource iam.Resource, tags map[string]string, lineage string) (map[string]string, error) {
 	if len(tags) > 0 {
 		if err := object.ValidateTags(tags, object.MaxObjectTags); err != nil {
@@ -66,10 +68,14 @@ func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, 
 	return s.keepObjectTags(ctx, rules, resource.Key, tags)
 }
 
-// givenBeside reports whether tags hold a key other than lineage, whatever
-// its case; every key is other when lineage is empty.
+// givenBeside reports whether tags hold a key other than lineage and the
+// automatic tags, whatever its case; every key but theirs is other when
+// lineage is empty.
 func givenBeside(tags map[string]string, lineage string) bool {
 	for key := range tags {
+		if object.IsAutomaticTag(key) {
+			continue
+		}
 		if lineage == "" || !strings.EqualFold(key, lineage) {
 			return true
 		}
@@ -110,7 +116,8 @@ func (s *ObjectService) checkObjectTags(ctx context.Context, rules bucket.TagRul
 // is domain.ErrUnavailable and never nil: a nil one would refuse the tags
 // as if they broke a rule.
 func (s *ObjectService) catalogue(ctx context.Context, rules bucket.TagRules, tags map[string]string) (bucket.Defined, error) {
-	if !rules.CatalogueOnly || len(tags) == 0 {
+	// The automatic tags are not the catalogue's to judge (ADR-0054).
+	if !rules.CatalogueOnly || len(tags) == len(object.AutomaticTagsOf(tags)) {
 		return nil, nil
 	}
 	if s.tagDefinitions == nil {

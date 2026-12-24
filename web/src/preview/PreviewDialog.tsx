@@ -6,7 +6,7 @@ import { countOf } from '../deletions/state';
 import { Loading } from '../ui/Loading';
 import { reasonOf } from '../ui/reason';
 import { openPreview, PREVIEW_MAX_BYTES, PreviewTooLargeError, readBlob } from './fetch';
-import { imageTypeOf, rendererOf } from './kinds';
+import { imageTypeOf, nativeNameOf, rendererOf } from './kinds';
 import { OfficePreview } from './OfficePreview';
 import { PdfPreview } from './PdfPreview';
 import { CSV_COLUMNS, decodeText, parseCsv, type CsvTable } from './text';
@@ -14,7 +14,8 @@ import { CSV_COLUMNS, decodeText, parseCsv, type CsvTable } from './text';
 /** What the dialog shows. */
 type View =
   | { state: 'loading' }
-  | { state: 'image'; url: string }
+  // native names the kind when some browsers cannot draw it (HEIC).
+  | { state: 'image'; url: string; native: string | null }
   | { state: 'pdf'; blob: Blob }
   | { state: 'office'; kind: 'docx' | 'xlsx'; blob: Blob }
   | { state: 'text'; text: string; truncated: boolean }
@@ -155,7 +156,7 @@ export function PreviewDialog({ bucket, objectKey, onClose }: PreviewDialogProps
         show({ state: 'refused', error: answer.error, retryAfter: answer.retryAfter });
         return;
       }
-      const { kind, truncated, length, body } = answer;
+      const { kind, truncated, length, body, converted } = answer;
       if (kind === null) {
         // Not read: the download is offered instead.
         void body?.cancel().catch(() => undefined);
@@ -179,9 +180,10 @@ export function PreviewDialog({ bucket, objectKey, onClose }: PreviewDialogProps
       }
       switch (rendererOf(kind)) {
         case 'image':
-          // The same bytes, typed as the raster kind the API named.
-          url = URL.createObjectURL(blob.slice(0, blob.size, imageTypeOf(kind) ?? 'application/octet-stream'));
-          show({ state: 'image', url });
+          // The same bytes, typed as the raster kind the API named - or as
+          // the PNG it says it converted a TIFF into.
+          url = URL.createObjectURL(blob.slice(0, blob.size, imageTypeOf(kind, converted) ?? 'application/octet-stream'));
+          show({ state: 'image', url, native: nativeNameOf(kind, converted) });
           return;
         case 'pdf':
           // Drawn by pdf.js, loaded only now, from the bytes read here.
@@ -402,7 +404,15 @@ function PreviewBody({ view, objectKey, actualSize, imageFailed, onImageFailed, 
       return <Loading />;
     case 'image':
       if (imageFailed) {
-        return <PreviewProblem message="The image could not be shown: the browser could not read it." />;
+        return (
+          <PreviewProblem
+            message={
+              view.native === null
+                ? 'The image could not be shown: the browser could not read it.'
+                : `This browser cannot show ${view.native} images.`
+            }
+          />
+        );
       }
       return (
         // Scrolled by the keyboard at its own size: it can have it.

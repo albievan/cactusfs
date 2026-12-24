@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -122,6 +123,14 @@ func (s *ObjectService) createUpload(ctx context.Context, principal iam.Principa
 	tags, err := object.TagMap(in.Tags)
 	if err != nil {
 		return object.Upload{}, err
+	}
+	// The automatic tags are the store's (ADR-0054); a replica's carry
+	// those of its source. Any other upload's client may send them - a
+	// copy of an object through a multipart upload, with the tags read
+	// from the source (aws s3 cp) - but never stores one: they are left
+	// out, not refused, for nothing here says what the parts will be.
+	if in.ReplicaFrom == "" {
+		maps.DeleteFunc(tags, func(key, _ string) bool { return object.IsAutomaticTag(key) })
 	}
 	if tags, err = s.admitTags(ctx, principal, resource, tags, ""); err != nil {
 		return object.Upload{}, err

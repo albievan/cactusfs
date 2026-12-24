@@ -156,3 +156,12 @@ of that baseline.
 - **Lower-casing everywhere, always** - Albie's words taken alone; it breaks the
   compatibility contract he also set.
 - **Rules in the console only** - a rule that S3 clients can ignore is not a rule.
+
+## Amended by ADR-0054 (proposed 2026-12-24)
+
+ADR-0054 (PLAN Goal BL), proposed, adds three automatic tags of an admin API upload -
+`original_filepath`, `original_clientuploadip`, `filetype`. Their keys are reserved on
+every path an object comes to have tags (a client that gives one is refused `InvalidTag`),
+they count in the 10, and the bucket's rules judge them apart: exempt from `lowercase` and
+`catalogue_only`, judged by `required` (`bucket.TagRules.CheckAutomatic`). What is written
+above is unchanged for every other tag.

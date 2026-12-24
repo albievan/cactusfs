@@ -12,10 +12,12 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/albievan/cactusfs/internal/adapters/adminapi/api"
 	"github.com/albievan/cactusfs/internal/adapters/httpsession"
@@ -509,12 +511,23 @@ func (o *operations) PreviewObject(ctx context.Context, request api.PreviewObjec
 	if err != nil {
 		return nil, err
 	}
+	// A converted image (ADR-0055) says what it was converted from: the
+	// bytes are a PNG, still sent as an opaque attachment.
+	// Its entity tag is weak and its own: the bytes are not the object's.
+	var converted *string
+	etag := out.Version.ETag
+	if out.Converted != "" {
+		from := string(out.Converted)
+		converted = &from
+		etag = `W/"` + strings.Trim(etag, `"`) + `-png"`
+	}
 	return api.PreviewObject200ApplicationoctetStreamResponse{
 		Body: out.Body, ContentLength: out.Length,
 		Headers: api.PreviewObject200ResponseHeaders{
-			ContentDisposition: attachment(out.Version.Key), ContentLength: out.Length, ETag: out.Version.ETag,
+			ContentDisposition: attachment(out.Version.Key), ContentLength: out.Length, ETag: etag,
 			ContentSecurityPolicy: previewPolicy, CrossOriginResourcePolicy: previewResourcePolicy,
 			XCactusFSPreviewKind: api.PreviewKind(out.Kind), XCactusFSPreviewTruncated: out.Truncated,
+			XCactusFSPreviewConverted: converted,
 		},
 	}, nil
 }
@@ -543,6 +556,27 @@ func (e *bodyNotWholeError) Error() string {
 
 // Unwrap makes it a domain.ErrBodyNotWhole.
 func (e *bodyNotWholeError) Unwrap() error { return domain.ErrBodyNotWhole }
+
+// originalPath decodes the header X-CactusFS-Original-Path (ADR-0054):
+// percent-encoded UTF-8, as encodeURIComponent writes it, of at most
+// object.MaxOriginalPath bytes once decoded. No header, or an empty one, is
+// no path. One that does not decode is refused, and the error holds
+// nothing of it.
+func originalPath(header *string) (string, error) {
+	if header == nil || *header == "" {
+		return "", nil
+	}
+	path, err := url.PathUnescape(*header)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%w: %s is not percent-encoded", domain.ErrInvalidArgument, headerOriginalPath)
+	case len(path) > object.MaxOriginalPath:
+		return "", fmt.Errorf("%w: %s is longer than %d bytes", domain.ErrInvalidArgument, headerOriginalPath, object.MaxOriginalPath)
+	case !utf8.ValidString(path):
+		return "", fmt.Errorf("%w: %s is not UTF-8", domain.ErrInvalidArgument, headerOriginalPath)
+	}
+	return path, nil
+}
 
 // PutObject implements api.StrictServerInterface.
 func (o *operations) PutObject(ctx context.Context, request api.PutObjectRequestObject) (api.PutObjectResponseObject, error) {
@@ -579,6 +613,10 @@ func (o *operations) PutObject(ctx context.Context, request api.PutObjectRequest
 		}
 		tags = parsed
 	}
+	path, err := originalPath(request.Params.XCactusFSOriginalPath)
+	if err != nil {
+		return nil, err
+	}
 	contentType := "application/octet-stream"
 	if t := request.Params.ContentType; t != nil && *t != "" {
 		contentType = *t
@@ -587,7 +625,10 @@ func (o *operations) PutObject(ctx context.Context, request api.PutObjectRequest
 	v, err := o.h.cfg.Objects.Put(ctx, who(ctx), app.PutInput{
 		Bucket: request.Bucket, Key: request.Params.Key, Body: io.TeeReader(request.Body, sum), Size: size, Abort: infoOf(ctx).abortRead,
 		ContentType: contentType, Tags: tags,
-		Verify: func() (string, error) { return contentTag(sum), nil },
+		// Every upload of this API is given the automatic tags (ADR-0054);
+		// which, and how, is the use case's.
+		Automatic: &app.AutomaticInput{OriginalPath: path},
+		Verify:    func() (string, error) { return contentTag(sum), nil },
 	})
 	if err != nil {
 		return nil, err

@@ -62,6 +62,14 @@ two messages, the recipient's claim and download, the sweeper, Settings › Shar
 console's Email button, recipient's page and list of shares - and in no published release
 yet. Its questions are 105 to 119; 105, 106, 116 and 119 are answered.
 
+Accepted as built on 2026-12-24, in no published release yet (the gates of BL.7 and BM.9
+pending): automatic tags of an upload (ADR-0054, PLAN Goal BL, questions 123 to 130 and
+183; trusted proxies for the address tag on cactusfs-only pending Albie, BL.8) and more
+image previews with TIFF converted on the server (ADR-0028 amended, ADR-0055, Goal BM,
+questions 131 to 134). Proposed and not built: testing a target and a target scoped to
+sub-buckets (ADR-0056, Goal BN, questions 135 to 142) and notifications in the audit trail
+(ADR-0057, Goal BO, questions 143 to 148); BN and BO share one rise to entry schema 18.
+
 ## 1. Assets
 
 | # | Asset | Why it matters |
@@ -528,6 +536,115 @@ Built in PLAN Goal AW (2026-12-20). No metadata level: nothing stored changes.
 | *Tampering.* Versions or locked objects removed with a sub-bucket | A sub-bucket is removed only once empty - no object, version, delete marker or upload under it - through the authorized, audited `Delete`; its objects are deleted by the ordinary deletion, as their initiator | **implemented** (`TestRemoveTrees`, `TestRemovingSubBucketsWithTheirTrees`) |
 | *Elevation of privilege.* A mistaken click deletes a subtree | "Select all" ticks objects only; a sub-bucket is ticked one at a time and the question says "with everything in it"; "Remove every sub-bucket too" is unticked each time "Delete all" asks. A ticked sub-bucket asks for the password, checked by the server (`POST /session/unlock`, Albie, open question 120) | **implemented** (`storage.test.tsx`) |
 | *Elevation of privilege.* The tag `original_filename` is set past the authorizer or the target's tag rules | Only the one key `original_filename` is exempt from `s3:PutObjectTagging`, set by the executor alone (`PutInput.lineageTag` is unexported), with a value derived from the source's name; tags carried from the source still need `s3:PutObjectTagging`, and the target's tag rules judge every tag (Albie, open question 121) | **implemented** (`TestCopiesCarryTheirOriginalFilename`); accepted: an owner who may not tag gets one tag they did not set, as they get lineage metadata |
+
+### Automatic tags of an upload (ADR-0054)
+
+Proposed in PLAN BL.0 and built in BL.1 to BL.6 (2026-12-24); ADR-0054 accepted as built
+at BL.7, whose gate is pending; in no published release yet. Behind a proxy the address
+tag is the client's only when the deployment names the proxy in `trusted-proxies`
+(PLAN BL.8, pending Albie for cactusfs-only). Every upload through the admin API's
+`putObject` gets the tags `original_filepath` (the client's header
+`X-CactusFS-Original-Path`, sanitized), `original_clientuploadip` (the address the admin
+listener decided) and `filetype` (from the first 4 KiB). No metadata level. Each row names
+the category it answers.
+
+| Threat | Control | Status |
+|---|---|---|
+| *Spoofing.* A client sets `original_clientuploadip` to an address of its choosing, by a header or by the tag itself | The address is `iam.Session.SourceIP` as `adminapi.ClientAddresses.Of` decided it: the TCP peer, or a trusted proxy's header only when the peer is a trusted proxy (`--trusted-proxies`); never a header of the client's choosing. The key is reserved on every path (`X-CactusFS-Tagging`, `PUT /object/tags`, S3 `x-amz-tagging`, `PutObjectTagging`, `CopyObject` `REPLACE`): refused 400 `InvalidTag`, but for an unchanged echo of the version's (or the source's) value; `CreateMultipartUpload` drops them silently, so the client stores none (ADR-0054 "As built" item 11, open question 183) | **implemented** (ADR-0054, PLAN BL.3, BL.4: `TestUploadsCarryAutomaticTags`, `TestReservedTagKeysAreRefused`); right behind a proxy only once the proxy is trusted (BL.8 for cactusfs-only) |
+| *Spoofing.* `original_filepath` and `filetype` are trusted as facts | `original_filepath` is the client's word and documented so; `filetype` comes from the bytes, which the stored type and the extension only refine - a `.pdf` of PNG bytes is `image` - and is the store's judgement of the first 4 KiB, not a proof of the whole file | **implemented** (ADR-0054 item 9; `FuzzFileTypeOf`); **accepted**: neither is evidence |
+| *Tampering.* The automatic tags are changed or removed after the upload | `SetTags` and `DeleteTags` keep them; the keys are refused on every path, to every role (open question 128), but for a tag repeated with the value the version (or a copy's source) has, which is no change (ADR-0054 as built, item 8). Replicas keep them only on requests of who holds `s3:ReplicateObject`: a change of tags that sends `x-cactusfs-replica-source` takes the tag set as sent only from such a caller, so a holder of `s3:PutObjectTagging` alone forges or erases none with the header (ADR-0054 as built, item 5; `TestReplicasKeepAutomaticTags`) | **implemented** (`TestReservedTagKeysAreRefused`, `TestMultipartUploadsDropAutomaticTags`). Residual: during a rolling upgrade a node of the release before neither reserves nor keeps them, and a successful change of tags is not an audit record (ADR-0006), so a change through it is not recorded |
+| *Tampering / injection.* A path header carries control characters, `../`, a Windows path, or 4 GiB, or is given twice | Percent-decoded UTF-8 of at most 4096 bytes, else 400; given more than once, 400 (`TestTheOriginalPathIsGivenOnce`); backslashes become `/`, characters a tag may not hold become `_`, over 256 characters keeps `.../` and its last 252. The value is a tag, never a filesystem path of the store (data lives under generated IDs) | **implemented** (`FuzzOriginalPathTag`: the result always a valid tag value; `TestTheOriginalPathIsGivenOnce`) |
+| *Tampering / injection.* `original_filepath` begins with `=`, `+`, `-` or `@` and is opened as a formula when tags are exported to a spreadsheet | Today no feature exports tags to CSV or a spreadsheet, and the value is kept as the client sent it (sanitized as above). Rule for the future: any export of tags - `original_filepath` above all, which is the client's word - escapes a value that begins with `=`, `+`, `-`, `@`, a tab or a carriage return (a leading `'`), as OWASP's CSV-injection guidance says | **accepted** (no export today); a future export must carry the escape and a test of it |
+| *Information disclosure.* The client's address and file path (personal data: a user name in `C:/Users/<name>/...`, a home address in a folder name) are readable by whoever may read the object's tags, in the clear in the metadata store, and replicated to another site | Read only with `s3:GetObjectTagging` through the single authorizer; tags are metadata, which is not encrypted at rest (open question 6); a browser sends only `File.webkitRelativePath` or `File.name`, never the full local path | **implemented** as described; **open** (question 126) |
+| *Denial of service.* Reading the head of every upload stalls or buffers bodies | At most 4 KiB read, after authorization and the upload limits, and given back in front of the body; bytes and ETag unchanged; nothing more is buffered | **implemented** (`TestPutReadsTheHeadOnce`, 0 to 5 MiB) |
+| *Denial of service.* A bucket rule that requires `filetype` refuses every S3 upload, or the three tags push a client over 10 | Said in ADR-0054: such a bucket is an admin-upload bucket; the 10 count the automatic tags and the refusal says "7 of your own" (open questions 129, 130) | **implemented**; **accepted** as documented |
+
+### Previews of more images, and TIFF converted on the server (ADR-0028 amended, ADR-0055)
+
+Proposed in PLAN BM.0 and built in BM.4 to BM.8 (2026-12-24); ADR-0055 and the amendment
+of ADR-0028 accepted as built at BM.9, whose gate is pending; in no published release yet.
+A check in a real browser of the new kinds is still to be done. Each
+row names the category it answers.
+
+| Threat | Control | Status |
+|---|---|---|
+| *Denial of service.* A BMP, ICO, AVIF or HEIC whose header claims billions of pixels exhausts the viewer's tab | Header bounds read within the first 256 KiB before a byte is answered: 16 384 px a side and 40 MP (413), 415 when the size is not found; every ICO entry and every embedded image judged; hostile files in `previewtest.Cases()` | **implemented** (ADR-0028 amended, PLAN BM.5, BM.6: `TestImageBoundsOfTheNewKinds`, `FuzzImageBounds`, `TestEveryImageKindPreviewedAcrossTheCluster`) |
+| *Denial of service / elevation of privilege.* A hostile TIFF parsed on the gateway exhausts its memory or exploits the decoder | `golang.org/x/image/tiff` (pure Go, memory-safe; a panic is answered as unreadable); input at most `min(preview-max-size, 64 MiB)`; before `Decode`: 25 MP and 16 384 px a side, the memory the conversion would hold reckoned from the first directory (image, PNG, the decoder's buffer of the largest strip or tile, which a 1-bit block may inflate to 8 bytes a pixel) at most 256 MiB (`preview.MaxConversionMemory`), tiles at least 64 × 64, at most 16 384 blocks, every size tag one value; bytes a pixel from the more of SamplesPerPixel and the values of BitsPerSample; JPEG-compressed and BigTIFF refused; the node's one place for a conversion reserved before the TIFF is read (429 at once otherwise), so concurrent previews never read TIFFs only to be refused; the PNG in memory, never stored; `govulncheck` in `make check`. This reverses an alternative ADR-0028 refused (open question 134) | **implemented** (ADR-0055 "As built", PLAN BM.5-BM.7: `TestToPNG`, `TestAConversionTakesNoMoreThanItsBudget`, `FuzzToPNG`). Residual: a conversion holds up to 256 MiB of live heap (about twice that from the system under the default GOGC) beside its 64 MiB of input, one a node - its place held until its PNG has been read, so a slow reader makes other TIFF previews 429 meanwhile - and cannot be interrupted once `Decode` runs |
+| *Elevation of privilege.* A HEIC exploits the decoder of the viewer's browser | Drawn only where the browser has a native decoder (Safari), with the same bounds, from bytes the server classified, in the console's CSP; elsewhere "this browser cannot show HEIC images" | **implemented** (`preview.test.tsx`: "This browser cannot show HEIC images."); **accepted**, as for every image kind drawn by the browser |
+| *Elevation of privilege.* SVG previewed as an image runs script on the console's origin | SVG stays refused (it is script); `filetype` calling it `image` (ADR-0054) does not make it previewable | **implemented** (ADR-0028), unchanged |
+
+### Testing a target, and a target scoped to sub-buckets (ADR-0056)
+
+Proposed in PLAN BN.0 (2026-12-24), not built. Entry schema 18, shared with ADR-0057.
+Each row names the category it answers.
+
+| Threat | Control | Status |
+|---|---|---|
+| *Spoofing / request forgery.* The test makes the cluster a probe of any address | Only a defined target is tested (an unsaved body never is); `admin:TestTarget`, held by `cluster-admin` alone; the same egress guard, TLS verification and credential as delivery; authorization before the target is looked up | **planned** (ADR-0056 items 1 to 3; open questions 136, 142) |
+| *Information disclosure.* The test's answer tells the endpoint, its error or a credential | 200 with `ok` or a class only; the error's words stay in the leader's log (ADR-0025); no label or record holds the endpoint's path | **planned** (leak tests, PLAN BN.6) |
+| *Denial of service.* Tests flood a receiver or the cluster | 15 s a test; one in flight and 6/min a target, 30/min the deployment, 10/min a caller (429); each audited | **planned** (open question 140). Residual: the counts are the leader's, in memory, and start again with a new leader |
+| *Information disclosure.* A target scoped to `b/sub` is told of changes outside `sub/` | `AdmitsKey` enforced where outbox rows are made in apply (`consumersOf`) and again at delivery (`notSent`), so rows made before a narrowing are not sent | **planned** (`FuzzAdmitsKey`: a sub entry never admits outside `path/`) |
+| *Tampering.* A scoped target is widened to the whole bucket by an older member that drops an unknown field | No new field: entries live in `buckets`, which an older member's `validPattern` refuses with `/` (fail closed); a scoped `target.put` is schema 18, proposed only at level 18 | **planned** (`TestRollingUpgradeFromSchema17ToSchema18`) |
+| *Tampering.* A sub-bucket removed and made again by someone else inherits notifications | An entry is a prefix once stored (as tag rules confined to a sub-bucket are, ADR-0018); existence is checked only for new entries | **planned**; **open** (questions 137, 138) |
+
+### Notifications sent, in the audit trail (ADR-0057)
+
+Proposed in PLAN BO.0 (2026-12-24), not built. Entry schema 18, shared with ADR-0056.
+Each row names the category it answers.
+
+| Threat | Control | Status |
+|---|---|---|
+| *Denial of service.* Notification records flood the audit trail and the metadata | One record per notification (up to 16 a write), made in apply with the acknowledgement - no extra Raft entry; `Failed`/`Stalled` at most one a minute a target with the count suppressed; mode `failures` to opt out of `Delivered` | **planned**; **accepted**: about +60 to 100 % metadata per notified write, kept for ever (open question 144) |
+| *Information disclosure.* A record holds a target's secret: a token in a webhook's path or query, the signing key, the NATS subject | `delivery.EndpointDetails` keeps the origin and `endpoint_path_set` only; never the path, query, user-info, secret, key, body, subject or object contents | **planned** (property test, leak tests; open questions 143, 147) |
+| *Information disclosure.* Audit readers and audit-export targets now learn buckets and keys of notified writes | Read with `admin:GetAuditLog` (`cluster-admin`, `auditor`); defining an audit-export target needs `admin:GetAuditLog` as well (ADR-0025) | **planned**; **open** (question 145: the SHA-256 of the key instead) |
+| *Denial of service.* A loop: the export of the trail to an `audit: true` target records its own sends | The audit export is not recorded per record (its trace is `audit_acked`); its `Failed`/`Stalled` at most one per 10 minutes a target | **planned** (the loop test, PLAN BO.5; open question 148) |
+| *Repudiation.* A record lost or doubled when the leader fails | Records are appended in the bbolt transaction that moves the cursor, only for items in `(acked, upto]`; an acknowledgement sent again records nothing; time is the entry's leader time, so every member's hash agrees | **planned** (three-member equal-hash test; chaos with the leader killed, PLAN BO.12) |
+
+### Backup and restore (ADR-0058)
+
+Proposed in PLAN BQ.0 (2026-12-24); only the domain model and the repository format are
+written (PLAN BQ.2 to BQ.4), nothing runs. Entry schema 19. Configuration is backed up to
+a separate destination (Albie, 2026-12-24, question 149). Each row names the category it
+answers.
+
+| Threat | Control | Status |
+|---|---|---|
+| *Information disclosure.* Exfiltration: a holder of `admin:PutBackupDestination` points a backup of every bucket at a destination they control | Destinations and plans are `cluster-admin`'s (`admin:*`), which can read every object anyway; every destination change, start and connect is audited; `s3` endpoints through the egress guard (no redirect, no proxy, private addresses only with `--egress-allow`); NetworkPolicy egress in the chart (BQ.27) | **planned**; **accepted**: `cluster-admin` is trusted with the data (questions 154, 157) |
+| *Information disclosure.* The destination learns what is backed up | Everything sealed under the repository's own keys before it leaves the node (segmented AES-256-GCM, HKDF per object); names are HMACs and hex the repository chose; manifests, pages and documents encrypted | **planned** (`repo` tests: no name or plaintext derivable). Residual: object sizes and which chunks are equal are visible (question 158; the alternative is padding) |
+| *Information disclosure.* Confirmation of a file through deduplication: a user who writes to a backed-up bucket and can list the destination uploads a guessed file and sees whether the next backup uploads a new chunk, learning that the same plaintext is in another bucket of the repository, perhaps another tenant's (a file under 8 MiB is one chunk) | Listing the destination needs its credentials, which only `cluster-admin` sets; chunk IDs are HMACs under the repository's key, so nothing is learned without watching the destination | **planned**; **accepted** by default (question 158); the alternative is a dedup key per bucket or per owner, losing deduplication across them |
+| *Tampering.* The destination changes, swaps, truncates or rolls back backups | Per-segment GCM with the repository, object ID, class and header in the associated data; sealed size and SHA-256 in every reference; manifest HMAC and hash chain; the newest manifest's hash in Raft (`repo.VerifyChain`, `ErrRolledBack`); a restore always verifies and never writes an object that fails | **planned** (golden vectors; tamper properties of BQ.4 written). Residual: in disaster recovery, without the deployment's Raft record, a destination that drops its newest manifests is not detected |
+| *Tampering / denial of service.* Ransomware or an attacker with destination credentials deletes the backups | Object Lock (governance or compliance, L days) at `s3` destinations, extended on reused chunks; pruning skips locked objects; `DeleteBackup` asks the password and is refused while locked | **planned**. Residual: a filesystem destination (0444 files) or an unlocked `s3` destination is **not** ransomware-proof (README) |
+| *Denial of service.* The deployment's KMS key is lost, so the deployment slot no longer opens | A recovery slot under a recovery key shown once (`CFSRK1-...` with a checksum), never stored; a fresh deployment connects with it | **planned** (question 151). **Accepted risk**: losing both the KMS key and the recovery key loses the backups |
+| *Information disclosure.* The recovery key is stolen | Shown once, never stored or logged, never replayed by Idempotency-Key; its issue is audited; it opens the repository only with the destination's bytes | **planned**; **accepted**: a thief with the key and the destination's bytes reads the backup |
+| *Information disclosure.* Password hashes in configuration backups | Argon2id hashes included so restored users sign in, sealed again under the configuration repository's keys, never in the clear; API key secrets, target secrets, the mail password, signing keys and root credentials excluded (restored key records disabled, "secret must be reissued") | **planned**; **open** (question 149b). Residual: a holder of a configuration backup and its key can guess passwords offline against Argon2id |
+| *Elevation of privilege / tampering.* A restore used to escalate or to overwrite locked data | `admin:StartRestore` (`cluster-admin`) plus the initiator's own s3 rights on every target, checked again every 5 s; current-state restores never delete, never write a marker, never touch a locked version; faithful only into a new or empty bucket held `restoring`; locks dropped only with `object_lock: drop`, audited; configuration restore never removes the caller's own access, never restores the default `admin` over an existing one, audited per entity; restored configuration has lifecycle, transformations, notifications and replication disabled | **planned** (`RestoreRequest.Validate` written; questions 154, 159, 160, 161) |
+| *Elevation of privilege.* The API writes anywhere on a node's filesystem | Filesystem destinations name a directory declared on the nodes (`--backup-dir name=/path`), never a path; `os.Root`; names only hex the repository chose (`repo.ParseName`) | **planned** (question 153) |
+| *Denial of service.* A backup starves traffic, or held data fills the drives | A service activity under the governor (`Governor.Yield`), `rate_mib` and `concurrency` per plan; one backup at a time; at least 5 minutes between two scheduled backups (`Schedule.MinGap`); the data hold lives at most 24 h from the first cut (`hold_expired`), a re-cut does not extend it | **planned** (questions 156, 162) |
+| *Tampering / denial of service.* Members with different zone databases decide a plan, a slot or a prune apart, and the replicas diverge | Nothing applied in Raft reads a zone database: plans are checked by cron fields in UTC and the zone's name only; the zone is checked and next runs and retention periods computed by the proposer, which sends slot times and prune IDs; apply dedupes slots by time and checks prune IDs without a zone (`Retention.CheckPrune`) | **planned** (ADR-0058 items 9, 10) |
+| *Information disclosure.* Secrets in backups or in the cut copy | IAM secrets, target and destination secrets, mail password and root credentials never in a data backup; the cut copy of `state.db` (which holds sealed secrets) is 0600 in the metadata directory, removed after phase 1 and swept at boot | **planned** |
+| *Repudiation.* Who backed up, restored, connected or deleted what | Audit records of every destination and plan change, start, cancel, verify, delete, connect, recovery-key issue, restore, and each entity a configuration restore writes; events from applied entries | **planned** |
+| *Information disclosure.* An auditor browses backup contents | `BrowseBackup` begins with neither `Get` nor `List`, so `auditor` sees plans, runs and destinations, not contents | **planned** (question 164) |
+| *Information disclosure.* Metrics tell buckets, keys, plans or destinations | `cactusfs_backup_*` carry no bucket, key, plan or destination label; failure classes, never error text | **planned** |
+
+### Request throttling and queues (ADR-0059)
+
+Proposed in PLAN BR.0 (2026-12-24); only the domain model is written (PLAN BR.2, BR.3),
+nothing is enforced. Entry schema 20, after ADR-0058's 19. Each row names the category it
+answers.
+
+| Threat | Control | Status |
+|---|---|---|
+| *Denial of service.* One tenant starves the others of a gateway | Limits per user, access key, address, bucket and sub-bucket; every applicable limit must admit; mode `divided` makes a configured rate a cluster-wide maximum; queues are FIFO per limiter key, so a tenant waits only behind the keys it shares | **planned** (ADR-0059 items 1 to 14; open questions 167, 169) |
+| *Denial of service.* A tenant uses up a shared bucket's or sub-bucket's limit for every other tenant writing to it | An administrator may give the bucket a higher limit or none (rate 0); user, key and address limits apply first in effect, as every limit must admit and a refusal charges no limiter | **planned**; **residual**: a bucket limit is shared by design (question 173) |
+| *Denial of service.* A flood of distinct keys (addresses, access key IDs) exhausts a node's memory of limiters | Idle limiters evicted every 30 s; at most 200 000 per node, then a stricter overflow limiter per scope; IPv6 limited per /64 | **planned** (ADR-0059 item 38) |
+| *Denial of service.* Queued requests exhaust a node's memory or connections | Queues off by default; a holder's queue at most `queue_depth` (1 to 10 000) and the node's at most `node_capacity` (10 to 50 000); a wait beyond the smallest max wait (at most 60 s) refused at once, never timed out later; a disconnect cancels; SIGTERM answers the queue 503 `Retry-After: 1` | **planned** (`FuzzAdmit`, `TestAdmissionProperties`; open question 179) |
+| *Denial of service.* Unauthenticated requests spend CPU on signatures | S3: a non-consuming check of the address limiter before the signature is computed; a failed authentication charges one address token | **planned** (ADR-0059 item 21); **residual**: behind SNAT or a proxy not trusted, clients share an address limiter (question 174) |
+| *Denial of service.* An administrator locks everybody out with a bad setting | The session endpoints and the throttle endpoints are exempt (`throttle.Exempt`), so a setting can always be read and undone; break glass `--throttle-enforce=false` per node, logged and shown | **planned** (ADR-0059 items 23, 26) |
+| *Spoofing.* A client names another address to escape or exhaust an address limit | S3: the TCP peer; admin: `ClientAddresses.Of`, a header believed only from a trusted proxy; IPv6 limited per /64 so rotating addresses within a /64 gains nothing | **planned** (ADR-0059 item 1; open question 174) |
+| *Information disclosure.* A throttling answer or the status tells a caller about another tenant | A refusal names the scope type only (`user`, `access_key`, `address`, `bucket`, `sub_bucket`, `node`), never a rate, key or state; the top keys of the status (users, addresses: personal data) only for holders of `admin:GetThrottleStatus`; no metric label names a key, user, bucket or address | **planned** (cardinality test, BR.12) |
+| *Tampering / repudiation.* Settings changed unseen, or two administrators overwrite each other | One document replicated through Raft, validated in the domain; a put names its revision (CAS, 409); every change audited with a bounded diff; refusals are not audited (a flood would flood the trail) | **planned** (ADR-0059 items 34, 35; open question 172) |
+| *Denial of service / bypass.* Work escapes the throttle through the node's own services, activities or incoming replication | The node's own services and activities are not throttled (the governor of ADR-0040 already bounds them); incoming site replication is throttled as its access key is | **planned**; **accepted** for in-process work (questions 176, 177) |
+| *Elevation of privilege.* Throttling admits a request the authorizer would deny | Throttling only refuses or delays; it runs after authentication and never takes part in authorization; root and cluster-admin are not exempt unless an entry says so | **planned** (ADR-0059 items 22, 24; question 178) |
 
 ## 5. Open questions for the owner
 
@@ -1263,3 +1380,172 @@ none of them is answered by the owner, and each stays open:
      strictly: neither goes into a sub-bucket the caller is not shown, so a sub-bucket they
      may list inside one they are not shown is neither counted nor found, as the pages lead
      to nothing inside it.
+123. **The key `original_clientuploadip`** (PLAN Goal BL, ADR-0054 item 2). Albie wrote
+     "original_clienuploadip". Default: the spelling with "client"; a key changed after
+     the first release would leave two keys in stored data.
+124. **The automatic tags on S3 uploads too?** (ADR-0054 item 1). Default: no - only the
+     admin API's `putObject`, because S3 clients and the compatibility suite expect
+     `GetObjectTagging` to answer exactly the tags they set. The alternative is a bucket
+     setting that adds them to S3 `PutObject`, `CompleteMultipartUpload` and `CopyObject`.
+125. **A folder picker** (`webkitdirectory`) in the console, so that `original_filepath`
+     holds `folder/name` (ADR-0054 item 7)? A browser never gives the full local path;
+     without a folder picked, the tag is the file's name. Default: not added.
+126. **The address and the path as personal data** (ADR-0054, Consequences): visible to
+     whoever may read the object's tags (`s3:GetObjectTagging`), in the clear in the
+     metadata store (open question 6), and replicated to another site with the version.
+     Default: accepted as tags are. Acceptable?
+127. **The unsanitized path** (ADR-0054 item 7). Default: not kept - the tag holds the
+     sanitized path, its end kept within 256 characters. The alternative is the exact path
+     in user metadata as well (`cactusfs-original-path`), as `cactusfs-source-name` keeps a
+     copy's exact name.
+128. **Reserved keys unchangeable by `cluster-admin` too?** (ADR-0054 item 3). Default:
+     yes - no role may set, replace or delete them; only a new upload sets them.
+129. **7 tags of a client's own** (ADR-0054 item 4). Default: the automatic tags count in
+     S3's 10, so an admin upload with all three leaves room for 7. The alternative,
+     counting them apart, would make S3 clients read 13 tags. OK?
+130. **S3 clients setting their own `filetype` now refused** (ADR-0054 item 3). Default:
+     refused `InvalidTag` on every path, in any case, so the store's value cannot be
+     forged; tags of these keys set before the upgrade are kept. OK?
+131. **Persist the sort?** (PLAN Goal BM, sorting in the object browser). Default: the
+     chosen column and direction are dropped when the level changes and not kept between
+     visits. The alternative is to keep them in the address or in the browser's storage.
+132. **HEIC native-only, and no JPEG XL** (ADR-0028 amended, ADR-0055 item 6). Default:
+     HEIC drawn only where the browser can (Safari; elsewhere "this browser cannot show
+     HEIC images"), as there is no pure-Go decoder and cgo is not allowed; JPEG XL not
+     added, as no browser draws it by default. Yes?
+133. **A typed PDF's header within 1024 bytes** (ADR-0028 amended, item 4). Default: a PDF
+     stored as `application/pdf` may have `%PDF-` anywhere in its first 1024 bytes, as PDF
+     readers accept; an untyped one still needs it at byte 0. The stricter reading keeps
+     byte 0 for every PDF.
+134. **TIFF parsed on the gateway** (ADR-0055). Default: TIFF converted to PNG on the
+     server with `golang.org/x/image` under the bounds of ADR-0055 - reversing, for TIFF
+     alone, the alternative "Rendering on the server" ADR-0028 refused. The alternative is
+     no TIFF preview outside Safari. Accept?
+135. **Testing targets of kind `s3`** (PLAN Goal BN, ADR-0056 item 4). Default: not
+     tested (400); a test of another deployment would need a write or a signed probe
+     there. The alternative is a signed `HeadBucket` of the target's bucket.
+136. **Testing before defining** (ADR-0056 item 2). Default: no - only a defined target is
+     tested, so the cluster is never a probe of an address without the record a
+     definition leaves; the console offers "Define and test".
+137. **A sub-bucket removed after a target names it** (ADR-0056 item 12). Default: the
+     entry stays and is a prefix - keys under `path/` are still delivered, and a
+     sub-bucket made again under that name is covered, as tag rules confined to a
+     sub-bucket are (ADR-0018). The alternative is to drop or disable the entry when the
+     sub-bucket is removed.
+138. **Existence checked only for new entries** (ADR-0056 item 12). Default: a new
+     `bucket/sub/path` entry must name an existing sub-bucket when the target is put;
+     entries already stored are not checked again, so a target can be saved after one
+     of its sub-buckets was removed.
+139. **The test message carries the target's name** (ADR-0056 item 4). Default: yes, with
+     a `test_id`, so a receiver with several targets can tell which was tested; no
+     bucket, key or object data.
+140. **The rate-limit numbers of the test** (ADR-0056 item 6). Default: 15 s a test; one in
+     flight and 6 a minute a target, 30 a minute the deployment, 10 a minute a caller,
+     counted on the leader in memory.
+141. **A rule whose prefix lies outside every sub-bucket of its target** (ADR-0056 item
+     13). Default: the bucket's notification document is accepted (the target admits the
+     bucket) and the rule delivers nothing; the console says so. The stricter
+     alternative refuses such a document in apply.
+142. **May `auditor` test a target?** (ADR-0056 item 1). Default: no - `admin:TestTarget`
+     begins with neither `Get` nor `List`, so only `cluster-admin` holds it among the
+     built-in roles.
+143. **"Which endpoint"** (PLAN Goal BO, ADR-0057 item 2). Default: the record holds the
+     endpoint's origin and `endpoint_path_set`, never the path or query, which may be a
+     credential. Enough?
+144. **Mode `each` by default** (ADR-0057 item 4). Default: every notification delivered
+     is a record - about +60 to 100 % of metadata bytes per notified write, kept for ever,
+     up to 16 records a write. The alternative default is `failures` (only refusals,
+     Failed and Stalled).
+145. **Object keys in the audit trail** (ADR-0057 item 9). Default: the bucket and key of
+     each notified write are in its record, visible to `auditor` and to every
+     audit-export target. The alternative is the SHA-256 of the key.
+146. **Replication sends recorded too?** (ADR-0057 item 6). Default: no - only
+     notifications to webhook and NATS targets.
+147. **The NATS subject in the record?** (ADR-0057 item 2). Default: no, as a subject may
+     name a tenant or carry meaning the target's administrator chose; the target's name
+     identifies it.
+148. **An hourly summary for audit-export targets?** (ADR-0057 item 5). Default: no - the
+     export is traced by `audit_acked` only, and its Failed and Stalled are at most one
+     per 10 minutes a target.
+149. **Configuration in backups** (PLAN Goal BQ, ADR-0058 item 2). *Decided by Albie,
+     2026-12-24:* configuration - buckets' configuration, transformations, tags, IAM users,
+     groups, roles, policies, targets without secrets, cluster settings - is backed up to a
+     separate destination defined in the settings, at the same cut.
+149b. **Secrets in configuration backups** (ADR-0058 item 2). Default: password hashes
+     (Argon2id) are included, sealed under the configuration repository's keys, so
+     restored users can sign in; API key secrets, target secrets, the mail password,
+     signing keys and root credentials are not, and are reissued after a restore.
+149c. **The audit trail in backups** (ADR-0058 item 2). Default: not copied; the
+     configuration manifest records its newest sequence and head hash only.
+150. **SSE-C versions** (ADR-0058 item 1). Default: skipped and counted `sse_c`: the
+     deployment cannot read them without the customer's key.
+151. **The recovery key mandatory?** (ADR-0058 item 5). Default: yes, every repository is
+     made with a recovery slot and its key is shown once; losing both it and the KMS key
+     loses the backups.
+152. **Point-in-time granularity** (ADR-0058, Alternatives). Default: each backup's cut; a
+     continuous change log is deferred.
+153. **Filesystem destinations only by directories named on the nodes** (ADR-0058
+     item 7). Default: yes; the API never names a host path.
+154. **Who may restore** (ADR-0058 item 13). Default: `cluster-admin`, also needing their
+     own s3 rights on each target; `bucket-admin` none.
+155. **Deleting a backup** (ADR-0058 item 13). Default: asks for the password; refused
+     while the backup is locked.
+156. **How long a data hold lives** (ADR-0058 item 3). Default: at most 24 h, then the run
+     fails `hold_expired`.
+157. **Private destination addresses** (ADR-0058 item 7). Default: refused unless allowed
+     by `--egress-allow`, as for targets.
+158. **Sizes and equality visible to the destination, and confirmation of a file** (ADR-0058,
+     Consequences). Default: accepted. A user who writes to a backed-up bucket and can list
+     the destination can confirm that a guessed file (one chunk if under 8 MiB) already
+     exists elsewhere in the repository, perhaps in another tenant's bucket. The
+     alternatives are padding chunks and pages, and a dedup key per bucket or per owner.
+159. **A faithful restore into a non-empty bucket** (ADR-0058 item 12). Default: refused.
+160. **Compliance retention on restore** (ADR-0058 item 12). Default: restored as it was;
+     the alternative is to restore it as governance.
+161. **Restored configuration** (ADR-0058 item 12). Default: lifecycle, transformations,
+     notifications and replication restored disabled.
+162. **Throughput defaults** (ADR-0058 item 11). Default: concurrency 4, no rate limit.
+163. **Release order** (ADR-0058). Default: entry schema 19 after BN and BO's 18, release
+     0.23.0.
+164. **What `auditor` sees of backups** (ADR-0058 item 13). Default: plans, runs and
+     destinations; not contents (`BrowseBackup`).
+165. **The zone of schedules** (ADR-0058 item 10). Default: UTC unless a plan names one.
+166. **A plaintext `cactusfs backup extract`** (ADR-0058 item 16). Default: not in Goal BQ;
+     restores go through the API.
+167. **Defaults beyond user and bucket** (PLAN Goal BR, ADR-0059 item 4). Albie asked for
+     global defaults for users and buckets. Default: access key and address have one
+     too; every default is 0 (unlimited) in a new deployment.
+168. **A default for sub-buckets** (ADR-0059 item 4). Default: none - a sub-bucket is
+     limited only by an entry.
+169. **`divided` or `per_node`** (ADR-0059 item 8). Default: `divided` - each gateway
+     enforces rate/G, so a configured rate is a cluster-wide maximum.
+170. **Throttle console sessions** (ADR-0059 item 25). Default: yes; the console honours
+     429 and Retry-After.
+171. **`RateLimit-*` headers** (ADR-0059 item 29). Default: no, only `Retry-After`.
+172. **Audit each refusal** (ADR-0059 item 33). Default: no - a flood would flood the
+     trail; refusals are counted in the status and metrics.
+173. **Charge bucket limits only after authorization** (ADR-0059 item 22). Default: no -
+     admission runs before the request is routed, so a request the authorizer later
+     denies still spends its bucket's limit.
+174. **Trusted proxies on the S3 listener** (ADR-0059 items 1, 21). Default: no - the S3
+     address is the TCP peer; a separate decision.
+175. **Address entries per address or shared per prefix** (ADR-0059 item 1). Default: per
+     address - an entry of a prefix gives each address (IPv6: each /64) its own limiter.
+176. **Throttle server-side activities per item** (ADR-0059 item 23). Default: no - the
+     governor of ADR-0040 bounds them.
+177. **Exempt incoming site replication** (ADR-0059 item 23). Default: no - it is
+     throttled as its access key is.
+178. **Root and cluster-admin exempt** (ADR-0059 item 24). Default: no; an entry of rate 0
+     exempts them explicitly.
+179. **Max wait capped at 60 s and node capacity 1000** (ADR-0059 items 11, 13). Default:
+     yes (max wait 100 ms to 60 s, default 5 s; node capacity 10 to 50 000, default 1000).
+180. **Fractional rates down to 0.001** (ADR-0059 item 2). Default: yes - three decimals,
+     stored as `rate_milli`.
+181. **Its own schema 20 and release 0.24.0** (ADR-0059, "Rolling upgrade"). Default: yes.
+182. **Entries outliving deleted users and buckets** (ADR-0059 item 34). Default: kept,
+     shown with `exists: false`.
+183. **Automatic tags sent on a multipart upload** (ADR-0054 "As built" item 11). Default
+     (reversible): `CreateMultipartUpload` that is not a replica's drops them silently -
+     the client stores none, and `aws s3 cp`/`sync` of a large admin-uploaded object works
+     without the lineage. Later option: keep them as pending lineage when every part is an
+     `UploadPartCopy` of one source version that holds exactly those values. OK?

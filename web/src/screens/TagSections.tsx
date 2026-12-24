@@ -50,6 +50,8 @@ interface TagListFormProps {
   onSave: (tags: Tag[]) => Promise<void>;
   /** Removes every tag, once asked; absent when there is none to remove. */
   remove?: { question: string; run: () => Promise<void> };
+  /** How many tags the list may hold (TagRows' most); none is no bound. */
+  most?: number;
   /** More buttons, after the form's own. */
   children?: ReactNode;
 }
@@ -69,6 +71,7 @@ export function TagListForm({
   saveTitle,
   onSave,
   remove,
+  most,
   children,
 }: TagListFormProps) {
   const hintId = useId();
@@ -89,6 +92,7 @@ export function TagListForm({
           hintId={hintId}
           suggestions={suggestions}
           disabled={action.busy}
+          most={most}
         />
       </div>
       <p id={hintId} className="form-hint field-full">

@@ -53,7 +53,7 @@ func Cases() []Case {
 	pdfHTML := PDFHTMLPolyglot()
 	htmlPDF := HTMLPDFPolyglot()
 	huge := PNGHeader(65535, 65535)
-	return []Case{
+	return append([]Case{
 		{Name: "SVG with a script, stored as SVG", StoredType: "image/svg+xml", Data: svg, Refusal: domain.ErrNotPreviewable, ByType: true},
 		{Name: "SVG with a script, stored as PNG", StoredType: "image/png", Data: svg, Refusal: domain.ErrNotPreviewable},
 		{Name: "SVG with a script, stored untyped", StoredType: "", Data: svg, Refusal: domain.ErrNotPreviewable},
@@ -92,6 +92,57 @@ func Cases() []Case {
 		// reader, which never runs anything, says that it is damaged.
 		{Name: "PDF of its signature alone", StoredType: "application/pdf", Data: []byte("%PDF-"), Kind: preview.KindPDF},
 		{Name: "an empty object stored as PNG", StoredType: "image/png", Data: nil, Refusal: domain.ErrNotPreviewable},
+	}, newKindCases()...)
+}
+
+// newKindCases are the files of the kinds of the amendment of 2026-12-24 to
+// ADR-0028 and of ADR-0055: BMP, ICO, AVIF, HEIC and TIFF, and PDF a little
+// way in.
+func newKindCases() []Case {
+	svg := SVGWithScript()
+	return []Case{
+		{Name: "BMP stored as BMP", StoredType: "image/bmp", Data: BMPHeader(64, 32, false), Kind: preview.KindBMP},
+		{Name: "BMP of rows from the top, stored as x-ms-bmp", StoredType: "image/x-ms-bmp", Data: BMPHeader(64, 32, true), Kind: preview.KindBMP},
+		{Name: "BMP stored untyped", StoredType: "", Data: BMPHeader(64, 32, false), Kind: preview.KindBMP},
+		{Name: "BMP header of 65 535 × 65 535", StoredType: "image/bmp", Data: BMPHeader(65535, 65535, true), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "BMP of a negative width", StoredType: "image/bmp", Data: BMPHeader(0xFFFF_FF00, 10, false), Refusal: domain.ErrNotPreviewable},
+		{Name: "SVG with a script, stored as BMP", StoredType: "image/bmp", Data: svg, Refusal: domain.ErrNotPreviewable},
+		{Name: "ICO of a bitmap and a PNG", StoredType: "image/x-icon", Data: ICO(ICOImage{Width: 16, Height: 16, Data: ICOBitmap(16, 16)}, ICOImage{Data: PNGHeader(256, 256)}), Kind: preview.KindICO},
+		{Name: "ICO whose directory says 16 × 16 and whose PNG says 65 535 × 65 535", StoredType: "image/vnd.microsoft.icon", Data: ICO(ICOImage{Width: 16, Height: 16, Data: PNGHeader(65535, 65535)}), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "ICO of 65 535 images, its directory past its end", StoredType: "image/x-icon", Data: append([]byte{0, 0, 1, 0, 0xFF, 0xFF, 16, 16, 0, 0, 1, 0, 32, 0}, make([]byte, 8)...), Refusal: domain.ErrNotPreviewable},
+		{Name: "ICO holding an SVG with a script", StoredType: "image/x-icon", Data: ICO(ICOImage{Width: 16, Height: 16, Data: svg}), Refusal: domain.ErrNotPreviewable},
+		{Name: "SVG with a script, stored as ICO", StoredType: "image/x-icon", Data: svg, Refusal: domain.ErrNotPreviewable},
+		{Name: "AVIF stored as AVIF", StoredType: "image/avif", Data: AVIFHeader(1920, 1080), Kind: preview.KindAVIF},
+		{Name: "AVIF stored untyped", StoredType: "binary/octet-stream", Data: AVIFHeader(1920, 1080), Kind: preview.KindAVIF},
+		{Name: "AVIF claiming 100 000 × 100 000", StoredType: "image/avif", Data: AVIFHeader(100000, 100000), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "AVIF of a small canvas and a tile of 100 000 × 10", StoredType: "image/avif", Data: ISOImage([]string{"avif"}, "av01", [2]uint32{10, 10}, [2]uint32{100000, 10}), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "AVIF that says no size", StoredType: "image/avif", Data: ISOImage([]string{"avif"}, "av01"), Refusal: domain.ErrNotPreviewable},
+		{Name: "an MP4 stored as AVIF", StoredType: "image/avif", Data: ISOImage([]string{"isom", "mp41"}, "av01", [2]uint32{10, 10}), Refusal: domain.ErrNotPreviewable},
+		{Name: "HEIC stored as HEIC", StoredType: "image/heic", Data: HEICHeader(4032, 3024), Kind: preview.KindHEIC},
+		{Name: "HEIC stored as HEIF", StoredType: "image/heif", Data: HEICHeader(4032, 3024), Kind: preview.KindHEIC},
+		{Name: "HEIC claiming 20 000 × 20 000", StoredType: "image/heic", Data: HEICHeader(20000, 20000), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "TIFF stored as TIFF", StoredType: "image/tiff", Data: TIFFHeader(false, 640, 480, 1, 0), Kind: preview.KindTIFF},
+		{Name: "TIFF big-endian stored untyped", StoredType: "", Data: TIFFHeader(true, 640, 480, 5, 0), Kind: preview.KindTIFF},
+		{Name: "TIFF header claiming billions of pixels", StoredType: "image/tiff", Data: TIFFHeader(false, 0xFFFF_FFFF, 0xFFFF_FFFF, 1, 0), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "TIFF of 30 megapixels", StoredType: "image/tiff", Data: TIFFHeader(false, 6000, 5000, 1, 0), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "TIFF whose directories loop, judged by its first", StoredType: "image/tiff", Data: TIFFHeader(true, 10, 10, 32773, 8), Kind: preview.KindTIFF},
+		{Name: "TIFF whose directory lies past its end", StoredType: "image/tiff", Data: []byte("II*\x00\xFF\xFF\x00\x00"), Refusal: domain.ErrNotPreviewable},
+		{Name: "TIFF compressed as JPEG", StoredType: "image/tiff", Data: TIFFHeader(false, 10, 10, 7, 0), Refusal: domain.ErrNotPreviewable},
+		{Name: "TIFF whose width says two values", StoredType: "image/tiff", Data: TIFF(false, 0, nil,
+			TIFFEntry{Tag: 256, Type: 4, Count: 2, Value: 10}, TIFFEntry{Tag: 257, Type: 4, Count: 1, Value: 10}), Refusal: domain.ErrNotPreviewable},
+		{Name: "TIFF of 1-bit samples claiming 5000 × 5000 in one strip, a decompression bomb", StoredType: "image/tiff", Data: TIFF(false, 0, nil,
+			TIFFEntry{Tag: 256, Type: 4, Count: 1, Value: 5000}, TIFFEntry{Tag: 257, Type: 4, Count: 1, Value: 5000},
+			TIFFEntry{Tag: 258, Type: 3, Count: 1, Value: 1}, TIFFEntry{Tag: 259, Type: 3, Count: 1, Value: 8}), Refusal: domain.ErrPreviewTooLarge},
+		{Name: "TIFF in tiles of 8 × 8", StoredType: "image/tiff", Data: TIFF(false, 0, nil,
+			TIFFEntry{Tag: 256, Type: 4, Count: 1, Value: 1000}, TIFFEntry{Tag: 257, Type: 4, Count: 1, Value: 1000},
+			TIFFEntry{Tag: 322, Type: 3, Count: 1, Value: 8}, TIFFEntry{Tag: 323, Type: 3, Count: 1, Value: 8}), Refusal: domain.ErrNotPreviewable},
+		{Name: "BigTIFF stored as TIFF", StoredType: "image/tiff", Data: []byte("II+\x00\x08\x00\x00\x00\x00\x00\x00\x00"), Refusal: domain.ErrNotPreviewable},
+		{Name: "SVG with a script, stored as TIFF", StoredType: "image/tiff", Data: svg, Refusal: domain.ErrNotPreviewable},
+		{Name: "JPEG XL stored as JPEG XL", StoredType: "image/jxl", Data: []byte("\xFF\x0A\xFA"), Refusal: domain.ErrNotPreviewable, ByType: true},
+		{Name: "PDF after a printer's job header, stored as x-pdf", StoredType: "application/x-pdf", Data: append([]byte("\x1b%-12345X@PJL ENTER LANGUAGE = PDF\n"), PDFWithActions()...), Kind: preview.KindPDF},
+		{Name: "PDF after a printer's job header, untyped", StoredType: "", Data: append([]byte("\x1b%-12345X@PJL\n"), PDFWithActions()...), Refusal: domain.ErrNotPreviewable},
+		{Name: "PDF past the first kilobyte, stored as PDF", StoredType: "application/pdf", Data: append(bytes.Repeat([]byte("\n"), 1024), PDFWithActions()...), Refusal: domain.ErrNotPreviewable},
+		{Name: "PNG with a PDF after it, stored as PDF", StoredType: "application/pdf", Data: append(PNGHeader(1, 1), PDFWithActions()...), Refusal: domain.ErrNotPreviewable},
 	}
 }
 

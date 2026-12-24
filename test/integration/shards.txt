@@ -56,6 +56,7 @@
 3 TestManySubBucketsAcrossTheCluster
 3 TestNestedSubBucketsAcrossTheCluster
 3 TestTagRulesAcrossTheCluster
+3 TestAutomaticTagsAcrossTheCluster
 3 TestNumberedTransformationsAcrossTheCluster
 3 TestTransformationsAcrossTheCluster
 3 TestTransformationsIntoANestedSubBucket
@@ -67,6 +68,7 @@
 3 TestClusterOfContainers
 3 TestPolicyBuilderAcrossTheCluster
 3 TestPreviewAcrossTheCluster
+3 TestEveryImageKindPreviewedAcrossTheCluster
 3 TestBucketActivityIsTheSameOnEveryMember
 3 TestVersionCommand
 3 TestServerRefusesToStartWithoutTLS

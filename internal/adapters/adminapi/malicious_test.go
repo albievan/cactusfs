@@ -51,7 +51,8 @@ func TestPreviewOfMaliciousFiles(t *testing.T) {
 				t.Errorf("%s: %d %s %s, want %d %s", c.Name, r.status, r.header.Get("Content-Type"), r.body, status, code)
 			}
 			if bytes.Contains(r.body, []byte(previewtest.Marker)) || bytes.Contains(r.body, []byte("<script")) ||
-				r.header.Get("X-CactusFS-Preview-Kind") != "" || r.header.Get("Content-Disposition") != "" {
+				r.header.Get("X-CactusFS-Preview-Kind") != "" || r.header.Get("X-CactusFS-Preview-Converted") != "" ||
+				r.header.Get("Content-Disposition") != "" {
 				t.Errorf("%s: something of the file was sent: %v %s", c.Name, r.header, r.body)
 			}
 			continue
@@ -68,8 +69,21 @@ func TestPreviewOfMaliciousFiles(t *testing.T) {
 		if got := r.header.Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") {
 			t.Errorf("%s: Content-Disposition = %q", c.Name, got)
 		}
-		if r.header.Get("X-CactusFS-Preview-Kind") != string(c.Kind) || !bytes.Equal(r.body, c.Data) {
-			t.Errorf("%s: kind %q and %d bytes, want %q and %d", c.Name, r.header.Get("X-CactusFS-Preview-Kind"), len(r.body), c.Kind, len(c.Data))
+		// A TIFF is sent as the PNG made of it, and says so (ADR-0055).
+		want, converted := c.Data, ""
+		if c.Kind.Converted() {
+			want, converted = porttest.ConvertedPNG(c.Data), string(c.Kind)
+		}
+		if r.header.Get("X-CactusFS-Preview-Kind") != string(c.Kind) || !bytes.Equal(r.body, want) ||
+			r.header.Get("Content-Length") != strconv.Itoa(len(want)) {
+			t.Errorf("%s: kind %q and %d bytes, want %q and %d", c.Name, r.header.Get("X-CactusFS-Preview-Kind"), len(r.body), c.Kind, len(want))
+		}
+		if got := r.header.Get("X-CactusFS-Preview-Converted"); got != converted {
+			t.Errorf("%s: X-CactusFS-Preview-Converted = %q, want %q", c.Name, got, converted)
+		}
+		// A converted image's entity tag is weak and not the object's.
+		if etag := r.header.Get("ETag"); strings.HasPrefix(etag, "W/") != (converted != "") {
+			t.Errorf("%s: ETag = %q", c.Name, etag)
 		}
 	}
 }
@@ -101,5 +115,36 @@ func TestAPreviewOverTheCapReadsNothing(t *testing.T) {
 		if r.status != tt.status || (tt.code != "" && r.problem(t)["code"] != tt.code) {
 			t.Errorf("%s: %d %s, want %d %s", tt.key, r.status, r.body, tt.status, tt.code)
 		}
+	}
+}
+
+// TestABusyTIFFConversionIs429: while the node converts another image, a
+// TIFF preview is 429 TooManyRequests with Retry-After 1 and nothing of the
+// file - no shard of it read; once it is free, it is the PNG, with a weak
+// entity tag of its own.
+func TestABusyTIFFConversionIs429(t *testing.T) {
+	t.Parallel()
+	f := newPreviewFixture(t)
+	data := previewtest.TIFFHeader(false, 64, 64, 1, 0)
+	f.storeExactly("damaged.tif", "image/tiff", data)
+	// Its shards damaged: a read of them would answer otherwise than 429.
+	for _, id := range f.drive.IDs() {
+		stored, _ := f.drive.Bytes(id)
+		damaged := bytes.Clone(stored)
+		damaged[len(damaged)-1] ^= 0xFF
+		f.drive.Corrupt(id, damaged)
+	}
+	f.storeExactly("scan.tif", "image/tiff", data)
+	f.converter.Fail(domain.ErrTooManyRequests)
+	r := f.do(call{method: "GET", path: "/buckets/photos/object/preview?key=damaged.tif", bearer: f.root})
+	if r.status != http.StatusTooManyRequests || r.header.Get("Retry-After") != "1" || r.problem(t)["code"] != "TooManyRequests" ||
+		r.header.Get("X-CactusFS-Preview-Converted") != "" {
+		t.Fatalf("busy: %d %v %s", r.status, r.header, r.body)
+	}
+	f.converter.Fail(nil)
+	r = f.do(call{method: "GET", path: "/buckets/photos/object/preview?key=scan.tif", bearer: f.root})
+	if r.status != http.StatusOK || r.header.Get("X-CactusFS-Preview-Converted") != "tiff" || !bytes.Equal(r.body, porttest.ConvertedPNG(data)) ||
+		!strings.HasPrefix(r.header.Get("ETag"), `W/"`) || !strings.HasSuffix(r.header.Get("ETag"), `-png"`) {
+		t.Fatalf("free: %d %v %d bytes", r.status, r.header, len(r.body))
 	}
 }

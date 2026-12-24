@@ -14,17 +14,20 @@ interface TagRowsProps {
   suggestions?: TagSuggestions;
   /** True while a change is being carried out. */
   disabled?: boolean;
+  /** How many rows there may be: "Add a tag" is not offered past it. None is no bound. */
+  most?: number;
 }
 
 /**
  * Tags edited as rows of a key and a value: added, changed and removed, in
  * the order they are typed. It checks nothing - an empty key, a key given
  * twice and one tag too many are sent as typed, and the API says what it
- * refuses. The keyboard goes to the key of a row that is added, and to
+ * refuses - but that no row is added past most, when it is given. The keyboard goes to the key of a row that is added, and to
  * "Add a tag" when a row is removed. On a phone a row is a key above its
  * value, and its button a finger can hit.
  */
-export function TagRows({ rows, onChange, label, hintId, suggestions, disabled = false }: TagRowsProps) {
+export function TagRows({ rows, onChange, label, hintId, suggestions, disabled = false, most }: TagRowsProps) {
+  const full = most !== undefined && rows.length >= most;
   const base = useId();
   const group = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -135,8 +138,8 @@ export function TagRows({ rows, onChange, label, hintId, suggestions, disabled =
           type="button"
           ref={addButton}
           className="btn btn-outline-secondary"
-          title="Add a row for another tag"
-          disabled={disabled}
+          title={full ? `No more: at most ${String(most)} tags here` : 'Add a row for another tag'}
+          disabled={disabled || full}
           onClick={add}
         >
           <i className="bi bi-plus-lg" aria-hidden="true" /> <span className="btn-text">Add a tag</span>

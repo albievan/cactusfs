@@ -90,7 +90,18 @@ describe('which objects are offered a preview', () => {
     'TEXT/CSV',
     'application/json',
     'application/octet-stream',
+    'binary/octet-stream',
     '',
+    'image/pjpeg',
+    'image/bmp',
+    'image/x-ms-bmp',
+    'image/x-icon',
+    'image/vnd.microsoft.icon',
+    'image/avif',
+    'image/heic',
+    'image/heif',
+    'image/tiff',
+    'application/x-pdf',
   ])('offers it for %j', (type) => {
     expect(offersPreview(type)).toBe(true);
   });
@@ -106,7 +117,7 @@ describe('which objects are offered a preview', () => {
     'application/vnd.ms-excel',
     'application/msword',
     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    'image/tiff',
+    'image/jxl',
     'video/mp4',
   ])('offers nothing for %j', (type) => {
     expect(offersPreview(type)).toBe(false);
@@ -149,6 +160,10 @@ describe('the preview dialog', () => {
     ['jpeg', 'image/jpeg'],
     ['gif', 'image/gif'],
     ['webp', 'image/webp'],
+    ['bmp', 'image/bmp'],
+    ['ico', 'image/x-icon'],
+    ['avif', 'image/avif'],
+    ['heic', 'image/heic'],
   ])('types the blob of a %s as %s', async (kind, type) => {
     fakeApi({ [PREVIEW]: () => previewOf(kind, PNG) });
     renderButton();
@@ -255,7 +270,7 @@ describe('the preview dialog', () => {
     expect(within(dialog).getByText('Only the first 1 row is shown.')).toBeTruthy();
   });
 
-  it.each(['pptx', 'heic'])('says that a kind it does not know (%s) cannot be shown here yet, and offers the download', async (kind) => {
+  it.each(['pptx', 'jxl'])('says that a kind it does not know (%s) cannot be shown here yet, and offers the download', async (kind) => {
     fakeApi({ [PREVIEW]: () => previewOf(kind, new Uint8Array([0x25, 0x50, 0x44, 0x46])) });
     renderButton(`report.${kind}`, 'application/octet-stream');
     const dialog = await openPreview(`report.${kind}`);
@@ -333,7 +348,7 @@ describe('the preview dialog', () => {
   });
 
   it('cancels the bytes of a kind it does not draw, without reading them', async () => {
-    for (const kind of ['pptx', 'heic', '']) {
+    for (const kind of ['pptx', 'jxl', '']) {
       const pulled = vi.fn();
       const cancelled = vi.fn();
       const body = new ReadableStream<Uint8Array>({ pull: pulled, cancel: cancelled }, { highWaterMark: 0 });
@@ -469,6 +484,47 @@ describe('the preview dialog', () => {
     );
     expect(dialog.querySelector('img')).toBeNull();
     expect(urls.create).not.toHaveBeenCalled();
+  });
+
+  it('types a TIFF the API converted as the PNG it is, and one it did not convert as nothing drawn', async () => {
+    fakeApi({
+      [PREVIEW]: () =>
+        new Response(PNG, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-CactusFS-Preview-Kind': 'tiff',
+            'X-CactusFS-Preview-Converted': 'tiff',
+          },
+        }),
+    });
+    const { unmount } = renderButton('scan.tif', 'image/tiff');
+    let dialog = await openPreview('scan.tif');
+    await within(dialog).findByRole('img', { name: 'The image scan.tif' });
+    expect(urls.made.map((blob) => blob.type)).toEqual(['image/png']);
+    close(dialog);
+    unmount();
+
+    // A TIFF that does not say it was converted is not typed as an image.
+    fakeApi({ [PREVIEW]: () => previewOf('tiff', PNG) });
+    renderButton('scan.tif', 'image/tiff');
+    dialog = await openPreview('scan.tif');
+    await within(dialog).findByRole('img');
+    expect(urls.made.map((blob) => blob.type)).toEqual(['image/png', 'application/octet-stream']);
+  });
+
+  it.each([
+    ['heic', 'image/heic', 'This browser cannot show HEIC images.'],
+    ['avif', 'image/avif', 'This browser cannot show AVIF images.'],
+    ['bmp', 'image/bmp', 'This browser cannot show BMP images.'],
+    ['ico', 'image/x-icon', 'This browser cannot show ICO images.'],
+  ])('says that this browser cannot show a %s it cannot read', async (kind, storedType, message) => {
+    fakeApi({ [PREVIEW]: () => previewOf(kind, PNG) });
+    renderButton(`photo.${kind}`, storedType);
+    const dialog = await openPreview(`photo.${kind}`);
+    fireEvent.error(await within(dialog).findByRole('img'));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(message);
+    expect(within(dialog).getByRole('link', { name: 'Download' })).toBeTruthy();
   });
 
   it('says so when the browser cannot read the image', async () => {

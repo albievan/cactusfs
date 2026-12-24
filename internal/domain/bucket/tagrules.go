@@ -3,6 +3,7 @@ package bucket
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -158,12 +159,25 @@ type Defined func(key string) (values []string, ok bool)
 // (object.ValidateTags) - lower-casing can lengthen a string. The error
 // wraps domain.ErrInvalidTag. It does not check what the rules ask of an
 // object's tags (Check): a bucket's own tags are kept by it too.
+//
+// The automatic tags of the store (object.IsAutomaticTag, ADR-0054) are
+// kept as they are: a path keeps its case.
 func (r TagRules) Keep(tags map[string]string, limit int) (map[string]string, error) {
 	if r.Lowercase {
-		var err error
-		if tags, err = object.NormalizeTags(tags); err != nil {
+		own, automatic := splitAutomatic(tags)
+		normalized, err := object.NormalizeTags(own)
+		if err != nil {
 			return nil, err
 		}
+		if len(automatic) > 0 {
+			if normalized == nil {
+				normalized = make(map[string]string, len(automatic))
+			}
+			// No key of the client's own is one of theirs in any case,
+			// so none is lost here.
+			maps.Copy(normalized, automatic)
+		}
+		tags = normalized
 	}
 	if err := object.ValidateTags(tags, limit); err != nil {
 		return nil, err
@@ -174,6 +188,25 @@ func (r TagRules) Keep(tags map[string]string, limit int) (map[string]string, er
 	return tags, nil
 }
 
+// splitAutomatic parts tags into the client's own and the automatic tags
+// of the store (object.IsAutomaticTag); either is nil when empty.
+func splitAutomatic(tags map[string]string) (own, automatic map[string]string) {
+	for key, value := range tags {
+		if object.IsAutomaticTag(key) {
+			if automatic == nil {
+				automatic = map[string]string{}
+			}
+			automatic[key] = value
+			continue
+		}
+		if own == nil {
+			own = map[string]string{}
+		}
+		own[key] = value
+	}
+	return own, automatic
+}
+
 // Check reports whether an object with this key may carry these tags, as
 // they will be stored: where the rules lower-case tags, tags that are not
 // in lower case break them (Keep makes them so; tags kept before the rules
@@ -182,9 +215,17 @@ func (r TagRules) Keep(tags map[string]string, limit int) (map[string]string, er
 // one when it would be asked refuses the tags, so a caller that cannot read
 // the catalogue must say so itself rather than pass nil. The error wraps
 // domain.ErrTagRule and names the rule that was broken, never a tag's value.
+//
+// The automatic tags of the store (object.IsAutomaticTag, ADR-0054) are
+// judged apart: neither lowercase nor catalogue_only holds them - a path
+// keeps its case, and the catalogue is the vocabulary of clients - while
+// required does, so that a rule may require a filetype.
 func (r TagRules) Check(key string, tags map[string]string, defined Defined) error {
 	if r.Lowercase {
 		for tagKey, value := range tags {
+			if object.IsAutomaticTag(tagKey) {
+				continue
+			}
 			if tagKey != strings.ToLower(tagKey) || value != strings.ToLower(value) {
 				return fmt.Errorf("%w: the bucket keeps its tags in lower case", domain.ErrTagRule)
 			}
@@ -202,11 +243,11 @@ func (r TagRules) Check(key string, tags map[string]string, defined Defined) err
 			return fmt.Errorf("%w: the tag %q has a value that is not one of those allowed", domain.ErrTagRule, rule.Key)
 		}
 	}
-	if r.CatalogueOnly && len(tags) > 0 {
+	if own, _ := splitAutomatic(tags); r.CatalogueOnly && len(own) > 0 {
 		if defined == nil {
 			return fmt.Errorf("%w: the bucket takes only tags of the catalogue, which could not be read", domain.ErrTagRule)
 		}
-		for tagKey, value := range tags {
+		for tagKey, value := range own {
 			values, ok := defined(tagKey)
 			if !ok {
 				return fmt.Errorf("%w: the tag %q is not in the catalogue", domain.ErrTagRule, tagKey)

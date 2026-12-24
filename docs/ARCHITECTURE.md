@@ -131,13 +131,14 @@ Conventions that follow from it:
 | `internal/domain/cluster` | readiness; nodes, roles and labels; drive topology: planning across nodes, slots, reconciliation, replacement; a node's settings and their redaction (ADR-0022) |
 | `internal/domain/erasure` | erasure parameters, quorum, set layout, placement, stripe geometry |
 | `internal/domain/search` | the language of the search field: text, wildcard, `rx:` regular expression |
-| `internal/domain/preview` | what kind of thing an object is shown as in a preview, from its stored type and the signature of its bytes; the size of an image from its header; the walk of a GIF's frames as its bytes stream (ADR-0028) |
+| `internal/domain/preview` | what kind of thing an object is shown as in a preview, from its stored type and the signature of its bytes; the size of an image from its header (BMP, ICO, AVIF, HEIC included); the walk of a GIF's frames as its bytes stream (ADR-0028); the bounds and the memory reckoning of a TIFF before it is converted (`TIFFBounds`, `TIFFMemory`, ADR-0055) |
+| `internal/domain/filetype` | the `filetype` of an upload - one of 15 values - from its first 4 KiB, its stored type and its key's extension (ADR-0054) |
 | `internal/domain/preview/previewtest` | the hostile files of the preview's tests, made by code, for the domain's, the use case's and the API's suites (a depguard rule keeps it out of the binary) |
 | `internal/domain/release` | versions (semantic versioning 2.0), releases and their files, the channels, what may be installed (`Allowed`, `NextStep`), the signed lists `SHA256SUMS` and `digests.txt` read strictly, `Verified` - the one thing an upgrader takes - and the progress of an upgrade (ADR-0029) |
 | `internal/domain/tagging` | the catalogue of tag definitions (ADR-0018), kept by `app.TagDefinitionService` |
 | `internal/domain/share` | files sent by email (ADR-0051): shares, code requests, their transitions at an entry's time, the settings of sharing, the one-time password, the code and the token, the name of the archive's entry, the frozen constants of schema 16 |
 | `internal/domain/mail` | the messages the deployment mails - a password reset (ADR-0036), and the code, the link and the one-time password of a file sent by email (ADR-0051), branded, as MIME built by the standard library |
-| `internal/ports` | `KMS`, `ShardStore` (`ShardWriter`, `ShardReader`), `ErasureCodec`, `BucketStore`, `BucketPolicies`, `ObjectIndex`, `UploadStore`, `ObjectAccessStore`, `BucketActivityStore`, `RootCredentialStore`, `TopologyStore`, `NodeRegistry`, `ClusterView`, `DriveSource`, `NodeSettingsReader`, `LocalSettings` (a function), `EventPublisher`, `IAMStore`, `AuditLog`, `SessionStore`, `IdempotencyStore`, `PasswordHasher`, `IdentityProvider`, `Authorizer`, `Clock`, `ReadinessCheck`, `ReleaseSource`, `ReleaseVerifier`, `Upgrader` (ADR-0029); `SubBucketStore` and `TagDefinitionStore` (read by the object use cases and kept by `app.TagDefinitionService`), and of milestone 8 `BucketUsageStore` (kept by `app.UsageCounter`, read by `app.QuotaService` and the object use cases), `TargetStore` (of `app.TargetService`), `Outbox` (read by `app.DeliveryWorker`) and `ReplicationStore` (of `app.ReplicationService` and `app.ResyncWorker`), implemented by the metadata store; `DeliveryStatusReader` (implemented by `app.DeliveryWorker` on the node that leads and, on the others, by asking it over node RPC - `leaderDelivery` in `cmd/cactusfs`; read by `app.TargetService` and `app.ReplicationService`); `SiteClient` (implemented by `internal/adapters/s3client`, called by `app.Replicator`); `ExportSource` and `ExportSink` of `app.Exporter` (ADR-0050; implemented by `s3client.Reader` and `exportdir.Dir`) |
+| `internal/ports` | `KMS`, `ShardStore` (`ShardWriter`, `ShardReader`), `ErasureCodec`, `BucketStore`, `BucketPolicies`, `ObjectIndex`, `UploadStore`, `ObjectAccessStore`, `BucketActivityStore`, `RootCredentialStore`, `TopologyStore`, `NodeRegistry`, `ClusterView`, `DriveSource`, `NodeSettingsReader`, `LocalSettings` (a function), `EventPublisher`, `IAMStore`, `AuditLog`, `SessionStore`, `IdempotencyStore`, `PasswordHasher`, `IdentityProvider`, `Authorizer`, `Clock`, `ReadinessCheck`, `ReleaseSource`, `ReleaseVerifier`, `Upgrader` (ADR-0029); `SubBucketStore` and `TagDefinitionStore` (read by the object use cases and kept by `app.TagDefinitionService`), and of milestone 8 `BucketUsageStore` (kept by `app.UsageCounter`, read by `app.QuotaService` and the object use cases), `TargetStore` (of `app.TargetService`), `Outbox` (read by `app.DeliveryWorker`) and `ReplicationStore` (of `app.ReplicationService` and `app.ResyncWorker`), implemented by the metadata store; `DeliveryStatusReader` (implemented by `app.DeliveryWorker` on the node that leads and, on the others, by asking it over node RPC - `leaderDelivery` in `cmd/cactusfs`; read by `app.TargetService` and `app.ReplicationService`); `SiteClient` (implemented by `internal/adapters/s3client`, called by `app.Replicator`); `ExportSource` and `ExportSink` of `app.Exporter` (ADR-0050; implemented by `s3client.Reader` and `exportdir.Dir`); `ImageConverter` (ADR-0055; implemented by `imageconv`, called by `app.ObjectService.Preview` for a TIFF) |
 | `internal/ports/porttest` | in-memory fakes and the contract tests every implementation runs |
 | `internal/app` | bucket, object (previews included), multipart, lifecycle, search, settings and identity use cases; quotas and the usage of buckets (`QuotaService`, `UsageCounter`, ADR-0024); targets (`TargetService`); delivery to targets (`DeliveryWorker`) and the export of the audit trail (`AuditExporter`); bucket notifications (`NotificationService`, `Notifier`, ADR-0025); replication between sites (`ReplicationService`, `Replicator`, `ResyncWorker`, ADR-0026); name transformations (`TransformService`, `TransformExecutor`, their delivery from the outbox and Run now, `OwnedStopper`, ADR-0044); checking for releases and installing one (`UpdateService`, ADR-0029); sessions and idempotency; who read what; striped storage, healing, scrubbing, garbage collection, topology; the authorizer; the audit trail; health |
 | `internal/buildinfo` | the version, build and commit of the binary, and whether it was built as the image's (section 8) |
@@ -151,6 +152,7 @@ Conventions that follow from it:
 | `internal/adapters/disk` | out: shards on a local drive (ADR-0001); the file system behind a drive, per OS |
 | `internal/adapters/erasurecodec` | out: Reed-Solomon (ADR-0004) |
 | `internal/adapters/fsutil` | durable file creation and directory sync per OS |
+| `internal/adapters/imageconv` | out: the converter of a TIFF to a PNG for a preview (`ports.ImageConverter`, ADR-0055) - `golang.org/x/image/tiff`, one conversion a node, the header judged before decode, a decoder's panic recovered |
 | `internal/adapters/aeszip` | out: the sealer of files sent by email (`ports.ArchiveSealer`, ADR-0051) - one entry of a ZIP, Deflate level 9, WinZip AE-2 with AES-256 over `archive/zip.CreateRaw` and stdlib primitives, streamed |
 | `internal/adapters/mail/smtp`, `mail/brand` | out: the SMTP mailer (ADR-0036); the mark embedded in the messages of sharing (ADR-0051) |
 | `internal/adapters/exportdir` | out: the exporter's destination (`ports.ExportSink`, ADR-0050) - a directory through an `os.Root`, files written to a temporary name, synced and renamed; stale temporary files removed; nothing else ever deleted |
@@ -552,6 +554,7 @@ Prometheus client and are not listed.
 | `cactusfs_s3_request_bytes_total` | counter | `operation`, `direction` | bytes received from (`in`) and sent to (`out`) S3 clients |
 | `cactusfs_admin_requests_total` | counter | `operation`, `code` | management API requests by route and HTTP status |
 | `cactusfs_upload_limit_refusals_total` | counter | `api` | uploads refused for being larger than the caller's upload limit (ADR-0046), by the API that refused them (`s3`, `admin`); no user or bucket is named, and a refusal is not audited |
+| `cactusfs_preview_conversions_total` | counter | `kind`, `result` | conversions of an image for a preview (ADR-0055): `kind` is `tiff`, or `other` for a kind not converted; `result` is `ok`, `refused` (not readable, or over a bound), `busy` (its place was refused while another conversion held it: 429, counted at `Reserve`) or `failed`; no bucket, key or size is named. Its spans are `image_converter.Reserve` and `image_converter.ToPNG` |
 | `cactusfs_admin_request_duration_seconds` | histogram | `operation` | duration of management API requests |
 | `cactusfs_port_calls_total` | counter | `port`, `method`, `result` | calls across an outbound port; `result` is `ok` or `error` |
 | `cactusfs_port_call_duration_seconds` | histogram | `port`, `method` | duration of calls across an outbound port |
@@ -1929,11 +1932,12 @@ four at a time.
   five columns only when the answer includes them.
   The figures are counts kept as well as can be, **not an audit trail**: a crash
   loses up to an interval of them.
-- **Previews of objects (implemented, ADR-0028).** The console shows an image (PNG,
-  JPEG, GIF, WebP), a PDF, a DOCX, an XLSX, or text, CSV and JSON, without the object
-  ever being rendered by the browser on the console's origin, and without anything of
-  it being parsed or rendered on the server beyond what decides its kind and size. The
-  flow:
+- **Previews of objects (implemented, ADR-0028; ADR-0055).** The console shows an image
+  (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF, HEIC where the browser can, and TIFF converted
+  to PNG on the server), a PDF, a DOCX, an XLSX, or text, CSV and JSON, without the
+  object ever being rendered by the browser on the console's origin, and - TIFF apart -
+  without anything of it being parsed or rendered on the server beyond what decides its
+  kind and size. The flow:
 
   ```
   console (ObjectsScreen: "Preview" in an object's opened row)
@@ -1948,15 +1952,21 @@ four at a time.
     3 SSE-C -> 409; preview.Expected(stored type) -> 415; size > cap -> 413
                                               (no shard read yet)
     4 take a place: 2 per caller, 16 per node, else 429
+      typed TIFF: reserve the node's one conversion now, else 429 (Retry-After 1)
     5 open exactly that version (as a download: decrypt, verify, decode)
     6 first 4 KiB -> preview.Classify(stored type, bytes) -> kind, or 415
       image: up to 256 KiB -> preview.ImageBounds -> 413 / 415
       GIF: every byte through preview.GIFFrames (fails the body at a bad frame)
+      TIFF: (untyped: reserve now) read whole, <= min(cap, 64 MiB) -> TIFFBounds
+            (25 MP, 16 384 a side, TIFFMemory <= 256 MiB) -> ports.ImageConverter
+            .ToPNG -> PNG, X-CactusFS-Preview-Converted: tiff, ETag W/"<etag>-png"
+            (no converter wired -> 415)
       text kinds: the first 1 MiB, Truncated
     7 Close of the body: place given back, counted as a download (ADR-0016)
     v
   console PreviewDialog: renderer by X-CactusFS-Preview-Kind only; <= 256 MiB, one Blob
-    image      -> Blob re-typed image/png|jpeg|gif|webp -> blob: address in an <img>
+    image      -> Blob re-typed image/png|jpeg|gif|webp|bmp|x-icon|avif|heic (a
+                  converted TIFF as image/png) -> blob: address in an <img>
     text, json -> text nodes;  csv -> our RFC 4180 reader -> a table (1 000 x 100)
     pdf        -> pdf.js 6.4 in a module worker of the console's origin -> a canvas
     docx, xlsx -> ooxml.worker (our zip reader + fflate Inflate, our XML reader,
@@ -1992,8 +2002,24 @@ four at a time.
   the setting `--preview-max-size` (section 3). No entry, state, on-disk format or
   crypto design changed: `ObjectCreator` lives in memory and `CreatedBy` exists since
   entry schema 3, so a version from before has no owner and is previewed by assignment
-  only. A node of the release before answers the path 404 `NotFound`. The threats and
-  their tests are in the threat model ("Previews of objects").
+  only. A node of the release before answers the path 404 `NotFound`, and a node before
+  Goal BM answers the new kinds 415. The threats and their tests are in the threat model
+  ("Previews of objects", "TIFF previews converted on the server").
+- **Automatic tags of an upload (implemented, ADR-0054; PLAN Goal BL).** An upload
+  through the management API's `putObject` is given `original_filepath` (from
+  `X-CactusFS-Original-Path`, sanitized by `object.OriginalPathTag`),
+  `original_clientuploadip` (`iam.Session.SourceIP`, as `adminapi.ClientAddresses.Of`
+  decided it: the TCP peer, or a trusted proxy's header) and `filetype`
+  (`filetype.Of` of the first 4 KiB, read by `ObjectService.put` after authorization
+  and the upload limits and given back in front of the body, so the stored bytes and
+  the ETag do not change). `PutInput.Automatic` is nil on every S3 path, so the use
+  case knows which path it serves. The three keys are reserved on every path
+  (`object.IsAutomaticTag`); an unchanged echo of a version's own is dropped, not
+  refused (`object.DropUnchangedAutomatic`); a non-replica `CreateUpload` drops them
+  silently; a copy with `COPY` and a transformation carry them as lineage; a replica
+  takes them as its source's. They count in S3's 10 tags. `bucket.TagRules` passes
+  them through `lowercase` and `catalogue_only` and judges them under `required`. No
+  entry, record or format changed: tags stay the map they are on a version.
 - **The policy builder: the catalogue, validation and "Who may do this?" (implemented,
   ADR-0032; PLAN 9.1 to 9.10).** The console builds policies by choosing, and asks the
   node every question a builder needs answered, so that nothing about the policy
@@ -2119,7 +2145,15 @@ four at a time.
   open in its own row of the object browser. A bucket's details hold its policy, its
   sub-buckets (100 a page, with a filter by name and Load more), its tags, its tag
   rules, its notification rules, its lifecycle rules and its name transformations, each
-  folded and asked for only once opened. Lifecycle (`web/src/screens/Lifecycle.tsx`,
+  folded and asked for only once opened. The details and the transformations are two
+  disclosure tabs above the objects (`web/src/ui/DropTabs.tsx`, PLAN BM.1): closed on
+  each visit, one open at a time, Escape closes the open one but not from inside a
+  dialog of it, a panel mounted on first opening and kept. The object browser sorts by
+  a column (`web/src/ui/objectSort.ts`, PLAN BM.2-BM.3): a sort reads the whole level
+  first (with progress and Stop; the counts of sub-buckets and folders in batches for
+  those columns), refuses a level of more than 50 000 rows, keeps sub-buckets, folders
+  and objects in their groups and rows without the value last, and is presentation
+  only - what is listed is decided by the server. Lifecycle (`web/src/screens/Lifecycle.tsx`,
   PLAN AJ.2) and Transformations (`web/src/screens/Transformations.tsx`,
   `web/src/ui/transforms.ts`, PLAN AJ.11) show each rule as a sentence and build one
   from a form with presets, send the whole list as shown, and turn read-only once the
@@ -2144,7 +2178,10 @@ four at a time.
   reading a bucket's or an object's tags or a bucket's rules offers no editor (they
   are replaced whole, and what cannot be seen is not replaced from here). The keys and
   values of the catalogue and of the rules are offered while a tag is typed, never
-  required. The **Notification** page under Settings (`#/settings/notification`, the targets; PLAN 8.2.9, BP; `web/src/screens/TargetsScreen.tsx`)
+  required. The upload form sends `X-CactusFS-Original-Path` (`webkitRelativePath` or
+  the file's name, percent-encoded) and holds an upload to 7 tags of its own; an
+  object's automatic tags are shown read-only, "set by CactusFS" (ADR-0054) - the
+  server decides and refuses, the console only says so. The **Notification** page under Settings (`#/settings/notification`, the targets; PLAN 8.2.9, BP; `web/src/screens/TargetsScreen.tsx`)
   lists every target with its kind, the origin of its endpoint (the API never gives the
   path), what it is sent, and - asked of `/targets/{name}/status` for each - its state,
   what waits (with what was lost or rejected) and the class of its last failure; it

@@ -12,6 +12,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/preview"
+	"github.com/albievan/cactusfs/internal/ports"
 )
 
 // The bounds of previews (ADR-0028).
@@ -88,6 +89,10 @@ type PreviewOutput struct {
 	// PreviewTextSize. Truncated says that the version has more.
 	Length    int64
 	Truncated bool
+	// Converted is the kind of the version when Body yields not its bytes
+	// but a PNG converted from them - a TIFF (ADR-0055) - and Length is
+	// the PNG's; empty when Body yields the version's own bytes.
+	Converted preview.Kind
 	// Body yields the bytes. Every byte it returns has been authenticated,
 	// as a download's are; it fails rather than end short. The caller must
 	// close it.
@@ -111,6 +116,17 @@ type PreviewOutput struct {
 // end as the body is read: the body fails at one that reaches past the
 // screen.
 //
+// A TIFF is converted into a PNG (ADR-0055). The node's one place for a
+// conversion (ports.ImageConverter) is reserved first - before any shard is
+// read where its type names it, after its first bytes where they do - and a
+// second at a time is refused with domain.ErrTooManyRequests; the place is
+// held until the PNG's body is closed. It is then
+// read whole - at most the smaller of the cap and preview.MaxConvertedSize,
+// judged by its size before any shard is read where its type names it -
+// judged by its first directory and the memory its conversion takes
+// (preview.TIFFBounds), and converted. Without a converter a TIFF wraps
+// domain.ErrNotPreviewable.
+//
 // At most PreviewsPerPrincipal previews of one caller, and PreviewsPerNode
 // of all, are read at once: beyond, domain.ErrTooManyRequests. A preview
 // counts as a download, once, when its body is closed (ADR-0016).
@@ -132,6 +148,12 @@ func (s *ObjectService) Preview(ctx context.Context, principal iam.Principal, in
 // service previews.
 func (s *ObjectService) PreviewMaxSize() int64 {
 	return s.previewMaxSize
+}
+
+// convertedMaxSize is the largest image converted for a preview: the
+// smaller of the cap and preview.MaxConvertedSize (ADR-0055).
+func (s *ObjectService) convertedMaxSize() int64 {
+	return min(s.previewMaxSize, preview.MaxConvertedSize)
 }
 
 func (s *ObjectService) preview(ctx context.Context, principal iam.Principal, in PreviewInput) (PreviewOutput, error) {
@@ -175,11 +197,25 @@ func (s *ObjectService) previewOnce(
 		return PreviewOutput{}, nil, err
 	}
 	handed := false
+	// The node's one place for a conversion: taken before a byte of a TIFF
+	// is read - of a typed one before it is opened - and given back on
+	// every way out but one: a PNG handed out keeps it until its body is
+	// closed, so that a node holds one converted PNG at a time however
+	// slowly it is read.
+	var place ports.ImageConversion
 	defer func() {
 		if !handed {
 			release()
+			if place != nil {
+				place.Release()
+			}
 		}
 	}()
+	if expected.Converted() {
+		if place, err = s.converter.Reserve(ctx); err != nil {
+			return PreviewOutput{}, nil, fmt.Errorf("ObjectService.previewOnce: %w", err)
+		}
+	}
 	length, truncated := version.Size, false
 	get := GetInput{Bucket: in.Bucket, Key: in.Key}
 	if expected.Textual() && version.Size > PreviewTextSize {
@@ -197,16 +233,42 @@ func (s *ObjectService) previewOnce(
 		_ = opened.Body.Close()
 		return PreviewOutput{}, nil, err
 	}
+	var (
+		converted preview.Kind
+		closer    io.Closer = opened.Body
+	)
+	if kind.Converted() && place == nil {
+		// Untyped: the bytes said TIFF, and only its first bytes are read.
+		if err = s.convertible(version.Size); err == nil {
+			place, err = s.converter.Reserve(ctx)
+		}
+		if err != nil {
+			_ = opened.Body.Close()
+			return PreviewOutput{}, nil, fmt.Errorf("ObjectService.previewOnce: %w", err)
+		}
+	}
+	if kind.Converted() {
+		png, err := s.convert(ctx, place, kind, body, version.Size)
+		// Read to its end, or refused: the version's body is done with.
+		_ = opened.Body.Close()
+		if err != nil {
+			return PreviewOutput{}, nil, err
+		}
+		body, length, converted, closer = png.Body, png.Length, kind, io.NopCloser(nil)
+	}
 	closed := func() {
 		release()
+		if place != nil {
+			place.Release()
+		}
 		if s.access != nil {
 			s.access.Download(principal, version)
 		}
 	}
 	handed = true
 	return PreviewOutput{
-		Version: version, Kind: kind, Length: length, Truncated: truncated,
-		Body: &countedBody{ReadCloser: readCloser{Reader: body, Closer: opened.Body}, count: closed},
+		Version: version, Kind: kind, Length: length, Truncated: truncated, Converted: converted,
+		Body: &countedBody{ReadCloser: readCloser{Reader: body, Closer: closer}, count: closed},
 	}, nil, nil
 }
 
@@ -240,13 +302,62 @@ func (s *ObjectService) previewTarget(
 	if !expected.Textual() && version.Size > s.previewMaxSize {
 		return object.Version{}, "", fmt.Errorf("%w: the object is %d bytes; a preview is at most %d", domain.ErrPreviewTooLarge, version.Size, s.previewMaxSize)
 	}
+	if expected.Converted() {
+		if err := s.convertible(version.Size); err != nil {
+			return object.Version{}, "", err
+		}
+	}
 	return version, expected, nil
+}
+
+// convertible says whether an image of size bytes may be converted for a
+// preview: there is a converter, and the image is not too large for it.
+func (s *ObjectService) convertible(size int64) error {
+	if s.converter == nil {
+		return fmt.Errorf("%w: this node converts no image for a preview", domain.ErrNotPreviewable)
+	}
+	if most := s.convertedMaxSize(); size > most {
+		return fmt.Errorf("%w: the image is %d bytes; one converted for a preview is at most %d", domain.ErrPreviewTooLarge, size, most)
+	}
+	return nil
+}
+
+// convert reads an image of the kind given, of size bytes as its version
+// says, whole, judges it, and has the place reserved for its conversion
+// make a PNG of it (ADR-0055).
+func (s *ObjectService) convert(
+	ctx context.Context, place ports.ImageConversion, kind preview.Kind, body io.Reader, size int64,
+) (ports.Converted, error) {
+	most := s.convertedMaxSize()
+	// Read into one buffer of the size the version says, so that the
+	// image is not copied as it grows.
+	var read bytes.Buffer
+	read.Grow(int(max(min(size, most), 0) + 1))
+	if _, err := read.ReadFrom(io.LimitReader(body, most+1)); err != nil {
+		return ports.Converted{}, fmt.Errorf("ObjectService.convert: %w", err)
+	}
+	data := read.Bytes()
+	if int64(len(data)) > most {
+		return ports.Converted{}, fmt.Errorf("ObjectService.convert: %w: the image is more than %d bytes", domain.ErrPreviewTooLarge, most)
+	}
+	if _, err := preview.TIFFBounds(data); err != nil {
+		return ports.Converted{}, fmt.Errorf("ObjectService.convert: %w", err)
+	}
+	png, err := place.ToPNG(ctx, kind, data, ports.ConvertLimits{
+		MaxBytes: most, MaxSide: preview.MaxImageSide, MaxPixels: preview.MaxConvertedPixels,
+	})
+	if err != nil {
+		return ports.Converted{}, fmt.Errorf("ObjectService.convert: %w", err)
+	}
+	return png, nil
 }
 
 // previewBodyOf reads the first bytes of an object, decides from them and
 // its stored type what it is shown as and, for an image, whether it is not
 // too large to be; and returns the whole of what body yields, those first
-// bytes included. A GIF's frames are checked to its end as it is read.
+// bytes included. A GIF's frames are checked to its end as it is read. An
+// image to be converted is judged once it is read whole, since a TIFF often
+// keeps its directory after its pixels.
 func previewBodyOf(storedType string, body io.Reader) (preview.Kind, io.Reader, error) {
 	head, err := readHead(body, preview.HeadSize)
 	if err != nil {
@@ -256,7 +367,7 @@ func previewBodyOf(storedType string, body io.Reader) (preview.Kind, io.Reader, 
 	if err != nil {
 		return "", nil, err
 	}
-	if kind.Image() {
+	if kind.Image() && !kind.Converted() {
 		if len(head) == preview.HeadSize {
 			more, err := readHead(body, preview.BoundsHeadSize-preview.HeadSize)
 			if err != nil {

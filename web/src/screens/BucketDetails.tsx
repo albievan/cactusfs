@@ -2,7 +2,7 @@ import { useCallback, useEffect, type ReactNode } from 'react';
 
 import { api, ApiError, unwrap, type Bucket, type BucketActivityEntry, type BucketUsage } from '../api/client';
 import { useDeletions } from '../deletions/context';
-import { FoldCard } from '../ui/FoldCard';
+import { DropTabs, type DropTab } from '../ui/DropTabs';
 import { formatExactBytes, formatGigabytes, formatTime } from '../ui/format';
 import { useLoad, type Loaded } from '../ui/hooks';
 import { PolicyToolsContext, usePolicyTools } from '../ui/policyHooks';
@@ -15,6 +15,7 @@ import { BucketReplicaSection, BucketReplicationSection } from './BucketReplicat
 import { ActivityLine, AtLeast, PolicySummary } from './BucketsScreen';
 import { BucketPolicySection, SubBucketsSection } from './SubBuckets';
 import { BucketTagsSection, TagRulesSection } from './TagSections';
+import { transformationsTab } from './Transformations';
 
 /** What the API tells of one bucket, as the details of its page show it. */
 export interface BucketFacts {
@@ -80,33 +81,79 @@ function refused(error: unknown): boolean {
 }
 
 /**
- * The details of a bucket at the top of its page: how much it holds, what it
- * keeps besides, when it was made and by whom, its policy and its latest
- * uploads and downloads - as far as the API tells the caller, and in its
- * words. A figure the caller may not see is said to be so, one that is not
- * exact is said to be that: neither is ever shown as 0. Below them, folded
- * until asked for, the bucket's policy, its sub-buckets, its tags, its
- * tag rules, its lifecycle rules, its notification rules, its replication
- * and whether it is a replica. Its name transformations are a card of
- * their own beside it (PLAN BG.1).
+ * The facts as they are shown: a refusal - of the first read or of a read
+ * again (PLAN BI.1) - shows nothing of what was read before: not the
+ * figures, not who made the bucket, its policy or its activity.
  */
+function shownOf(facts: BucketFacts): BucketFacts {
+  return {
+    usage: refused(facts.usage.error) ? { ...facts.usage, data: undefined } : facts.usage,
+    bucket: refused(facts.bucket.error) ? { ...facts.bucket, data: undefined } : facts.bucket,
+  };
+}
+
+/**
+ * The tab of a bucket's details (PLAN BM.1), with how much the bucket holds
+ * beside it while it is closed.
+ */
+export function bucketDetailsTab(bucket: string, facts: BucketFacts): DropTab {
+  return {
+    id: 'details',
+    title: 'Bucket details',
+    what: 'the details of this bucket',
+    summary: <FoldedSummary usage={shownOf(facts).usage} />,
+    children: <BucketDetailsBody bucket={bucket} facts={facts} />,
+  };
+}
+
+interface BucketTabsProps {
+  bucket: string;
+  facts: BucketFacts;
+  /** How many times the bucket was refreshed: its transformations are read again with it (PLAN BI.1). */
+  round?: number;
+}
+
+/**
+ * What the page of a bucket says of it above its objects (PLAN BM.1): its
+ * details and its name transformations as tabs that drop down, both closed
+ * on arrival - what the bucket holds first, its details when asked for
+ * (Albie, 2026-12-12). The transformations are read only once they are
+ * first opened.
+ */
+export function BucketTabs({ bucket, facts, round = 0 }: BucketTabsProps) {
+  return <DropTabs label="About this bucket" tabs={[bucketDetailsTab(bucket, facts), transformationsTab(bucket, round)]} />;
+}
+
 interface BucketDetailsProps {
   bucket: string;
   facts: BucketFacts;
-  /**
-   * Whether the details begin folded, their summary alone shown. The page of
-   * a bucket always opens them folded (Albie, 2026-12-12): what the bucket
-   * holds first, its details when asked for. Nothing of it is remembered.
-   */
+  /** Whether the details begin closed, their summary alone shown. Nothing of it is remembered. */
   startFolded?: boolean;
 }
 
-export function BucketDetails({ bucket: name, facts, startFolded = false }: BucketDetailsProps) {
-  // A refusal - of the first read or of a read again (PLAN BI.1) - shows
-  // nothing of what was read before: not the figures, not who made the
-  // bucket, its policy or its activity.
-  const usage = refused(facts.usage.error) ? { ...facts.usage, data: undefined } : facts.usage;
-  const bucket = refused(facts.bucket.error) ? { ...facts.bucket, data: undefined } : facts.bucket;
+/**
+ * The details of a bucket as a tab of their own (PLAN BM.1), open at first
+ * unless `startFolded`. The page of a bucket shows them in BucketTabs; this
+ * strip of one tab is kept for the tests of the details, which need no
+ * Transformations beside them.
+ */
+export function BucketDetails({ bucket, facts, startFolded = false }: BucketDetailsProps) {
+  return <DropTabs label="About this bucket" tabs={[bucketDetailsTab(bucket, facts)]} startOpen={startFolded ? undefined : 'details'} />;
+}
+
+/**
+ * The details of a bucket: how much it holds, what it keeps besides, when
+ * it was made and by whom, its policy and its latest uploads and downloads
+ * - as far as the API tells the caller, and in its words. A figure the
+ * caller may not see is said to be so, one that is not exact is said to be
+ * that: neither is ever shown as 0. Below them, folded until asked for, the
+ * bucket's policy, its sub-buckets, its tags, its tag rules, its lifecycle
+ * rules, its notification rules, its replication and whether it is a
+ * replica. Its name transformations are a tab of their own beside it
+ * (PLAN BM.1).
+ */
+function BucketDetailsBody({ bucket: name, facts }: { bucket: string; facts: BucketFacts }) {
+  const { usage, bucket } = shownOf(facts);
   const found = bucket.data;
   const details = found?.details;
   const access = details?.access_included === true ? details : undefined;
@@ -124,90 +171,88 @@ export function BucketDetails({ bucket: name, facts, startFolded = false }: Buck
   const policyTools = usePolicyTools(false);
 
   return (
-    <FoldCard title="Bucket details" what="the details of this bucket" summary={<FoldedSummary usage={usage} />} startFolded={startFolded}>
-      <>
-        <StaleNote loaded={usage} what="Could not count again" />
-        <StaleNote loaded={bucket} what="Could not read the bucket's details again" />
-        <dl className="facts bucket-facts">
-          <Fact name="Resource name">
-            <CopyableName value={bucketArn(name)} label="the resource name of the bucket" />
+    <>
+      <StaleNote loaded={usage} what="Could not count again" />
+      <StaleNote loaded={bucket} what="Could not read the bucket's details again" />
+      <dl className="facts bucket-facts">
+        <Fact name="Resource name">
+          <CopyableName value={bucketArn(name)} label="the resource name of the bucket" />
+        </Fact>
+        <Fact name="Objects' resource name">
+          <CopyableName value={`${bucketArn(name)}/*`} label="the resource name of its objects" />
+        </Fact>
+        <Fact name="Objects">
+          <UsageFigure usage={usage} figure={(data) => data.object_count.toLocaleString('en')} />
+        </Fact>
+        <Fact name="Storage used">
+          <UsageFigure
+            usage={usage}
+            figure={(data) => formatGigabytes(data.total_size)}
+            hint={(data) => formatExactBytes(data.total_size)}
+          />
+        </Fact>
+        {exact?.versions === undefined ? null : (
+          <Fact name="Versions">
+            {exact.versions.toLocaleString('en')}{' '}
+            <span className="bucket-facts-note">current and older, delete markers among them</span>
           </Fact>
-          <Fact name="Objects' resource name">
-            <CopyableName value={`${bucketArn(name)}/*`} label="the resource name of its objects" />
+        )}
+        {exact?.stored_bytes === undefined ? null : (
+          <Fact name="All versions">
+            <span title={formatExactBytes(exact.stored_bytes)}>{formatGigabytes(exact.stored_bytes)}</span>
           </Fact>
-          <Fact name="Objects">
-            <UsageFigure usage={usage} figure={(data) => data.object_count.toLocaleString('en')} />
+        )}
+        {exact?.upload_bytes === undefined ? null : (
+          <Fact name="Uploads in progress">
+            <span title={formatExactBytes(exact.upload_bytes)}>{formatGigabytes(exact.upload_bytes)}</span>{' '}
+            <span className="bucket-facts-note">in parts of multipart uploads not completed</span>
           </Fact>
-          <Fact name="Storage used">
-            <UsageFigure
-              usage={usage}
-              figure={(data) => formatGigabytes(data.total_size)}
-              hint={(data) => formatExactBytes(data.total_size)}
-            />
+        )}
+        {usage.data?.quota_bytes === undefined ? null : (
+          <Fact name="Quota">
+            <span title={formatExactBytes(usage.data.quota_bytes)}>{formatGigabytes(usage.data.quota_bytes)}</span>
           </Fact>
-          {exact?.versions === undefined ? null : (
-            <Fact name="Versions">
-              {exact.versions.toLocaleString('en')}{' '}
-              <span className="bucket-facts-note">current and older, delete markers among them</span>
-            </Fact>
-          )}
-          {exact?.stored_bytes === undefined ? null : (
-            <Fact name="All versions">
-              <span title={formatExactBytes(exact.stored_bytes)}>{formatGigabytes(exact.stored_bytes)}</span>
-            </Fact>
-          )}
-          {exact?.upload_bytes === undefined ? null : (
-            <Fact name="Uploads in progress">
-              <span title={formatExactBytes(exact.upload_bytes)}>{formatGigabytes(exact.upload_bytes)}</span>{' '}
-              <span className="bucket-facts-note">in parts of multipart uploads not completed</span>
-            </Fact>
-          )}
-          {usage.data?.quota_bytes === undefined ? null : (
-            <Fact name="Quota">
-              <span title={formatExactBytes(usage.data.quota_bytes)}>{formatGigabytes(usage.data.quota_bytes)}</span>
-            </Fact>
-          )}
-          <Fact name="Created">
-            <CreatedFigure bucket={bucket} />
+        )}
+        <Fact name="Created">
+          <CreatedFigure bucket={bucket} />
+        </Fact>
+        {access === undefined ? null : <Fact name="Created by">{access.created_by ?? 'not recorded'}</Fact>}
+        {policy === undefined ? null : (
+          <Fact name="Policy">
+            <PolicySummary policy={policy.policy} />
           </Fact>
-          {access === undefined ? null : <Fact name="Created by">{access.created_by ?? 'not recorded'}</Fact>}
-          {policy === undefined ? null : (
-            <Fact name="Policy">
-              <PolicySummary policy={policy.policy} />
+        )}
+        {access === undefined ? null : (
+          <>
+            <Fact name="Last upload">
+              <LatestOf entries={access.activity?.uploads} />
             </Fact>
-          )}
-          {access === undefined ? null : (
-            <>
-              <Fact name="Last upload">
-                <LatestOf entries={access.activity?.uploads} />
-              </Fact>
-              <Fact name="Last download">
-                <LatestOf entries={access.activity?.downloads} />
-              </Fact>
-            </>
-          )}
-        </dl>
-        {usage.data !== undefined && !usage.data.exact ? (
-          <p className="form-hint">
-            These figures were counted for this request from the index, not kept as the bucket changed: they are not
-            exact
-            {usage.data.complete ? '' : ', and the count stopped at its bound before it reached the end of the bucket'}.
-          </p>
-        ) : null}
-        {/* One catalogue for every policy of the page, read when one is first touched. */}
-        <PolicyToolsContext.Provider value={policyTools}>
-          <BucketPolicySection bucket={name} />
-          <SubBucketsSection bucket={name} />
-        </PolicyToolsContext.Provider>
-        <BucketLinksSection bucket={name} />
-        <BucketTagsSection bucket={name} />
-        <TagRulesSection bucket={name} />
-        <LifecycleSection bucket={name} />
-        <BucketNotificationsSection bucket={name} />
-        <BucketReplicationSection bucket={name} exact={usage.data?.exact} />
-        <BucketReplicaSection bucket={name} />
-      </>
-    </FoldCard>
+            <Fact name="Last download">
+              <LatestOf entries={access.activity?.downloads} />
+            </Fact>
+          </>
+        )}
+      </dl>
+      {usage.data !== undefined && !usage.data.exact ? (
+        <p className="form-hint">
+          These figures were counted for this request from the index, not kept as the bucket changed: they are not
+          exact
+          {usage.data.complete ? '' : ', and the count stopped at its bound before it reached the end of the bucket'}.
+        </p>
+      ) : null}
+      {/* One catalogue for every policy of the page, read when one is first touched. */}
+      <PolicyToolsContext.Provider value={policyTools}>
+        <BucketPolicySection bucket={name} />
+        <SubBucketsSection bucket={name} />
+      </PolicyToolsContext.Provider>
+      <BucketLinksSection bucket={name} />
+      <BucketTagsSection bucket={name} />
+      <TagRulesSection bucket={name} />
+      <LifecycleSection bucket={name} />
+      <BucketNotificationsSection bucket={name} />
+      <BucketReplicationSection bucket={name} exact={usage.data?.exact} />
+      <BucketReplicaSection bucket={name} />
+    </>
   );
 }
 
@@ -228,7 +273,7 @@ function StaleNote({ loaded, what }: { loaded: Loaded<unknown>; what: string }) 
   );
 }
 
-/** What the heading of folded details still says: how much the bucket holds. */
+/** What is said beside the tab of closed details: how much the bucket holds. */
 function FoldedSummary({ usage }: { usage: Loaded<BucketUsage> }) {
   const data = usage.data;
   if (data === undefined) {

@@ -5,7 +5,16 @@ import { useCatalogue } from '../ui/catalogue';
 import { useLoad } from '../ui/hooks';
 import { refused } from '../ui/sections';
 import { TagRows } from '../ui/TagRows';
-import { MOST_OBJECT_TAGS, suggestionsOf, TAG_RULE, type TagRow, type TagSuggestions } from '../ui/tags';
+import {
+  AUTOMATIC_TAG_KEYS,
+  MOST_UPLOAD_TAGS,
+  suggestionsOf,
+  TAG_RULE,
+  tagsOf,
+  uploadTagsProblem,
+  type TagRow,
+  type TagSuggestions,
+} from '../ui/tags';
 
 interface UploadTagsProps {
   bucket: string;
@@ -29,10 +38,16 @@ interface UploadTagsProps {
  * the keys required; where they cannot be - the caller may not read them, or
  * the request failed - it is said that the server will tell. Either way the
  * server judges every file, and what it refuses is said beside the file.
+ *
+ * CactusFS gives every file three tags of its own (ADR-0054) - the file's
+ * path as far as the browser gives it, the address it came from, and its
+ * kind - so an upload gives at most seven; a key of theirs, or more than
+ * seven, is said at once, in words. Only said: the server refuses them.
  */
 export function UploadTags({ bucket, rows, onRows, active, onRequired, disabled }: UploadTagsProps) {
   const headingId = useId();
   const hintId = useId();
+  const problem = uploadTagsProblem(tagsOf(rows));
   return (
     <section className="upload-tags" aria-labelledby={headingId}>
       <h3 id={headingId} className="upload-tags-heading">
@@ -43,8 +58,17 @@ export function UploadTags({ bucket, rows, onRows, active, onRequired, disabled 
       ) : (
         <TagRows rows={rows} onChange={onRows} label="Tags of the upload" hintId={hintId} disabled={disabled} />
       )}
+      <p className="upload-tags-problem" aria-live="polite">
+        {problem === null ? null : (
+          <span className="text-danger">
+            <i className="bi bi-exclamation-triangle" aria-hidden="true" /> {problem}
+          </span>
+        )}
+      </p>
       <p id={hintId} className="form-hint">
-        Every file of the upload is given these tags, at most {MOST_OBJECT_TAGS}. {TAG_RULE}
+        Every file of the upload is given these tags, at most {MOST_UPLOAD_TAGS}. CactusFS adds{' '}
+        {AUTOMATIC_TAG_KEYS.join(', ')} itself: the file&apos;s path as far as the browser tells it (the name, or the
+        path below a folder you picked), the address the upload came from, and the kind of file. {TAG_RULE}
       </p>
     </section>
   );

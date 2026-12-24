@@ -69,14 +69,19 @@ func ValidateTagValue(value string) error {
 // the Amazon S3 reference lists them.
 func tagText(s string) bool {
 	for _, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsSpace(r) && !strings.ContainsRune("+-=._:/@", r) {
-			return false
-		}
-		if unicode.IsControl(r) {
+		if !tagRune(r) {
 			return false
 		}
 	}
 	return true
+}
+
+// tagRune reports whether a tag may hold r.
+func tagRune(r rune) bool {
+	if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsSpace(r) && !strings.ContainsRune("+-=._:/@", r) {
+		return false
+	}
+	return !unicode.IsControl(r)
 }
 
 // NormalizeTags returns the tags with every key and value in lower case. Two

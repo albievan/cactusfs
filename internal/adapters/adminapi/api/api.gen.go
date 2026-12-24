@@ -644,14 +644,19 @@ func (e ObjectMetadataReplicationStatus) Valid() bool {
 
 // Defines values for PreviewKind.
 const (
+	Avif PreviewKind = "avif"
+	Bmp  PreviewKind = "bmp"
 	Csv  PreviewKind = "csv"
 	Docx PreviewKind = "docx"
 	Gif  PreviewKind = "gif"
+	Heic PreviewKind = "heic"
+	Ico  PreviewKind = "ico"
 	Jpeg PreviewKind = "jpeg"
 	Json PreviewKind = "json"
 	Pdf  PreviewKind = "pdf"
 	Png  PreviewKind = "png"
 	Text PreviewKind = "text"
+	Tiff PreviewKind = "tiff"
 	Webp PreviewKind = "webp"
 	Xlsx PreviewKind = "xlsx"
 )
@@ -659,11 +664,19 @@ const (
 // Valid indicates whether the value is a known member of the PreviewKind enum.
 func (e PreviewKind) Valid() bool {
 	switch e {
+	case Avif:
+		return true
+	case Bmp:
+		return true
 	case Csv:
 		return true
 	case Docx:
 		return true
 	case Gif:
+		return true
+	case Heic:
+		return true
+	case Ico:
 		return true
 	case Jpeg:
 		return true
@@ -674,6 +687,8 @@ func (e PreviewKind) Valid() bool {
 	case Png:
 		return true
 	case Text:
+		return true
+	case Tiff:
 		return true
 	case Webp:
 		return true
@@ -4424,6 +4439,13 @@ type PutObjectParams struct {
 	// once.
 	XCactusFSContentLength *int64 `json:"X-CactusFS-Content-Length,omitempty"`
 
+	// XCactusFSOriginalPath The path of the file being uploaded, as its client knows it, percent-encoded UTF-8 (JavaScript's
+	// `encodeURIComponent`): at most 4096 bytes once decoded. It becomes the automatic tag
+	// `original_filepath` (ADR-0054). A header that does not decode, decodes to more than 4096 bytes or is
+	// not UTF-8 is refused with 400 `InvalidArgument`. Empty or left out, there is no such tag. With
+	// `Idempotency-Key`, it is part of what makes two uploads the same upload. Given at most once.
+	XCactusFSOriginalPath *string `json:"X-CactusFS-Original-Path,omitempty"`
+
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 
@@ -7116,6 +7138,25 @@ func (siw *ServerInterfaceWrapper) PutObject(w http.ResponseWriter, r *http.Requ
 		}
 
 		params.XCactusFSContentLength = &XCactusFSContentLength
+
+	}
+
+	// ------------- Optional header parameter "X-CactusFS-Original-Path" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CactusFS-Original-Path")]; found {
+		var XCactusFSOriginalPath string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CactusFS-Original-Path", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CactusFS-Original-Path", valueList[0], &XCactusFSOriginalPath, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CactusFS-Original-Path", Err: err})
+			return
+		}
+
+		params.XCactusFSOriginalPath = &XCactusFSOriginalPath
 
 	}
 
@@ -15124,6 +15165,7 @@ type PreviewObject200ResponseHeaders struct {
 	ContentSecurityPolicy     string
 	CrossOriginResourcePolicy string
 	ETag                      string
+	XCactusFSPreviewConverted *string
 	XCactusFSPreviewKind      PreviewKind
 	XCactusFSPreviewTruncated bool
 }
@@ -15144,6 +15186,9 @@ func (response PreviewObject200ApplicationoctetStreamResponse) VisitPreviewObjec
 	w.Header().Set("Content-Security-Policy", fmt.Sprint(response.Headers.ContentSecurityPolicy))
 	w.Header().Set("Cross-Origin-Resource-Policy", fmt.Sprint(response.Headers.CrossOriginResourcePolicy))
 	w.Header().Set("ETag", fmt.Sprint(response.Headers.ETag))
+	if response.Headers.XCactusFSPreviewConverted != nil {
+		w.Header().Set("X-CactusFS-Preview-Converted", fmt.Sprint(*response.Headers.XCactusFSPreviewConverted))
+	}
 	w.Header().Set("X-CactusFS-Preview-Kind", fmt.Sprint(response.Headers.XCactusFSPreviewKind))
 	w.Header().Set("X-CactusFS-Preview-Truncated", fmt.Sprint(response.Headers.XCactusFSPreviewTruncated))
 	w.WriteHeader(200)

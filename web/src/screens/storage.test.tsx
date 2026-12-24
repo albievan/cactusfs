@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { App } from '../App';
 import { DeletionsProvider } from '../deletions/DeletionsProvider';
-import { fakeApi, json, noContent, problem, refusal, serverDeletions, signedIn, type Call, type FakeApi, type Handler } from '../test/fakeApi';
+import { fakeApi, holdRequests, json, noContent, problem, refusal, serverDeletions, signedIn, type Call, type FakeApi, type Handler } from '../test/fakeApi';
+import { MOST_ROWS_SORTED } from '../ui/objectSort';
 import { ROWS_KEY } from '../ui/objectPages';
 import { UploadsProvider } from '../uploads/UploadsProvider';
 import { BucketsScreen } from './BucketsScreen';
@@ -2629,8 +2630,8 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
     });
     expect(refresh.getAttribute('aria-busy')).toBe('false');
     expect(screen.getByText(/4,321 objects .*from before: could not count again/)).toBeDefined();
-    const region = screen.getByRole('region', { name: /^Bucket details/ });
-    fireEvent.click(within(region).getByTitle('Show the details of this bucket'));
+    fireEvent.click(screen.getByTitle('Show the details of this bucket'));
+    const region = screen.getByRole('region', { name: 'Bucket details' });
     expect(within(region).getByRole('alert').textContent).toMatch(/Could not count again: .*The count failed\..*from before/);
   });
 
@@ -3164,7 +3165,8 @@ describe('the sub-buckets of a level in the object browser (PLAN AO.1)', () => {
   /** Unfolds the sub-buckets of Bucket details, folded on arrival. */
   async function unfoldSubBuckets() {
     fireEvent.click(screen.getByRole('button', { name: /^Bucket details/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Sub-buckets' }));
+    // Within the details: the heading of the grid's Sub-buckets column is a button too (PLAN BM.3).
+    fireEvent.click(await within(screen.getByRole('region', { name: 'Bucket details' })).findByRole('button', { name: 'Sub-buckets' }));
   }
 
   it('takes away the row of a sub-bucket deleted in Bucket details › Sub-buckets', async () => {
@@ -3777,5 +3779,320 @@ describe('an object a search result opens, with its details shown (PLAN BB.4)', 
     window.location.hash = '#/buckets/photos?prefix=docs%2F&open=docs%2Fx.txt';
     renderObjects(<Screens />);
     expect(await screen.findByRole('region', { name: 'Details of docs/x.txt' })).toBeDefined();
+  });
+});
+
+describe('sorting the object browser by a column (PLAN BM.3)', () => {
+  const listingOf = (objects: ReturnType<typeof object>[], commonPrefixes: string[] = []) =>
+    json(200, { objects, common_prefixes: commonPrefixes, truncated: false, access_included: false });
+  const sub = (path: string) => ({ name: path.split('/').at(-1) ?? path, path, created_at: CREATED });
+  /** The button of a heading, found by the DOM: a page may hold many rows. */
+  const heading = (label: string): HTMLButtonElement => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('thead button.grid-sort')].find(
+      (one) => one.textContent?.trim() === label,
+    );
+    if (button === undefined) {
+      throw new Error(`no heading ${label}`);
+    }
+    return button;
+  };
+  /** The aria-sort of every heading that has one, by its words. */
+  const sortedHeadings = () =>
+    [...document.querySelectorAll('thead th[aria-sort]')].map((th) => `${th.textContent?.trim() ?? ''} ${th.getAttribute('aria-sort') ?? ''}`);
+  /** What is read out of the sort. */
+  const announced = () => document.querySelector('p.visually-hidden[aria-live="polite"]')?.textContent;
+  const reads = (api: FakeApi) => api.callsTo('GET', '/buckets/photos/objects');
+
+  it('offers a button in every heading but Select and Actions', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(3),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    const table = screen.getByRole('table');
+    const buttons = [...table.querySelectorAll('thead button')].map((button) => button.textContent?.trim());
+    expect(buttons).toEqual(['Name', 'Size', 'Last modified', 'Objects', 'Sub-buckets']);
+    expect(heading('Size').getAttribute('title')).toBe('Sort by Size, ascending');
+    // The columns keep their names.
+    expect(within(table).getByRole('columnheader', { name: 'Name' })).toBeDefined();
+    expect(sortedHeadings()).toEqual([]);
+  });
+
+  it('reads the whole level of 2 500 objects across 3 pages, then sorts it, and gives the listing order back on the third press', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(2500),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    expect(reads(api)).toHaveLength(1);
+    // The second page of rows is shown: a sort goes back to the first.
+    fireEvent.click(pagerButton('Next page'));
+    expect(shownKeys()[0]).toBe('k00100');
+
+    fireEvent.click(heading('Name'));
+    // While the level is read: said, with Stop, and not yet shown as sorted.
+    expect(document.querySelector('.sort-progress')?.textContent).toMatch(/Reading every row of this level to sort by Name: [\d,]+ read so far, at most 50,000\./);
+    expect(announced()).toBe('Reading every row of this level to sort by Name.');
+    await waitFor(() => {
+      expect(sortedHeadings()).toEqual(['Name ascending']);
+    });
+    expect(reads(api).map((call) => call.query.get('continuation_token'))).toEqual([null, keyOf(999), keyOf(1999)]);
+    expect(document.querySelector('.sort-progress')).toBeNull();
+    expect(announced()).toBe('Sorted by Name, ascending.');
+    expect(shownKeys()[0]).toBe('k00000');
+    expect(pagerSays()).toBe('Page 1 of 25');
+    expect(heading('Name').getAttribute('title')).toBe('Sort by Name, descending');
+
+    fireEvent.click(heading('Name'));
+    expect(sortedHeadings()).toEqual(['Name descending']);
+    expect(shownKeys().slice(0, 3)).toEqual(['k02499', 'k02498', 'k02497']);
+    fireEvent.click(pagerButton('Last page'));
+    expect(shownKeys().at(-1)).toBe('k00000');
+    // Nothing more was read for it.
+    expect(reads(api)).toHaveLength(3);
+
+    fireEvent.click(heading('Name'));
+    expect(sortedHeadings()).toEqual([]);
+    expect(pagerSays()).toBe('Page 1 of 25');
+    expect(shownKeys()[0]).toBe('k00000');
+    expect(heading('Name').getAttribute('title')).toBe('Sort by Name, ascending');
+  });
+
+  it('sorts by size, ties in the listing order, and keeps sub-buckets and folders above the objects', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () =>
+        listingOf([object('a.txt', 5), object('b.txt', 50), object('c.txt', 5), object('d.txt', 7)], ['dir/', 'videos/']),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [sub('videos')] }),
+      'POST /buckets/photos/counts': () => json(200, { counts: [] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select a.txt');
+    const order = () =>
+      [...document.querySelectorAll('tbody input[type="checkbox"]')].map((box) => box.getAttribute('aria-label'));
+    fireEvent.click(heading('Size'));
+    fireEvent.click(heading('Size'));
+    await waitFor(() => {
+      expect(sortedHeadings()).toEqual(['Size descending']);
+    });
+    expect(order()).toEqual(['Select sub-bucket videos', 'Select folder dir', 'Select b.txt', 'Select d.txt', 'Select a.txt', 'Select c.txt']);
+  });
+
+  it('reads the counts of every sub-bucket and folder in batches to sort by Objects, "N+" after N', async () => {
+    const folders = Array.from({ length: 1200 }, (_, i) => `f${String(i).padStart(4, '0')}/`);
+    const askedCounts: string[][] = [];
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('a.txt')], folders),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+      'POST /buckets/photos/counts': (call: Call) => {
+        const { prefixes } = JSON.parse(call.body) as { prefixes: string[] };
+        askedCounts.push(prefixes);
+        return json(200, {
+          counts: prefixes.map((prefix) => {
+            const i = folders.indexOf(prefix);
+            // f0007 and f0008 both hold 2000; f0008 could not count to the end.
+            const objects = i === 7 || i === 8 ? 2000 : i < 0 ? 0 : i % 50;
+            return { prefix, objects, sub_buckets: 0, complete: i !== 8 };
+          }),
+        });
+      },
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    // The folders fill the first pages: the object is on the last.
+    await screen.findByLabelText('Select folder f0000');
+    await waitFor(() => {
+      expect(askedCounts.length).toBeGreaterThan(0);
+    });
+    const before = askedCounts.length;
+
+    fireEvent.click(heading('Objects'));
+    fireEvent.click(heading('Objects'));
+    await waitFor(() => {
+      expect(sortedHeadings()).toEqual(['Objects descending']);
+    });
+    // The page's 100 are asked on their own; the sort asks for all 1 200 in batches.
+    const forTheSort = askedCounts.slice(before).filter((batch) => batch.length >= 200);
+    expect(forTheSort.map((batch) => batch.length)).toEqual([1000, 200]);
+    const first = [...document.querySelectorAll('tbody input[aria-label^="Select folder"]')]
+      .slice(0, 3)
+      .map((box) => box.getAttribute('aria-label'));
+    expect(first).toEqual(['Select folder f0008', 'Select folder f0007', 'Select folder f0049']);
+    const row = screen.getByLabelText('Select folder f0008').closest('tr') as HTMLTableRowElement;
+    expect(row.querySelector('td[data-label="Objects"]')?.textContent).toBe('2,000+');
+  });
+
+  it('stops reading when Stop is pressed, and keeps the listing order', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(2500),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+    });
+    let held = 0;
+    holdRequests('/buckets/photos/objects', (release) => {
+      held += 1;
+      if (held === 1) {
+        release();
+      }
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    fireEvent.click(heading('Size'));
+    await waitFor(() => {
+      expect(held).toBe(2);
+    });
+    fireEvent.click(within(document.querySelector('.sort-progress') as HTMLElement).getByRole('button', { name: 'Stop' }));
+    expect(document.querySelector('.sort-progress')).toBeNull();
+    expect(screen.getByText("Sorting stopped: the rows keep the listing's order.", { selector: 'p.list-stale' })).toBeDefined();
+    expect(announced()).toBe("Sorting stopped: the rows keep the listing's order.");
+    expect(sortedHeadings()).toEqual([]);
+    expect(shownKeys()[0]).toBe('k00000');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(held).toBe(2);
+    expect(reads(api)).toHaveLength(1);
+  });
+
+  it('says why a level of more than 50 000 rows is not sorted, and reads no further', async () => {
+    const api = fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(MOST_ROWS_SORTED + 1500),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    fireEvent.click(heading('Name'));
+    expect(
+      await screen.findByText(
+        "This level has more than 50,000 rows: it is not sorted, and keeps the listing's order. A search narrows it.",
+        { selector: 'p.list-stale' },
+        { timeout: 20_000 },
+      ),
+    ).toBeDefined();
+    expect(sortedHeadings()).toEqual([]);
+    // 51 pages: 51 000 rows, one page past the bound; not the last.
+    expect(reads(api)).toHaveLength(51);
+    expect(shownKeys()[0]).toBe('k00000');
+  }, 30_000);
+
+  it('turns to the page of the object the address names, and sorts that level from the first page after', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(2500),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+      'GET /buckets/photos/object/metadata': (call) => json(200, metadataOf(call.query.get('key') ?? '')),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" open="k01234" />);
+    expect(await screen.findByRole('region', { name: 'Details of k01234' })).toBeDefined();
+    expect(shownKeys()[0]).toBe('k01200');
+    fireEvent.click(heading('Name'));
+    fireEvent.click(heading('Name'));
+    await waitFor(() => {
+      expect(sortedHeadings()).toEqual(['Name descending']);
+    });
+    expect(pagerSays()).toBe('Page 1 of 25');
+    expect(shownKeys()[0]).toBe('k02499');
+  });
+
+  it('sorts a search only once it is complete in one page', async () => {
+    let complete = false;
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('z.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+      'GET /search': () =>
+        json(200, {
+          results: [
+            { kind: 'object', bucket: 'photos', key: 'b.txt', size: 1, etag: '"e"', last_modified: CREATED },
+            { kind: 'object', bucket: 'photos', key: 'a.txt', size: 2, etag: '"e"', last_modified: CREATED },
+          ],
+          complete,
+          examined: 2,
+          match: 'substring',
+          ...(complete ? {} : { next_continuation: 'more' }),
+        }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select z.txt');
+    const order = () => [...document.querySelectorAll('tbody input[type="checkbox"]')].map((box) => box.getAttribute('aria-label'));
+    const search = () => {
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'txt' } });
+      fireEvent.submit(screen.getByRole('search'));
+    };
+    search();
+    await screen.findByLabelText('Select b.txt');
+    fireEvent.click(heading('Name'));
+    expect(screen.getByText(/A search is sorted only once it is complete in one page/)).toBeDefined();
+    expect(sortedHeadings()).toEqual([]);
+    expect(order()).toEqual(['Select b.txt', 'Select a.txt']);
+
+    complete = true;
+    search();
+    await waitFor(() => {
+      expect(sortedHeadings()).toEqual(['Name ascending']);
+    });
+    expect(order()).toEqual(['Select a.txt', 'Select b.txt']);
+  });
+
+  it('sorts a result of a search that says no size after those that do, both ways', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': () => listingOf([object('z.txt')]),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+      'GET /search': () =>
+        json(200, {
+          results: [
+            { kind: 'object', bucket: 'photos', key: 'none.txt', etag: '"e"', last_modified: CREATED },
+            { kind: 'object', bucket: 'photos', key: 'big.txt', size: 9, etag: '"e"', last_modified: CREATED },
+            { kind: 'object', bucket: 'photos', key: 'small.txt', size: 1, etag: '"e"', last_modified: CREATED },
+          ],
+          complete: true,
+          examined: 3,
+          match: 'substring',
+        }),
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select z.txt');
+    const order = () => [...document.querySelectorAll('tbody input[type="checkbox"]')].map((box) => box.getAttribute('aria-label'));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'txt' } });
+    fireEvent.submit(screen.getByRole('search'));
+    await screen.findByLabelText('Select none.txt');
+    fireEvent.click(heading('Size'));
+    await waitFor(() => {
+      expect(sortedHeadings()).toEqual(['Size ascending']);
+    });
+    expect(order()).toEqual(['Select small.txt', 'Select big.txt', 'Select none.txt']);
+    fireEvent.click(heading('Size'));
+    expect(order()).toEqual(['Select big.txt', 'Select small.txt', 'Select none.txt']);
+  });
+
+  it('lands the sort on the first page with nothing ticked, though a page was turned and a row ticked while the level was read', async () => {
+    fakeApi({
+      'GET /buckets/photos/objects': pagedObjects(2500),
+      'GET /buckets/photos/subbucket-pages': () => json(200, { items: [] }),
+    });
+    const held: (() => void)[] = [];
+    holdRequests('/buckets/photos/objects', (release) => {
+      if (held.length === 0) {
+        release();
+      }
+      held.push(release);
+    });
+    renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
+    await screen.findByLabelText('Select k00000');
+    fireEvent.click(heading('Name'));
+    await waitFor(() => {
+      expect(held).toHaveLength(2);
+    });
+    // While the second page of the listing is held: page 2, a row ticked.
+    fireEvent.click(pagerButton('Next page'));
+    expect(shownKeys()[0]).toBe('k00100');
+    fireEvent.click(screen.getByLabelText('Select k00100'));
+    expect((screen.getByLabelText('Select k00100') as HTMLInputElement).checked).toBe(true);
+    held[1]?.();
+    await waitFor(() => {
+      expect(held).toHaveLength(3);
+    });
+    held[2]?.();
+    await waitFor(() => {
+      expect(sortedHeadings()).toEqual(['Name ascending']);
+    });
+    expect(pagerSays()).toBe('Page 1 of 25');
+    expect(shownKeys()[0]).toBe('k00000');
+    expect([...document.querySelectorAll<HTMLInputElement>('tbody input[type="checkbox"]')].some((box) => box.checked)).toBe(false);
   });
 });

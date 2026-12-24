@@ -437,3 +437,14 @@ Defaults are applied until answered.
 
 Ruled on 2026-10-12 and now in the text above: a webhook's 401 and 403 are the class
 `auth`, tried again with the target stalled, and not `rejected`.
+
+## Amended by ADR-0056 and ADR-0057 (proposed 2026-12-24)
+
+Both proposed, released together at entry schema 18. ADR-0056 (PLAN Goal BN) adds the test
+of a defined webhook or NATS target (`POST /targets/{name}/test`, `admin:TestTarget`, run
+on the leader, a message `cactusfs.target.test.v1`; the answer a class, the error's words
+in the log as above) and judges delivery by key as well as bucket (`AdmitsKey`, a target
+scoped to sub-buckets). ADR-0057 (PLAN Goal BO) records each notification delivered or
+refused in the audit trail (origin of the endpoint only, never its path), and `Failed` and
+`Stalled` of a target, bounded; the export of the trail to a target with `audit: true` is
+not recorded per record. Nothing else of this ADR changes.

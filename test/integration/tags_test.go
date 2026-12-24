@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/test/clustertest"
 )
 
@@ -66,6 +67,24 @@ func tagsAre(ctx context.Context, client *s3.Client, what, key string, want map[
 	}
 	if got := tagsOf(out.TagSet); len(out.TagSet) != len(want) || !maps.Equal(got, want) {
 		return fmt.Errorf("%w: GetObjectTagging %s/%s (%s) = %v, want %v", errWrongAnswer, tagBucket, key, what, got, want)
+	}
+	return nil
+}
+
+// ownTagsAre is tagsAre of an upload through the management API: its tags
+// but the automatic ones (ADR-0054) are want, and it has a filetype.
+func ownTagsAre(ctx context.Context, client *s3.Client, what, key string, want map[string]string) error {
+	out, err := client.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(tagBucket), Key: aws.String(key)})
+	if err != nil {
+		return fmt.Errorf("GetObjectTagging %s/%s (%s): %w", tagBucket, key, what, err)
+	}
+	got := tagsOf(out.TagSet)
+	if _, typed := got[object.TagFileType]; !typed {
+		return fmt.Errorf("%w: GetObjectTagging %s/%s (%s) = %v, without a filetype", errWrongAnswer, tagBucket, key, what, got)
+	}
+	maps.DeleteFunc(got, func(key, _ string) bool { return object.IsAutomaticTag(key) })
+	if !maps.Equal(got, want) {
+		return fmt.Errorf("%w: GetObjectTagging %s/%s (%s) = %v, want %v beside the automatic tags", errWrongAnswer, tagBucket, key, what, got, want)
 	}
 	return nil
 }
@@ -248,7 +267,9 @@ func tagRuleAnswers(ctx context.Context, c *clustertest.Cluster, id string, root
 	case status != http.StatusOK:
 		errs = append(errs, fmt.Errorf("upload %s/%s with Stage=Final through %s = %d %s", tagBucket, staged, id, status, body))
 	default:
-		errs = append(errs, tagsAre(ctx, client, "upload through the management API with Stage=Final through "+id, staged, map[string]string{"stage": "final"}))
+		// Beside the automatic tags the store gives every upload of the
+		// management API (ADR-0054).
+		errs = append(errs, ownTagsAre(ctx, client, "upload through the management API with Stage=Final through "+id, staged, map[string]string{"stage": "final"}))
 	}
 
 	// A multipart upload is held to the rules at its creation, and keeps

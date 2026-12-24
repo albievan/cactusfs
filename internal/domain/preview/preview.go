@@ -6,8 +6,10 @@
 // and SVG, HTML, XML and script never are, whatever they claim to be.
 //
 // It decides only. The bytes it is shown are not changed, and nothing of an
-// object is ever rendered on the server: the console draws what the gateway
-// hands it as an attachment.
+// object is rendered on the server but a TIFF, which no browser but Safari
+// draws: it is converted to a PNG behind a port (ADR-0055), once its kind
+// and bounds are decided here. The console draws what the gateway hands it
+// as an attachment.
 package preview
 
 import (
@@ -47,20 +49,41 @@ const (
 	KindCSV Kind = "csv"
 	// KindJSON is JSON in UTF-8.
 	KindJSON Kind = "json"
+	// KindBMP is a Windows bitmap (ADR-0028, amended 2026-12-24).
+	KindBMP Kind = "bmp"
+	// KindICO is a Windows icon: one or more images, PNG or bitmap.
+	KindICO Kind = "ico"
+	// KindAVIF is an AV1 image in an ISO base media file.
+	KindAVIF Kind = "avif"
+	// KindHEIC is an HEVC image in an ISO base media file, which only a
+	// browser that draws it (Safari) shows.
+	KindHEIC Kind = "heic"
+	// KindTIFF is a TIFF image, converted to a PNG on the server to be
+	// shown (ADR-0055).
+	KindTIFF Kind = "tiff"
 )
 
 // Kinds returns every kind, in the order of the list above.
 func Kinds() []Kind {
-	return []Kind{KindPNG, KindJPEG, KindGIF, KindWebP, KindPDF, KindDOCX, KindXLSX, KindText, KindCSV, KindJSON}
+	return []Kind{
+		KindPNG, KindJPEG, KindGIF, KindWebP, KindPDF, KindDOCX, KindXLSX, KindText, KindCSV, KindJSON,
+		KindBMP, KindICO, KindAVIF, KindHEIC, KindTIFF,
+	}
 }
 
 // Image reports whether the kind is an image, whose size ImageBounds checks.
 func (k Kind) Image() bool {
 	switch k {
-	case KindPNG, KindJPEG, KindGIF, KindWebP:
+	case KindPNG, KindJPEG, KindGIF, KindWebP, KindBMP, KindICO, KindAVIF, KindHEIC, KindTIFF:
 		return true
 	}
 	return false
+}
+
+// Converted reports whether the kind is converted on the server before it
+// is shown (ADR-0055): a TIFF, sent as a PNG of its first image.
+func (k Kind) Converted() bool {
+	return k == KindTIFF
 }
 
 // Textual reports whether the kind is text, of which a preview shows the
@@ -87,6 +110,16 @@ const (
 	MaxImageSide = 16384
 	// MaxImagePixels is the most pixels an image previewed may have.
 	MaxImagePixels = 40_000_000
+	// MaxConvertedPixels is the most pixels an image converted on the
+	// server may have (ADR-0055): its pixels are held in the gateway's
+	// memory, not the viewer's.
+	MaxConvertedPixels = 25_000_000
+	// MaxConvertedSize is the largest object converted on the server,
+	// whatever the deployment's preview-max-size (ADR-0055).
+	MaxConvertedSize = 64 << 20
+	// PDFHeaderWindow is how far into a PDF stored as one its signature may
+	// stand, as readers accept (ADR-0028, amended 2026-12-24).
+	PDFHeaderWindow = 1024
 )
 
 // kindOf names the kind a stored type names. A type that is not here names
@@ -95,13 +128,23 @@ func kindOf(mediaType string) (Kind, bool) {
 	switch mediaType {
 	case "image/png":
 		return KindPNG, true
-	case "image/jpeg", "image/jpg":
+	case "image/jpeg", "image/jpg", "image/pjpeg":
 		return KindJPEG, true
 	case "image/gif":
 		return KindGIF, true
 	case "image/webp":
 		return KindWebP, true
-	case "application/pdf":
+	case "image/bmp", "image/x-ms-bmp":
+		return KindBMP, true
+	case "image/x-icon", "image/vnd.microsoft.icon":
+		return KindICO, true
+	case "image/avif":
+		return KindAVIF, true
+	case "image/heic", "image/heif":
+		return KindHEIC, true
+	case "image/tiff":
+		return KindTIFF, true
+	case "application/pdf", "application/x-pdf":
 		return KindPDF, true
 	case "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
 		return KindDOCX, true
@@ -127,11 +170,33 @@ const (
 	signatureWebP = "WEBP"
 	signaturePDF  = "%PDF-"
 	signatureZip  = "PK\x03\x04"
+	signatureBMP  = "BM"
+	signatureICO  = "\x00\x00\x01\x00"
+	signatureTIFI = "II*\x00"
+	signatureTIFM = "MM\x00*"
 )
+
+// untyped reports whether a media type leaves the kind to the bytes: none,
+// or a type that says only that the object is bytes.
+func untyped(mediaType string) bool {
+	return mediaType == "" || mediaType == "application/octet-stream" || mediaType == "binary/octet-stream"
+}
 
 // has reports whether b begins with prefix.
 func has(b []byte, prefix string) bool {
 	return len(b) >= len(prefix) && string(b[:len(prefix)]) == prefix
+}
+
+// Signature names the kind whose signature head begins with, or "" for
+// none, from the bytes alone: an image or a PDF. A zip names no kind of its
+// own, nor does text: what they hold is for a stored type to say. The
+// package filetype reads it (ADR-0054); a preview is still decided by
+// Classify only.
+func Signature(head []byte) Kind {
+	if len(head) > HeadSize {
+		head = head[:HeadSize]
+	}
+	return signature(head)
 }
 
 // signature names the kind whose signature head begins with, or "" for
@@ -149,8 +214,14 @@ func signature(head []byte) Kind {
 		return KindWebP
 	case has(head, signaturePDF):
 		return KindPDF
+	case has(head, signatureTIFI), has(head, signatureTIFM):
+		return KindTIFF
+	case isBMP(head):
+		return KindBMP
+	case isICO(head):
+		return KindICO
 	}
-	return ""
+	return isoBMFFKind(head)
 }
 
 // MediaType returns a stored type as Classify reads it: without its
@@ -163,9 +234,12 @@ func MediaType(storedType string) string {
 // Classify decides what an object is shown as, from the type it was stored
 // with and its first bytes (at most HeadSize of them are looked at). The
 // stored type must name a kind and the bytes must carry that kind's
-// signature: an image, a PDF, or - for DOCX and XLSX - a zip. A stored type
-// of application/octet-stream, or none, lets the bytes decide, and then
-// only for images and PDF. The text kinds need their type to be stored, and
+// signature: an image, a PDF, or - for DOCX and XLSX - a zip. A PDF
+// stored as one may have its signature within the first PDFHeaderWindow
+// bytes, with no markup before it. A stored type of
+// application/octet-stream or binary/octet-stream, or none, lets the bytes
+// decide, and then only for images and PDF, whose signature must then open
+// them. The text kinds need their type to be stored, and
 // bytes that are UTF-8, hold no NUL and carry no binary signature.
 //
 // Anything else wraps domain.ErrNotPreviewable.
@@ -175,7 +249,7 @@ func Classify(storedType string, head []byte) (Kind, error) {
 	}
 	mediaType := MediaType(storedType)
 	found := signature(head)
-	if mediaType == "" || mediaType == "application/octet-stream" {
+	if untyped(mediaType) {
 		if found == "" {
 			return "", fmt.Errorf("%w: its type is not stored and its bytes are of no kind a preview has", domain.ErrNotPreviewable)
 		}
@@ -197,10 +271,22 @@ func Classify(storedType string, head []byte) (Kind, error) {
 		if bytes.IndexByte(head, 0) >= 0 || !validUTF8(head) {
 			return "", fmt.Errorf("%w: its type says text and its bytes are not UTF-8 text", domain.ErrNotPreviewable)
 		}
+	case kind == KindPDF && found == "" && pdfWithin(head):
+		// A PDF stored as one, its signature a little way in.
 	case found != kind:
 		return "", fmt.Errorf("%w: its bytes are not of the kind its type says", domain.ErrNotPreviewable)
 	}
 	return kind, nil
+}
+
+// pdfWithin reports whether the signature of a PDF stands within the first
+// PDFHeaderWindow bytes, as readers accept, with no markup before it: what
+// comes first may be a printer's job header or a few bytes of a transfer,
+// never a page of HTML with a PDF after it.
+func pdfWithin(head []byte) bool {
+	window := head[:min(len(head), PDFHeaderWindow)]
+	at := bytes.Index(window, []byte(signaturePDF))
+	return at > 0 && bytes.IndexByte(window[:at], '<') < 0
 }
 
 // validUTF8 reports whether head is UTF-8, but for the last character,
@@ -227,8 +313,10 @@ type Bounds struct {
 // ImageBounds reads the size of an image of the kind given from its first
 // bytes (at most BoundsHeadSize of them are looked at), and refuses one
 // that is larger on a side than MaxImageSide or of more pixels than
-// MaxImagePixels: the console would have the browser decode it, and a few
-// bytes of a file can claim billions of pixels.
+// MaxImagePixels - a TIFF, which the gateway converts, more than
+// MaxConvertedPixels - since the console would have the browser decode it,
+// and a few bytes of a file can claim billions of pixels. Every image of an
+// ICO is judged, and the largest extent of an AVIF or HEIC.
 //
 // An image that is larger wraps domain.ErrPreviewTooLarge. One whose size
 // cannot be read - not within the bytes looked at, or of no pixels - wraps
@@ -253,15 +341,30 @@ func ImageBounds(kind Kind, head []byte) (Bounds, error) {
 		}
 	case KindWebP:
 		b, ok = webpBounds(head)
+	case KindBMP:
+		b, ok = bmpBounds(head)
+	case KindICO:
+		return icoBounds(head)
+	case KindAVIF, KindHEIC:
+		b, ok = isoBMFFBounds(kind, head)
+	case KindTIFF:
+		return tiffBounds(head)
 	default:
 		return Bounds{}, fmt.Errorf("%w: %q is no image", domain.ErrNotPreviewable, kind)
 	}
+	return withinBounds(b, ok, len(head), MaxImagePixels)
+}
+
+// withinBounds judges a size read from the first n bytes of an image: one
+// not read, or of no pixels, wraps domain.ErrNotPreviewable; one larger on
+// a side than MaxImageSide or of more pixels than most, ErrPreviewTooLarge.
+func withinBounds(b Bounds, ok bool, n int, most uint64) (Bounds, error) {
 	if !ok || b.Width == 0 || b.Height == 0 {
-		return Bounds{}, fmt.Errorf("%w: the size of the image cannot be read from its first %d bytes", domain.ErrNotPreviewable, len(head))
+		return Bounds{}, fmt.Errorf("%w: the size of the image cannot be read from its first %d bytes", domain.ErrNotPreviewable, n)
 	}
-	if b.Width > MaxImageSide || b.Height > MaxImageSide || uint64(b.Width)*uint64(b.Height) > MaxImagePixels {
+	if b.Width > MaxImageSide || b.Height > MaxImageSide || uint64(b.Width)*uint64(b.Height) > most {
 		return b, fmt.Errorf("%w: the image is %d × %d pixels; a preview has at most %d on a side and %d in all",
-			domain.ErrPreviewTooLarge, b.Width, b.Height, MaxImageSide, MaxImagePixels)
+			domain.ErrPreviewTooLarge, b.Width, b.Height, MaxImageSide, most)
 	}
 	return b, nil
 }

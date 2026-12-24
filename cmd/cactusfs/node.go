@@ -21,6 +21,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/egress"
 	"github.com/albievan/cactusfs/internal/adapters/erasurecodec"
 	"github.com/albievan/cactusfs/internal/adapters/events/inproc"
+	"github.com/albievan/cactusfs/internal/adapters/imageconv"
 	"github.com/albievan/cactusfs/internal/adapters/kms/local"
 	"github.com/albievan/cactusfs/internal/adapters/kms/vault"
 	"github.com/albievan/cactusfs/internal/adapters/mail/smtp"
@@ -379,6 +380,9 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Authz: n.authorizer, Clock: n.clock, Entropy: rand.Reader, Logger: logger,
 		Auditor: n.auditor, Access: n.access, AccessStore: accessStore,
 		PreviewMaxSize: int64(cfg.PreviewMaxSizeMiB) << 20, Governor: n.governor, UploadLimits: uploadLimits,
+		// A TIFF is converted into a PNG for a preview, one at a time on a
+		// node (ADR-0055).
+		ImageConverter: n.telemetry.InstrumentImageConverter(imageconv.New(logger)),
 	})
 	if err != nil {
 		return err

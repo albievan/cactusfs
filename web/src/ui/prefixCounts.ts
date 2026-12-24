@@ -74,6 +74,22 @@ export interface PrefixCounts {
   counts: ReadonlyMap<string, PrefixCount> | undefined;
   /** Asks for them again: after something was stored or deleted. */
   reload: () => void;
+  /**
+   * Whether the API answered for the prefixes asked now - with counts or a
+   * failure - and not for others before them (PLAN BM.3): a sort by a count
+   * waits for it.
+   */
+  settled: boolean;
+  /** Whether that answer was a failure: then no count is known. */
+  failed: boolean;
+}
+
+/** What one read of counts answered, and for which prefixes. */
+interface CountsAnswer {
+  /** The prefixes asked, as kept (JSON). */
+  of: string;
+  counts: ReadonlyMap<string, PrefixCount> | undefined;
+  failed: boolean;
 }
 
 /**
@@ -86,22 +102,34 @@ export interface PrefixCounts {
  * is no failure of the screen: the cells are left empty.
  */
 export function usePrefixCounts(bucket: string, prefixes: readonly string[], active: boolean): PrefixCounts {
-  // The same prefixes asked again are the same question: asked once.
-  const key = JSON.stringify(prefixes);
+  // The same prefixes asked again are the same question: asked once. Written
+  // out only when the list is another; a caller that keeps its list keeps
+  // its key without writing out tens of thousands of prefixes a render.
+  const key = useMemo(() => JSON.stringify(prefixes), [prefixes]);
   const [kept, setKept] = useState(active ? key : '[]');
   if (active && key !== kept) {
     setKept(key);
   }
   const asked = useMemo((): string[] => JSON.parse(kept) as string[], [kept]);
   const load = useCallback(
-    async (signal: AbortSignal): Promise<ReadonlyMap<string, PrefixCount> | undefined> => {
+    async (signal: AbortSignal): Promise<CountsAnswer> => {
       if (asked.length === 0) {
-        return undefined;
+        return { of: kept, counts: undefined, failed: false };
       }
-      return readCounts(asked, signal, askingTheApi(bucket));
+      try {
+        return { of: kept, counts: await readCounts(asked, signal, askingTheApi(bucket)), failed: false };
+      } catch (error) {
+        // Given up: nobody waits for it, and it is no answer.
+        if (signal.aborted) {
+          throw error;
+        }
+        return { of: kept, counts: undefined, failed: true };
+      }
     },
-    [bucket, asked],
+    [bucket, asked, kept],
   );
   const loaded = useLoad(load);
-  return { counts: loaded.error === null ? loaded.data : undefined, reload: loaded.reload };
+  const answer = loaded.data;
+  const settled = answer?.of === key;
+  return { counts: answer?.counts, reload: loaded.reload, settled, failed: settled && answer.failed };
 }

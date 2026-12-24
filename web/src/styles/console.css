@@ -1866,13 +1866,6 @@ textarea[readonly] {
 /* The details of a bucket, at the top of its page: a name and its value a
    row, two pairs a row where there is room, and one under the other on a
    phone, as every list of facts is there. */
-.bucket-details-heading {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 1rem;
-  align-items: baseline;
-}
-
 .bucket-details-toggle {
   display: inline-flex;
   gap: 0.5rem;
@@ -1894,6 +1887,82 @@ textarea[readonly] {
   font-size: 0.875rem;
   font-weight: 400;
   color: var(--bs-secondary-color);
+}
+
+/* Tabs that drop down (PLAN BM.1): Bucket details and Transformations as a
+   strip of tabs above one panel at a time, which drops down below them. The
+   tabs wrap where there is no room for them on a line, and are a finger's
+   height on a phone. */
+.drop-tabs {
+  margin-bottom: 1.5rem;
+}
+
+.drop-tabs-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+
+.drop-tabs-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  margin-right: 0.5rem;
+}
+
+.drop-tabs-tab {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.5rem 0.875rem;
+  margin-bottom: -1px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--bs-border-radius) var(--bs-border-radius) 0 0;
+}
+
+.drop-tabs-tab:hover {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.drop-tabs-tab.active {
+  color: var(--night-green);
+  background: var(--paper);
+  border-color: var(--line) var(--line) var(--paper);
+}
+
+.drop-tabs-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.drop-tabs-summary {
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.drop-tabs-panel.panel {
+  --bs-card-border-radius: 0 var(--radius) var(--radius) var(--radius);
+
+  margin: 0;
+}
+
+@media (max-width: 575.98px) {
+  .drop-tabs-tab {
+    min-height: 44px;
+  }
+
+  .drop-tabs-item {
+    flex-basis: 100%;
+    margin-right: 0;
+  }
 }
 
 .bucket-facts {
@@ -2442,6 +2511,48 @@ textarea[readonly] {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+/* A heading that sorts its column when pressed (PLAN BM.3): it reads as
+   the heading, with a mark of which way the column is sorted. */
+.grid-sort {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  padding: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+
+.grid-sort:hover,
+th[aria-sort] .grid-sort {
+  color: var(--ink);
+}
+
+.grid-sort:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.grid-sort-idle {
+  opacity: 0.45;
+}
+
+@media (max-width: 575.98px) {
+  .grid-sort {
+    min-height: 44px;
+  }
+}
+
+.sort-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
 }
 
 .grid thead th:first-child {

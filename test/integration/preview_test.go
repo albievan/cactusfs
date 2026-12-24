@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"golang.org/x/image/tiff"
 
 	"github.com/albievan/cactusfs/internal/domain/preview/previewtest"
 	"github.com/albievan/cactusfs/test/clustertest"
@@ -440,4 +444,130 @@ func TestPreviewOfAVersionWithoutAMaker(t *testing.T) {
 		t.Errorf("the preview of a version without a maker, assigned = %d %s, want 415 NotPreviewable", status, body)
 	}
 	srv.stop(t)
+}
+
+// TestEveryImageKindPreviewedAcrossTheCluster: the kinds of the amendment of
+// 2026-12-24 to ADR-0028 and of ADR-0055 (PLAN BM.8) in the product as it is
+// deployed. Four nodes; each file is uploaded through node1 and previewed
+// through node3, which took none of them.
+//
+//   - a BMP, an ICO and an AVIF are sent as they are, of the kind their
+//     bytes prove, as every preview is: an opaque attachment;
+//   - a TIFF is converted on the gateway: the answer is a PNG of the same
+//     size, its kind still tiff, with X-CactusFS-Preview-Converted: tiff,
+//     the PNG's Content-Length and a weak entity tag of its own;
+//   - an ICO whose directory says 16 × 16 and whose PNG says 65 535 ×
+//     65 535, and a TIFF of 30 megapixels - under a native image's 40 - are
+//     refused 413 PreviewTooLarge, with nothing of the file in the answer.
+func TestEveryImageKindPreviewedAcrossTheCluster(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
+	defer cancel()
+	c := clustertest.Start(t, clustertest.Options{})
+	root := gridBearer(c.AccessKey, c.SecretKey)
+	const bucketName = "kinds"
+	if _, err := c.S3("node1").CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucketName)}); err != nil {
+		t.Fatalf("CreateBucket through node1: %v", err)
+	}
+	put := func(key, contentType string, data []byte) {
+		t.Helper()
+		if _, err := c.S3("node1").PutObject(ctx, &s3.PutObjectInput{
+			Bucket: aws.String(bucketName), Key: aws.String(key), Body: bytes.NewReader(data), ContentType: aws.String(contentType),
+		}); err != nil {
+			t.Fatalf("PutObject %s through node1: %v", key, err)
+		}
+	}
+	preview := func(key string) (int, http.Header, []byte) {
+		t.Helper()
+		status, header, body, err := gridCall(ctx, c, "node3", root, http.MethodGet,
+			"/buckets/"+bucketName+"/object/preview?key="+url.QueryEscape(key), nil)
+		if err != nil {
+			t.Fatalf("preview of %s through node3: %v", key, err)
+		}
+		return status, header, body
+	}
+	opaque := func(key string, header http.Header) {
+		t.Helper()
+		for name, want := range map[string]string{
+			"Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+			"Content-Security-Policy": "sandbox; default-src 'none'", "Cross-Origin-Resource-Policy": "same-origin",
+		} {
+			if got := header.Get(name); got != want {
+				t.Errorf("%s: %s = %q, want %q", key, name, got, want)
+			}
+		}
+		if !strings.HasPrefix(header.Get("Content-Disposition"), "attachment") {
+			t.Errorf("%s: Content-Disposition = %q", key, header.Get("Content-Disposition"))
+		}
+	}
+
+	// The native kinds: every byte, as it is.
+	native := []struct {
+		key, contentType string
+		data             []byte
+		kind             string
+	}{
+		{"photo.bmp", "image/bmp", previewtest.BMPHeader(640, 480, false), "bmp"},
+		{"favicon.ico", "image/x-icon", previewtest.ICO(
+			previewtest.ICOImage{Width: 16, Height: 16, Data: previewtest.ICOBitmap(16, 16)},
+			previewtest.ICOImage{Data: previewtest.PNGHeader(256, 256)}), "ico"},
+		{"photo.avif", "image/avif", previewtest.AVIFHeader(1920, 1080), "avif"},
+	}
+	for _, n := range native {
+		put(n.key, n.contentType, n.data)
+	}
+
+	// A TIFF the decoder reads: a gradient of 300 × 200, compressed with
+	// Deflate (the encoder writes no LZW).
+	img := image.NewNRGBA(image.Rect(0, 0, 300, 200))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i % 251)
+	}
+	var scan bytes.Buffer
+	if err := tiff.Encode(&scan, img, &tiff.Options{Compression: tiff.Deflate}); err != nil {
+		t.Fatalf("tiff.Encode: %v", err)
+	}
+	put("scan.tif", "image/tiff", scan.Bytes())
+
+	// The hostile ones.
+	hostileICO := previewtest.ICO(previewtest.ICOImage{Width: 16, Height: 16, Data: previewtest.PNGHeader(65535, 65535)})
+	put("bomb.ico", "image/vnd.microsoft.icon", hostileICO)
+	put("huge.tif", "image/tiff", previewtest.TIFFHeader(false, 6000, 5000, 1, 0))
+
+	for _, n := range native {
+		status, header, body := preview(n.key)
+		if status != http.StatusOK || !bytes.Equal(body, n.data) || header.Get("X-Cactusfs-Preview-Kind") != n.kind ||
+			header.Get("Content-Length") != strconv.Itoa(len(n.data)) || header.Get("X-Cactusfs-Preview-Converted") != "" {
+			t.Errorf("preview of %s = %d, kind %q, converted %q, %d bytes of %d: %s", n.key, status,
+				header.Get("X-Cactusfs-Preview-Kind"), header.Get("X-Cactusfs-Preview-Converted"), len(body), len(n.data), previewProblem(header, body))
+			continue
+		}
+		opaque(n.key, header)
+	}
+
+	status, header, body := preview("scan.tif")
+	if status != http.StatusOK || header.Get("X-Cactusfs-Preview-Kind") != "tiff" || header.Get("X-Cactusfs-Preview-Converted") != "tiff" ||
+		header.Get("Content-Length") != strconv.Itoa(len(body)) {
+		t.Fatalf("preview of scan.tif = %d, kind %q, converted %q, length %q of %d bytes: %s", status,
+			header.Get("X-Cactusfs-Preview-Kind"), header.Get("X-Cactusfs-Preview-Converted"), header.Get("Content-Length"), len(body), previewProblem(header, body))
+	}
+	opaque("scan.tif", header)
+	if etag := header.Get("ETag"); !strings.HasPrefix(etag, `W/"`) || !strings.HasSuffix(etag, `-png"`) {
+		t.Errorf("the converted TIFF's ETag = %q, want a weak tag of its own", etag)
+	}
+	converted, err := png.Decode(bytes.NewReader(body))
+	if err != nil || converted.Bounds().Size() != image.Pt(300, 200) {
+		t.Fatalf("the converted TIFF decodes as a PNG of %v, %v; want 300 × 200", converted, err)
+	}
+	if want := img.At(123, 45); color.NRGBAModel.Convert(converted.At(123, 45)) != want {
+		t.Errorf("pixel 123,45 of the PNG = %v, want %v", converted.At(123, 45), want)
+	}
+
+	for _, key := range []string{"bomb.ico", "huge.tif"} {
+		status, header, body := preview(key)
+		if status != http.StatusRequestEntityTooLarge || previewProblem(header, body) != "PreviewTooLarge" ||
+			header.Get("X-Cactusfs-Preview-Kind") != "" || header.Get("Content-Disposition") != "" || bytes.Contains(body, hostileICO[:22]) {
+			t.Errorf("preview of %s = %d %s, want 413 PreviewTooLarge and nothing of the file", key, status, body)
+		}
+	}
 }

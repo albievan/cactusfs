@@ -108,6 +108,8 @@ describe('an upload carried by Background Fetch', () => {
     expect(sent?.request.headers.get('X-CactusFS-Tagging')).toBe('team=a');
     // How large the file is: the API refuses a body that is not (PLAN Goal BK).
     expect(sent?.request.headers.get('X-CactusFS-Content-Length')).toBe('5');
+    // The path of the file, as far as the browser gives it (ADR-0054).
+    expect(sent?.request.headers.get('X-CactusFS-Original-Path')).toBe('hello.txt');
     expect(sent?.options.uploadTotal).toBe(5);
     expect(sent?.options.title).toBe('Uploading hello.txt to CactusFS');
     // Carried by the browser: nothing is lost if the tab is closed.

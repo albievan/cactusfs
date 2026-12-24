@@ -15,7 +15,7 @@ import {
 import { countOf } from '../deletions/state';
 import { routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
-import { FoldCard } from '../ui/FoldCard';
+import { DropTabs, type DropTab } from '../ui/DropTabs';
 import { formatTime } from '../ui/format';
 import { useAction, useLoad, type Action } from '../ui/hooks';
 import { Loading } from '../ui/Loading';
@@ -297,20 +297,34 @@ function nameOf(rule: { label?: string }, index: number): string {
 }
 
 /**
- * The name transformations of a bucket (ADR-0044), a card of its own beside
- * Bucket details on the page of a bucket (PLAN BG.1), folded at first and
- * read only once it is unfolded: one sentence per rule with an example name, a switch, Edit and
- * Remove; a form that builds a rule from parts; a box to try a name; how the
- * copies are getting on; and Run now over the objects already there. Every
- * change sends the whole list as it is shown, for the API to keep or refuse;
- * removing the last rule removes the rules.
+ * The tab of the name transformations of a bucket (ADR-0044, PLAN BM.1),
+ * beside Bucket details on the page of a bucket: closed at first and read
+ * only once it is first opened, then kept. It holds one sentence per rule
+ * with an example name, a switch, Edit and Remove; a form that builds a
+ * rule from parts; a box to try a name; how the copies are getting on; and
+ * Run now over the objects already there. Every change sends the whole list
+ * as it is shown, for the API to keep or refuse; removing the last rule
+ * removes the rules.
+ */
+export function transformationsTab(bucket: string, round = 0): DropTab {
+  return {
+    id: 'transformations',
+    title: 'Transformations',
+    what: 'the name transformations of this bucket',
+    className: 'bucket-transformations',
+    lazy: true,
+    children: (open) => <TransformationsBody bucket={bucket} round={round} folded={!open} />,
+  };
+}
+
+/**
+ * The name transformations of a bucket as a tab of their own (PLAN BM.1),
+ * closed at first. The page of a bucket shows them in BucketTabs; this strip
+ * of one tab is kept for the tests of the transformations, which need no
+ * details beside them.
  */
 export function TransformationsSection({ bucket, round = 0 }: { bucket: string; round?: number }) {
-  return (
-    <FoldCard title="Transformations" what="the name transformations of this bucket" className="bucket-transformations" startFolded lazy>
-      {(folded) => <TransformationsBody bucket={bucket} round={round} folded={folded} />}
-    </FoldCard>
-  );
+  return <DropTabs label="About this bucket" tabs={[transformationsTab(bucket, round)]} />;
 }
 
 /** Which rule the form is open for: a new one, one of the list by its place, or none. */

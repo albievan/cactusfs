@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 
 import {
   api,
@@ -40,6 +40,7 @@ import {
   useObjectPages,
   type RowsPerPage,
 } from '../ui/objectPages';
+import { MOST_ROWS_SORTED, nextSort, sortableColumns, sortRows, type Sort, type SortKey, type SortValues } from '../ui/objectSort';
 import { countHint, countLabel, usePrefixCounts } from '../ui/prefixCounts';
 import { Pager, refuseBeyondReached, refuseOutOf, type PagerPlace } from '../ui/Pager';
 import { ProblemNotice } from '../ui/ProblemNotice';
@@ -59,14 +60,13 @@ import { useUploadCeiling, useUploadList, useUploads } from '../uploads/context'
 import { UPLOADS_AT_ONCE } from '../uploads/engine';
 import { totalsOf } from '../uploads/state';
 import { UploadTile } from '../uploads/UploadTile';
-import { BucketDetails, useBucketFacts } from './BucketDetails';
+import { BucketTabs, useBucketFacts } from './BucketDetails';
 import { NewSubBucket } from './SubBuckets';
 import { REPLICATION_STATUS_HINTS } from './BucketReplication';
 import { DeleteAll } from './DeleteAll';
 import { DeleteSelected } from './DeleteSelected';
 import { READ_AS, searchPage } from './searchPage';
 import { ObjectTags } from './ObjectTags';
-import { TransformationsSection } from './Transformations';
 import { UploadTags } from './UploadTags';
 
 const DELIMITER = '/';
@@ -117,16 +117,18 @@ interface Column {
   className?: string;
   /** True where the heading is read out and not shown. */
   hidden?: boolean;
+  /** What the column is sorted by, where it can be (PLAN BM.3). */
+  sort?: SortKey;
 }
 
 // The columns that say who uploaded an object and how often it was
 // downloaded: there only when the listing carries that.
 const ACCESS_COLUMNS: readonly Column[] = [
-  { label: 'Uploaded by' },
-  { label: 'Uploaded' },
-  { label: 'Downloads', className: 'grid-number' },
-  { label: 'Copies', className: 'grid-number' },
-  { label: 'Last downloaded' },
+  { label: 'Uploaded by', sort: 'uploadedBy' },
+  { label: 'Uploaded', sort: 'uploaded' },
+  { label: 'Downloads', className: 'grid-number', sort: 'downloads' },
+  { label: 'Copies', className: 'grid-number', sort: 'copies' },
+  { label: 'Last downloaded', sort: 'lastDownloaded' },
 ];
 
 /**
@@ -137,12 +139,12 @@ const ACCESS_COLUMNS: readonly Column[] = [
 function columnsOf(withAccess: boolean): readonly Column[] {
   return [
     { label: 'Select', className: 'grid-check', hidden: true },
-    { label: 'Name', className: 'grid-name' },
-    { label: 'Size' },
-    { label: 'Last modified' },
+    { label: 'Name', className: 'grid-name', sort: 'name' },
+    { label: 'Size', sort: 'size' },
+    { label: 'Last modified', sort: 'modified' },
     // How many objects and sub-buckets each row holds (PLAN BC.3).
-    { label: 'Objects', className: 'grid-number' },
-    { label: 'Sub-buckets', className: 'grid-number' },
+    { label: 'Objects', className: 'grid-number', sort: 'objects' },
+    { label: 'Sub-buckets', className: 'grid-number', sort: 'subBuckets' },
     ...(withAccess ? ACCESS_COLUMNS : []),
     { label: 'Actions' },
   ];
@@ -232,6 +234,60 @@ type Row =
   | { kind: 'sub-bucket'; sub: SubBucketSummary; path: string }
   | { kind: 'folder'; prefix: string }
   | { kind: 'object'; object: ObjectSummary };
+
+/** The prefix a sub-bucket or a folder row is counted under; undefined for an object. */
+function containerPrefixOf(row: Row): string | undefined {
+  return row.kind === 'sub-bucket' ? `${row.path}${DELIMITER}` : row.kind === 'folder' ? row.prefix : undefined;
+}
+
+/**
+ * What a row of a level is sorted by (PLAN BM.3): the values its cells
+ * show. An object holds 1 object and no sub-bucket; a sub-bucket or a
+ * folder has the counts the API gave under it - none where it refused, or
+ * has not said - and no size, time or access. searchSizes are the sizes a
+ * search said, by key, while one is shown.
+ */
+function sortValuesOf(
+  row: Row,
+  prefix: string,
+  counts: ReadonlyMap<string, PrefixCount> | undefined,
+  searchSizes: ReadonlyMap<string, number | undefined> | undefined,
+): SortValues {
+  if (row.kind === 'object') {
+    const { object } = row;
+    const access = object.access;
+    return {
+      group: 'object',
+      name: object.key.slice(prefix.length) || object.key,
+      // A result of a search says its size, or has none - never 0 for none.
+      size: searchSizes === undefined ? object.size : searchSizes.get(object.key),
+      modified: object.last_modified,
+      objects: { count: 1, complete: true },
+      subBuckets: { count: 0, complete: true },
+      uploadedBy: access?.uploaded_by,
+      uploaded: access?.uploaded_at,
+      downloads: access?.download_count,
+      copies: access?.copy_count,
+      lastDownloaded: access?.last_downloaded_at,
+    };
+  }
+  const count = counts?.get(containerPrefixOf(row) ?? '');
+  const known = count !== undefined && count.refused !== true ? count : undefined;
+  return {
+    group: row.kind,
+    name: row.kind === 'sub-bucket' ? row.sub.name : row.prefix.slice(prefix.length),
+    objects: known === undefined ? undefined : { count: known.objects, complete: known.complete },
+    subBuckets: known === undefined ? undefined : { count: known.sub_buckets, complete: known.complete },
+  };
+}
+
+/** What a heading's button says it does, for its hint (PLAN BM.3). */
+function sortHintOf(label: string, sorting: Sort | null, key: SortKey): string {
+  if (sorting?.key !== key) {
+    return `Sort by ${label}, ascending`;
+  }
+  return sorting.direction === 'ascending' ? `Sort by ${label}, descending` : "Back to the listing's order";
+}
 
 /** The objects a search found, as a page of the table: no folders, no access columns. */
 function pageOfSearch(found: SearchResults): ObjectList {
@@ -755,7 +811,7 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
   const folders = sought === null ? (read?.prefixes ?? []).filter((commonPrefix) => !subBucketPrefixes.has(commonPrefix)) : [];
   // Every row of the level, in the order they are shown: sub-buckets, then
   // folders, then objects (PLAN BA.2).
-  const rows: Row[] = [
+  const listedRows: Row[] = [
     ...subBucketRows.map((sub): Row => ({ kind: 'sub-bucket', sub, path: pathOf(sub) })),
     ...folders.map((commonPrefix): Row => ({ kind: 'folder', prefix: commonPrefix })),
     ...(listedObjects ?? []).map((object): Row => ({ kind: 'object', object })),
@@ -772,6 +828,127 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
     (subBuckets.items === undefined || subBuckets.loadingMore || readOn);
   // Whether every row of the level is read: then the pages are counted.
   const allRead = objectsComplete && !subBucketsComing && !(subBuckets.error === null && subBuckets.more);
+  // A column sorted (PLAN BM.3): over the whole level, never the pages read
+  // so far. Pressing a heading reads the rest of the level - with progress
+  // and Stop, at most MOST_ROWS_SORTED rows, else it says why - and, for the
+  // Objects and Sub-buckets columns, the counts of every sub-bucket and
+  // folder in batches; the rows are shown sorted only once all of that is
+  // in. A search is sorted only once it is complete in one page. Dropped when
+  // the level changes: the screen is made anew for every prefix.
+  const [sortAsked, setSortAsked] = useState<Sort | null>(null);
+  const [sortSaid, setSortSaid] = useState<string | null>(null);
+  const byCount = sortAsked?.key === 'objects' || sortAsked?.key === 'subBuckets';
+  const searchWhole = sought !== null && searchShown !== undefined && searchShown.found.complete && searchAt === 0;
+  // The sub-buckets and folders of the level, as their rows name them - made
+  // again only when what they are read from changes, not at every render.
+  const countedSubs = subBuckets.error === null ? subBuckets.items : undefined;
+  const readPrefixes = read?.prefixes;
+  const containerPrefixes = useMemo((): readonly string[] => {
+    if (!byCount || sought !== null || !allRead) {
+      return [];
+    }
+    const subs = (countedSubs ?? []).map((sub) => `${pathOf(sub)}${DELIMITER}`);
+    const taken = new Set(subs);
+    return [...subs, ...(readPrefixes ?? []).filter((commonPrefix) => !taken.has(commonPrefix))];
+  }, [byCount, sought, allRead, countedSubs, readPrefixes]);
+  const sortCounts = usePrefixCounts(bucket, containerPrefixes, true);
+  const { reload: reloadSortCounts } = sortCounts;
+  // Whether the rest of the level is being read for the sort.
+  const sortReading = sortAsked !== null && sought === null && !allRead;
+  const refusal =
+    sortAsked === null || sought !== null
+      ? null
+      : listedRows.length > MOST_ROWS_SORTED
+        ? `This level has more than ${MOST_ROWS_SORTED.toLocaleString('en')} rows: it is not sorted, and keeps the listing's order. A search narrows it.`
+        : !allRead && objectPages.error !== null
+          ? "The level could not be read to its end, so it is not sorted: it keeps the listing's order."
+          : !allRead && subBuckets.moreError !== null
+            ? "The sub-buckets of this level could not all be read, so it is not sorted: it keeps the listing's order."
+            : byCount && sortCounts.failed
+              ? "The counts could not be read, so the rows are not sorted by them: they keep the listing's order."
+              : null;
+  if (refusal !== null) {
+    setSortAsked(null);
+    setSortSaid(refusal);
+  }
+  // The sub-buckets beyond those read by themselves are read for the sort too.
+  const readsOnForSort =
+    sortReading &&
+    subBuckets.error === null &&
+    subBuckets.items !== undefined &&
+    subBuckets.more &&
+    !subBuckets.reloading &&
+    !subBuckets.loadingMore &&
+    subBuckets.moreError === null &&
+    !readOn;
+  useEffect(() => {
+    if (readsOnForSort) {
+      loadMoreSubs();
+    }
+  }, [readsOnForSort, loadMoreSubs]);
+  const sortReady = sought === null ? allRead && (!byCount || sortCounts.settled) : searchWhole;
+  // Nothing is sorted in the render that refuses the sort: it is dropped.
+  const sorted = refusal === null && sortAsked !== null && sortReady ? sortAsked : null;
+  // The rows land sorted from the first page, with nothing ticked or open:
+  // pages turned while the level was read were of the listing's order.
+  const [wasSorted, setWasSorted] = useState(false);
+  if ((sorted !== null) !== wasSorted) {
+    setWasSorted(sorted !== null);
+    if (sorted !== null) {
+      leavePage();
+      setViewPage(0);
+    }
+  }
+  // The sizes a search said, by key: a result without one has none to sort by.
+  const searchSizes = useMemo(
+    () =>
+      sought === null || searchShown === undefined
+        ? undefined
+        : new Map(searchShown.found.results.flatMap((r) => (r.kind === 'object' && r.key !== undefined ? [[r.key, r.size] as const] : []))),
+    [sought, searchShown],
+  );
+  // Sorted once for what it is sorted from - up to MOST_ROWS_SORTED rows -
+  // and not again at every render: a tick or a page turned sorts nothing.
+  const sortInputs: readonly unknown[] = [
+    sorted?.key,
+    sorted?.direction,
+    sought,
+    listedObjects,
+    read?.prefixes,
+    subBuckets.items,
+    subBuckets.error,
+    sortCounts.counts,
+    searchSizes,
+  ];
+  const [sortMemo, setSortMemo] = useState<{ inputs: readonly unknown[]; rows: Row[] } | null>(null);
+  let rows = listedRows;
+  if (sorted !== null) {
+    if (sortMemo !== null && sortMemo.inputs.every((input, i) => input === sortInputs[i])) {
+      rows = sortMemo.rows;
+    } else {
+      rows = sortRows(listedRows, sorted, (row) => sortValuesOf(row, prefix, sortCounts.counts, searchSizes));
+      setSortMemo({ inputs: sortInputs, rows });
+    }
+  } else if (sortMemo !== null) {
+    setSortMemo(null);
+  }
+  // Presses a heading: ascending, descending, then the listing's order; from the first page.
+  const sortBy = (key: SortKey) => {
+    leavePage();
+    setGoal(null);
+    setGoalRefused(null);
+    setViewPage(0);
+    setSortAsked(nextSort(sortAsked, key));
+    setSortSaid(null);
+  };
+  const sortLabel = sortAsked === null ? '' : (columnsOf(true).find((column) => column.sort === sortAsked.key)?.label ?? '');
+  // What is read out of the sort, politely, as it changes.
+  const sortAnnounced =
+    sorted !== null
+      ? `Sorted by ${sortLabel}, ${sorted.direction}.`
+      : sortAsked !== null && sought === null
+        ? `Reading every row of this level to sort by ${sortLabel}.`
+        : (sortSaid ?? '');
   // The object the address names (PLAN BB.4) is looked for among the rows,
   // read on as far as it takes, until it is found - its page is turned to
   // and its details open - or it is known not to be there: every object is
@@ -837,7 +1014,8 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
     sought === null &&
     readsMoreObjects({
       rows: rows.length,
-      end: Math.max(end, goalEnd),
+      // A sort reads the whole level, up to its bound and a row past it.
+      end: sortReading && rows.length <= MOST_ROWS_SORTED ? Number.POSITIVE_INFINITY : Math.max(end, goalEnd),
       more: read?.next !== undefined,
       reading: objectPages.loading || objectPages.readingMore,
       failed: objectPages.error !== null,
@@ -855,17 +1033,19 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
   // (PLAN BC.3). Both are asked for again when the list is.
   const pageSettled =
     sought === null && !subBucketsComing && !objectPages.loading && !objectPages.readingMore && !wantsMore;
-  const countedPrefixes = pageRows.flatMap((row) =>
-    row.kind === 'sub-bucket' ? [`${row.path}${DELIMITER}`] : row.kind === 'folder' ? [row.prefix] : [],
-  );
-  const { counts: rowCounts, reload: reloadRowCounts } = usePrefixCounts(bucket, countedPrefixes, pageSettled);
+  const countedPrefixes = pageRows.flatMap((row) => containerPrefixOf(row) ?? []);
+  // A sort by a count read them all: the page's are among them.
+  const allCounted = byCount && sortCounts.counts !== undefined;
+  const { counts: pageCounts, reload: reloadRowCounts } = usePrefixCounts(bucket, countedPrefixes, pageSettled && !allCounted);
+  const rowCounts = allCounted ? sortCounts.counts : pageCounts;
   const { counts: levelCounts, reload: reloadLevelCounts } = usePrefixCounts(bucket, [prefix], sought === null);
   useEffect(() => {
     if (countsRound > 0) {
       reloadRowCounts();
       reloadLevelCounts();
+      reloadSortCounts();
     }
-  }, [countsRound, reloadRowCounts, reloadLevelCounts]);
+  }, [countsRound, reloadRowCounts, reloadLevelCounts, reloadSortCounts]);
   const levelCount = sought === null ? levelCounts?.get(prefix) : undefined;
 
   // Refresh beside the bucket's name (PLAN BI.1): reads this bucket again -
@@ -938,6 +1118,7 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
   // without it the columns are not there at all.
   const withAccess = sought === null ? read?.accessIncluded === true : searchShown?.page.access_included === true;
   const columns = columnsOf(withAccess);
+  const sortable = sortableColumns(withAccess);
 
   // Where "Load more sub-buckets" goes among the rows of the page: where the sub-buckets end.
   const moreAt = Math.min(Math.max(subBucketsEnd - start, 0), pageRows.length);
@@ -1130,10 +1311,8 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
       <Breadcrumbs bucket={bucket} prefix={prefix} />
       {/* A listing refused is no failure: the caller may still upload, or make a sub-bucket (PLAN Goal U). */}
       <ProblemNotice error={action.error ?? (listingRefused || searchRefused ? null : listing.error)} />
-      {/* Folded each time a bucket is browsed to: a page of its own per bucket. */}
-      <BucketDetails key={bucket} bucket={bucket} facts={facts} startFolded />
-      {/* Its name transformations, a card of their own beside it, folded too (PLAN BG.1). */}
-      <TransformationsSection key={`transformations ${bucket}`} bucket={bucket} round={refreshRound} />
+      {/* Its details and its name transformations, tabs that drop down (PLAN BM.1), closed each time a bucket is browsed to. */}
+      <BucketTabs key={bucket} bucket={bucket} facts={facts} round={refreshRound} />
       <NewSubBucket bucket={bucket} prefix={prefix} />
 
       <section className="card card-body panel" aria-labelledby="upload-object">
@@ -1297,6 +1476,36 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
           focusId={focusDeletion}
           onFocused={focused}
         />
+        <p className="visually-hidden" aria-live="polite">
+          {sortAnnounced}
+        </p>
+        {sortAsked !== null && sorted === null && sought === null ? (
+          <p className="list-stale sort-progress">
+            <progress className="upload-bar" aria-label={`Reading to sort by ${sortLabel}`} />{' '}
+            {allRead
+              ? `Counting under ${containerPrefixes.length.toLocaleString('en')} sub-buckets and folders to sort by ${sortLabel}…`
+              : `Reading every row of this level to sort by ${sortLabel}: ${rows.length.toLocaleString('en')} read so far, at most ${MOST_ROWS_SORTED.toLocaleString('en')}.`}{' '}
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              title="Stop reading: the rows keep the listing's order"
+              onClick={() => {
+                setSortAsked(null);
+                setSortSaid("Sorting stopped: the rows keep the listing's order.");
+              }}
+            >
+              <i className="bi bi-stop-circle" aria-hidden="true" /> <span className="btn-text">Stop</span>
+            </button>
+          </p>
+        ) : null}
+        {sortAsked !== null && sought !== null && !searchWhole && searchShown !== undefined ? (
+          <p className="list-stale" role="status">
+            A search is sorted only once it is complete in one page: this one goes on over further pages, so its
+            results keep the order they were found in.
+          </p>
+        ) : null}
+        {/* Read out by the line above: shown here, not said twice. */}
+        {sortSaid !== null && sortAsked === null ? <p className="list-stale">{sortSaid}</p> : null}
         {listedKnown ? pagerOf('top') : null}
         {listedKnown && (choices > 0 || withDeleteAll) ? (
           <div className="toolbar">
@@ -1348,8 +1557,25 @@ export function ObjectsScreen({ bucket, prefix, open: openKey, passwordSession =
               <thead>
                 <tr>
                   {columns.map((column) => (
-                    <th key={column.label} scope="col" className={column.className}>
-                      {column.hidden === true ? <span className="visually-hidden">{column.label}</span> : column.label}
+                    <th
+                      key={column.label}
+                      scope="col"
+                      className={column.className}
+                      aria-sort={sorted !== null && sorted.key === column.sort ? sorted.direction : undefined}
+                    >
+                      {column.hidden === true ? (
+                        <span className="visually-hidden">{column.label}</span>
+                      ) : column.sort !== undefined && sortable.includes(column.sort) ? (
+                        <SortButton
+                          label={column.label}
+                          sortKey={column.sort}
+                          asked={sortAsked}
+                          sorted={sorted}
+                          onSort={sortBy}
+                        />
+                      ) : (
+                        column.label
+                      )}
                     </th>
                   ))}
                 </tr>
@@ -2086,6 +2312,49 @@ function SelectAll({ checked, mixed, onChange }: { checked: boolean; mixed: bool
       />
       <span>Select all on this page</span>
     </label>
+  );
+}
+
+interface SortButtonProps {
+  /** The words of the heading. */
+  label: string;
+  /** What the column is sorted by. */
+  sortKey: SortKey;
+  /** The sort asked for, shown or still being read for. */
+  asked: Sort | null;
+  /** The sort the rows are shown in, once everything it needs is read. */
+  sorted: Sort | null;
+  /** Presses the heading. */
+  onSort: (key: SortKey) => void;
+}
+
+/**
+ * The button of a sortable heading (PLAN BM.3): its words, and a mark of
+ * which way the column is sorted - up for ascending, down for descending,
+ * an hourglass while the level is read for it. Pressed, it sorts ascending,
+ * then descending, then gives the listing's order back.
+ */
+function SortButton({ label, sortKey, asked, sorted, onSort }: SortButtonProps) {
+  const icon =
+    sorted?.key === sortKey
+      ? sorted.direction === 'ascending'
+        ? 'bi-arrow-up'
+        : 'bi-arrow-down'
+      : asked?.key === sortKey
+        ? 'bi-hourglass-split'
+        : 'bi-arrow-down-up grid-sort-idle';
+  return (
+    <button
+      type="button"
+      className="grid-sort"
+      title={sortHintOf(label, asked, sortKey)}
+      onClick={() => {
+        onSort(sortKey);
+      }}
+    >
+      {label}
+      <i className={`bi ${icon}`} aria-hidden="true" />
+    </button>
   );
 }
 

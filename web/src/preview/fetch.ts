@@ -1,5 +1,5 @@
 import { api, unwrap } from '../api/client';
-import { KIND_HEADER, kindOf, TRUNCATED_HEADER, type PreviewKind } from './kinds';
+import { CONVERTED_HEADER, KIND_HEADER, kindOf, TRUNCATED_HEADER, type PreviewKind } from './kinds';
 
 /** A preview the API answered with its bytes: what they are, and the bytes still to be read. */
 export interface PreviewOpened {
@@ -8,6 +8,8 @@ export interface PreviewOpened {
   kind: PreviewKind | null;
   /** Whether the object has more bytes than were sent: text, CSV and JSON only. */
   truncated: boolean;
+  /** The kind the bytes were converted from into a PNG (a TIFF, ADR-0055); null when they are the object's own. */
+  converted: PreviewKind | null;
   /** How many bytes the API says it sends (`Content-Length`); null when it does not say. */
   length: number | null;
   /** The bytes, not read yet; null when there are none. */
@@ -72,6 +74,7 @@ export async function openPreview(bucket: string, key: string, signal: AbortSign
     ok: true,
     kind: kindOf(response.headers.get(KIND_HEADER)),
     truncated: response.headers.get(TRUNCATED_HEADER) === 'true',
+    converted: kindOf(response.headers.get(CONVERTED_HEADER)),
     length: wholeNumberOf(response.headers.get('Content-Length')),
     body: result.data ?? null,
   };

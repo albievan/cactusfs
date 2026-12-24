@@ -39,12 +39,25 @@ func (d countingDrive) Open(ctx context.Context, id object.ShardID) (ports.Shard
 // shards it opens, with a cap of previews of its own.
 type previewFixture struct {
 	*accessFixture
-	opens *atomic.Int64
+	opens     *atomic.Int64
+	converter *porttest.ImageConverter
+}
+
+// newPreviewFixtureWithout is a preview fixture whose object service has no
+// image converter.
+func newPreviewFixtureWithout(t *testing.T, maxSize int64) *previewFixture {
+	t.Helper()
+	return previewFixtureOf(t, maxSize, false)
 }
 
 func newPreviewFixture(t *testing.T, maxSize int64) *previewFixture {
 	t.Helper()
-	f := &previewFixture{accessFixture: newAccessFixture(t), opens: new(atomic.Int64)}
+	return previewFixtureOf(t, maxSize, true)
+}
+
+func previewFixtureOf(t *testing.T, maxSize int64, converts bool) *previewFixture {
+	t.Helper()
+	f := &previewFixture{accessFixture: newAccessFixture(t), opens: new(atomic.Int64), converter: &porttest.ImageConverter{}}
 	f.objects = f.objectServiceWith(t, func(cfg *app.ObjectServiceConfig) {
 		cfg.Access, cfg.AccessStore = f.recorder, f.meta
 		drives := make([]ports.ShardStore, len(f.drives))
@@ -53,6 +66,9 @@ func newPreviewFixture(t *testing.T, maxSize int64) *previewFixture {
 		}
 		cfg.Drives = fixed(t, f.topology, drives)
 		cfg.PreviewMaxSize = maxSize
+		if converts {
+			cfg.ImageConverter = f.converter
+		}
 	})
 	return f
 }
@@ -681,7 +697,11 @@ func TestPreviewOfMaliciousFiles(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || out.Kind != c.Kind || out.Truncated || out.Length != int64(len(c.Data)) || !bytes.Equal(got, c.Data) {
+			want, converted := c.Data, preview.Kind("")
+			if c.Kind.Converted() {
+				want, converted = porttest.ConvertedPNG(c.Data), c.Kind
+			}
+			if err != nil || out.Kind != c.Kind || out.Converted != converted || out.Truncated || out.Length != int64(len(want)) || !bytes.Equal(got, want) {
 				t.Fatalf("Preview = kind %s, length %d, %d bytes, %v; want %s and every byte", out.Kind, out.Length, len(got), err, c.Kind)
 			}
 		})

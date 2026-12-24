@@ -14,6 +14,7 @@ import {
   onLocked,
   readRetryAfter,
   onUnauthorized,
+  originalPathOf,
   REPLAYED_HEADER,
   SESSION_LOCKED,
   signOut,
@@ -193,9 +194,33 @@ describe('the API client', () => {
     expect(call?.headers.get('Content-Type')).toBe('text/plain');
     // How large the file is (PLAN Goal BK).
     expect(call?.headers.get('X-CactusFS-Content-Length')).toBe('5');
+    // The path of the file, as far as the browser gives it (ADR-0054).
+    expect(call?.headers.get('X-CactusFS-Original-Path')).toBe('hello.txt');
     expect(call?.headers.get('X-CSRF-Token')).toBe('token');
     expect(call?.headers.get('Idempotency-Key')).toMatch(UUID);
     expect(call?.body).toBe('hello');
+  });
+
+  it('sends the path below a picked folder, percent-encoded, where the browser gives one', async () => {
+    const fake = fakeApi({
+      'PUT /buckets/photos/object': () =>
+        json(200, {
+          bucket: 'photos',
+          key: 'beach #1.jpg',
+          size: 5,
+          etag: '"abc"',
+          last_modified: '2026-10-01T00:00:00Z',
+          content_type: 'image/jpeg',
+          encryption: 'SSE-S3',
+        }),
+    });
+    const file = new NodeFile(['hello'], 'beach #1.jpg', { type: 'image/jpeg' }) as unknown as File;
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'Holiday/2026/beach #1.jpg' });
+
+    await uploadObjectWithProgress('photos', 'beach #1.jpg', file, () => undefined);
+
+    expect(fake.calls[0]?.headers.get('X-CactusFS-Original-Path')).toBe('Holiday%2F2026%2Fbeach%20%231.jpg');
+    expect(originalPathOf(new NodeFile(['x'], 'a b.txt') as unknown as File)).toBe('a%20b.txt');
   });
 
   it('gives an upload up when its signal is aborted, and says that it was stopped', async () => {

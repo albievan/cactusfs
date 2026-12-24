@@ -63,6 +63,18 @@ func (a tagsAnswer) pairs() []string {
 	return out
 }
 
+// ownPairs is pairs without the automatic tags the store gives every
+// upload of this API (ADR-0054).
+func (a tagsAnswer) ownPairs() []string {
+	out := []string{}
+	for _, tag := range a.Tags {
+		if !object.IsAutomaticTag(tag.Key) {
+			out = append(out, tag.Key, tag.Value)
+		}
+	}
+	return out
+}
+
 // tagsOf reads the tags an answer carries; the list is never null.
 func tagsOf(t *testing.T, r reply) tagsAnswer {
 	t.Helper()
@@ -479,7 +491,7 @@ func TestObjectTags(t *testing.T) {
 	path := "/buckets/some-bucket/object/tags?key=k"
 
 	got := tagsOf(t, f.must(http.StatusOK, call{method: "GET", path: path}))
-	if len(got.Tags) != 0 || got.VersionID == nil || *got.VersionID != object.NullVersion {
+	if len(got.ownPairs()) != 0 || got.VersionID == nil || *got.VersionID != object.NullVersion {
 		t.Errorf("the tags of a version without = %+v", got)
 	}
 
@@ -487,7 +499,7 @@ func TestObjectTags(t *testing.T) {
 	// the repeat with its key is the answer that was given.
 	put := call{method: "PUT", path: path, body: map[string]any{"tags": tagList("Team", "Finance", "stage", "draft")}, headers: map[string]string{"Idempotency-Key": "object-tags-1"}}
 	first := f.must(http.StatusOK, put)
-	if got := tagsOf(t, first); !slices.Equal(got.pairs(), []string{"stage", "draft", "team", "finance"}) || got.VersionID == nil || *got.VersionID != "null" {
+	if got := tagsOf(t, first); !slices.Equal(got.ownPairs(), []string{"stage", "draft", "team", "finance"}) || got.VersionID == nil || *got.VersionID != "null" {
 		t.Errorf("PUT answered %s", first.body)
 	}
 	if again := f.must(http.StatusOK, put); again.header.Get("Idempotent-Replayed") != "true" || !bytes.Equal(again.body, first.body) {
@@ -541,7 +553,7 @@ func TestObjectTags(t *testing.T) {
 	if again := f.must(http.StatusNoContent, del); again.header.Get("Idempotent-Replayed") != "true" {
 		t.Errorf("the repeat of a DELETE was not replayed")
 	}
-	if got := tagsOf(t, f.must(http.StatusOK, call{method: "GET", path: path})); len(got.Tags) != 0 {
+	if got := tagsOf(t, f.must(http.StatusOK, call{method: "GET", path: path})); len(got.ownPairs()) != 0 {
 		t.Errorf("the tags after DELETE = %+v", got)
 	}
 
@@ -834,7 +846,8 @@ func TestAnUploadWithTags(t *testing.T) {
 		return call{method: "PUT", path: "/buckets/some-bucket/object?key=" + key, raw: []byte("content"), headers: map[string]string{"X-CactusFS-Tagging": tagging}}
 	}
 	tagsAt := func(key string) []string {
-		return tagsOf(t, f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket/object/tags?key=" + key})).pairs()
+		// The automatic tags of ADR-0054 aside.
+		return tagsOf(t, f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket/object/tags?key=" + key})).ownPairs()
 	}
 	stored := func(key string) bool {
 		return f.do(withBearer(call{method: "GET", path: "/buckets/some-bucket/object/metadata?key=" + key}, f.root)).status == http.StatusOK

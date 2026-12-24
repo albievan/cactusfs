@@ -1234,6 +1234,26 @@ export interface paths {
          *     before any of the body is stored; the object that was there, if any, is left as it was. The answer is
          *     not kept for its `Idempotency-Key`, so the client can send the file again with the same key. Without
          *     the header, nothing changes. A node of a release older than this header ignores it.
+         *
+         *     **Automatic tags** (ADR-0054). Every upload through this operation is given up to three tags by the
+         *     store itself (`AutomaticTagKey`), beside the client's own:
+         *     - `original_filepath` - the path `X-CactusFS-Original-Path` gives, with backslashes made `/`, every
+         *       character a tag may not hold made `_`, and a path over 256 characters cut to `.../` and its last 252.
+         *       No header, no tag. It is the client's word: a browser knows only the file's name, or its path below a
+         *       folder the user picked (`File.webkitRelativePath`), never the full path on the user's disk.
+         *     - `original_clientuploadip` - the address of the client as this listener decides it: the TCP peer, or
+         *       the address a trusted proxy's header names (never a header of the client's choosing); IPv6 in its
+         *       canonical form, an IPv4-mapped address as IPv4. An unknown address, no tag.
+         *     - `filetype` - what the first 4 KiB of the body are (`FileType`), refined by the stored type and the
+         *       key's extension: a signature in the bytes wins.
+         *
+         *     They count in the 10 tags of a version: with all three, an upload may carry 7 of its own, and more is
+         *     refused with 400 `InvalidArgument` in words that say so. They ask for no `s3:PutObjectTagging`. A
+         *     client that gives one of the three keys itself, in any case, is refused with 400 `InvalidArgument`
+         *     ("set by the store"), here and on every other way of setting tags. The bucket's tag rules judge them
+         *     too: `lowercase` and `catalogue_only` leave them as they are, `required` may require them. S3's
+         *     `PutObject` gives no automatic tag. A node of a release older than this ignores
+         *     `X-CactusFS-Original-Path` and gives no automatic tag.
          */
         put: operations["putObject"];
         post?: never;
@@ -1295,7 +1315,9 @@ export interface paths {
         };
         /**
          * Get the tags of an object
-         * @description The tags of a version of the object, in key order - the same tags S3's `GetObjectTagging` gives.
+         * @description The tags of a version of the object, in key order - the same tags S3's `GetObjectTagging` gives. They
+         *     include the automatic tags (`AutomaticTagKey`, ADR-0054) the store gave an upload through `putObject`,
+         *     which no client sets or changes.
          */
         get: operations["getObjectTags"];
         /**
@@ -1310,6 +1332,12 @@ export interface paths {
          *     tag missing or with a value it may not have, a tag outside the catalogue where only the catalogue's
          *     are taken - are refused with 400 and the problem code `TagRuleViolated`, whose `detail` names the
          *     rule, never a value. The tags the version had are then kept.
+         *
+         *     **Automatic tags** (`AutomaticTagKey`, ADR-0054) are the store's: a body that gives one of their keys,
+         *     in any case, is refused with 400 `InvalidArgument` ("set by the store") - but for one the version has,
+         *     repeated with the same key and value, as a read of the tags answered it, which is no change - and
+         *     the version's automatic tags are kept beside the tags of the body, counting in its 10. An empty list
+         *     removes every tag but them.
          */
         put: operations["putObjectTags"];
         post?: never;
@@ -1317,7 +1345,7 @@ export interface paths {
          * Remove the tags of an object
          * @description Removes every tag of a version of the object - S3's `DeleteObjectTagging`. Where the bucket's tag rules
          *     require a tag of the object it is refused with 400 and the problem code `TagRuleViolated`, and the tags
-         *     are kept.
+         *     are kept. The automatic tags (`AutomaticTagKey`, ADR-0054) are never removed: they are the store's.
          */
         delete: operations["deleteObjectTags"];
         options?: never;
@@ -1335,10 +1363,15 @@ export interface paths {
         /**
          * Get an object's bytes for the console to show
          * @description The bytes of an object version for the console to draw itself, when the object is of a kind it shows:
-         *     an image (PNG, JPEG, GIF, WebP), a PDF, a Word document (DOCX), an Excel workbook (XLSX), or text, CSV
-         *     or JSON. The answer is always `application/octet-stream` and an attachment, whatever the object is:
-         *     `X-CactusFS-Preview-Kind` says what it is, and nothing of it is ever rendered by the browser on the
-         *     console's origin.
+         *     an image (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF, HEIC, TIFF), a PDF, a Word document (DOCX), an Excel
+         *     workbook (XLSX), or text, CSV or JSON. The answer is always `application/octet-stream` and an
+         *     attachment, whatever the object is: `X-CactusFS-Preview-Kind` says what it is, and nothing of it is
+         *     ever rendered by the browser on the console's origin.
+         *
+         *     **TIFF is converted.** Browsers but Safari draw no TIFF, so a TIFF is converted on the node to a PNG of
+         *     its first image and the PNG is sent: the kind stays `tiff`, `X-CactusFS-Preview-Converted` is `tiff`,
+         *     and the bytes are those of a PNG (`Content-Length` is the PNG's). Every other kind is sent as it is
+         *     stored, without that header. HEIC is sent as it is: only a browser that draws HEIC (Safari) shows it.
          *
          *     **Who may.** The caller needs `s3:GetObject` on the object - `s3:GetObjectVersion` when `version_id`
          *     is given - because a preview is never more than a download, AND either `admin:PreviewObject` on it or
@@ -1351,14 +1384,23 @@ export interface paths {
          *
          *     **What kind of thing it is** is decided from the type the object was stored with AND the signature
          *     of its first bytes, never from its key: both must say the same. A stored type of
-         *     `application/octet-stream`, or none, lets the bytes decide for images and PDF only. SVG, HTML, XML,
-         *     script and every type not listed are never previewed (415).
+         *     `application/octet-stream` (or `binary/octet-stream`), or none, lets the bytes decide for images and PDF
+         *     only. These stored types are read as the kind they name: `image/x-ms-bmp` (BMP), `image/x-icon` and
+         *     `image/vnd.microsoft.icon` (ICO), `image/pjpeg` (JPEG), `image/heif` (HEIC) and `application/x-pdf`
+         *     (PDF). A PDF stored as a PDF may have `%PDF-` anywhere in its first 1024 bytes, with no markup (`<`)
+         *     before it, as readers accept; an untyped one must begin with it. SVG, HTML, XML, script and every type
+         *     not listed are never previewed (415). JPEG XL is not previewed.
          *
          *     **Bounds.** An object larger than the node's `preview-max-size` (32 MiB unless configured) is refused
          *     with 413 before any of it is read - but for text, CSV and JSON, of which the first 1 MiB is sent and
          *     `X-CactusFS-Preview-Truncated` says whether there is more. An image may have at most 16 384 pixels on
          *     a side and 40 megapixels in all, read from its header (413 when it has more, 415 when its size is not
-         *     found in its first 256 KiB). A GIF frame that reaches past the GIF's screen is refused: when such a
+         *     found in its first 256 KiB); every image of an ICO is judged so. A TIFF, which the node converts, may
+         *     have at most 25 megapixels and be at most 64 MiB, and its conversion may take at most 256 MiB of the
+         *     node's memory, reckoned from its first directory - its pixels, samples and strips or tiles (413 beyond);
+         *     a JPEG-compressed TIFF, a BigTIFF, tiles smaller than 64 × 64 and a directory whose size, compression
+         *     or blocks say more or less than one value are not previewed (415). A node converts one TIFF at a time;
+         *     another asked meanwhile is 429, before it is read. A GIF frame that reaches past the GIF's screen is refused: when such a
          *     frame begins later in the object, the transfer is cut off there, and the answer is shorter than its
          *     `Content-Length` - an error, never a shorter image. A caller has at most 2 previews running at once and
          *     a node 16; beyond, the answer is 429 with `Retry-After`. There is no `Range`.
@@ -2979,7 +3021,7 @@ export interface components {
          * @description What an object is shown as by the console (`X-CactusFS-Preview-Kind`). Values are only ever added to.
          * @enum {string}
          */
-        PreviewKind: "png" | "jpeg" | "gif" | "webp" | "pdf" | "docx" | "xlsx" | "text" | "csv" | "json";
+        PreviewKind: "png" | "jpeg" | "gif" | "webp" | "pdf" | "docx" | "xlsx" | "text" | "csv" | "json" | "bmp" | "ico" | "avif" | "heic" | "tiff";
         /**
          * @description How the connection to the relay is secured. `none` only to a relay on loopback.
          * @enum {string}
@@ -3305,6 +3347,24 @@ export interface components {
         TagKey: string;
         /** @description The value of a tag - at most 256 characters, of those a key may have. */
         TagValue: string;
+        /**
+         * @description The key of a tag the store gives every upload through `putObject` itself (ADR-0054): the path the
+         *     client gave in `X-CactusFS-Original-Path`, the client's address as the listener decided it, and the
+         *     `FileType` of the body. Reserved: no client may set, replace or remove a tag of one of these keys, in
+         *     any case; repeating one with the value the object has is no change, and is not refused. Values are
+         *     only ever added to.
+         * @enum {string}
+         */
+        AutomaticTagKey: "original_filepath" | "original_clientuploadip" | "filetype";
+        /**
+         * @description The value of the automatic tag `filetype` (ADR-0054): what the first 4 KiB of an upload are, by their
+         *     signature, refined by the stored type and the key's extension - Word, Excel and PowerPoint files out
+         *     of OLE2 and zip; JSON, XML, HTML and CSV out of UTF-8 text. `empty` is a body of no bytes, `binary`
+         *     one of no other kind. The store's judgement of the first bytes, not a proof of the whole file. Values
+         *     are only ever added to.
+         * @enum {string}
+         */
+        FileType: "empty" | "image" | "pdf" | "doc" | "excel" | "powerpoint" | "text" | "csv" | "json" | "xml" | "html" | "archive" | "audio" | "video" | "binary";
         /** @description A tag, as S3 has them on buckets and on versions of objects. */
         Tag: {
             key: components["schemas"]["TagKey"];
@@ -7662,6 +7722,14 @@ export interface operations {
                  *     once.
                  */
                 "X-CactusFS-Content-Length"?: number;
+                /**
+                 * @description The path of the file being uploaded, as its client knows it, percent-encoded UTF-8 (JavaScript's
+                 *     `encodeURIComponent`): at most 4096 bytes once decoded. It becomes the automatic tag
+                 *     `original_filepath` (ADR-0054). A header that does not decode, decodes to more than 4096 bytes or is
+                 *     not UTF-8 is refused with 400 `InvalidArgument`. Empty or left out, there is no such tag. With
+                 *     `Idempotency-Key`, it is part of what makes two uploads the same upload. Given at most once.
+                 */
+                "X-CactusFS-Original-Path"?: string;
                 /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
@@ -7690,7 +7758,10 @@ export interface operations {
             /**
              * @description The bucket's tag rules do not allow the upload's tags, or their absence (`code` is
              *     `TagRuleViolated`), or the tags cannot be kept at all (`code` is `InvalidArgument`); `detail` says
-             *     why. Or the body is not the size `X-CactusFS-Content-Length` gives (`code` is `IncompleteBody`;
+             *     why - among them a tag whose key is one of the automatic tags (`AutomaticTagKey`, "set by the store"),
+             *     more than 7 of the client's own beside three automatic ones, or an `X-CactusFS-Original-Path` that
+             *     does not decode (`code` is `InvalidArgument`). Or the body is not the size `X-CactusFS-Content-Length`
+             *     gives (`code` is `IncompleteBody`;
              *     `detail` says "the body is N bytes; the file is M"), or the body ended before `Content-Length`
              *     bytes (`code` is `IncompleteBody` too): the file did not arrive whole and may be sent again, with
              *     the same `Idempotency-Key`. Nothing was stored.
@@ -8010,8 +8081,16 @@ export interface operations {
                     "X-CactusFS-Preview-Kind": components["schemas"]["PreviewKind"];
                     /** @description Whether the object has more bytes than were sent (text, CSV and JSON only). */
                     "X-CactusFS-Preview-Truncated": boolean;
+                    /**
+                     * @description Sent only when the node converted the object: the kind it was converted from (`tiff`). The
+                     *     bytes are then a PNG.
+                     */
+                    "X-CactusFS-Preview-Converted"?: "tiff";
                     "Content-Length": number;
-                    /** @description The entity tag of the version shown. */
+                    /**
+                     * @description The entity tag of the version shown; of a converted image, a weak tag of its own,
+                     *     `W/"<the version's tag>-png"`, since the bytes are not the version's.
+                     */
                     ETag: string;
                     /** @description Always `attachment`. */
                     "Content-Disposition": string;
@@ -8092,8 +8171,9 @@ export interface operations {
                 };
             };
             /**
-             * @description The caller has 2 previews running already, or the node 16 (`code` is `TooManyRequests`). Nothing
-             *     was read; the same request can be sent again.
+             * @description The caller has 2 previews running already, or the node 16, or the node is converting another TIFF
+             *     (`code` is `TooManyRequests`). Nothing was read - of a TIFF stored untyped, only its first bytes,
+             *     which said it is one; the same request can be sent again.
              */
             429: {
                 headers: {

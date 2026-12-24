@@ -64,6 +64,9 @@ type ObjectService struct {
 	// kinds; previews counts the previews being read (ADR-0028).
 	previewMaxSize int64
 	previews       previewLimiter
+	// converter turns a TIFF into a PNG for a preview (ADR-0055); nil
+	// converts nothing, and a TIFF is not previewed.
+	converter ports.ImageConverter
 
 	// governor counts the uploads and downloads in flight, which the
 	// background gives way to (PLAN Goal AG); nil counts nothing. tracker
@@ -149,6 +152,9 @@ type ObjectServiceConfig struct {
 	// which every put, part, completion and copy is held to. Without it
 	// everyone is held to the built-in default: S3's own maxima.
 	UploadLimits ports.UploadSettingsStore
+	// ImageConverter, when not nil, converts a TIFF into a PNG for a
+	// preview (ADR-0055). Without it a TIFF is refused as not previewable.
+	ImageConverter ports.ImageConverter
 }
 
 // NewObjectService returns an ObjectService.
@@ -169,7 +175,7 @@ func NewObjectService(cfg ObjectServiceConfig) (*ObjectService, error) {
 		index: cfg.Index, buckets: cfg.Buckets, uploads: cfg.Uploads, storage: storage, kms: cfg.KMS,
 		authz: cfg.Authz, clock: cfg.Clock, logger: cfg.Logger, entropy: cfg.Entropy, auditor: cfg.Auditor,
 		access: cfg.Access, accessStore: cfg.AccessStore, tagDefinitions: cfg.TagDefinitions, counts: cfg.Usage, quota: cfg.Quota, previewMaxSize: previewMaxSize,
-		governor: cfg.Governor, limits: cfg.UploadLimits,
+		governor: cfg.Governor, limits: cfg.UploadLimits, converter: cfg.ImageConverter,
 		healer: newHealer(cfg.Index, cfg.Uploads, storage, cfg.Logger, cfg.OnHeal),
 	}, nil
 }
@@ -237,6 +243,12 @@ type PutInput struct {
 	// SSE-KMS or SSE-C.
 	Replica *ReplicaWrite
 
+	// Automatic, when not nil, gives the new version the automatic tags
+	// of the store (ADR-0054) beside the client's own: an upload through
+	// the management API's putObject. It is nil for S3, whose clients
+	// expect back exactly the tags they set.
+	Automatic *AutomaticInput
+
 	// ifAbsent commits the version only if its key holds no live object
 	// then (object.Version.IfAbsent): a transformation's copy, which is
 	// written once (ADR-0044). Only this package sets it.
@@ -246,6 +258,22 @@ type PutInput struct {
 	// transformation's original_filename - which asks for no
 	// s3:PutObjectTagging (admitTags). Only this package sets it.
 	lineageTag string
+
+	// clientTags, when not nil, says that the tags given are a client's,
+	// judged once the put is authorized: none sets an automatic tag
+	// (ADR-0054) but by repeating one of *clientTags unchanged - the tags
+	// of a copy's source. Only this package sets it.
+	clientTags *map[string]string
+}
+
+// AutomaticInput is what an upload's client says toward its automatic tags
+// (ADR-0054). The client's address is not here: it is the principal's
+// (iam.Session.SourceIP), as the listener decided it, never the client's
+// word.
+type AutomaticInput struct {
+	// OriginalPath is the path of the uploaded file as the client gave
+	// it, decoded; "" gives no tag original_filepath.
+	OriginalPath string
 }
 
 // Put stores an object and returns its committed version. The order is the
@@ -269,6 +297,12 @@ func (s *ObjectService) putObject(ctx context.Context, principal iam.Principal, 
 	tags, err := object.TagMap(in.Tags)
 	if err != nil {
 		return object.Version{}, fmt.Errorf("object.Put: %w", err)
+	}
+	// The automatic tags are the store's: a client gives none of their
+	// keys, which put judges once it authorized the put. A replica
+	// carries those of its source as lineage (ADR-0054 item 11).
+	if in.Replica == nil {
+		in.clientTags = &map[string]string{}
 	}
 	version, err := s.put(ctx, principal, in, tags)
 	if err != nil {
@@ -300,27 +334,53 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 	if err := s.admit(ctx, principal, resource, in.UserMetadata, in.Lock); err != nil {
 		return object.Version{}, err
 	}
-	tags, err := s.admitTags(ctx, principal, resource, tags, in.lineageTag)
-	if err != nil {
-		return object.Version{}, err
+	if in.clientTags != nil {
+		if err := object.RefuseAutomaticChanges(tags, *in.clientTags); err != nil {
+			return object.Version{}, err
+		}
 	}
-	// The limit in force when the request begins, as the authorization,
-	// asked once everything the request is authorized by was: a declared
-	// size over it is refused before a byte is read or the quota asked.
+	// The limit in force when the request begins, as the authorization: a
+	// declared size over it is refused before a byte is read or the quota
+	// asked; and nothing is written that the quota cannot take. Both are
+	// asked once everything the request is authorized by was, but for an
+	// upload with automatic tags (ADR-0054), whose head is read before its
+	// tags are judged: there they are asked before that read, so that a
+	// refusal still reaches a client that has sent nothing yet.
 	action := iam.ActionPutObject
 	if in.Replica != nil {
 		action = iam.ActionReplicateObject
 	}
-	limit, err := s.uploadLimitOf(ctx, iam.Request{Principal: principal, Action: action, Resource: resource})
+	admitSize := func() (int64, error) {
+		limit, err := s.uploadLimitOf(ctx, iam.Request{Principal: principal, Action: action, Resource: resource})
+		if err != nil {
+			return 0, err
+		}
+		if in.Size > limit {
+			return 0, &object.TooLargeError{Size: in.Size, Limit: limit}
+		}
+		if err := s.admitQuota(ctx, in.Bucket, in.Size, s.replacedVersion(in.Bucket, in.Key)); err != nil {
+			return 0, err
+		}
+		return limit, nil
+	}
+	limit := int64(-1)
+	if in.Automatic != nil && in.Replica == nil {
+		var err error
+		if limit, err = admitSize(); err != nil {
+			return object.Version{}, err
+		}
+		if in.Body, tags, err = withAutomaticTags(principal, in, tags); err != nil {
+			return object.Version{}, err
+		}
+	}
+	tags, err := s.admitTags(ctx, principal, resource, tags, in.lineageTag)
 	if err != nil {
 		return object.Version{}, err
 	}
-	if in.Size > limit {
-		return object.Version{}, &object.TooLargeError{Size: in.Size, Limit: limit}
-	}
-	// Nothing is written that the quota cannot take.
-	if err := s.admitQuota(ctx, in.Bucket, in.Size, s.replacedVersion(in.Bucket, in.Key)); err != nil {
-		return object.Version{}, err
+	if limit < 0 {
+		if limit, err = admitSize(); err != nil {
+			return object.Version{}, err
+		}
 	}
 	version := object.Version{
 		Bucket: in.Bucket, Key: in.Key, Lock: in.Lock, Tags: tags,
@@ -1761,6 +1821,29 @@ func (s *ObjectService) SetTags(ctx context.Context, principal iam.Principal, in
 	if err != nil {
 		return object.Version{}, fmt.Errorf("object.SetTags: %w", err)
 	}
+	// The automatic tags (ADR-0054) are the store's: a client changes or
+	// adds none - repeating one unchanged is no change - and those the
+	// version has are kept. A change sent by a replica's source is the
+	// source's whole tag set, its automatic tags included, taken as it is
+	// (ADR-0054 item 11) - but only from who holds s3:ReplicateObject on
+	// the object: the header alone, which admitChange judges with the
+	// ordinary action, makes nobody the source's replicator.
+	replicates := false
+	if in.ReplicaSource != "" {
+		if replicates, err = s.authz.Allowed(ctx, iam.Request{
+			Principal: principal, Action: iam.ActionReplicateObject, Resource: iam.Resource{Bucket: in.Bucket, Key: in.Key},
+		}); err != nil {
+			return object.Version{}, fmt.Errorf("object.SetTags: %w", err)
+		}
+	}
+	if !replicates {
+		if err := object.RefuseAutomaticChanges(tags, version.Tags); err != nil {
+			return object.Version{}, fmt.Errorf("object.SetTags: %w", err)
+		}
+		if tags, err = keepAutomatic(version.Tags, object.DropUnchangedAutomatic(tags, version.Tags)); err != nil {
+			return object.Version{}, fmt.Errorf("object.SetTags: %w", err)
+		}
+	}
 	rules, err := readTagRules(ctx, s.buckets, in.Bucket)
 	if err != nil {
 		return object.Version{}, fmt.Errorf("object.SetTags: %w", err)
@@ -1845,12 +1928,18 @@ func (s *ObjectService) Copy(ctx context.Context, principal iam.Principal, in Co
 		dest.ContentType, dest.ContentEncoding, dest.ContentDisposition = source.ContentType, source.ContentEncoding, source.ContentDisposition
 		dest.ContentLanguage, dest.CacheControl, dest.UserMetadata = source.ContentLanguage, source.CacheControl, source.UserMetadata
 	}
+	// The source's tags travel with the copy, its automatic tags among
+	// them as lineage (ADR-0054); tags given in their place are a
+	// client's, and set none of their keys but by repeating one of the
+	// source's unchanged - judged once put authorized the copy.
 	tags := source.Tags
 	if in.ReplaceTags {
 		if tags, err = object.TagMap(dest.Tags); err != nil {
 			return CopyOutput{}, fmt.Errorf("object.Copy: %w", err)
 		}
+		dest.clientTags = &source.Tags
 	}
+	dest.Automatic = nil
 	same := in.Source.Bucket == dest.Bucket && in.Source.Key == dest.Key && in.Source.Version == nil && in.Source.Range == nil
 	// Another mode of encryption is a change; so is a customer key, which
 	// may be another than the source's - that is how one is rotated - and

@@ -87,3 +87,16 @@ address equal to the node ID.
   in a mixed cluster; otherwise it needs version 2 and the rolling-upgrade rule: N+1
   reads N, and N+1 does not write version N+1 entries until every node runs N+1.
 - Raft logs through a small `slog` bridge, so its messages share the JSON log stream.
+
+## Amended by ADR-0058 (proposed 2026-12-24)
+
+Backups (PLAN Goal BQ, entry schema 19). Data held for a backup is referenced: while a
+backup's data hold is open - from the apply of its `backup.start`, whose index is the
+backup's cut, until it ends or 24 h have passed - a removal of a version moves its data
+ID and parts into the bbolt bucket `backupheld`, and `IsDataReferenced` answers true for
+them, so garbage collection and `discardData` keep what the cut names. The runner reads
+the state as of the cut from a copy of `state.db` written in one read transaction
+(`tx.WriteTo`) to `<meta>/backup-cut-<id>.db` (mode 0600, removed after its catalogue is
+written, swept at boot). New buckets `backupdest`, `backupplans`, `backupruns`,
+`backupholds`, `backupheld`, `restores`, and a bucket state `restoring` that refuses every
+write but `version.restore`. Proposed, not built.
