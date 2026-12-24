@@ -32,10 +32,12 @@ const (
 	Failed Outcome = "failed"
 )
 
-// Limits on the free-form parts of a record.
+// Limits on the free-form parts of a record: Validate refuses a record with
+// more details than MaxDetails, or with a field - a detail's key or value
+// among them - longer than MaxFieldLength bytes.
 const (
-	maxFieldLength = 1024
-	maxDetails     = 16
+	MaxFieldLength = 1024
+	MaxDetails     = 16
 )
 
 // Record is one entry of the audit trail. It never holds a secret, a key, a
@@ -78,16 +80,16 @@ func (r Record) Validate() error {
 	if r.Outcome != Succeeded && r.Outcome != Denied && r.Outcome != Failed {
 		return fmt.Errorf("%w: audit outcome %q", domain.ErrInvalidArgument, r.Outcome)
 	}
-	if len(r.Details) > maxDetails {
-		return fmt.Errorf("%w: more than %d audit details", domain.ErrInvalidArgument, maxDetails)
+	if len(r.Details) > MaxDetails {
+		return fmt.Errorf("%w: more than %d audit details", domain.ErrInvalidArgument, MaxDetails)
 	}
 	fields := []string{r.Actor, r.AccessKeyID, r.Action, r.Resource, r.SourceIP, r.RequestID}
 	for key, value := range r.Details {
 		fields = append(fields, key, value)
 	}
 	for _, field := range fields {
-		if len(field) > maxFieldLength {
-			return fmt.Errorf("%w: audit field longer than %d bytes", domain.ErrInvalidArgument, maxFieldLength)
+		if len(field) > MaxFieldLength {
+			return fmt.Errorf("%w: audit field longer than %d bytes", domain.ErrInvalidArgument, MaxFieldLength)
 		}
 	}
 	return nil

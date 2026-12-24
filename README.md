@@ -3507,7 +3507,10 @@ Notes:
 - The builder runs as root inside its container. With rootful Docker on Linux, files it
   creates (`bin/`, `dist/`, `web/dist/`) are owned by root; `make clean` removes them.
 - On a shared machine the builder can be held to a part of it:
-  `make check BUILDER_LIMITS=--cpus=4,--memory=6g GO_P=2`.
+  `make check BUILDER_LIMITS=--cpus=4,--memory=6g GO_P=2 WEB_P=3`. `WEB_P`
+  is how many console test files vitest runs at once (unset, it picks the
+  number of CPUs less one): on a machine busy with other work, fewer keep each
+  test within its timeout. Every test still runs, and no timeout changes.
 
 ## Verifying an image
 

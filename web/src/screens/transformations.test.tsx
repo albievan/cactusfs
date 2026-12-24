@@ -505,7 +505,9 @@ describe('the name transformations of a bucket', () => {
     expect(rowOf('items').textContent).toContain(ALBIE_SENTENCE);
     // The answer's owner is shown: who saved the rules.
     expect(screen.getByText(/Copies are made as bob/)).toBeDefined();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add rule' }));
+    // The keyboard goes back to "Add rule" in an effect once that button is
+    // drawn again, which may be a render after the saved message (PLAN BJ.9).
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add rule' })));
   });
 
   it('builds a rule of letters and digits in a folder, without an extension', async () => {

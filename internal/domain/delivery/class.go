@@ -128,6 +128,49 @@ type Error struct {
 	Class Class
 	// Cause is the failure itself. It may name an endpoint.
 	Cause error
+	// Status is the hundreds digit of the HTTP status a webhook answered
+	// with - 4 for a 404, 5 for a 503 - and 0 when there was no answer of
+	// HTTP. It is all that is told of the status (StatusWord); the status
+	// itself stays with the cause.
+	Status int
+}
+
+// The words a delivery report gives for what a target answered
+// (ReportItem.Status).
+const (
+	// StatusAck is a NATS server whose stream acknowledged the message.
+	StatusAck = "ack"
+	// Status2xx, Status4xx and Status5xx are the classes of an HTTP status
+	// a webhook answered with.
+	Status2xx = "2xx"
+	Status4xx = "4xx"
+	Status5xx = "5xx"
+)
+
+// StatusWord returns the word for an HTTP status whose hundreds digit is
+// hundreds: "2xx", "4xx" or "5xx", and "" for any other digit - a redirect
+// is told by its class, and no answer at all by nothing.
+func StatusWord(hundreds int) string {
+	switch hundreds {
+	case 2:
+		return Status2xx
+	case 4:
+		return Status4xx
+	case 5:
+		return Status5xx
+	}
+	return ""
+}
+
+// StatusOf returns the word for the HTTP status a failure carries
+// (Error.Status): "" for no error, for an error that is no Error, and for an
+// Error without a status that can be told.
+func StatusOf(err error) string {
+	var failure *Error
+	if errors.As(err, &failure) {
+		return StatusWord(failure.Status)
+	}
+	return ""
 }
 
 // Error implements error. It never tells the cause.

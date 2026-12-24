@@ -582,7 +582,8 @@ func TestTargetAdmitsAndServes(t *testing.T) {
 }
 
 // FuzzTargetAdmits compares the patterns of a target with a slow matcher
-// that is obviously right.
+// that is obviously right, and an entry with a slash with the rule of an
+// entry of a sub-bucket.
 func FuzzTargetAdmits(f *testing.F) {
 	f.Add("logs-*", "logs-2026")
 	f.Add("a*b*c", "abcbc")
@@ -610,7 +611,14 @@ func FuzzTargetAdmits(f *testing.F) {
 		if strings.Count(pattern, "*") > 6 {
 			return
 		}
-		if got, want := (delivery.Target{Buckets: []string{pattern}}).Admits(name), slow(pattern, name); got != want {
+		want := slow(pattern, name)
+		// An entry with a slash is no pattern: it names a sub-bucket, and
+		// admits the bucket it names (ADR-0056), or it admits nothing.
+		if strings.Contains(pattern, "/") {
+			entry, err := delivery.ParseScopeEntry(pattern)
+			want = err == nil && entry.Bucket == name
+		}
+		if got := (delivery.Target{Buckets: []string{pattern}}).Admits(name); got != want {
 			t.Fatalf("%q admits %q = %v, want %v", pattern, name, got, want)
 		}
 	})

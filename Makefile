@@ -615,6 +615,12 @@ web-lock:
 # every test still runs, and no timeout changes (PLAN BJ.9).
 #   make check GO_P=2 WEB_P=3
 WEB_P ?=
+WEB_P_VALID := $(shell printf '%s\n' '$(subst ','',$(WEB_P))' | grep -Ex '[1-9][0-9]*%?')
+ifneq ($(WEB_P),)
+ifneq ($(WEB_P_VALID),$(WEB_P))
+$(error WEB_P must be a positive whole number of workers, or a percentage such as 50%)
+endif
+endif
 WEB_WORKERS = $(if $(WEB_P),--maxWorkers=$(WEB_P))
 
 web-check: web-install

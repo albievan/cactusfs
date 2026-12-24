@@ -137,7 +137,10 @@ type Target struct {
 	// target.
 	CAPEM []byte
 	// Buckets are the buckets whose rules may name the target: names, or
-	// patterns with "*". An empty list admits none.
+	// patterns with "*" - and, read by Admits and AdmitsKey though not yet
+	// kept (Validate refuses a slash until entry schema 18, PLAN BN.2),
+	// sub-buckets as "<bucket>/<path>" (ScopeEntry). An empty list admits
+	// none.
 	Buckets []string
 	// Audit says that every record of the audit trail is sent to the
 	// target as well (ADR-0025).
@@ -634,10 +637,24 @@ func CheckCA(data []byte) error {
 
 // Admits reports whether the rules of the bucket named may name the target:
 // whether one of Buckets is its name, or a pattern its name fits, in which
-// "*" stands for any run of characters.
+// "*" stands for any run of characters - or an entry of a sub-bucket of that
+// bucket (ScopeEntry), which admits the bucket whatever its path; which keys
+// are delivered is AdmitsKey's to say. An entry with a slash is never taken
+// for a pattern, and one that names no sub-bucket admits nothing. The
+// replicator calls Admits alone, so a sub-bucket entry on a target of kind
+// s3 would replicate its whole bucket: Validate refuses entries with a
+// slash for kind s3, with a test, in the same commit that accepts them for
+// other kinds (ADR-0056, PLAN BN.2).
 func (t Target) Admits(bucketName string) bool {
-	for _, pattern := range t.Buckets {
-		if globMatch(pattern, bucketName) {
+	for _, entry := range t.Buckets {
+		e := cutScopeEntry(entry)
+		if !e.Sub {
+			if globMatch(entry, bucketName) {
+				return true
+			}
+			continue
+		}
+		if e.Bucket == bucketName && validScopeEntry(entry) {
 			return true
 		}
 	}
