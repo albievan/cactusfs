@@ -12,13 +12,14 @@ import (
 )
 
 // Automatic tags (ADR-0054). An upload through the management API's
-// putObject is given up to three tags by the store itself - the path its
-// client gave, the client's address as the listener decided it, and what
-// its first bytes are - beside the client's own, which may then be at most
-// seven. No client sets, replaces or removes one: their keys are refused
-// on every path (object.RefuseAutomaticTags), a change of the tag set keeps
-// them, and a copy carries them as lineage. The bucket's tag rules judge
-// them apart (bucket.TagRules.Keep and Check).
+// putObject is given up to four tags by the store itself - the path its
+// client gave, the file name that path ends with (PLAN Goal BS), the
+// client's address as the listener decided it, and what its first bytes
+// are - beside the client's own, which may then be at most six. No client
+// sets, replaces or removes one: their keys are refused on every path
+// (object.RefuseAutomaticTags), a change of the tag set keeps them, and a
+// copy carries them as lineage. The bucket's tag rules judge them apart
+// (bucket.TagRules.Keep and Check).
 
 // withAutomaticTags reads the head of an upload's body - at most
 // filetype.HeadSize bytes, after the upload was authorized - and returns
@@ -41,6 +42,15 @@ func withAutomaticTags(principal iam.Principal, in PutInput, own map[string]stri
 	}
 	if path, ok := object.OriginalPathTag(in.Automatic.OriginalPath); ok {
 		automatic[object.TagOriginalFilepath] = path
+	}
+	// The name is the path's own last segment, not that of the tag above,
+	// which a long path loses its front to; without a path, or of one that
+	// names no file, it is the key's (Albie, 2026-12-24, PLAN BS.8: every
+	// upload of the management API shows its file name).
+	if name, ok := object.OriginalFilenameTag(in.Automatic.OriginalPath); ok {
+		automatic[object.TagOriginalFilename] = name
+	} else if name, ok := object.KeyFilenameTag(in.Key); ok {
+		automatic[object.TagOriginalFilename] = name
 	}
 	if addr, ok := object.ClientIPTag(principal.Session.SourceIP); ok {
 		automatic[object.TagOriginalClientUploadIP] = addr

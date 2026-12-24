@@ -3,6 +3,7 @@ package adminapi_test
 import (
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -34,7 +35,7 @@ func (f *fixture) objectTags(t *testing.T, key string) map[string]string {
 }
 
 // TestUploadsCarryAutomaticTags: an upload through this API is given the
-// path its client gave, the client's address as the listener decided it -
+// path its client gave and the file name it ends with, the client's address as the listener decided it -
 // the TCP peer, or a trusted proxy's header, never a header of the
 // client's choosing - and the type of its first bytes.
 func TestUploadsCarryAutomaticTags(t *testing.T) {
@@ -49,16 +50,30 @@ func TestUploadsCarryAutomaticTags(t *testing.T) {
 	}{
 		{
 			name: "the TCP peer", setting: adminapi.ClientAddresses{}, path: "Holiday%2F2026%2Fbeach%20%231.png",
-			want: map[string]string{"original_filepath": "Holiday/2026/beach _1.png", "original_clientuploadip": "127.0.0.1", "filetype": "image", "project": "apollo"},
+			want: map[string]string{
+				"original_filepath": "Holiday/2026/beach _1.png", "original_filename": "beach _1.png",
+				"original_clientuploadip": "127.0.0.1", "filetype": "image", "project": "apollo",
+			},
 		},
 		{
 			name: "a trusted proxy's X-Forwarded-For", setting: adminapi.ClientAddresses{TrustedProxies: loopback, Header: adminapi.ClientIPHeaderForwardedFor},
 			path: "C%3A%5CUsers%5CAnn%5Cbeach.png",
-			want: map[string]string{"original_filepath": "C:/Users/Ann/beach.png", "original_clientuploadip": "203.0.113.9", "filetype": "image", "project": "apollo"},
+			want: map[string]string{
+				"original_filepath": "C:/Users/Ann/beach.png", "original_filename": "beach.png",
+				"original_clientuploadip": "203.0.113.9", "filetype": "image", "project": "apollo",
+			},
+		},
+		{
+			name: "a path that ends with a folder: the key's name", setting: adminapi.ClientAddresses{}, path: "Holiday%2F2026%2F",
+			want: map[string]string{
+				"original_filepath": "Holiday/2026/", "original_filename": "a",
+				"original_clientuploadip": "127.0.0.1", "filetype": "image", "project": "apollo",
+			},
 		},
 		{
 			name: "an untrusted X-Forwarded-For is ignored", setting: adminapi.ClientAddresses{TrustedProxies: elsewhere, Header: adminapi.ClientIPHeaderForwardedFor},
-			want: map[string]string{"original_clientuploadip": "127.0.0.1", "filetype": "image", "project": "apollo"},
+			// No path: no original_filepath, and the key's name (PLAN BS.8).
+			want: map[string]string{"original_filename": "a", "original_clientuploadip": "127.0.0.1", "filetype": "image", "project": "apollo"},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -99,9 +114,10 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 	}
 	for name, headers := range map[string]map[string]string{
 		"a reserved key in the tags":    {"X-CactusFS-Tagging": "FileType=pdf"},
+		"original_filename in the tags": {"X-CactusFS-Tagging": "original_filename=a", headerOriginalPath: "a"},
 		"a path that does not decode":   {headerOriginalPath: "%zz"},
 		"a path that is not UTF-8":      {headerOriginalPath: "%ff%fe"},
-		"eight tags beside three":       {"X-CactusFS-Tagging": "a=1&b=1&c=1&d=1&e=1&f=1&g=1&h=1", headerOriginalPath: "a"},
+		"seven tags beside four":        {"X-CactusFS-Tagging": "a=1&b=1&c=1&d=1&e=1&f=1&g=1", headerOriginalPath: "a"},
 		"a path longer than 4096 bytes": {headerOriginalPath: string(make4097())},
 	} {
 		r := upload(headers)
@@ -116,7 +132,9 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/docs/object?key=a", raw: []byte(`{"a":1}`), headers: map[string]string{
 		"Content-Type": "application/json", headerOriginalPath: "data.json", "Idempotency-Key": "upload-1",
 	}})
-	automatic := map[string]string{"original_filepath": "data.json", "original_clientuploadip": "127.0.0.1", "filetype": "json"}
+	automatic := map[string]string{
+		"original_filepath": "data.json", "original_filename": "data.json", "original_clientuploadip": "127.0.0.1", "filetype": "json",
+	}
 	// The same key with another path is another request.
 	if r := f.do(call{method: "PUT", path: "/buckets/docs/object?key=a", bearer: f.root, raw: []byte(`{"a":1}`), headers: map[string]string{
 		"Content-Type": "application/json", headerOriginalPath: "other.json", "Idempotency-Key": "upload-1",
@@ -130,18 +148,28 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 	}}); r.status != http.StatusBadRequest || r.problem(t)["code"] != "InvalidArgument" {
 		t.Errorf("setting a reserved key = %d %s", r.status, r.body)
 	}
+	if r := f.do(call{method: "PUT", path: "/buckets/docs/object/tags?key=a", bearer: f.root, body: map[string]any{
+		"tags": []map[string]string{{"key": "Original_Filename", "value": "other.json"}},
+	}}); r.status != http.StatusBadRequest || r.problem(t)["code"] != "InvalidArgument" {
+		t.Errorf("setting original_filename = %d %s", r.status, r.body)
+	}
 	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/docs/object/tags?key=a", body: map[string]any{
 		"tags": []map[string]string{{"key": "team", "value": "web"}},
 	}})
-	if got := f.objectTags(t, "a"); len(got) != 4 || got["team"] != "web" || got["filetype"] != "json" {
+	if got := f.objectTags(t, "a"); len(got) != 5 || got["team"] != "web" || got["original_filename"] != "data.json" {
 		t.Errorf("tags after a change = %v", got)
 	}
 	// What a read of the tags answered, sent back with the client's own
 	// changed, is no change of the automatic ones.
 	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/docs/object/tags?key=a", body: map[string]any{
-		"tags": []map[string]string{{"key": "team", "value": "ops"}, {"key": "filetype", "value": "json"}, {"key": "original_filepath", "value": "data.json"}},
+		"tags": []map[string]string{
+			{"key": "team", "value": "ops"},
+			{"key": "filetype", "value": "json"},
+			{"key": "original_filepath", "value": "data.json"},
+			{"key": "original_filename", "value": "data.json"},
+		},
 	}})
-	if got := f.objectTags(t, "a"); len(got) != 4 || got["team"] != "ops" || got["filetype"] != "json" {
+	if got := f.objectTags(t, "a"); len(got) != 5 || got["team"] != "ops" || got["original_filename"] != "data.json" {
 		t.Errorf("tags after an echo = %v", got)
 	}
 	f.must(http.StatusNoContent, call{method: "DELETE", path: "/buckets/docs/object/tags?key=a"})
@@ -153,6 +181,26 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 		if got[key] != value {
 			t.Errorf("tag %s after removal = %q, want %q", key, got[key], value)
 		}
+	}
+}
+
+// TestUploadsWithoutAPathCarryTheKeysName (Albie, 2026-12-24, PLAN BS.8):
+// an upload through this API without X-CactusFS-Original-Path - an API
+// client, or a hand-made request - is given original_filename, the file
+// name of its key, and no original_filepath.
+func TestUploadsWithoutAPathCarryTheKeysName(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "docs"}})
+	f.must(http.StatusOK, call{method: "PUT", path: "/buckets/docs/object?key=" + url.QueryEscape("in/2026/Beach Day.PNG"), raw: []byte(pngHead), headers: map[string]string{
+		"Content-Type": "application/octet-stream",
+	}})
+	got := f.objectTags(t, url.QueryEscape("in/2026/Beach Day.PNG"))
+	if got["original_filename"] != "Beach Day.PNG" || got["filetype"] != "image" {
+		t.Errorf("tags = %v, want original_filename Beach Day.PNG", got)
+	}
+	if _, ok := got["original_filepath"]; ok {
+		t.Errorf("tags = %v: an original_filepath without a path", got)
 	}
 }
 

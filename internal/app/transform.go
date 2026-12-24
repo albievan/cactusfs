@@ -1043,12 +1043,7 @@ func (e *TransformExecutor) finish(ctx context.Context, p transformPrepared, n u
 				Bucket: rule.TargetBucket, Key: target.Key,
 				ContentType: source.ContentType, ContentEncoding: source.ContentEncoding, ContentDisposition: source.ContentDisposition,
 				ContentLanguage: source.ContentLanguage, CacheControl: source.CacheControl, UserMetadata: metadata,
-				// The name before the transformation renamed it (Albie,
-				// 2026-12-20, PLAN Goal AW), beside the source's own tags.
-				// It is lineage, as the metadata above is: the owner
-				// need not be allowed to tag (open question 121).
-				Tags:       []object.Tag{{Key: bucket.TagOriginalFilename, Value: bucket.OriginalFilenameTag(in.Key)}},
-				lineageTag: bucket.TagOriginalFilename,
+				Tags: originalFilenameOf(source, in.Key),
 			}, nil
 		})
 	switch {
@@ -1064,6 +1059,61 @@ func (e *TransformExecutor) finish(ctx context.Context, p transformPrepared, n u
 		return TransformResult{Outcome: TransformAlready, TargetBucket: rule.TargetBucket, TargetKey: target.Key}, nil
 	}
 	return e.refused(err, ReasonNoTargetBucket)
+}
+
+// originalFilenameOf returns the tag original_filename a transformation's
+// copy of source, read at key, is given in place of any the source has, in
+// any case: the name before the transformation renamed it (Albie,
+// 2026-12-20, PLAN Goal AW), the file name of key - or none, so that the
+// copy keeps the source's, when that is the store's own account of an
+// upload (storesOwnFilename). Any other - a client's from before the key
+// was reserved, one an older node let a client write, two of the key in
+// different cases - is not trusted (CLAUDE.md §3, the stricter reading),
+// and the copy holds the source key's name in its place: always exactly
+// one value. A source without one whose tags leave no room for an
+// eleventh gives its copy none (PLAN BS.10): the copy is made, its name in
+// its lineage metadata (MetaSourceName). The tag is lineage, as the copy's
+// metadata is, and an automatic tag: the owner need not be allowed to tag
+// (open question 121).
+func originalFilenameOf(source object.Version, key string) []object.Tag {
+	found, trusted := storesOwnFilename(source.Tags, key)
+	name, ok := object.KeyFilenameTag(key)
+	switch {
+	case trusted, !ok:
+		return nil
+	case found == 0 && len(source.Tags) >= object.MaxObjectTags:
+		return nil
+	}
+	return []object.Tag{{Key: bucket.TagOriginalFilename, Value: name}}
+}
+
+// storesOwnFilename returns how many tags of the key original_filename, in
+// any case, tags of the object at key hold, and whether the one they hold
+// is the store's own account of an upload: exactly one, of exactly that
+// key, which is either the last segment of the tags' original_filepath
+// (object.OriginalFilenameTag), or the file name of key
+// (object.KeyFilenameTag) - what an upload of the management API without a
+// path is given (PLAN BS.8). A value equal to the key's name is trusted
+// whoever wrote it, for it is the value the copy would be given anyway.
+func storesOwnFilename(tags map[string]string, key string) (found int, trusted bool) {
+	for had := range tags {
+		if strings.EqualFold(had, object.TagOriginalFilename) {
+			found++
+		}
+	}
+	name, ok := tags[object.TagOriginalFilename]
+	if found != 1 || !ok {
+		return found, false
+	}
+	if fromKey, ok := object.KeyFilenameTag(key); ok && fromKey == name {
+		return found, true
+	}
+	path, hasPath := tags[object.TagOriginalFilepath]
+	if !hasPath {
+		return found, false
+	}
+	fromPath, ok := object.OriginalFilenameTag(path)
+	return found, ok && fromPath == name
 }
 
 // taken judges a numbered copy whose key holds an object (ADR-0049 item 6):

@@ -14,6 +14,7 @@ import (
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/activity"
+	"github.com/albievan/cactusfs/internal/domain/object"
 )
 
 // ConfigTransformations is the kind of bucket configuration that holds the
@@ -243,33 +244,20 @@ func FileName(key string) string {
 // TagOriginalFilename is the tag every copy of a transformation carries
 // (Albie, 2026-12-20, PLAN Goal AW): the file name of the object it was
 // copied from, before the transformation renamed it - "CD26980001.webp".
-const TagOriginalFilename = "original_filename"
-
-// maxOriginalFilenameTag is the most characters the tag's value may have:
-// those of the value of any tag (Amazon S3's 256).
-const maxOriginalFilenameTag = 256
+// It is also an automatic tag of an upload (object.TagOriginalFilename,
+// PLAN Goal BS), and a copy whose source has one keeps its value.
+const TagOriginalFilename = object.TagOriginalFilename
 
 // OriginalFilenameTag returns the value of TagOriginalFilename for a copy of
-// the object at key: its file name, which a tag can hold as it is unless it
-// has a character no tag may - one but letters, digits, spaces and
-// + - = . _ : / @ - each of which becomes '_', and at most 256 characters,
-// the rest cut. The exact name is kept, as it always was, in the copy's
-// MetaSourceName.
+// the object at key: its file name - what follows the key's last slash; a
+// backslash is a character of a key, not a separator - made a tag's value
+// by the rule an upload's original_filename is made by
+// (object.TagValueOf): a character no tag may hold becomes '_', and at
+// most 256 characters are kept. The exact name is kept, as it always was,
+// in the copy's MetaSourceName.
 func OriginalFilenameTag(key string) string {
-	var b strings.Builder
-	n := 0
-	for _, r := range FileName(key) {
-		if n == maxOriginalFilenameTag {
-			break
-		}
-		if r == utf8.RuneError || unicode.IsControl(r) ||
-			(!unicode.IsLetter(r) && !unicode.IsDigit(r) && r != ' ' && !strings.ContainsRune("+-=._:/@", r)) {
-			r = '_'
-		}
-		b.WriteRune(r)
-		n++
-	}
-	return b.String()
+	value, _ := object.KeyFilenameTag(key)
+	return value
 }
 
 // TransformRule copies each object of the bucket whose key begins with

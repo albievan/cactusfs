@@ -21,11 +21,16 @@ export const MOST_OBJECT_TAGS = 10;
 /**
  * The keys of the tags CactusFS gives every upload of the console itself
  * (ADR-0054, `AutomaticTagKey`): the path of the file as the browser gives
- * it, the address the upload came from, and what kind of file it is. No
- * client sets, changes or removes one; the API refuses a key of theirs, in
- * any case.
+ * it, the address the upload came from, what kind of file it is, and the
+ * file's name, the last part of that path. No client sets, changes or
+ * removes one; the API refuses a key of theirs, in any case.
  */
-export const AUTOMATIC_TAG_KEYS: readonly AutomaticTagKey[] = ['original_filepath', 'original_clientuploadip', 'filetype'];
+export const AUTOMATIC_TAG_KEYS: readonly AutomaticTagKey[] = [
+  'original_filepath',
+  'original_clientuploadip',
+  'filetype',
+  'original_filename',
+];
 
 /** How many tags of its own an upload may give: those CactusFS adds count in the ten. */
 export const MOST_UPLOAD_TAGS = MOST_OBJECT_TAGS - AUTOMATIC_TAG_KEYS.length;

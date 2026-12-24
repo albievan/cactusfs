@@ -27,6 +27,12 @@ const (
 	// TagFileType holds what the first bytes of the upload are, as the
 	// package filetype decides it.
 	TagFileType = "filetype"
+	// TagOriginalFilename holds the file name of the upload: the last
+	// segment of the path its client gave, made a tag's value by
+	// OriginalFilenameTag (Albie, 2026-12-24, PLAN Goal BS). A
+	// transformation's copy carries it as lineage, and names its source's
+	// file when the source has none (ADR-0052 item 6).
+	TagOriginalFilename = "original_filename"
 )
 
 // MaxOriginalPath is the most bytes the path a client gives for
@@ -39,7 +45,7 @@ const pathCut = ".../"
 // AutomaticTagKeys returns the keys of the automatic tags, in the order of
 // the contract's enum.
 func AutomaticTagKeys() []string {
-	return []string{TagOriginalFilepath, TagOriginalClientUploadIP, TagFileType}
+	return []string{TagOriginalFilepath, TagOriginalClientUploadIP, TagFileType, TagOriginalFilename}
 }
 
 // IsAutomaticTag reports whether key is the key of an automatic tag,
@@ -166,6 +172,58 @@ func OriginalPathTag(path string) (string, bool) {
 		return pathCut + string(runes[len(runes)-keep:]), true
 	}
 	return string(runes), true
+}
+
+// OriginalFilenameTag returns the value of TagOriginalFilename for the
+// path a client gave: its last segment, after the last slash or backslash,
+// and false when there is none - an empty path, or one that ends with a
+// separator - which gives no tag. The name is taken from the path as given,
+// not from what OriginalPathTag made of it, so a path cut for its length
+// still names its file. Every character a tag may not hold becomes '_', as
+// OriginalPathTag makes it, and a name over 256 characters keeps its first
+// 256, as the lineage value of a copy does (ADR-0052 item 6). The result
+// always passes ValidateTagValue.
+func OriginalFilenameTag(path string) (string, bool) {
+	name := path[strings.LastIndexAny(path, `/\`)+1:]
+	if name == "" {
+		return "", false
+	}
+	return TagValueOf(name), true
+}
+
+// KeyFilenameTag returns the value of TagOriginalFilename made of an
+// object's key: its file name - what follows the key's last slash; a
+// backslash is a character of a key, not a separator - as TagValueOf makes
+// it a tag's value; false when the key ends with a slash, which gives no
+// tag. It is the value of an upload through the management API whose
+// client gave no path, or a path without a name (PLAN BS.8), and the
+// lineage value of a transformation's copy (ADR-0052 item 6).
+func KeyFilenameTag(key string) (string, bool) {
+	name := key[strings.LastIndexByte(key, '/')+1:]
+	if name == "" {
+		return "", false
+	}
+	return TagValueOf(name), true
+}
+
+// TagValueOf returns text as a tag's value: every character a tag may not
+// hold - control characters and bytes that are no UTF-8 among them -
+// becomes '_', and of more than 256 characters the first 256 are kept. The
+// result always passes ValidateTagValue. It is the one rule by which the
+// store makes a name a tag (OriginalFilenameTag, and the lineage value of
+// a transformation's copy, bucket.OriginalFilenameTag).
+func TagValueOf(text string) string {
+	runes := make([]rune, 0, min(len(text), maxTagValue))
+	for _, r := range text {
+		if len(runes) == maxTagValue {
+			break
+		}
+		if r == utf8.RuneError || !tagRune(r) {
+			r = '_'
+		}
+		runes = append(runes, r)
+	}
+	return string(runes)
 }
 
 // ClientIPTag returns the value of TagOriginalClientUploadIP for the

@@ -29,14 +29,17 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 	}{
 		{"PutObject", call{method: http.MethodPut, path: "/bkt/k", body: []byte("x"), headers: map[string]string{"x-amz-tagging": "filetype=pdf"}}},
 		{"PutObject, another case", call{method: http.MethodPut, path: "/bkt/k", body: []byte("x"), headers: map[string]string{"x-amz-tagging": "Original_FilePath=a"}}},
+		{"PutObject, original_filename", call{method: http.MethodPut, path: "/bkt/k", body: []byte("x"), headers: map[string]string{"x-amz-tagging": "original_filename=k"}}},
 		{"PutObjectTagging", call{method: http.MethodPut, path: "/bkt/src?tagging", body: tagBody("original_clientuploadip", "10.0.0.1")}},
+		{"PutObjectTagging, original_filename", call{method: http.MethodPut, path: "/bkt/src?tagging", body: tagBody("Original_Filename", "q3.txt")}},
 		{"CopyObject REPLACE", call{method: http.MethodPut, path: "/bkt/copy", headers: map[string]string{
 			"x-amz-copy-source": "/bkt/src", "x-amz-tagging-directive": "REPLACE", "x-amz-tagging": "filetype=pdf",
 		}}},
 	} {
 		s.expectError(s.do(r.c), http.StatusBadRequest, "InvalidTag")
 	}
-	if got := s.mustStatus(s.do(call{method: http.MethodGet, path: "/bkt/src?tagging"}), http.StatusOK); bytes.Contains(got.body, []byte("filetype")) {
+	if got := s.mustStatus(s.do(call{method: http.MethodGet, path: "/bkt/src?tagging"}), http.StatusOK); bytes.Contains(got.body, []byte("filetype")) ||
+		bytes.Contains(got.body, []byte("original_")) {
 		t.Errorf("an S3 upload was given an automatic tag: %s", got.body)
 	}
 
@@ -47,13 +50,15 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	automatic := map[string]string{"original_filepath": "Docs/q3.txt", "original_clientuploadip": "192.0.2.7", "filetype": "text"}
+	automatic := map[string]string{
+		"original_filepath": "Docs/q3.txt", "original_filename": "q3.txt", "original_clientuploadip": "192.0.2.7", "filetype": "text",
+	}
 	if _, err := s.meta.SetTags(ctx, "bkt", "src", v.Ref(), automatic); err != nil {
 		t.Fatal(err)
 	}
 	s.mustStatus(s.do(call{method: http.MethodPut, path: "/bkt/src?tagging", body: tagBody("stage", "final")}), http.StatusOK)
-	if head := s.mustStatus(s.do(call{method: http.MethodHead, path: "/bkt/src"}), http.StatusOK); head.header.Get("x-amz-tagging-count") != "4" {
-		t.Errorf("x-amz-tagging-count = %q, want 4", head.header.Get("x-amz-tagging-count"))
+	if head := s.mustStatus(s.do(call{method: http.MethodHead, path: "/bkt/src"}), http.StatusOK); head.header.Get("x-amz-tagging-count") != "5" {
+		t.Errorf("x-amz-tagging-count = %q, want 5", head.header.Get("x-amz-tagging-count"))
 	}
 	s.mustStatus(s.do(call{method: http.MethodDelete, path: "/bkt/src?tagging"}), http.StatusNoContent)
 	got := s.mustStatus(s.do(call{method: http.MethodGet, path: "/bkt/src?tagging"}), http.StatusOK)
@@ -68,12 +73,15 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 	// A client that reads the tags and sends them all back, its own
 	// changed, is not refused: what it repeats unchanged is no change.
 	// Another value of one is.
-	echo := tagBody("original_filepath", "Docs/q3.txt", "original_clientuploadip", "192.0.2.7", "filetype", "text", "stage", "draft")
+	echo := tagBody("original_filepath", "Docs/q3.txt", "original_filename", "q3.txt", "original_clientuploadip", "192.0.2.7",
+		"filetype", "text", "stage", "draft")
 	s.mustStatus(s.do(call{method: http.MethodPut, path: "/bkt/src?tagging", body: echo}), http.StatusOK)
-	if head := s.mustStatus(s.do(call{method: http.MethodHead, path: "/bkt/src"}), http.StatusOK); head.header.Get("x-amz-tagging-count") != "4" {
-		t.Errorf("after an echo x-amz-tagging-count = %q, want 4", head.header.Get("x-amz-tagging-count"))
+	if head := s.mustStatus(s.do(call{method: http.MethodHead, path: "/bkt/src"}), http.StatusOK); head.header.Get("x-amz-tagging-count") != "5" {
+		t.Errorf("after an echo x-amz-tagging-count = %q, want 5", head.header.Get("x-amz-tagging-count"))
 	}
 	s.expectError(s.do(call{method: http.MethodPut, path: "/bkt/src?tagging", body: tagBody("filetype", "pdf", "stage", "draft")}), http.StatusBadRequest, "InvalidTag")
+	s.expectError(s.do(call{method: http.MethodPut, path: "/bkt/src?tagging", body: tagBody("original_filename", "other.txt", "stage", "draft")}),
+		http.StatusBadRequest, "InvalidTag")
 	s.mustStatus(s.do(call{method: http.MethodPut, path: "/bkt/echoed", headers: map[string]string{
 		"x-amz-copy-source": "/bkt/src", "x-amz-tagging-directive": "REPLACE", "x-amz-tagging": "filetype=text&stage=final",
 	}}), http.StatusOK)
@@ -83,7 +91,7 @@ func TestReservedTagKeysAreRefused(t *testing.T) {
 	s.mustStatus(s.do(call{method: http.MethodDelete, path: "/bkt/src?tagging"}), http.StatusNoContent)
 	// A copy carries them.
 	s.mustStatus(s.do(call{method: http.MethodPut, path: "/bkt/copy", headers: map[string]string{"x-amz-copy-source": "/bkt/src"}}), http.StatusOK)
-	if copied, err := s.meta.GetObject(ctx, "bkt", "copy"); err != nil || len(object.AutomaticTagsOf(copied.Tags)) != 3 {
+	if copied, err := s.meta.GetObject(ctx, "bkt", "copy"); err != nil || len(object.AutomaticTagsOf(copied.Tags)) != 4 || copied.Tags["original_filename"] != "q3.txt" {
 		t.Errorf("the copy's tags = %v, %v", copied.Tags, err)
 	}
 }
@@ -99,7 +107,7 @@ func TestMultipartUploadsDropAutomaticTags(t *testing.T) {
 	s := newTestServer(t, "")
 	s.createBucket("bkt")
 	id := s.createUpload("/bkt/m", map[string]string{
-		"x-amz-tagging": "stage=draft&filetype=image&Original_FilePath=a%2Fb.png&original_clientuploadip=192.0.2.7",
+		"x-amz-tagging": "stage=draft&filetype=image&Original_FilePath=a%2Fb.png&original_filename=b.png&original_clientuploadip=192.0.2.7",
 	})
 	part := s.uploadPart("/bkt/m", id, 1, []byte("the whole of it"))
 	s.mustStatus(s.do(call{method: http.MethodPost, path: "/bkt/m?uploadId=" + id, body: completeBody(listedPart(1, part))}), http.StatusOK)
@@ -125,9 +133,9 @@ func TestReplicasKeepAutomaticTags(t *testing.T) {
 	data := []byte("replicated")
 	id := newVersionID(t)
 	s.mustStatus(s.as("replicator", call{method: http.MethodPut, path: "/replica/k", body: data, headers: with(replicaHeadersOf(id, 1, data),
-		"X-Amz-Tagging", "filetype=text&original_clientuploadip=192.0.2.7")}), http.StatusOK)
+		"X-Amz-Tagging", "filetype=text&original_clientuploadip=192.0.2.7&original_filename=k.txt")}), http.StatusOK)
 	stored, err := s.meta.GetVersion(ctx, "replica", "k", object.VersionRef{ID: id})
-	if err != nil || stored.Tags["filetype"] != "text" || stored.Tags["original_clientuploadip"] != "192.0.2.7" {
+	if err != nil || stored.Tags["filetype"] != "text" || stored.Tags["original_clientuploadip"] != "192.0.2.7" || stored.Tags["original_filename"] != "k.txt" {
 		t.Fatalf("the replica's tags = %v, %v", stored.Tags, err)
 	}
 	tagging := "/replica/k?tagging&versionId=" + id.String()
@@ -139,7 +147,7 @@ func TestReplicasKeepAutomaticTags(t *testing.T) {
 		http.StatusBadRequest, "InvalidTag")
 	s.mustStatus(s.as("tagger", call{method: http.MethodPut, path: tagging, body: tagBody("team", "web"), headers: source}), http.StatusOK)
 	stored, err = s.meta.GetVersion(ctx, "replica", "k", object.VersionRef{ID: id})
-	if err != nil || len(stored.Tags) != 3 || stored.Tags["filetype"] != "text" || stored.Tags["original_clientuploadip"] != "192.0.2.7" {
+	if err != nil || len(stored.Tags) != 4 || stored.Tags["filetype"] != "text" || stored.Tags["original_filename"] != "k.txt" {
 		t.Errorf("the replica's tags after a change of who does not replicate = %v, %v", stored.Tags, err)
 	}
 

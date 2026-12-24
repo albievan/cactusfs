@@ -254,11 +254,6 @@ type PutInput struct {
 	// written once (ADR-0044). Only this package sets it.
 	ifAbsent bool
 
-	// lineageTag is the key of the one tag the store sets as lineage - a
-	// transformation's original_filename - which asks for no
-	// s3:PutObjectTagging (admitTags). Only this package sets it.
-	lineageTag string
-
 	// clientTags, when not nil, says that the tags given are a client's,
 	// judged once the put is authorized: none sets an automatic tag
 	// (ADR-0054) but by repeating one of *clientTags unchanged - the tags
@@ -272,7 +267,8 @@ type PutInput struct {
 // word.
 type AutomaticInput struct {
 	// OriginalPath is the path of the uploaded file as the client gave
-	// it, decoded; "" gives no tag original_filepath.
+	// it, decoded; "" gives no tag original_filepath, and no tag
+	// original_filename, which is its last segment.
 	OriginalPath string
 }
 
@@ -373,7 +369,7 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 			return object.Version{}, err
 		}
 	}
-	tags, err := s.admitTags(ctx, principal, resource, tags, in.lineageTag)
+	tags, err := s.admitTags(ctx, principal, resource, tags)
 	if err != nil {
 		return object.Version{}, err
 	}

@@ -793,9 +793,14 @@ func TestTheGovernorCountsACopyAsBackground(t *testing.T) {
 
 // TestCopiesCarryTheirOriginalFilename (Albie, 2026-12-20, PLAN Goal AW):
 // every copy carries the tag original_filename with the name of the file it
-// was copied from, beside the source's own tags - in place of one of the
-// same key in any case - and a source whose tags leave no room for it is
-// not copied. The tag asks for no s3:PutObjectTagging; the source's tags do.
+// was copied from, beside the source's own tags, and a source whose tags
+// leave no room for it is copied without it (PLAN BS.10). A source whose
+// original_filename is the store's own account of an upload (PLAN Goal BS:
+// the key exactly, once, the last segment of the source's original_filepath
+// or the source key's name) gives the copy that value; any other - a client's from before the key was reserved, of
+// another case or two cases, or without its path - is replaced by the
+// source key's name, in place, so the copy holds exactly one. The tag asks
+// for no s3:PutObjectTagging; the source's tags do.
 func TestCopiesCarryTheirOriginalFilename(t *testing.T) {
 	t.Parallel()
 	tenTags := make([]object.Tag, 0, object.MaxObjectTags)
@@ -812,30 +817,138 @@ func TestCopiesCarryTheirOriginalFilename(t *testing.T) {
 		reason  app.TransformReason
 		want    map[string]string
 		owner   []iam.Document
+		// stored replaces the source's tags in the metadata store, as a
+		// client could set them before the key was reserved.
+		stored map[string]string
 	}{
-		{"without tags", nil, app.TransformCopied, "", map[string]string{bucket.TagOriginalFilename: "0231231.jpg"}, nil},
+		{"without tags", nil, app.TransformCopied, "", map[string]string{bucket.TagOriginalFilename: "0231231.jpg"}, nil, nil},
 		{
 			"beside the source's",
 			[]object.Tag{{Key: "shoot", Value: "spring"}},
 			app.TransformCopied, "",
 			map[string]string{"shoot": "spring", bucket.TagOriginalFilename: "0231231.jpg"},
-			nil,
+			nil, nil,
 		},
 		{
-			"in place of the source's of any case",
-			[]object.Tag{{Key: "Original_Filename", Value: "older.jpg"}, {Key: "shoot", Value: "spring"}},
+			"the store's name kept",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{"original_filepath": "D:/shoots/first.jpg", bucket.TagOriginalFilename: "first.jpg"},
+			nil,
+			map[string]string{"original_filepath": "D:/shoots/first.jpg", bucket.TagOriginalFilename: "first.jpg"},
+		},
+		{
+			"a client's of another case from before: replaced",
+			nil,
 			app.TransformCopied, "",
 			map[string]string{"shoot": "spring", bucket.TagOriginalFilename: "0231231.jpg"},
 			nil,
+			map[string]string{"Original_Filename": "older.jpg", "shoot": "spring"},
 		},
-		{"no room left for it", tenTags, app.TransformSkipped, app.ReasonRejected, nil, nil},
+		{
+			"a name without its path: replaced",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+			map[string]string{bucket.TagOriginalFilename: "first.jpg"},
+		},
+		{
+			"a name that is not its path's: replaced",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{"original_filepath": "shoots/first.jpg", bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+			map[string]string{"original_filepath": "shoots/first.jpg", bucket.TagOriginalFilename: "other.jpg"},
+		},
+		{
+			"the path's name under another case of the key: replaced",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{"original_filepath": "shoots/first.jpg", bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+			map[string]string{"original_filepath": "shoots/first.jpg", "Original_FileName": "first.jpg"},
+		},
+		{
+			"two cases of the key: replaced by one",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{"original_filepath": "shoots/first.jpg", bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+			map[string]string{"original_filepath": "shoots/first.jpg", bucket.TagOriginalFilename: "first.jpg", "ORIGINAL_FILENAME": "forged.jpg"},
+		},
+		{
+			// Ten of its own and no name: the copy is made without one
+			// (PLAN BS.10; it was rejected before), the name in its
+			// lineage metadata.
+			"no room left for it: made without it", tenTags, app.TransformCopied, "",
+			map[string]string{"t0": "v", "t1": "v", "t2": "v", "t3": "v", "t4": "v", "t5": "v", "t6": "v", "t7": "v", "t8": "v", "t9": "v"},
+			nil, nil,
+		},
+		{
+			// The value an upload without a path is given (PLAN BS.8): the
+			// key's name, which is what the copy would be given anyway.
+			"the key's name, without a path: kept",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{"filetype": "text", bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+			map[string]string{"filetype": "text", bucket.TagOriginalFilename: "0231231.jpg"},
+		},
+		{
+			"the key's name beside another case of the key: replaced by one",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{bucket.TagOriginalFilename: "0231231.jpg"},
+			nil,
+			map[string]string{bucket.TagOriginalFilename: "0231231.jpg", "Original_Filename": "forged.jpg"},
+		},
+		{
+			// Ten tags, the store's name among them: nothing is added, so
+			// it fits.
+			"ten tags, the store's name among them",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{
+				"t0": "v", "t1": "v", "t2": "v", "t3": "v", "t4": "v", "t5": "v", "t6": "v", "t7": "v",
+				"original_filepath": "first.jpg", bucket.TagOriginalFilename: "first.jpg",
+			},
+			nil,
+			map[string]string{
+				"t0": "v", "t1": "v", "t2": "v", "t3": "v", "t4": "v", "t5": "v", "t6": "v", "t7": "v",
+				"original_filepath": "first.jpg", bucket.TagOriginalFilename: "first.jpg",
+			},
+		},
+		{
+			// Ten tags, a name not trusted among them: replaced in its
+			// place, so it fits too.
+			"ten tags, a client's name among them",
+			nil,
+			app.TransformCopied, "",
+			map[string]string{
+				"t0": "v", "t1": "v", "t2": "v", "t3": "v", "t4": "v", "t5": "v", "t6": "v", "t7": "v", "t8": "v",
+				bucket.TagOriginalFilename: "0231231.jpg",
+			},
+			nil,
+			map[string]string{
+				"t0": "v", "t1": "v", "t2": "v", "t3": "v", "t4": "v", "t5": "v", "t6": "v", "t7": "v", "t8": "v",
+				bucket.TagOriginalFilename: "first.jpg",
+			},
+		},
 		{
 			// The tag is lineage, as the metadata is (Albie, 2026-12-21,
 			// open question 121): an owner who may not tag the target
 			// still gets a copy that carries it.
 			"an owner who may not tag the target", nil, app.TransformCopied, "",
 			map[string]string{bucket.TagOriginalFilename: "0231231.jpg"},
+			mayNotTag, nil,
+		},
+		{
+			// Nor for the source's name, which is an automatic tag.
+			"an owner who may not tag the target, of a source with the store's name", nil, app.TransformCopied, "",
+			map[string]string{"original_filepath": "shoots/first.jpg", bucket.TagOriginalFilename: "first.jpg"},
 			mayNotTag,
+			map[string]string{"original_filepath": "shoots/first.jpg", bucket.TagOriginalFilename: "first.jpg"},
 		},
 		{
 			// The source's own tags are given as any tag is: they still
@@ -843,7 +956,7 @@ func TestCopiesCarryTheirOriginalFilename(t *testing.T) {
 			"an owner who may not tag the target, of a source with tags",
 			[]object.Tag{{Key: "shoot", Value: "spring"}},
 			app.TransformSkipped, app.ReasonAccessDenied, nil,
-			mayNotTag,
+			mayNotTag, nil,
 		},
 	}
 	for _, tt := range tests {
@@ -859,6 +972,11 @@ func TestCopiesCarryTheirOriginalFilename(t *testing.T) {
 			})
 			source := f.putObject(t, app.PutInput{Key: "0231231.jpg", Tags: tt.tags})
 			ref := source.Ref()
+			if tt.stored != nil {
+				if _, err := f.meta.SetTags(t.Context(), "uploads", "0231231.jpg", ref, tt.stored); err != nil {
+					t.Fatal(err)
+				}
+			}
 			result := f.apply(t, rules, "0231231.jpg", &ref)
 			if result.Outcome != tt.outcome || result.Reason != tt.reason {
 				t.Fatalf("Apply = %+v, want %s %s", result, tt.outcome, tt.reason)

@@ -1235,25 +1235,34 @@ export interface paths {
          *     not kept for its `Idempotency-Key`, so the client can send the file again with the same key. Without
          *     the header, nothing changes. A node of a release older than this header ignores it.
          *
-         *     **Automatic tags** (ADR-0054). Every upload through this operation is given up to three tags by the
+         *     **Automatic tags** (ADR-0054). Every upload through this operation is given up to four tags by the
          *     store itself (`AutomaticTagKey`), beside the client's own:
          *     - `original_filepath` - the path `X-CactusFS-Original-Path` gives, with backslashes made `/`, every
          *       character a tag may not hold made `_`, and a path over 256 characters cut to `.../` and its last 252.
          *       No header, no tag. It is the client's word: a browser knows only the file's name, or its path below a
          *       folder the user picked (`File.webkitRelativePath`), never the full path on the user's disk.
+         *     - `original_filename` - the last segment of that path, after its last `/` or `\`, with every character
+         *       a tag may not hold made `_` and at most its first 256 characters; taken from the path as given, so a
+         *       path cut for `original_filepath` still names its file. With no header, or a path that ends with `/`
+         *       or `\`, it is the file name of the object's key (after its last `/`; no tag for a key that ends with
+         *       `/`). A transformation's copy keeps its source's `original_filename` when the store gave it (the last
+         *       segment of the source's `original_filepath`, or the source key's file name); otherwise the copy is
+         *       given the file name of the source's key, or none when the source already has 10 tags.
          *     - `original_clientuploadip` - the address of the client as this listener decides it: the TCP peer, or
          *       the address a trusted proxy's header names (never a header of the client's choosing); IPv6 in its
          *       canonical form, an IPv4-mapped address as IPv4. An unknown address, no tag.
          *     - `filetype` - what the first 4 KiB of the body are (`FileType`), refined by the stored type and the
          *       key's extension: a signature in the bytes wins.
          *
-         *     They count in the 10 tags of a version: with all three, an upload may carry 7 of its own, and more is
+         *     They count in the 10 tags of a version: with all four, an upload may carry 6 of its own (7 without
+         *     `X-CactusFS-Original-Path`, which gives no `original_filepath`), and more is
          *     refused with 400 `InvalidArgument` in words that say so. They ask for no `s3:PutObjectTagging`. A
-         *     client that gives one of the three keys itself, in any case, is refused with 400 `InvalidArgument`
+         *     client that gives one of the four keys itself, in any case, is refused with 400 `InvalidArgument`
          *     ("set by the store"), here and on every other way of setting tags. The bucket's tag rules judge them
          *     too: `lowercase` and `catalogue_only` leave them as they are, `required` may require them. S3's
          *     `PutObject` gives no automatic tag. A node of a release older than this ignores
-         *     `X-CactusFS-Original-Path` and gives no automatic tag.
+         *     `X-CactusFS-Original-Path` and gives no automatic tag; a node of a release before `original_filename`
+         *     was automatic gives the other three and lets a client set `original_filename`.
          */
         put: operations["putObject"];
         post?: never;
@@ -3349,13 +3358,14 @@ export interface components {
         TagValue: string;
         /**
          * @description The key of a tag the store gives every upload through `putObject` itself (ADR-0054): the path the
-         *     client gave in `X-CactusFS-Original-Path`, the client's address as the listener decided it, and the
-         *     `FileType` of the body. Reserved: no client may set, replace or remove a tag of one of these keys, in
+         *     client gave in `X-CactusFS-Original-Path`, the client's address as the listener decided it, the
+         *     `FileType` of the body, and the file name the path ends with, or without a path the key's
+         *     (`original_filename`, which a transformation's copy also carries). Reserved: no client may set, replace or remove a tag of one of these keys, in
          *     any case; repeating one with the value the object has is no change, and is not refused. Values are
          *     only ever added to.
          * @enum {string}
          */
-        AutomaticTagKey: "original_filepath" | "original_clientuploadip" | "filetype";
+        AutomaticTagKey: "original_filepath" | "original_clientuploadip" | "filetype" | "original_filename";
         /**
          * @description The value of the automatic tag `filetype` (ADR-0054): what the first 4 KiB of an upload are, by their
          *     signature, refined by the stored type and the key's extension - Word, Excel and PowerPoint files out
@@ -7725,8 +7735,10 @@ export interface operations {
                 /**
                  * @description The path of the file being uploaded, as its client knows it, percent-encoded UTF-8 (JavaScript's
                  *     `encodeURIComponent`): at most 4096 bytes once decoded. It becomes the automatic tag
-                 *     `original_filepath` (ADR-0054). A header that does not decode, decodes to more than 4096 bytes or is
-                 *     not UTF-8 is refused with 400 `InvalidArgument`. Empty or left out, there is no such tag. With
+                 *     `original_filepath`, and its last segment the automatic tag `original_filename` (ADR-0054). A header
+                 *     that does not decode, decodes to more than 4096 bytes or is not UTF-8 is refused with 400
+                 *     `InvalidArgument`. Empty or left out, there is no `original_filepath`, and `original_filename` is the
+                 *     file name of the object's key. With
                  *     `Idempotency-Key`, it is part of what makes two uploads the same upload. Given at most once.
                  */
                 "X-CactusFS-Original-Path"?: string;
@@ -7759,7 +7771,7 @@ export interface operations {
              * @description The bucket's tag rules do not allow the upload's tags, or their absence (`code` is
              *     `TagRuleViolated`), or the tags cannot be kept at all (`code` is `InvalidArgument`); `detail` says
              *     why - among them a tag whose key is one of the automatic tags (`AutomaticTagKey`, "set by the store"),
-             *     more than 7 of the client's own beside three automatic ones, or an `X-CactusFS-Original-Path` that
+             *     more than 6 of the client's own beside four automatic ones, or an `X-CactusFS-Original-Path` that
              *     does not decode (`code` is `InvalidArgument`). Or the body is not the size `X-CactusFS-Content-Length`
              *     gives (`code` is `IncompleteBody`;
              *     `detail` says "the body is N bytes; the file is M"), or the body ended before `Content-Length`

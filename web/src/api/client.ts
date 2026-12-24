@@ -993,7 +993,8 @@ export const FILE_LENGTH_HEADER = 'X-CactusFS-Content-Length';
 
 /**
  * The header that tells the API the path of the file an upload sends, for
- * its automatic tag `original_filepath` (ADR-0054).
+ * its automatic tags `original_filepath` and `original_filename`, the last
+ * part of that path (ADR-0054).
  */
 export const ORIGINAL_PATH_HEADER = 'X-CactusFS-Original-Path';
 

@@ -14,7 +14,7 @@ import (
 
 func TestAutomaticTagKeys(t *testing.T) {
 	t.Parallel()
-	want := []string{"original_filepath", "original_clientuploadip", "filetype"}
+	want := []string{"original_filepath", "original_clientuploadip", "filetype", "original_filename"}
 	got := object.AutomaticTagKeys()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("AutomaticTagKeys() = %v, want %v", got, want)
@@ -37,7 +37,9 @@ func TestIsAutomaticTag(t *testing.T) {
 		{"ORIGINAL_CLIENTUPLOADIP", true},
 		{"filetype", true},
 		{"FileType", true},
-		{"original_filename", false},
+		{"original_filename", true},
+		{"Original_FileName", true},
+		{"original_filenames", false},
 		{"original_clienuploadip", false},
 		{"filetype ", false},
 		{"", false},
@@ -57,7 +59,8 @@ func TestRefuseAutomaticTags(t *testing.T) {
 		ok   bool
 	}{
 		{"none", nil, true},
-		{"own", map[string]string{"project": "apollo", "original_filename": "a.txt"}, true},
+		{"own", map[string]string{"project": "apollo", "original_name": "a.txt"}, true},
+		{"name", map[string]string{"project": "apollo", "ORIGINAL_FILENAME": "a.txt"}, false},
 		{"filetype", map[string]string{"project": "apollo", "filetype": "pdf"}, false},
 		{"any case", map[string]string{"FILETYPE": "pdf"}, false},
 		{"address", map[string]string{"original_clientuploadip": "10.0.0.1"}, false},
@@ -143,6 +146,8 @@ func TestCheckTagRoom(t *testing.T) {
 	}{
 		{0, 0, true, ""},
 		{7, 3, true, ""},
+		{6, 4, true, ""},
+		{7, 4, false, "at most 6 of your own: 4 are set by the store"},
 		{10, 0, true, ""},
 		{8, 3, false, "at most 7 of your own: 3 are set by the store"},
 		{9, 2, false, "at most 8 of your own: 2 are set by the store"},
@@ -245,6 +250,135 @@ func sanitized(path string) string {
 		}
 	}
 	return b.String()
+}
+
+func TestOriginalFilenameTag(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("b", 300) + ".pdf"
+	tests := []struct {
+		name, path, want string
+		ok               bool
+	}{
+		{"empty", "", "", false},
+		{"name alone", "report.pdf", "report.pdf", true},
+		{"relative", "Holiday/2026/Beach.JPG", "Beach.JPG", true},
+		{"windows", `C:\Users\Ann\My Files\a b.txt`, "a b.txt", true},
+		{"mixed separators", `C:\Users/Ann\x/y.doc`, "y.doc", true},
+		{"unix", "/home/ann/a+b=c@d.txt", "a+b=c@d.txt", true},
+		{"ends with a slash", "photos/2026/", "", false},
+		{"ends with a backslash", `C:\photos\`, "", false},
+		{"a separator alone", "/", "", false},
+		{"forbidden", "dir/a#b?c*d|e<f>.txt", "a_b_c_d_e_f_.txt", true},
+		{"control", "dir/a\tb\x00c", "a_b_c", true},
+		{"not utf-8", "dir/a\xffb", "a_b", true},
+		{"unicode", "Données/日本語.txt", "日本語.txt", true},
+		{"dots", "a/..", "..", true},
+		{"other spaces", "dir/a\u00a0b\u3000c.txt", "a\u00a0b\u3000c.txt", true},
+		{"long name keeps its start", "x/" + long, long[:256], true},
+		{"a path cut for original_filepath", strings.Repeat("d/", 300) + "the-file.txt", "the-file.txt", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := object.OriginalFilenameTag(tt.path)
+			if got != tt.want || ok != tt.ok {
+				t.Fatalf("OriginalFilenameTag(%q) = %q, %v; want %q, %v", tt.path, got, ok, tt.want, tt.ok)
+			}
+			if ok {
+				if err := object.ValidateTagValue(got); err != nil {
+					t.Errorf("%q is no tag value: %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+// FuzzOriginalFilenameTagOfPath holds OriginalFilenameTag to its promises:
+// a tag only for a path with a last segment, a value a tag may hold of at
+// most 256 characters, never a separator in it, and the start of the last
+// segment as it was sanitized.
+func FuzzOriginalFilenameTagOfPath(f *testing.F) {
+	for _, seed := range []string{"", "a.txt", `C:\x\y.doc`, "a/", "a\x00b", strings.Repeat("ü", 300), "\xff\xfe", "a#b", `\`} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, path string) {
+		got, ok := object.OriginalFilenameTag(path)
+		last := path[strings.LastIndexAny(path, `/\`)+1:]
+		if ok != (last != "") {
+			t.Fatalf("OriginalFilenameTag(%q) ok = %v", path, ok)
+		}
+		if !ok {
+			return
+		}
+		if err := object.ValidateTagValue(got); err != nil {
+			t.Fatalf("OriginalFilenameTag(%q) = %q, no tag value: %v", path, got, err)
+		}
+		if n := utf8.RuneCountInString(got); n > 256 || n == 0 {
+			t.Fatalf("OriginalFilenameTag(%q) has %d characters", path, n)
+		}
+		if strings.ContainsAny(got, `/\`) {
+			t.Fatalf("OriginalFilenameTag(%q) = %q holds a separator", path, got)
+		}
+		if !strings.HasPrefix(sanitized(last), got) {
+			t.Fatalf("OriginalFilenameTag(%q) = %q, not the start of %q", path, got, sanitized(last))
+		}
+	})
+}
+
+func TestKeyFilenameTag(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		key, want string
+		ok        bool
+	}{
+		{"report.pdf", "report.pdf", true},
+		{"in/2026/Beach Day.JPG", "Beach Day.JPG", true},
+		{`in\box\x.jpg`, "in_box_x.jpg", true},
+		{"folder/", "", false},
+		{"", "", false},
+		{"in/a#b\u00a0c.txt", "a_b\u00a0c.txt", true},
+		{"x/" + strings.Repeat("é", 300), strings.Repeat("é", 256), true},
+	}
+	for _, tt := range tests {
+		got, ok := object.KeyFilenameTag(tt.key)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("KeyFilenameTag(%q) = %q, %v; want %q, %v", tt.key, got, ok, tt.want, tt.ok)
+		}
+		if ok {
+			if err := object.ValidateTagValue(got); err != nil {
+				t.Errorf("%q is no tag value: %v", got, err)
+			}
+		}
+	}
+}
+
+// FuzzKeyFilenameTag holds KeyFilenameTag to its promises: it never
+// panics, a tag only for a key with a file name, a value a tag may hold
+// with no slash in it, and the start of the key's last segment as it was
+// sanitized.
+func FuzzKeyFilenameTag(f *testing.F) {
+	for _, seed := range []string{"", "a.txt", "dir/", "/", `C:\x\y.doc`, "in/a\u00a0b", "\xff\xfe/x", strings.Repeat("ü", 300)} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, key string) {
+		got, ok := object.KeyFilenameTag(key)
+		last := key[strings.LastIndexByte(key, '/')+1:]
+		if ok != (last != "") {
+			t.Fatalf("KeyFilenameTag(%q) ok = %v", key, ok)
+		}
+		if !ok {
+			return
+		}
+		if err := object.ValidateTagValue(got); err != nil {
+			t.Fatalf("KeyFilenameTag(%q) = %q, no tag value: %v", key, got, err)
+		}
+		if strings.Contains(got, "/") {
+			t.Fatalf("KeyFilenameTag(%q) = %q holds a slash", key, got)
+		}
+		if n := utf8.RuneCountInString(got); n == 0 || n > 256 {
+			t.Fatalf("KeyFilenameTag(%q) has %d characters", key, n)
+		}
+	})
 }
 
 func TestClientIPTag(t *testing.T) {

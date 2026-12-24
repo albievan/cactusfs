@@ -15,6 +15,10 @@
   `catalogue_only`) and ADR-0052 (a copy carries the automatic tags as lineage beside
   `original_filename`).
 - **No metadata level, no Raft entry change:** tags stay the map they are on a version.
+- **Amended 2026-12-24 (PLAN Goal BS):** a fourth automatic tag, `original_filename` -
+  see "Amendment: original_filename, a fourth automatic tag" below, and its second part
+  "original_filename without a path" (PLAN BS.8 to BS.11). Where this ADR says
+  "three" and "7 of the client's own", read four and 6.
 
 ## Context
 
@@ -228,6 +232,148 @@ Built as decided above, with these choices made while building; accepted as buil
    an `UploadPartCopy` of one source version that holds exactly those values
    (`TestMultipartUploadsDropAutomaticTags`, app and s3api).
 
+## Amendment: original_filename, a fourth automatic tag (2026-12-24, PLAN Goal BS)
+
+Albie, 2026-12-24, answering "should every upload get an automatic original_filename tag
+(the bare file name) alongside original_filepath?": "Yes". The coordinator decided the
+details below; they amend the decision above and ADR-0052 item 6.
+
+1. **The value** is the last segment of the path the client gives in
+   `X-CactusFS-Original-Path`, after its last `/` or `\` (`object.OriginalFilenameTag`).
+   It is taken from the path as given, not from the value of `original_filepath`, so a
+   path cut for its length still names its real file. A character a tag may not hold
+   becomes `_` and the case is kept, as for `original_filepath`; a name over 256
+   characters keeps its first 256, as the lineage value of a copy does (ADR-0052 item 6).
+   Both are made by one rule, `object.TagValueOf`: `bucket.OriginalFilenameTag` (a copy's
+   lineage value) now keeps every Unicode space a tag may hold (U+00A0, U+3000, ...)
+   where it made `_` of all but `' '` before; a backslash in a key is still a character
+   of its name, never a separator. No header, or a path whose last segment is empty (it ends with `/` or `\`): no tag
+   (amended by item 8: the key's file name).
+2. **Reserved like the other three.** `object.TagOriginalFilename` is in
+   `object.AutomaticTagKeys` (the contract's enum `AutomaticTagKey`, an addition), so
+   every rule above holds for it: refused from a client on every path in any case but
+   for an unchanged echo, kept by `SetTags` and `DeleteTags`, taken from a replica as its
+   source's, dropped by a non-replica `CreateUpload`, exempt from `lowercase` and
+   `catalogue_only`, judged by `required`, asking no `s3:PutObjectTagging`. S3 uploads get
+   none. `bucket.TagOriginalFilename` is now `object.TagOriginalFilename`.
+3. **The count.** With all four, an upload carries at most 6 tags of its own (was 7); the
+   refusal says "at most 6 of your own: 4 are set by the store". The number is derived
+   (`object.CheckTagRoom`, the console's `MOST_UPLOAD_TAGS`), not stored. An upload
+   without the path header still has room for 8.
+4. **Transformation copies** (ADR-0052 item 6; reviewer, 2026-12-24, the stricter reading
+   of CLAUDE.md §3). A source's `original_filename` is trusted only when it is the
+   store's own account of an upload: exactly one tag of the key `original_filename` (no
+   other case of it), beside an `original_filepath` whose last segment it is
+   (`object.OriginalFilenameTag` of that value; `app.storesOwnFilename`). Then the copy
+   keeps it unchanged and nothing is added (`app.originalFilenameOf`). Any other source -
+   no such tag (an S3 upload, an admin upload without the path header), a value a client
+   set before the key was reserved, one an older node let a client write during a
+   rolling upgrade, two case variants, a name without its path or not its path's - gets
+   today's lineage value, the file name of the source's key, in place of every tag of
+   the key in any case: the copy always holds exactly one value. A source with the
+   store's name never runs out of room: an admin upload of 4 automatic and 6 own tags is
+   copied (before this, 3 + 7 left no room and the copy was `rejected`); a name replaced
+   in its place takes no room either. A source without the tag and with 10 tags of its
+   own is still `rejected`, as ADR-0052 says (amended by item 10: copied without the tag). A name of more than 252 characters is not
+   trusted (the path's tag kept only its end) and the copy gets the key's name. No rule
+   copies a copy (ADR-0044, `transform_output`); a copy copied back with its metadata
+   replaced and transformed again keeps the first name when it is the store's, and gets
+   its own source key's name otherwise (`TestCopiesOfCopiesKeepTheFirstName`). The
+   parameter `lineage` of `admitTags` and `PutInput.lineageTag` are gone: the automatic
+   tags are the lineage that asks for no `s3:PutObjectTagging`.
+
+   **What a copy is called changes** (open question 185): a copy of an admin upload with
+   a path now carries the uploader's file name from `original_filepath` ("Beach
+   Day.PNG"), not the source key's name ("0231231.png") as Goal AW defined the tag. The
+   key's name stays in the copy's `MetaSourceName` (`cactusfs-source-name`). Legacy
+   values a client set on a source before this release are replaced on its copies by the
+   key's name (open question 184).
+5. **No backfill.** Objects stored before keep their tags; an older copy's
+   `original_filename`, set before the key was reserved, is from now on kept like an
+   automatic tag (`SetTags` and `DeleteTags` no longer remove it), and an S3 client may
+   no longer set its own `original_filename` (`InvalidTag`).
+6. **Behaviour that changes for S3 clients** (open question 130). `original_filename` was
+   an ordinary tag a client could set; now:
+   - S3 `PutObject`, `PutObjectTagging` and `CopyObject` `REPLACE` refuse it
+     `InvalidTag` (an unchanged echo excepted), as they refuse `filetype`;
+   - `CreateMultipartUpload` with `x-amz-tagging: original_filename=...` succeeds and
+     drops the tag silently ("As built" item 11), where `PutObject` refuses it - so the
+     same tag set is refused on one path and quietly lost on the other;
+   - a bucket that lower-cases its tags no longer lower-cases a copy's
+     `original_filename`;
+   - a `catalogue_only` target no longer judges a copy's `original_filename` against its
+     catalogue: a copy that a catalogue without the key would have refused (`rejected`)
+     before is now made.
+7. **Rolling upgrades.** No record or Raft entry changes. A node of the release before
+   gives the other three tags and lets a client set, replace or remove
+   `original_filename`; after a rollback it is an ordinary tag again.
+
+### original_filename without a path (PLAN BS.8 to BS.11, 2026-12-24)
+
+Albie, 2026-12-24: "i can see the original_fiename tag with a earlier transformation, but
+i want to see the original filename even when i do a mannual upload, the api needs to do
+the same". Amends items 1 and 4 above (by items 8 and 11), item 2's "S3 uploads get none"
+(item 9: unchanged for now, a bucket setting decided - PLAN BS.12+), and ADR-0052 item 6
+(item 10).
+
+8. **An admin upload without a path gets the key's name.** `putObject` without
+   `X-CactusFS-Original-Path` (or with an empty one, or a path whose last segment is
+   empty) gives `original_filename` = the file name of the object's key, after its last
+   `/` (`object.KeyFilenameTag`, made a tag's value by `object.TagValueOf`; a backslash
+   in a key is a character, not a separator). A key that ends with `/` gives none.
+   `original_filepath` is unchanged: none without a path. Such an upload has three
+   automatic tags, so 7 of its own fit; the refusal past that is unchanged ("at most 7 of
+   your own: 3 are set by the store"). The console always sends the header, so its
+   uploads are as before.
+9. **S3 uploads: not built (blocked).** The coordinator asked that S3 `PutObject`,
+   `CompleteMultipartUpload` (and `PostObject`) get `original_filename` = the key's name,
+   left off when the client's own 10 tags leave no room, with s3-compat not regressing.
+   The two cannot both hold: the recorded baseline asserts the exact tag set or count of
+   an S3 upload that has fewer than 10 tags - `TestTagging` (2 tags, `TagCount` 2, and 1
+   tag after `PutObjectTagging`, which would keep the automatic tag),
+   `TestMultipartUploadWithTags` (the exact map, `TagCount` 2), the aws-cli case (1 tag),
+   and ceph s3-tests `test_get_obj_tagging`, `test_get_obj_head_tagging`,
+   `test_put_obj_with_tags` - so every one of them would fail. "S3 uploads get none"
+   (decision item 1) stands for now. **Albie decided (2026-12-24, open question 186):
+   "Per-bucket setting (Recommended)"** - a bucket setting, off by default, that adds
+   `original_filename` (the key's file name) to S3 uploads into that bucket, left off
+   when the client's own tags leave no room and never refused. Planned as PLAN BS.12 to
+   BS.17, not built; s3-compat is unaffected because the default is off.
+10. **A copy is never refused for the name.** A transformation's copy of a source with no
+    `original_filename` whose tags already number 10 is made without the tag (the name
+    stays in `MetaSourceName`); before, it was `rejected` (ADR-0052 item 6). A replaced
+    untrusted value takes its own place, so it never needs room.
+11. **The trust rule, widened.** A source's `original_filename` is the store's own when it
+    is exactly one tag of exactly that key and equals either the last segment of the
+    source's `original_filepath` or the file name of the source's key
+    (`app.storesOwnFilename`). A value equal to the key's name is trusted whoever wrote
+    it: it is the value the copy would be given anyway, so trusting it changes nothing.
+    A legacy client value that is neither, a name beside another case of the key, or one
+    whose path names another file, is still replaced by the key's name in place of every
+    case variant - never two values. Replicas carry the source's tags as before. S3 and
+    admin `CopyObject` are unchanged: `COPY` carries the source's tags as they are,
+    `REPLACE` takes the client's (only an unchanged echo of an automatic tag).
+
+Tests (second part): `TestKeyFilenameTag` (domain); `TestAutomaticTags` (no path: the
+key's name, no `original_filepath`; a path ending in a separator; a key ending in `/`; 7
+own fit without a path, 8 refused; `required` met without a path, unmet by S3),
+`TestCopiesCarryTheirOriginalFilename` (ten tags and no name: made without it; the key's
+name kept; the key's name beside another case replaced by one) (app);
+`TestUploadsWithoutAPathCarryTheKeysName` and the cases of `TestUploadsCarryAutomaticTags`
+(adminapi); `TestAutomaticTagsAcrossTheCluster` (an admin upload without a path through
+node 3 carries the key's name).
+
+Tests: `TestOriginalFilenameTag`, `FuzzOriginalFilenameTagOfPath`, `TestIsAutomaticTag`,
+`TestCheckTagRoom` (domain); `TestAutomaticTags`, `TestAutomaticTagsAreKept`,
+`TestMultipartUploadsDropAutomaticTags`, `TestTransformationsCarryAutomaticTags`,
+`TestCopiesCarryTheirOriginalFilename` (the trust rule: the store's name kept; a client's
+of another case, a name without its path or not its path's, two case variants replaced
+by one; ten tags), `TestCopiesOfCopiesKeepTheFirstName` (app); `TestOriginalFilenameTag`
+of `bucket` (NBSP and U+3000 as an upload's name gives them); the adminapi and s3api tests of this ADR;
+`TestAutomaticTagsAcrossTheCluster` (integration: the name of an admin upload, refused
+from S3, kept by a copy; the copy of an S3 upload given the key's name); and the console's
+`screens/autotags.test.tsx`.
+
 ## Rolling upgrades
 
 No record or Raft entry changes; a release with this ADR can be rolled back. During a
@@ -260,7 +406,9 @@ rolling upgrade:
   upgrade.
 - A transformation's copy of an admin upload carries the three tags and
   `original_filename`: 4 of the 10. A source with 7 tags of its own leaves no room for
-  the copy, which is `rejected` (ADR-0052 item 6, one tag sooner than before).
+  the copy, which is `rejected` (ADR-0052 item 6, one tag sooner than before) - amended by
+  the BS amendment items 4 and 10: such a copy is made, the source's name kept or, with no
+  room, left off.
 - An S3 client that sets its own `filetype` (or one of the other two keys) is refused
   `InvalidTag` after the upgrade (open question 130). An object that already carries such
   a tag from before keeps it; replacing its tag set then keeps that tag too.
@@ -312,7 +460,7 @@ rolling upgrade:
 - Console: both send paths send the header; at most 7 tags; reserved keys refused in
   words; the automatic tags read-only.
 
-## Open questions (threat model 123 to 130, 183)
+## Open questions (threat model 123 to 130, 183 to 186)
 
 123. The key `original_clientuploadip` (Albie wrote "original_clienuploadip").
 124. Should S3 uploads get the tags too, by a bucket setting?
@@ -321,8 +469,17 @@ rolling upgrade:
      in the clear in the metadata store and replicated - acceptable?
 127. Keep the unsanitized path in user metadata as well?
 128. Reserved keys unchangeable by `cluster-admin` too?
-129. 7 tags of a client's own when all three apply - acceptable?
-130. S3 clients that set their own `filetype` now refused - acceptable?
+129. 7 tags of a client's own when all three apply - acceptable? (6 of four since Goal BS.)
+130. S3 clients that set their own `filetype` now refused - acceptable? Since Goal BS also
+     `original_filename`, silently dropped by `CreateMultipartUpload`, and a copy's
+     `original_filename` no longer judged by a `catalogue_only` target.
 183. A multipart upload that is given automatic tags leaves them out (As built item 11) -
      or should it keep them as pending lineage when every part is an `UploadPartCopy` of
      one source version with exactly those values?
+184. Legacy `original_filename` values a client set on a source before Goal BS are
+     replaced on its copies by the source key's name (amendment item 4) - acceptable?
+185. A copy of an admin upload now carries the uploader's file name from
+     `original_filepath`, not the source key's name as Goal AW defined it (the key's name
+     stays in `MetaSourceName`) - acceptable?
+186. `original_filename` on S3 uploads (second part, item 9). **Answered by Albie,
+     2026-12-24: "Per-bucket setting (Recommended)"** - off by default (PLAN BS.12+).

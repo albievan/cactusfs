@@ -132,7 +132,7 @@ func (s *ObjectService) createUpload(ctx context.Context, principal iam.Principa
 	if in.ReplicaFrom == "" {
 		maps.DeleteFunc(tags, func(key, _ string) bool { return object.IsAutomaticTag(key) })
 	}
-	if tags, err = s.admitTags(ctx, principal, resource, tags, ""); err != nil {
+	if tags, err = s.admitTags(ctx, principal, resource, tags); err != nil {
 		return object.Upload{}, err
 	}
 	random, err := s.random(object.IDSize)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
@@ -43,19 +42,18 @@ func readTagRules(ctx context.Context, buckets BucketPolicySource, name string) 
 // admitTags decides the tags a new version of resource is to have, before a
 // byte of it is written: whoever gives tags must be allowed to tag them
 // (s3:PutObjectTagging), and the bucket's rules, read once, keep them and
-// are checked - no tags too, where a tag is required of the key. A tag
-// whose key is lineage (any case) is the store's own record of where the
-// version came from, as lineage metadata is: it alone asks for no
-// s3:PutObjectTagging (Albie, 2026-12-21, open question 121), though the
-// rules still judge it. So are the automatic tags of the store (ADR-0054),
-// which a client never gives: the store's account of an upload, or a
-// copy's lineage.
-func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, resource iam.Resource, tags map[string]string, lineage string) (map[string]string, error) {
+// are checked - no tags too, where a tag is required of the key. The
+// automatic tags of the store (ADR-0054), which a client never gives, ask
+// for no s3:PutObjectTagging, though the rules still judge them: they are
+// the store's account of an upload, or a copy's lineage - among them a
+// transformation's original_filename (Albie, 2026-12-21, open question
+// 121; an automatic tag since PLAN Goal BS).
+func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, resource iam.Resource, tags map[string]string) (map[string]string, error) {
 	if len(tags) > 0 {
 		if err := object.ValidateTags(tags, object.MaxObjectTags); err != nil {
 			return nil, err
 		}
-		if givenBeside(tags, lineage) {
+		if givenBeside(tags) {
 			if err := s.authz.Authorize(ctx, iam.Request{Principal: principal, Action: iam.ActionPutObjectTagging, Resource: resource}); err != nil {
 				return nil, err
 			}
@@ -68,15 +66,11 @@ func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, 
 	return s.keepObjectTags(ctx, rules, resource.Key, tags)
 }
 
-// givenBeside reports whether tags hold a key other than lineage and the
-// automatic tags, whatever its case; every key but theirs is other when
-// lineage is empty.
-func givenBeside(tags map[string]string, lineage string) bool {
+// givenBeside reports whether tags hold a key other than those of the
+// automatic tags, whatever its case.
+func givenBeside(tags map[string]string) bool {
 	for key := range tags {
-		if object.IsAutomaticTag(key) {
-			continue
-		}
-		if lineage == "" || !strings.EqualFold(key, lineage) {
+		if !object.IsAutomaticTag(key) {
 			return true
 		}
 	}

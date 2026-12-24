@@ -544,7 +544,8 @@ at BL.7, whose gate is pending; in no published release yet. Behind a proxy the 
 tag is the client's only when the deployment names the proxy in `trusted-proxies`
 (PLAN BL.8, pending Albie for cactusfs-only). Every upload through the admin API's
 `putObject` gets the tags `original_filepath` (the client's header
-`X-CactusFS-Original-Path`, sanitized), `original_clientuploadip` (the address the admin
+`X-CactusFS-Original-Path`, sanitized), `original_filename` (its last segment; PLAN Goal
+BS, 2026-12-24), `original_clientuploadip` (the address the admin
 listener decided) and `filetype` (from the first 4 KiB). No metadata level. Each row names
 the category it answers.
 
@@ -553,11 +554,13 @@ the category it answers.
 | *Spoofing.* A client sets `original_clientuploadip` to an address of its choosing, by a header or by the tag itself | The address is `iam.Session.SourceIP` as `adminapi.ClientAddresses.Of` decided it: the TCP peer, or a trusted proxy's header only when the peer is a trusted proxy (`--trusted-proxies`); never a header of the client's choosing. The key is reserved on every path (`X-CactusFS-Tagging`, `PUT /object/tags`, S3 `x-amz-tagging`, `PutObjectTagging`, `CopyObject` `REPLACE`): refused 400 `InvalidTag`, but for an unchanged echo of the version's (or the source's) value; `CreateMultipartUpload` drops them silently, so the client stores none (ADR-0054 "As built" item 11, open question 183) | **implemented** (ADR-0054, PLAN BL.3, BL.4: `TestUploadsCarryAutomaticTags`, `TestReservedTagKeysAreRefused`); right behind a proxy only once the proxy is trusted (BL.8 for cactusfs-only) |
 | *Spoofing.* `original_filepath` and `filetype` are trusted as facts | `original_filepath` is the client's word and documented so; `filetype` comes from the bytes, which the stored type and the extension only refine - a `.pdf` of PNG bytes is `image` - and is the store's judgement of the first 4 KiB, not a proof of the whole file | **implemented** (ADR-0054 item 9; `FuzzFileTypeOf`); **accepted**: neither is evidence |
 | *Tampering.* The automatic tags are changed or removed after the upload | `SetTags` and `DeleteTags` keep them; the keys are refused on every path, to every role (open question 128), but for a tag repeated with the value the version (or a copy's source) has, which is no change (ADR-0054 as built, item 8). Replicas keep them only on requests of who holds `s3:ReplicateObject`: a change of tags that sends `x-cactusfs-replica-source` takes the tag set as sent only from such a caller, so a holder of `s3:PutObjectTagging` alone forges or erases none with the header (ADR-0054 as built, item 5; `TestReplicasKeepAutomaticTags`) | **implemented** (`TestReservedTagKeysAreRefused`, `TestMultipartUploadsDropAutomaticTags`). Residual: during a rolling upgrade a node of the release before neither reserves nor keeps them, and a successful change of tags is not an audit record (ADR-0006), so a change through it is not recorded |
+| *Spoofing.* A client names an object so that its key's file name is any `original_filename` it likes (an admin upload without a path, PLAN BS.8; a transformation's copy) | The key is the client's word as the path is: the tag says what the key's last segment is, made a tag's value by `object.TagValueOf`, and nothing more. A source value equal to the key's name is trusted on a copy because it is the value the copy would be given anyway | **implemented**; **accepted** (`TestAutomaticTags`, `TestCopiesCarryTheirOriginalFilename`) |
+| *Tampering / spoofing.* A source's `original_filename` that a client wrote - before the key was reserved, through an older node in a rolling upgrade, or as a second case variant - is carried to a transformation's copy as if the store had given it | A copy keeps a source's `original_filename` only when it is the store's own account: one tag of exactly that key, the last segment of the source's `original_filepath` (`app.storesOwnFilename`); otherwise the copy gets the source key's name in place of every case variant, so it holds exactly one value. Residual: a client that, through an older node, writes both `original_filepath` and a matching `original_filename` is believed (open questions 184, 185) | **implemented** (PLAN Goal BS; `TestCopiesCarryTheirOriginalFilename`, `TestCopiesOfCopiesKeepTheFirstName`) |
 | *Tampering / injection.* A path header carries control characters, `../`, a Windows path, or 4 GiB, or is given twice | Percent-decoded UTF-8 of at most 4096 bytes, else 400; given more than once, 400 (`TestTheOriginalPathIsGivenOnce`); backslashes become `/`, characters a tag may not hold become `_`, over 256 characters keeps `.../` and its last 252. The value is a tag, never a filesystem path of the store (data lives under generated IDs) | **implemented** (`FuzzOriginalPathTag`: the result always a valid tag value; `TestTheOriginalPathIsGivenOnce`) |
 | *Tampering / injection.* `original_filepath` begins with `=`, `+`, `-` or `@` and is opened as a formula when tags are exported to a spreadsheet | Today no feature exports tags to CSV or a spreadsheet, and the value is kept as the client sent it (sanitized as above). Rule for the future: any export of tags - `original_filepath` above all, which is the client's word - escapes a value that begins with `=`, `+`, `-`, `@`, a tab or a carriage return (a leading `'`), as OWASP's CSV-injection guidance says | **accepted** (no export today); a future export must carry the escape and a test of it |
 | *Information disclosure.* The client's address and file path (personal data: a user name in `C:/Users/<name>/...`, a home address in a folder name) are readable by whoever may read the object's tags, in the clear in the metadata store, and replicated to another site | Read only with `s3:GetObjectTagging` through the single authorizer; tags are metadata, which is not encrypted at rest (open question 6); a browser sends only `File.webkitRelativePath` or `File.name`, never the full local path | **implemented** as described; **open** (question 126) |
 | *Denial of service.* Reading the head of every upload stalls or buffers bodies | At most 4 KiB read, after authorization and the upload limits, and given back in front of the body; bytes and ETag unchanged; nothing more is buffered | **implemented** (`TestPutReadsTheHeadOnce`, 0 to 5 MiB) |
-| *Denial of service.* A bucket rule that requires `filetype` refuses every S3 upload, or the three tags push a client over 10 | Said in ADR-0054: such a bucket is an admin-upload bucket; the 10 count the automatic tags and the refusal says "7 of your own" (open questions 129, 130) | **implemented**; **accepted** as documented |
+| *Denial of service.* A bucket rule that requires `filetype` refuses every S3 upload, or the four tags push a client over 10 | Said in ADR-0054: such a bucket is an admin-upload bucket; the 10 count the automatic tags and the refusal says "6 of your own" (open questions 129, 130; four since PLAN Goal BS) | **implemented**; **accepted** as documented |
 
 ### Previews of more images, and TIFF converted on the server (ADR-0028 amended, ADR-0055)
 
@@ -1402,10 +1405,16 @@ none of them is answered by the owner, and each stays open:
      yes - no role may set, replace or delete them; only a new upload sets them.
 129. **7 tags of a client's own** (ADR-0054 item 4). Default: the automatic tags count in
      S3's 10, so an admin upload with all three leaves room for 7. The alternative,
-     counting them apart, would make S3 clients read 13 tags. OK?
+     counting them apart, would make S3 clients read 13 tags. OK? (Since PLAN Goal BS,
+     2026-12-24, there are four - `original_filename` added at Albie's word - and the room
+     is 6.)
 130. **S3 clients setting their own `filetype` now refused** (ADR-0054 item 3). Default:
      refused `InvalidTag` on every path, in any case, so the store's value cannot be
-     forged; tags of these keys set before the upgrade are kept. OK?
+     forged; tags of these keys set before the upgrade are kept. OK? Since PLAN Goal BS
+     (ADR-0054 amendment item 6) also `original_filename`: refused by `PutObject`,
+     `PutObjectTagging` and `CopyObject` `REPLACE`, but dropped silently by
+     `CreateMultipartUpload`; and a `catalogue_only` target no longer judges a copy's
+     `original_filename` against its catalogue.
 131. **Persist the sort?** (PLAN Goal BM, sorting in the object browser). Default: the
      chosen column and direction are dropped when the level changes and not kept between
      visits. The alternative is to keep them in the address or in the browser's storage.
@@ -1549,3 +1558,24 @@ none of them is answered by the owner, and each stays open:
      the client stores none, and `aws s3 cp`/`sync` of a large admin-uploaded object works
      without the lineage. Later option: keep them as pending lineage when every part is an
      `UploadPartCopy` of one source version that holds exactly those values. OK?
+184. **Legacy `original_filename` on a source replaced on its copies** (PLAN Goal BS,
+     ADR-0054 amendment item 4). A source's `original_filename` is trusted only when it is
+     the store's own account (one tag of exactly that key, the last segment of the
+     source's `original_filepath`). A value a client set before the key was reserved, or
+     an older node let one write, is replaced on the copy by the source key's name.
+     Default: replaced (the stricter reading). OK?
+185. **A copy's `original_filename` is the uploader's file name** (PLAN Goal BS, ADR-0054
+     amendment item 4). A copy of an admin upload with a path carries the name from
+     `original_filepath` ("Beach Day.PNG"), not the source key's name as Goal AW defined
+     it; the key's name stays in the copy's `MetaSourceName`. Default: the uploader's
+     name. OK?
+186. **`original_filename` on S3 uploads** (PLAN BS.9, ADR-0054 amendment item 9). Albie
+     asked that "the api needs to do the same"; the admin API now gives the key's name
+     without a path (BS.8). Giving it to S3 `PutObject` and `CompleteMultipartUpload`
+     would make `GetObjectTagging` answer a tag the client did not set, which the recorded
+     s3-compat baseline (`TestTagging`, `TestMultipartUploadWithTags`, aws-cli, ceph
+     `test_get_obj_tagging`, `test_get_obj_head_tagging`, `test_put_obj_with_tags`)
+     refuses. **Answered by Albie, 2026-12-24: "Per-bucket setting (Recommended)"** - a
+     bucket setting, off by default, adds it to S3 uploads into that bucket, left off when
+     the client's own tags leave no room (PLAN BS.12+, not built yet). Partly answers open
+     question 124 for this one tag.

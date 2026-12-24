@@ -58,10 +58,13 @@ func objectTagsThrough(ctx context.Context, client *s3.Client, bucketName, key s
 }
 
 // TestAutomaticTagsAcrossTheCluster (ADR-0054): an upload through the
-// management API of one node carries original_filepath,
-// original_clientuploadip and filetype, read through another node; an S3
-// upload carries none and may not set one; S3's PutObjectTagging keeps them;
-// and a transformation's copy carries them beside original_filename.
+// management API of one node carries original_filepath, original_filename
+// (PLAN Goal BS), original_clientuploadip and filetype, read through
+// another node; one without a path carries the key's name (PLAN BS.8); an
+// S3 upload carries none and may not set one; S3's
+// PutObjectTagging keeps them; and a transformation's copy carries them,
+// its original_filename the source's, while the copy of an S3 upload is
+// given the name of its source's key.
 func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
@@ -89,8 +92,8 @@ func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 	}}})
 
 	// An upload through node2's management API, read through node4. The
-	// bucket lower-cases its tags; the path keeps its case.
-	headers := map[string]string{"X-CactusFS-Original-Path": "Holiday%2F2026%2F0231231.png", "X-CactusFS-Tagging": "Stage=Draft"}
+	// bucket lower-cases its tags; the path and the name keep their case.
+	headers := map[string]string{"X-CactusFS-Original-Path": "Holiday%5C2026%5CBeach%20Day.PNG", "X-CactusFS-Tagging": "Stage=Draft"}
 	headers["Authorization"] = root["Authorization"]
 	if status, body, err := autoUpload(ctx, c, "node2", headers, "uploads", "0231231.png", autoPNG); err != nil || status != http.StatusOK {
 		t.Fatalf("the upload through node2 = %d %s (%v)", status, body, err)
@@ -100,7 +103,8 @@ func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 		got, err = objectTagsThrough(ctx, c.S3("node4"), "uploads", "0231231.png")
 		return err == nil
 	})
-	if got["original_filepath"] != "Holiday/2026/0231231.png" || got["filetype"] != "image" || got["stage"] != "draft" || len(got) != 4 {
+	if got["original_filepath"] != "Holiday/2026/Beach Day.PNG" || got["original_filename"] != "Beach Day.PNG" ||
+		got["filetype"] != "image" || got["stage"] != "draft" || len(got) != 5 {
 		t.Errorf("the tags of the upload through node4 = %v", got)
 	}
 	if addr, err := netip.ParseAddr(got["original_clientuploadip"]); err != nil || addr.String() != got["original_clientuploadip"] {
@@ -108,6 +112,18 @@ func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 	}
 	automatic := maps.Clone(got)
 	maps.DeleteFunc(automatic, func(key, _ string) bool { return !object.IsAutomaticTag(key) })
+
+	// An upload through the management API without a path - an API
+	// client - carries the key's name and no original_filepath (PLAN
+	// BS.8).
+	plain := map[string]string{"Authorization": root["Authorization"]}
+	if status, body, err := autoUpload(ctx, c, "node3", plain, "uploads", "docs/Plain Name.TXT", []byte("words")); err != nil || status != http.StatusOK {
+		t.Fatalf("the upload without a path through node3 = %d %s (%v)", status, body, err)
+	}
+	if tags, err := objectTagsThrough(ctx, c.S3("node1"), "uploads", "docs/Plain Name.TXT"); err != nil ||
+		tags["original_filename"] != "Plain Name.TXT" || tags["filetype"] != "text" || tags["original_filepath"] != "" {
+		t.Errorf("the tags of an upload without a path = %v (%v), want original_filename Plain Name.TXT and no path", tags, err)
+	}
 
 	// An S3 upload carries none of them, and may not set one.
 	if _, err := c.S3("node3").PutObject(ctx, &s3.PutObjectInput{
@@ -122,6 +138,12 @@ func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 		Bucket: aws.String("uploads"), Key: aws.String("forged.txt"), Body: bytes.NewReader([]byte("words")), Tagging: aws.String("filetype=pdf"),
 	})
 	if err := mustRefuseTag("PutObject with filetype through node3", err); err != nil {
+		t.Error(err)
+	}
+	_, err = c.S3("node3").PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("uploads"), Key: aws.String("forged.txt"), Body: bytes.NewReader([]byte("words")), Tagging: aws.String("Original_Filename=a.txt"),
+	})
+	if err := mustRefuseTag("PutObject with original_filename through node3", err); err != nil {
 		t.Error(err)
 	}
 
@@ -146,25 +168,42 @@ func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 		t.Error(err)
 	}
 
-	// The transformation's copy carries them beside original_filename.
+	// An S3 upload the rule copies too: it has no original_filename.
+	if _, err := c.S3("node3").PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("uploads"), Key: aws.String("0249991.txt"), Body: bytes.NewReader([]byte("words")),
+	}); err != nil {
+		t.Fatalf("PutObject uploads/0249991.txt through node3: %v", err)
+	}
+
+	// The transformation's copy of the admin upload carries its automatic
+	// tags, original_filename the source's and no second one; the copy of
+	// the S3 upload is given the name of its source's key.
 	var copies []transformCopy
-	c.Eventually("the copy of the upload", 2*time.Minute, func() bool {
+	c.Eventually("the copies of the two uploads", 2*time.Minute, func() bool {
 		copies, err = transformCopies(ctx, c, "node4", "catalogue")
-		return err == nil && len(copies) >= 1
+		return err == nil && len(copies) >= 2
 	})
-	if len(copies) != 1 {
-		t.Fatalf("catalogue holds %+v, want one copy", copies)
+	if len(copies) != 2 {
+		t.Fatalf("catalogue holds %+v, want two copies", copies)
 	}
-	tags, err := objectTagsThrough(ctx, c.S3("node2"), "catalogue", copies[0].Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tags["original_filename"] != "0231231.png" {
-		t.Errorf("the copy's original_filename = %q", tags["original_filename"])
-	}
-	for key, value := range automatic {
-		if tags[key] != value {
-			t.Errorf("the copy's %s = %q, want %q (all: %v)", key, tags[key], value, tags)
+	for _, copied := range copies {
+		tags, err := objectTagsThrough(ctx, c.S3("node2"), "catalogue", copied.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch copied.SourceName {
+		case "0231231.png":
+			// Its own tags are those the source had when it was copied.
+			maps.DeleteFunc(tags, func(key, _ string) bool { return !object.IsAutomaticTag(key) })
+			if !maps.Equal(tags, automatic) {
+				t.Errorf("the automatic tags of the copy of the admin upload = %v, want %v", tags, automatic)
+			}
+		case "0249991.txt":
+			if !maps.Equal(tags, map[string]string{"original_filename": "0249991.txt"}) {
+				t.Errorf("the tags of the copy of the S3 upload = %v, want original_filename alone", tags)
+			}
+		default:
+			t.Errorf("a copy of %q, which was not uploaded", copied.SourceName)
 		}
 	}
 }

@@ -39,10 +39,10 @@ interface UploadTagsProps {
  * the request failed - it is said that the server will tell. Either way the
  * server judges every file, and what it refuses is said beside the file.
  *
- * CactusFS gives every file three tags of its own (ADR-0054) - the file's
- * path as far as the browser gives it, the address it came from, and its
- * kind - so an upload gives at most seven; a key of theirs, or more than
- * seven, is said at once, in words. Only said: the server refuses them.
+ * CactusFS gives every file four tags of its own (ADR-0054) - the file's
+ * path as far as the browser gives it, the address it came from, its kind
+ * and its name - so an upload gives at most six; a key of theirs, or more
+ * than six, is said at once, in words. Only said: the server refuses them.
  */
 export function UploadTags({ bucket, rows, onRows, active, onRequired, disabled }: UploadTagsProps) {
   const headingId = useId();
@@ -68,7 +68,8 @@ export function UploadTags({ bucket, rows, onRows, active, onRequired, disabled 
       <p id={hintId} className="form-hint">
         Every file of the upload is given these tags, at most {MOST_UPLOAD_TAGS}. CactusFS adds{' '}
         {AUTOMATIC_TAG_KEYS.join(', ')} itself: the file&apos;s path as far as the browser tells it (the name, or the
-        path below a folder you picked), the address the upload came from, and the kind of file. {TAG_RULE}
+        path below a folder you picked), the address the upload came from, the kind of file, and the file&apos;s name.{' '}
+        {TAG_RULE}
       </p>
     </section>
   );

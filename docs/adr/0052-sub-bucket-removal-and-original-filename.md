@@ -92,7 +92,8 @@ it gets transformed, e.g. CD26980001.webp."
        need it;
      - the target bucket's tag rules still apply;
      - a source with 10 tags of its own leaves no room for the 11th, and is not copied
-       (`rejected`).
+       (`rejected`) - *amended by ADR-0054 (PLAN BS.10): the copy is made without the
+       tag; see "Amended by ADR-0054 (PLAN BS.10, BS.11)" below*.
    - Copies made before this release are not tagged after the fact.
 
 ## Consequences
@@ -121,4 +122,32 @@ ADR-0054 (PLAN Goal BL), proposed, amends item 6: a copy also carries the automa
 its source (`original_filepath`, `original_clientuploadip`, `filetype`) as lineage, without
 `s3:PutObjectTagging`, as `original_filename` is carried. They count in the 10, so a source
 of an admin upload with 7 tags of its own leaves no room for `original_filename`, and its
-copy is `rejected`. What is written above is otherwise unchanged.
+copy is `rejected` (superseded: see the two sections below). What is written above is
+otherwise unchanged.
+
+## Amended by ADR-0054 (2026-12-24, PLAN Goal BS)
+
+`original_filename` is now also an automatic tag of every upload through the management
+API (ADR-0054, "Amendment: original_filename, a fourth automatic tag"). Item 6 changes so:
+a source whose `original_filename` is the store's own account (one tag of exactly that
+key, the last segment of the source's `original_filepath`) gives the copy that value
+unchanged, and nothing is added; every other source is given the file name of its key,
+as above, in place of any tag of the key in any case. A copy never holds two values, and
+an admin upload with 4 automatic and 6 own tags is copied. A source without the tag and
+with 10 of its own is still `rejected` (superseded by BS.10, below). The tag is reserved: no client sets, replaces or
+removes it. The lineage value is made by `object.TagValueOf`, the rule of an upload's
+name, so it now keeps Unicode spaces such as U+00A0 that it made `_` before.
+
+## Amended by ADR-0054 (PLAN BS.10, BS.11, 2026-12-24)
+
+ADR-0054, "original_filename without a path", items 10 and 11, amend item 6 again:
+
+- **No refusal for the name (BS.10).** A source without `original_filename` whose tags
+  already number 10 is copied without the tag, no longer `rejected`; the exact name
+  stays in the copy's `cactusfs-source-name`. A value replaced in place takes no room.
+- **The trust rule (BS.11).** A source's `original_filename` is the store's own, and the
+  copy keeps it, when it is exactly one tag of exactly that key and equals either the
+  last segment of the source's `original_filepath` or the file name of the source's key
+  (what an admin upload without a path is given, BS.8). A value equal to the key's file
+  name is trusted whoever wrote it, since it is what the copy would be given anyway.
+  Anything else is replaced, in place of every case variant, by the key's file name.

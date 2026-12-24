@@ -1632,23 +1632,30 @@ build it runs are shown under the logo.
   rule, never a value), beside the file for an upload.
 - **Automatic tags of an upload** ([ADR-0054](docs/adr/0054-automatic-upload-tags.md)).
   Every upload through the management API - the console, or an API client with a key -
-  is given three tags by the server itself, beside its own: `original_filepath` (the
+  is given four tags by the server itself, beside its own: `original_filepath` (the
   path the client sends in `X-CactusFS-Original-Path`, percent-encoded; backslashes
   become `/`, characters a tag may not hold become `_`, and a path over 256 characters
-  keeps its end as `.../` and the last 252), `original_clientuploadip` (the client's
-  address as the listener decides it - the TCP peer, or a trusted proxy's header, never
-  a header of the client's choosing) and `filetype` (`empty`, `image`, `pdf`, `doc`,
+  keeps its end as `.../` and the last 252), `original_filename` (the last part of that
+  path, after its last `/` or `\`, taken from the path as sent, so a long path still
+  names its file; without a path, or of one that ends with a separator, the file name of
+  the object's key),
+  `original_clientuploadip` (the client's address as the listener decides it - the TCP
+  peer, or a trusted proxy's header, never a header of the client's choosing) and `filetype` (`empty`, `image`, `pdf`, `doc`,
   `excel`, `powerpoint`, `text`, `csv`, `json`, `xml`, `html`, `archive`, `audio`,
   `video` or `binary`, from the first 4 KiB of the file, refined by its type and
-  extension). They count in an object's 10 tags, so an upload gives at most 7 of its
+  extension). They count in an object's 10 tags, so an upload gives at most 6 of its
   own; no client may set, change or remove them on any path (S3 answers `400
-  InvalidTag`, the management API `400 InvalidArgument`), and a copy carries them. S3's
+  InvalidTag`, the management API `400 InvalidArgument`), and a copy carries them - a
+  transformation's copy keeps its source's `original_filename` when the store gave it
+  (it is the last part of the source's `original_filepath`, or the source key's file
+  name), and otherwise is given the file name of the source's key - or none when the
+  source already has 10 tags (ADR-0052). S3's
   `PutObject` gives none. **A browser does not tell a web page where a file is on your
   disk**: the console sends `File.webkitRelativePath` - the path below a picked folder,
   "Holiday/2026/beach.jpg" - where the browser gives one, and otherwise the file's
   name. Its upload form picks files, not folders (a folder picker is open question 125
   of the threat model), so today the tag holds the file's name; the full path is there
-  only when an API client sends it. The path is the client's word, not checked. The console shows the three
+  only when an API client sends it. The path is the client's word, not checked. The console shows the four
   read-only, "set by CactusFS". **A multipart upload drops them:** `CreateMultipartUpload`
   (S3, or any client that uploads in parts) that is not a replication's own leaves out,
   without an error, any automatic tag it is given - `aws s3 cp` of a large object sends
@@ -1927,8 +1934,9 @@ own tags and in place of one of that key. A character no tag may hold becomes `_
 the value is cut at 256 characters. The tag is lineage, as the metadata is (Albie,
 2026-12-21): the rules' owner needs no `s3:PutObjectTagging` on the target for it, though
 the tags carried from the source still need it, and the target's tag rules apply. A
-source with ten tags of its own is not copied (`rejected`): a copy may have at most
-ten. Copies made before 0.15.0 are not tagged after the fact. A copy, or an object that arrived by replication, is never
+source with ten tags of its own and no `original_filename` is copied without the tag (a
+copy may have at most ten; the name stays in `cactusfs-source-name`); a source whose
+`original_filename` the store gave keeps it on the copy (ADR-0054). Copies made before 0.15.0 are not tagged after the fact. A copy, or an object that arrived by replication, is never
 copied by a rule, so a rule into its own bucket does not loop; an object under SSE-C is
 not copied.
 

@@ -624,7 +624,15 @@ function TreeOfBucket({
     if (row === undefined) {
       return;
     }
-    focusWanted.current = true;
+    // A row that is shown takes the keyboard at once: waiting for the
+    // render after setFocused would leave it where it was when there is
+    // none (the row was already the one remembered) or when it comes late
+    // (PLAN BJ.6). A row that is not shown yet is focused once it is.
+    const shown = [...(treeRef.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find(
+      (element) => element.dataset.row === row,
+    );
+    shown?.focus();
+    focusWanted.current = shown === undefined;
     setFocused(row);
   };
 

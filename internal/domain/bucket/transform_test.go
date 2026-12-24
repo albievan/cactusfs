@@ -746,9 +746,21 @@ func TestOriginalFilenameTag(t *testing.T) {
 		{"tab\there.jpg", "tab_here.jpg"},
 		{"a/" + strings.Repeat("é", 300), strings.Repeat("é", 256)},
 		{"folder/", ""},
+		// Spaces other than ' ' are kept, as an upload's original_filename
+		// keeps them (object.TagValueOf, one rule for both).
+		{"in/a\u00a0b\u3000c.txt", "a\u00a0b\u3000c.txt"},
+		// A backslash is a character of a key, not a separator.
+		{`in\box\x.jpg`, "in_box_x.jpg"},
 	}
 	for _, tt := range tests {
 		got := bucket.OriginalFilenameTag(tt.key)
+		// The same name, given as the path of an upload, makes the same
+		// tag.
+		if name := bucket.FileName(tt.key); name != "" && !strings.Contains(name, `\`) {
+			if upload, _ := object.OriginalFilenameTag(name); upload != got {
+				t.Errorf("OriginalFilenameTag(%q) = %q, but an upload of that name gets %q", tt.key, got, upload)
+			}
+		}
 		if got != tt.want {
 			t.Errorf("OriginalFilenameTag(%q) = %q, want %q", tt.key, got, tt.want)
 		}

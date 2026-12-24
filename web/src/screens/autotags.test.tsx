@@ -21,26 +21,32 @@ const AUTOMATIC = [
   { key: 'filetype', value: 'image' },
   { key: 'original_clientuploadip', value: '192.0.2.7' },
   { key: 'original_filepath', value: 'Holiday/beach.png' },
+  { key: 'original_filename', value: 'beach.png' },
 ];
 
 describe('the keys of the automatic tags', () => {
-  it('are the contract’s, recognised in any case, and leave seven for an upload', () => {
-    expect(AUTOMATIC_TAG_KEYS).toEqual(['original_filepath', 'original_clientuploadip', 'filetype']);
+  it('are the contract’s, recognised in any case, and leave six for an upload', () => {
+    expect(AUTOMATIC_TAG_KEYS).toEqual(['original_filepath', 'original_clientuploadip', 'filetype', 'original_filename']);
     expect(isAutomaticTag('FileType')).toBe(true);
-    expect(isAutomaticTag('original_filename')).toBe(false);
-    expect(MOST_UPLOAD_TAGS).toBe(7);
+    expect(isAutomaticTag('original_filename')).toBe(true);
+    expect(isAutomaticTag('Original_FileName')).toBe(true);
+    expect(isAutomaticTag('original_name')).toBe(false);
+    expect(MOST_UPLOAD_TAGS).toBe(6);
   });
 
-  it('are said in words when an upload gives one, or more than seven tags', () => {
+  it('are said in words when an upload gives one, or more than six tags', () => {
     expect(uploadTagsProblem([{ key: 'stage', value: 'a' }])).toBeNull();
     expect(uploadTagsProblem([{ key: 'Filetype', value: 'pdf' }])).toBe(
       'The tag Filetype is set by CactusFS: remove it, or the server refuses the upload.',
     );
-    const eight = Array.from({ length: 8 }, (_, i) => ({ key: `k${String(i)}`, value: '' }));
-    expect(uploadTagsProblem(eight)).toBe(
-      'An upload gives at most 7 tags of its own, not 8: 3 of the 10 are set by CactusFS.',
+    expect(uploadTagsProblem([{ key: 'original_filename', value: 'a.png' }])).toBe(
+      'The tag original_filename is set by CactusFS: remove it, or the server refuses the upload.',
     );
-    expect(uploadTagsProblem(eight.slice(1))).toBeNull();
+    const seven = Array.from({ length: 7 }, (_, i) => ({ key: `k${String(i)}`, value: '' }));
+    expect(uploadTagsProblem(seven)).toBe(
+      'An upload gives at most 6 tags of its own, not 7: 4 of the 10 are set by CactusFS.',
+    );
+    expect(uploadTagsProblem(seven.slice(1))).toBeNull();
   });
 });
 
@@ -52,11 +58,19 @@ function Upload({ initial }: { initial: TagRow[] }) {
 }
 
 describe('the tags of an upload', () => {
-  it('say that CactusFS adds three, and a reserved key typed, in words', () => {
+  it('say that CactusFS adds four, and a reserved key typed, in words', () => {
     fakeApi();
     render(<Upload initial={[{ ...emptyRow('filetype'), value: 'pdf' }]} />);
-    expect(screen.getByText(/at most 7\. CactusFS adds original_filepath, original_clientuploadip, filetype itself/)).toBeDefined();
+    expect(
+      screen.getByText(/at most 6\. CactusFS adds original_filepath, original_clientuploadip, filetype, original_filename itself/),
+    ).toBeDefined();
     expect(screen.getByText(/The tag filetype is set by CactusFS/)).toBeDefined();
+  });
+
+  it('say so when original_filename is typed', () => {
+    fakeApi();
+    render(<Upload initial={[{ ...emptyRow('Original_Filename'), value: 'a.png' }]} />);
+    expect(screen.getByText(/The tag Original_Filename is set by CactusFS/)).toBeDefined();
   });
 
   it('say nothing of tags of their own', () => {
@@ -77,7 +91,8 @@ describe('the tags of an object', () => {
     render(<ObjectTags bucket="photos" objectKey="beach.png" />);
 
     expect(await screen.findByText('Holiday/beach.png')).toBeDefined();
-    expect(screen.getAllByText('(set by CactusFS)')).toHaveLength(3);
+    expect(screen.getAllByText('(set by CactusFS)')).toHaveLength(4);
+    expect(screen.getByText('original_filename').nextElementSibling?.textContent).toBe('beach.png (set by CactusFS)');
     const stage = screen.getByText('draft').closest('dd');
     expect(stage?.textContent).toBe('draft');
 
@@ -87,7 +102,8 @@ describe('the tags of an object', () => {
     const keys = [...group.querySelectorAll('input')].map((input) => input.value);
     expect(keys).toContain('stage');
     expect(keys).not.toContain('filetype');
-    expect(screen.getByText(/3 of this one's are set by CactusFS and kept, which leaves 7/)).toBeDefined();
+    expect(keys).not.toContain('original_filename');
+    expect(screen.getByText(/4 of this one's are set by CactusFS and kept, which leaves 6/)).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove tags' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, remove tags' }));
@@ -100,7 +116,7 @@ describe('the tags of an object', () => {
   });
 
   it('offers no row past the room the automatic tags leave', async () => {
-    const own = Array.from({ length: 6 }, (_, i) => ({ key: `k${String(i)}`, value: 'v' }));
+    const own = Array.from({ length: 5 }, (_, i) => ({ key: `k${String(i)}`, value: 'v' }));
     fakeApi({
       'GET /buckets/photos/object/tags': () => json(200, { version_id: 'null', tags: [...AUTOMATIC, ...own] }),
       'GET /tags': () => json(200, { definitions: [] }),

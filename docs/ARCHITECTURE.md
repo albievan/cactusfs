@@ -2008,15 +2008,22 @@ four at a time.
 - **Automatic tags of an upload (implemented, ADR-0054; PLAN Goal BL).** An upload
   through the management API's `putObject` is given `original_filepath` (from
   `X-CactusFS-Original-Path`, sanitized by `object.OriginalPathTag`),
+  `original_filename` (its last segment, `object.OriginalFilenameTag`; without a path the
+  key's file name, `object.KeyFilenameTag`; PLAN Goal BS),
   `original_clientuploadip` (`iam.Session.SourceIP`, as `adminapi.ClientAddresses.Of`
   decided it: the TCP peer, or a trusted proxy's header) and `filetype`
   (`filetype.Of` of the first 4 KiB, read by `ObjectService.put` after authorization
   and the upload limits and given back in front of the body, so the stored bytes and
   the ETag do not change). `PutInput.Automatic` is nil on every S3 path, so the use
-  case knows which path it serves. The three keys are reserved on every path
+  case knows which path it serves. The four keys are reserved on every path
   (`object.IsAutomaticTag`); an unchanged echo of a version's own is dropped, not
   refused (`object.DropUnchangedAutomatic`); a non-replica `CreateUpload` drops them
-  silently; a copy with `COPY` and a transformation carry them as lineage; a replica
+  silently; a copy with `COPY` and a transformation carry them as lineage (a
+  transformation keeps a source's `original_filename` only when it is the store's own -
+  one tag of that exact key, the last segment of the source's `original_filepath` or the
+  source key's file name - and
+  otherwise gives the copy the source key's name in its place: `app.originalFilenameOf`;
+  both values are made by `object.TagValueOf`); a replica
   takes them as its source's. They count in S3's 10 tags. `bucket.TagRules` passes
   them through `lowercase` and `catalogue_only` and judges them under `required`. No
   entry, record or format changed: tags stay the map they are on a version.

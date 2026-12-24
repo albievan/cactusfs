@@ -4441,8 +4441,10 @@ type PutObjectParams struct {
 
 	// XCactusFSOriginalPath The path of the file being uploaded, as its client knows it, percent-encoded UTF-8 (JavaScript's
 	// `encodeURIComponent`): at most 4096 bytes once decoded. It becomes the automatic tag
-	// `original_filepath` (ADR-0054). A header that does not decode, decodes to more than 4096 bytes or is
-	// not UTF-8 is refused with 400 `InvalidArgument`. Empty or left out, there is no such tag. With
+	// `original_filepath`, and its last segment the automatic tag `original_filename` (ADR-0054). A header
+	// that does not decode, decodes to more than 4096 bytes or is not UTF-8 is refused with 400
+	// `InvalidArgument`. Empty or left out, there is no `original_filepath`, and `original_filename` is the
+	// file name of the object's key. With
 	// `Idempotency-Key`, it is part of what makes two uploads the same upload. Given at most once.
 	XCactusFSOriginalPath *string `json:"X-CactusFS-Original-Path,omitempty"`
 

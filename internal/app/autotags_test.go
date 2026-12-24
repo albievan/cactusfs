@@ -19,8 +19,8 @@ import (
 )
 
 // Automatic tags (ADR-0054): an upload through the management API is given
-// original_filepath, original_clientuploadip and filetype by the store; no
-// client sets, replaces or removes them.
+// original_filepath, original_filename, original_clientuploadip and
+// filetype by the store; no client sets, replaces or removes them.
 
 // pngBytes begin as a PNG does.
 var pngBytes = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR and the rest of a picture")
@@ -45,7 +45,8 @@ func adminPut(ctx context.Context, f *fixture, p iam.Principal, bucketName, key,
 
 func TestAutomaticTags(t *testing.T) {
 	t.Parallel()
-	seven := tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1", "g", "1")
+	six := tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1")
+	seven := append(tags("g", "1"), six...)
 	eight := append(tags("h", "1"), seven...)
 	tests := []struct {
 		name      string
@@ -57,29 +58,30 @@ func TestAutomaticTags(t *testing.T) {
 		words     string
 	}{
 		{
-			name: "all three", principal: from(porttest.Root(), "::ffff:192.0.2.7"),
+			name: "all four", principal: from(porttest.Root(), "::ffff:192.0.2.7"),
 			in: app.PutInput{
 				Key: "photos/beach.png", Body: bytes.NewReader(pngBytes), Size: int64(len(pngBytes)),
 				Automatic: &app.AutomaticInput{OriginalPath: `C:\Users\Ann\Beach #1.png`}, Tags: tags("project", "apollo"),
 			},
 			want: map[string]string{
-				"project": "apollo", "original_filepath": "C:/Users/Ann/Beach _1.png", "original_clientuploadip": "192.0.2.7", "filetype": "image",
+				"project": "apollo", "original_filepath": "C:/Users/Ann/Beach _1.png", "original_filename": "Beach _1.png",
+				"original_clientuploadip": "192.0.2.7", "filetype": "image",
 			},
 		},
 		{
-			name: "no path, no tag", principal: from(porttest.Root(), "2001:DB8::1"),
-			in:   app.PutInput{Key: "data.json", Body: strings.NewReader(`{"a":1}`), Size: 7, Automatic: &app.AutomaticInput{}},
-			want: map[string]string{"original_clientuploadip": "2001:db8::1", "filetype": "json"},
+			name: "no path: no original_filepath, the key's name", principal: from(porttest.Root(), "2001:DB8::1"),
+			in:   app.PutInput{Key: "in/2026/Data #1.json", Body: strings.NewReader(`{"a":1}`), Size: 7, Automatic: &app.AutomaticInput{}},
+			want: map[string]string{"original_clientuploadip": "2001:db8::1", "filetype": "json", "original_filename": "Data _1.json"},
 		},
 		{
 			name: "no address, no tag", principal: porttest.Root(),
 			in:   app.PutInput{Key: "k", Body: strings.NewReader(""), Size: 0, Automatic: &app.AutomaticInput{OriginalPath: "k"}},
-			want: map[string]string{"original_filepath": "k", "filetype": "empty"},
+			want: map[string]string{"original_filepath": "k", "original_filename": "k", "filetype": "empty"},
 		},
 		{
 			name: "size not declared", principal: porttest.Root(),
 			in:   app.PutInput{Key: "k", Body: strings.NewReader("a,b\n1,2\n"), Size: -1, ContentType: "text/csv", Automatic: &app.AutomaticInput{}},
-			want: map[string]string{"filetype": "csv"},
+			want: map[string]string{"filetype": "csv", "original_filename": "k"},
 		},
 		{
 			name: "S3 gives none", principal: from(porttest.Root(), "192.0.2.7"),
@@ -87,17 +89,73 @@ func TestAutomaticTags(t *testing.T) {
 			want: map[string]string{"x": "1"},
 		},
 		{
+			name: "a path ending in a separator: the key's name", principal: porttest.Root(),
+			in:   app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Automatic: &app.AutomaticInput{OriginalPath: `C:\photos\`}},
+			want: map[string]string{"original_filepath": "C:/photos/", "original_filename": "k", "filetype": "text"},
+		},
+		{
+			name: "a key ending in a slash, no path: no name", principal: porttest.Root(),
+			in:   app.PutInput{Key: "folder/", Body: strings.NewReader(""), Size: 0, Automatic: &app.AutomaticInput{}},
+			want: map[string]string{"filetype": "empty"},
+		},
+		{
+			name: "a long path keeps its name whole", principal: porttest.Root(),
+			in: app.PutInput{
+				Key: "k", Body: strings.NewReader("x"), Size: 1,
+				Automatic: &app.AutomaticInput{OriginalPath: strings.Repeat("d/", 200) + "Report Q4.TXT"},
+			},
+			want: map[string]string{
+				"original_filepath": ".../" + (strings.Repeat("d/", 200) + "Report Q4.TXT")[400+13-252:],
+				"original_filename": "Report Q4.TXT", "filetype": "text",
+			},
+		},
+		{
+			name: "six of the client's own", principal: from(porttest.Root(), "192.0.2.7"),
+			in: app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: six, Automatic: &app.AutomaticInput{OriginalPath: "k"}},
+			want: map[string]string{
+				"a": "1", "b": "1", "c": "1", "d": "1", "e": "1", "f": "1",
+				"original_filepath": "k", "original_filename": "k", "original_clientuploadip": "192.0.2.7", "filetype": "text",
+			},
+		},
+		{
 			name: "seven of the client's own", principal: from(porttest.Root(), "192.0.2.7"),
-			in: app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: seven, Automatic: &app.AutomaticInput{OriginalPath: "k"}},
+			in:  app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: seven, Automatic: &app.AutomaticInput{OriginalPath: "k"}},
+			err: domain.ErrInvalidTag, words: "at most 6 of your own: 4 are set by the store",
+		},
+		{
+			name: "seven of the client's own without a path", principal: from(porttest.Root(), "192.0.2.7"),
+			in: app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: seven, Automatic: &app.AutomaticInput{}},
 			want: map[string]string{
 				"a": "1", "b": "1", "c": "1", "d": "1", "e": "1", "f": "1", "g": "1",
-				"original_filepath": "k", "original_clientuploadip": "192.0.2.7", "filetype": "text",
+				"original_clientuploadip": "192.0.2.7", "filetype": "text", "original_filename": "k",
 			},
+		},
+		{
+			// The path names no file, so the name falls back to the key's:
+			// four automatic tags, room for six.
+			name: "seven of the client's own, a path ending in a separator", principal: from(porttest.Root(), "192.0.2.7"),
+			in:  app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: seven, Automatic: &app.AutomaticInput{OriginalPath: `C:\photos\`}},
+			err: domain.ErrInvalidTag, words: "at most 6 of your own: 4 are set by the store",
+		},
+		{
+			// A key ending in a slash and no path give no name: two
+			// automatic tags, room for eight.
+			name: "eight of the client's own, a key ending in a slash, no path", principal: from(porttest.Root(), "192.0.2.7"),
+			in: app.PutInput{Key: "folder/", Body: strings.NewReader("x"), Size: 1, Tags: eight, Automatic: &app.AutomaticInput{}},
+			want: map[string]string{
+				"a": "1", "b": "1", "c": "1", "d": "1", "e": "1", "f": "1", "g": "1", "h": "1",
+				"original_clientuploadip": "192.0.2.7", "filetype": "text",
+			},
+		},
+		{
+			name: "eight of the client's own without a path", principal: from(porttest.Root(), "192.0.2.7"),
+			in:  app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: eight, Automatic: &app.AutomaticInput{}},
+			err: domain.ErrInvalidTag, words: "at most 7 of your own: 3 are set by the store",
 		},
 		{
 			name: "eight of the client's own", principal: from(porttest.Root(), "192.0.2.7"),
 			in:  app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: eight, Automatic: &app.AutomaticInput{OriginalPath: "k"}},
-			err: domain.ErrInvalidTag, words: "at most 7 of your own: 3 are set by the store",
+			err: domain.ErrInvalidTag, words: "at most 6 of your own: 4 are set by the store",
 		},
 		{
 			name: "a reserved key, through the management API", principal: porttest.Root(),
@@ -110,6 +168,16 @@ func TestAutomaticTags(t *testing.T) {
 			err: domain.ErrAccessDenied,
 		},
 		{
+			name: "original_filename, through the management API", principal: porttest.Root(),
+			in:  app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: tags("original_filename", "k"), Automatic: &app.AutomaticInput{OriginalPath: "k"}},
+			err: domain.ErrInvalidTag, words: "set by the store",
+		},
+		{
+			name: "original_filename, through S3, in another case", principal: porttest.Root(),
+			in:  app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: tags("Original_FileName", "k")},
+			err: domain.ErrInvalidTag, words: "set by the store",
+		},
+		{
 			name: "a reserved key, through S3, in another case", principal: porttest.Root(),
 			in:  app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: tags("Original_ClientUploadIP", "10.0.0.1")},
 			err: domain.ErrInvalidTag, words: "set by the store",
@@ -117,18 +185,36 @@ func TestAutomaticTags(t *testing.T) {
 		{
 			name: "lowercase keeps the path's case", principal: porttest.Root(), rules: &bucket.TagRules{Lowercase: true},
 			in:   app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Tags: tags("Stage", "Draft"), Automatic: &app.AutomaticInput{OriginalPath: "My Files/K.txt"}},
-			want: map[string]string{"stage": "draft", "original_filepath": "My Files/K.txt", "filetype": "text"},
+			want: map[string]string{"stage": "draft", "original_filepath": "My Files/K.txt", "original_filename": "K.txt", "filetype": "text"},
 		},
 		{
 			name: "catalogue_only leaves them be", principal: porttest.Root(), rules: &bucket.TagRules{CatalogueOnly: true},
 			in:   app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Automatic: &app.AutomaticInput{OriginalPath: "k"}},
-			want: map[string]string{"original_filepath": "k", "filetype": "text"},
+			want: map[string]string{"original_filepath": "k", "original_filename": "k", "filetype": "text"},
+		},
+		{
+			name: "required original_filename, met", principal: porttest.Root(),
+			rules: &bucket.TagRules{Required: []bucket.RequiredTag{{Key: "original_filename"}}},
+			in:    app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Automatic: &app.AutomaticInput{OriginalPath: "a/b.txt"}},
+			want:  map[string]string{"original_filepath": "a/b.txt", "original_filename": "b.txt", "filetype": "text"},
+		},
+		{
+			name: "required original_filename, met without a path", principal: porttest.Root(),
+			rules: &bucket.TagRules{Required: []bucket.RequiredTag{{Key: "original_filename"}}},
+			in:    app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Automatic: &app.AutomaticInput{}},
+			want:  map[string]string{"original_filename": "k", "filetype": "text"},
+		},
+		{
+			name: "required original_filename, an S3 upload", principal: porttest.Root(),
+			rules: &bucket.TagRules{Required: []bucket.RequiredTag{{Key: "original_filename"}}},
+			in:    app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1},
+			err:   domain.ErrTagRule,
 		},
 		{
 			name: "required filetype, met", principal: porttest.Root(),
 			rules: &bucket.TagRules{Required: []bucket.RequiredTag{{Key: "filetype", Values: []string{"image", "pdf"}}}},
 			in:    app.PutInput{Key: "k", Body: bytes.NewReader(pngBytes), Size: int64(len(pngBytes)), Automatic: &app.AutomaticInput{}},
-			want:  map[string]string{"filetype": "image"},
+			want:  map[string]string{"filetype": "image", "original_filename": "k"},
 		},
 		{
 			name: "required filetype, another", principal: porttest.Root(),
@@ -145,7 +231,7 @@ func TestAutomaticTags(t *testing.T) {
 		{
 			name: "no s3:PutObjectTagging asked for them", principal: from(allowing("s3:PutObject"), "192.0.2.9"),
 			in:   app.PutInput{Key: "k", Body: strings.NewReader("x"), Size: 1, Automatic: &app.AutomaticInput{OriginalPath: "k"}},
-			want: map[string]string{"original_filepath": "k", "original_clientuploadip": "192.0.2.9", "filetype": "text"},
+			want: map[string]string{"original_filepath": "k", "original_filename": "k", "original_clientuploadip": "192.0.2.9", "filetype": "text"},
 		},
 		{
 			name: "the client's own still ask it", principal: allowing("s3:PutObject"),
@@ -208,7 +294,9 @@ func TestAutomaticTagsAreKept(t *testing.T) {
 	if _, err := adminPut(ctx, f, root, "b", "k", "docs/k.png", pngBytes, tags("stage", "draft")); err != nil {
 		t.Fatal(err)
 	}
-	automatic := map[string]string{"original_filepath": "docs/k.png", "original_clientuploadip": "192.0.2.7", "filetype": "image"}
+	automatic := map[string]string{
+		"original_filepath": "docs/k.png", "original_filename": "k.png", "original_clientuploadip": "192.0.2.7", "filetype": "image",
+	}
 	with := func(own map[string]string) map[string]string {
 		out := maps.Clone(automatic)
 		maps.Copy(out, own)
@@ -226,13 +314,19 @@ func TestAutomaticTagsAreKept(t *testing.T) {
 			return f.objects.SetTags(ctx, porttest.Root(), at, tags("team", "web"))
 		}, with(map[string]string{"team": "web"}), nil},
 		{"read, changed and sent back whole", func() (object.Version, error) {
-			return f.objects.SetTags(ctx, porttest.Root(), at, tags("team", "ops",
-				"original_filepath", "docs/k.png", "original_clientuploadip", "192.0.2.7", "filetype", "image"))
+			return f.objects.SetTags(ctx, porttest.Root(), at, tags("team", "ops", "original_filepath", "docs/k.png",
+				"original_filename", "k.png", "original_clientuploadip", "192.0.2.7", "filetype", "image"))
 		}, with(map[string]string{"team": "ops"}), nil},
-		{"seven beside three echoed", func() (object.Version, error) {
-			return f.objects.SetTags(ctx, porttest.Root(), at, tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1", "g", "1",
-				"original_filepath", "docs/k.png", "filetype", "image"))
-		}, with(map[string]string{"a": "1", "b": "1", "c": "1", "d": "1", "e": "1", "f": "1", "g": "1"}), nil},
+		{"six beside four echoed", func() (object.Version, error) {
+			return f.objects.SetTags(ctx, porttest.Root(), at, tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1",
+				"original_filepath", "docs/k.png", "original_filename", "k.png", "filetype", "image"))
+		}, with(map[string]string{"a": "1", "b": "1", "c": "1", "d": "1", "e": "1", "f": "1"}), nil},
+		{"seven beside four", func() (object.Version, error) {
+			return f.objects.SetTags(ctx, porttest.Root(), at, tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1", "g", "1"))
+		}, nil, domain.ErrInvalidTag},
+		{"original_filename with another value", func() (object.Version, error) {
+			return f.objects.SetTags(ctx, porttest.Root(), at, tags("team", "ops", "original_filename", "other.png"))
+		}, nil, domain.ErrInvalidTag},
 		{"an echo with another value", func() (object.Version, error) {
 			return f.objects.SetTags(ctx, porttest.Root(), at, tags("team", "ops", "filetype", "pdf"))
 		}, nil, domain.ErrInvalidTag},
@@ -240,8 +334,8 @@ func TestAutomaticTagsAreKept(t *testing.T) {
 		{"a reserved key set", func() (object.Version, error) {
 			return f.objects.SetTags(ctx, porttest.Root(), at, tags("FileType", "pdf"))
 		}, nil, domain.ErrInvalidTag},
-		{"eight beside three", func() (object.Version, error) {
-			return f.objects.SetTags(ctx, porttest.Root(), at, tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1", "g", "1", "h", "1"))
+		{"original_filename set in another case", func() (object.Version, error) {
+			return f.objects.SetTags(ctx, porttest.Root(), at, tags("ORIGINAL_FILENAME", "k.png"))
 		}, nil, domain.ErrInvalidTag},
 	}
 	for _, step := range steps {
@@ -305,12 +399,14 @@ func TestMultipartUploadsDropAutomaticTags(t *testing.T) {
 		{"none", nil, map[string]string{}},
 		{"own only", tags("stage", "draft"), map[string]string{"stage": "draft"}},
 		{
-			"the source's, read back", tags("stage", "draft", "filetype", "image", "original_filepath", "a/b.png", "original_clientuploadip", "192.0.2.7"),
+			"the source's, read back", tags("stage", "draft", "filetype", "image", "original_filepath", "a/b.png",
+				"original_filename", "b.png", "original_clientuploadip", "192.0.2.7"),
 			map[string]string{"stage": "draft"},
 		},
-		{"in another case", tags("FileType", "pdf"), map[string]string{}},
+		{"in another case", tags("FileType", "pdf", "Original_Filename", "b.png"), map[string]string{}},
 		{
-			"seven of its own beside three", tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1", "g", "1", "filetype", "image", "original_filepath", "x", "original_clientuploadip", "10.0.0.1"),
+			"seven of its own beside four", tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1", "g", "1", "filetype", "image",
+				"original_filepath", "x", "original_filename", "x", "original_clientuploadip", "10.0.0.1"),
 			map[string]string{"a": "1", "b": "1", "c": "1", "d": "1", "e": "1", "f": "1", "g": "1"},
 		},
 	} {
@@ -449,30 +545,175 @@ func TestAutomaticTagsKeepTheLimits(t *testing.T) {
 }
 
 // TestTransformationsCarryAutomaticTags: a transformation's copy of an
-// upload of the management API carries its automatic tags beside
-// original_filename, as lineage: an owner who may not tag the target still
-// gets the copy.
+// upload of the management API carries its automatic tags as lineage: an
+// owner who may not tag the target still gets the copy. The source's
+// automatic original_filename is the copy's, unchanged; a source without
+// one - an S3 upload, or an admin upload given no path - gives the copy
+// the name of the source's key, as before (ADR-0052 item 6). Never two
+// values, and a source of four automatic tags and six of its own still
+// leaves room, for nothing is added.
 func TestTransformationsCarryAutomaticTags(t *testing.T) {
 	t.Parallel()
-	f := newTransformFixture(t, 0)
-	rules := f.set(t, alice(), albiesRule())
-	f.users.set(func() {
-		id := f.users.users["alice"]
-		id.Policies = append(id.Policies, iam.Document{Version: iam.PolicyVersion, Statements: []iam.Statement{{
-			Effect: iam.Deny, Actions: []string{"s3:PutObjectTagging"}, Resources: []string{"arn:aws:s3:::catalogue/*"},
-		}}})
-		f.users.users["alice"] = id
-	})
-	source := f.putObject(t, app.PutInput{Key: "0231231.jpg", Automatic: &app.AutomaticInput{OriginalPath: `D:\shoots\0231231.jpg`}})
-	ref := source.Ref()
-	result := f.apply(t, rules, "0231231.jpg", &ref)
-	if result.Outcome != app.TransformCopied {
-		t.Fatalf("Apply = %+v", result)
+	six := tags("a", "1", "b", "1", "c", "1", "d", "1", "e", "1", "f", "1")
+	tests := []struct {
+		name   string
+		in     app.PutInput
+		mayTag bool
+		// target, when set, are the tag rules of the copy's bucket.
+		target *bucket.TagRules
+		want   map[string]string
+	}{
+		{
+			name: "the source's name kept, not the key's",
+			in:   app.PutInput{Key: "0231231.jpg", Automatic: &app.AutomaticInput{OriginalPath: `D:\shoots\Beach Day.JPG`}},
+			want: map[string]string{
+				bucket.TagOriginalFilename: "Beach Day.JPG", "original_filepath": "D:/shoots/Beach Day.JPG", "filetype": "text",
+			},
+		},
+		{
+			name:   "a target that lower-cases its tags keeps the name's case",
+			in:     app.PutInput{Key: "0231231.jpg", Automatic: &app.AutomaticInput{OriginalPath: `D:\shoots\Beach Day.JPG`}},
+			target: &bucket.TagRules{Lowercase: true},
+			want: map[string]string{
+				bucket.TagOriginalFilename: "Beach Day.JPG", "original_filepath": "D:/shoots/Beach Day.JPG", "filetype": "text",
+			},
+		},
+		{
+			name:   "a target that takes only the catalogue's tags, with no entry for them",
+			in:     app.PutInput{Key: "0231231.jpg", Automatic: &app.AutomaticInput{OriginalPath: "shoots/first.jpg"}},
+			target: &bucket.TagRules{CatalogueOnly: true},
+			want: map[string]string{
+				bucket.TagOriginalFilename: "first.jpg", "original_filepath": "shoots/first.jpg", "filetype": "text",
+			},
+		},
+		{
+			name: "an admin upload without a path: the key's name",
+			in:   app.PutInput{Key: "0231231.jpg", Automatic: &app.AutomaticInput{}},
+			want: map[string]string{bucket.TagOriginalFilename: "0231231.jpg", "filetype": "text"},
+		},
+		{
+			name: "an S3 upload: the key's name",
+			in:   app.PutInput{Key: "0231231.jpg"},
+			want: map[string]string{bucket.TagOriginalFilename: "0231231.jpg"},
+		},
+		{
+			name: "six of its own beside four: room left",
+			in: app.PutInput{
+				Key: "0231231.jpg", Tags: six, Automatic: &app.AutomaticInput{OriginalPath: "shoots/first.jpg"},
+			},
+			mayTag: true,
+			want: map[string]string{
+				"a": "1", "b": "1", "c": "1", "d": "1", "e": "1", "f": "1",
+				bucket.TagOriginalFilename: "first.jpg", "original_filepath": "shoots/first.jpg", "filetype": "text",
+			},
+		},
 	}
-	want := map[string]string{
-		bucket.TagOriginalFilename: "0231231.jpg", "original_filepath": "D:/shoots/0231231.jpg", "filetype": "text",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTransformFixture(t, 0)
+			rules := f.set(t, alice(), albiesRule())
+			if !tt.mayTag {
+				f.users.set(func() {
+					id := f.users.users["alice"]
+					id.Policies = append(id.Policies, iam.Document{Version: iam.PolicyVersion, Statements: []iam.Statement{{
+						Effect: iam.Deny, Actions: []string{"s3:PutObjectTagging"}, Resources: []string{"arn:aws:s3:::catalogue/*"},
+					}}})
+					f.users.users["alice"] = id
+				})
+			}
+			if tt.target != nil {
+				f.setTagRules(t.Context(), t, "catalogue", *tt.target)
+			}
+			source := f.putObject(t, tt.in)
+			ref := source.Ref()
+			result := f.apply(t, rules, "0231231.jpg", &ref)
+			if result.Outcome != app.TransformCopied {
+				t.Fatalf("Apply = %+v", result)
+			}
+			if !maps.Equal(result.Copy.Tags, tt.want) {
+				t.Errorf("the copy's tags = %v, want %v", result.Copy.Tags, tt.want)
+			}
+		})
 	}
-	if !maps.Equal(result.Copy.Tags, want) {
-		t.Errorf("the copy's tags = %v, want %v", result.Copy.Tags, want)
+}
+
+// TestCopiesOfCopiesKeepTheFirstName: no rule copies a transformation's
+// copy (ADR-0044, transform_output) - a second rule over the copies'
+// bucket skips them - but a copy of a copy is made when the copy is copied
+// back with its metadata replaced (S3 CopyObject, REPLACE) and the rule
+// takes that. The copy of the copy of an admin upload keeps the first name
+// - the store's own account travels with the path it comes from - while
+// that of an S3 upload, whose name is lineage and no upload's, is given
+// the name of its own source's key. Always one value.
+func TestCopiesOfCopiesKeepTheFirstName(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   app.PutInput
+		want string
+	}{
+		{
+			name: "of an admin upload",
+			in:   app.PutInput{Key: "0231231.jpg", Automatic: &app.AutomaticInput{OriginalPath: `D:\shoots\Beach Day.JPG`}},
+			want: "Beach Day.JPG",
+		},
+		{name: "of an S3 upload", in: app.PutInput{Key: "0231231.jpg"}, want: "0231232.jpg"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newTransformFixture(t, 0)
+			if err := f.buckets.Create(ctx, porttest.Root(), "archive"); err != nil {
+				t.Fatal(err)
+			}
+			rules := f.set(t, alice(), albiesRule())
+			source := f.putObject(t, tt.in)
+			ref := source.Ref()
+			copied := f.apply(t, rules, "0231231.jpg", &ref)
+			if copied.Outcome != app.TransformCopied {
+				t.Fatalf("Apply = %+v", copied)
+			}
+			copyRef := copied.Copy.Ref()
+
+			// A second rule, over catalogue, does not copy the copy.
+			second, err := f.svc.Put(ctx, alice(), "catalogue", []bucket.TransformRule{{
+				Label: "again", Enabled: true, Name: folderItem(), TargetBucket: "archive",
+			}})
+			if err != nil {
+				t.Fatalf("Put of the second rule: %v", err)
+			}
+			again, err := f.exec.Apply(ctx, app.TransformApply{
+				Bucket: "catalogue", Key: copied.TargetKey, Version: &copyRef, Rules: second, Rule: second.Rules[0],
+			})
+			if err != nil || again.Outcome != app.TransformSkipped || again.Reason != app.ReasonTransformOutput {
+				t.Fatalf("Apply of the second rule to a copy = %+v, %v; want skipped transform_output", again, err)
+			}
+
+			// Copied back with its metadata replaced, its tags carried, it
+			// is a source the rule takes.
+			back, err := f.objects.Copy(ctx, porttest.Root(), app.CopyInput{
+				Source: app.GetInput{Bucket: "catalogue", Key: copied.TargetKey}, Destination: app.PutInput{Bucket: "uploads", Key: "0231232.jpg"},
+				ReplaceMetadata: true, Digest: tagged,
+			})
+			if err != nil {
+				t.Fatalf("Copy back: %v", err)
+			}
+			backRef := back.Version.Ref()
+			twice := f.apply(t, rules, "0231232.jpg", &backRef)
+			if twice.Outcome != app.TransformCopied {
+				t.Fatalf("Apply to the copy copied back = %+v", twice)
+			}
+			names := 0
+			for key := range twice.Copy.Tags {
+				if strings.EqualFold(key, bucket.TagOriginalFilename) {
+					names++
+				}
+			}
+			if got := twice.Copy.Tags[bucket.TagOriginalFilename]; got != tt.want || names != 1 {
+				t.Errorf("the copy of the copy's original_filename = %q (%d of the key), want %q once (all: %v)", got, names, tt.want, twice.Copy.Tags)
+			}
+		})
 	}
 }
