@@ -1177,6 +1177,10 @@ async function sendInBackground(
       }
       try {
         const judged = await judgeUpload(response, file, onProgress, sent);
+        if (judged === 'unreadable') {
+          unreadable();
+          return;
+        }
         if (judged !== 'notWhole' && judged !== 'refusedNotWhole') {
           resolve({ stored: judged });
           return;
@@ -1225,13 +1229,14 @@ async function sendInBackground(
 // takes the answer to its own request - but for an answer that says the
 // browser did not send the file whole: 'refusedNotWhole' when the API
 // refused the body (400 IncompleteBody, nothing stored, no answer kept),
-// 'notWhole' when it stored another size than the file's.
+// 'notWhole' when it stored another size than the file's, 'unreadable' when
+// it is a 400 or a 5xx that carries no problem the console can read.
 async function judgeUpload(
   response: Response,
   file: File,
   onProgress: UploadProgress,
   sent: number,
-): Promise<ObjectMetadata | 'notWhole' | 'refusedNotWhole'> {
+): Promise<ObjectMetadata | 'notWhole' | 'refusedNotWhole' | 'unreadable'> {
   if (response.status === 401 && sent !== generation) {
     throw new ApiError(
       { type: 'about:blank', title: 'The upload was sent before the session was unlocked', status: 0, code: 'UnexpectedResponse' },
@@ -1269,6 +1274,16 @@ async function judgeUpload(
   }
   if (response.status === 400 && isProblem(body) && body.code === UPLOAD_INCOMPLETE) {
     return 'refusedNotWhole';
+  }
+  // Chrome keeps the status of an answer that ended a Background Fetch as a
+  // failure ('bad-status') and may drop its body (2026-12-24: a bare 400 for
+  // the API's refusal of a body that was not whole). For a 400 or a 5xx what
+  // the API said is then not known, and sending again can only help: the
+  // page sends the upload, under the same key (a stored upload is not stored
+  // twice), and hears the answer for itself. A bare 401, 403, 413 or 423 is
+  // final for this upload: sending the whole file again would not change it.
+  if (!isProblem(body) && (response.status === 400 || response.status >= 500)) {
+    return 'unreadable';
   }
   if (isProblem(body)) {
     throw new ApiError(body, response.headers.get(REPLAYED_HEADER) === 'true');

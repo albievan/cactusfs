@@ -301,3 +301,49 @@ func (f *fixture) cutShortRequest(method, path, contentType string, length int, 
 	_ = json.Unmarshal(data, &p)
 	return resp.StatusCode, p.Code, p.Title
 }
+
+// TestAnUploadWithoutContentLengthCanBeSentAgainUnderItsKey: an upload that
+// says the file's size and comes without a Content-Length (a streamed body)
+// is refused as not whole, 400 IncompleteBody, and the refusal is not kept
+// for its Idempotency-Key: the file sent again under the key is stored
+// (PLAN BK.4).
+func TestAnUploadWithoutContentLengthCanBeSentAgainUnderItsKey(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.must(http.StatusCreated, call{method: "POST", path: "/buckets", body: map[string]any{"name": "docs"}})
+	const file = "the bytes of the file"
+	path := "/buckets/docs/object?key=streamed.webp"
+	// A body of unknown length goes out chunked: no Content-Length.
+	r, err := http.NewRequestWithContext(t.Context(), "PUT", f.URL+adminapi.BasePath+path, io.NopCloser(strings.NewReader(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer "+f.root)
+	r.Header.Set("Content-Type", "image/webp")
+	r.Header.Set("Idempotency-Key", "upload-streamed")
+	r.Header.Set(headerFileLength, strconv.Itoa(len(file)))
+	resp, err := f.Client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := reply{status: resp.StatusCode, header: resp.Header, body: data}
+	if refused.status != http.StatusBadRequest {
+		t.Fatalf("the streamed upload = %d, want 400; body %s", refused.status, refused.body)
+	}
+	if p := refused.problem(t); p["code"] != "IncompleteBody" {
+		t.Fatalf("code = %v, want IncompleteBody", p["code"])
+	}
+	headers := map[string]string{"Content-Type": "image/webp", "Idempotency-Key": "upload-streamed", headerFileLength: strconv.Itoa(len(file))}
+	stored := f.must(http.StatusOK, call{method: "PUT", path: path, raw: []byte(file), headers: headers})
+	if stored.header.Get("Idempotent-Replayed") != "" {
+		t.Errorf("the whole upload was answered from a kept refusal: %s", stored.body)
+	}
+	if got := f.must(http.StatusOK, call{method: "GET", path: path}); string(got.body) != file {
+		t.Errorf("the object holds %q, want %q", got.body, file)
+	}
+}

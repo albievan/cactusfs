@@ -150,7 +150,7 @@ describe('an upload carried by Background Fetch', () => {
   });
 
   it('is a 413 too when the answer is not problem+json', async () => {
-    fakeApi();
+    const api = fakeApi();
     offerBackgroundFetch();
     registration.response = new Response('<html>413 Request Entity Too Large</html>', { status: 413 });
     const done = uploadObjectWithProgress('b', 'k', new File(['x'], 'x.txt'), () => undefined);
@@ -158,6 +158,9 @@ describe('an upload carried by Background Fetch', () => {
     registration.step(1, 'success');
     const error: unknown = await done.catch((caught: unknown) => caught);
     expect(error instanceof ApiError && error.problem.status === 413).toBe(true);
+    // Final: the whole file is not sent again from the page (PLAN AM.7, BK.4).
+    expect(api.xhrs).toHaveLength(0);
+    expect(backgroundFetchStall.seen).toBe(false);
   });
 
   it('is said by the uploads to be larger than the limit, once, and not tried again (PLAN AM.7)', async () => {
@@ -315,6 +318,60 @@ describe('an upload that does not arrive whole', () => {
     });
     expect(requests).toHaveLength(1);
     expect(api.xhrs).toHaveLength(2);
+  });
+
+  it('is sent from the page under the same key when the browser drops the body of a refusal (2026-12-24)', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': (call) => json(200, { ...METADATA, size: call.body.length }) });
+    offerBackgroundFetch();
+    // Chrome kept the status of the API's refusal and nothing of its body.
+    registration.response = new Response('', { status: 400 });
+    const rekeyed: string[] = [];
+    const done = uploadObjectWithProgress(
+      'b',
+      'k',
+      new File(['hello'], 'hello.txt'),
+      () => undefined,
+      'key-bare',
+      undefined,
+      undefined,
+      (key) => rekeyed.push(key),
+    );
+    await until(() => requests.length === 1);
+    registration.step(5, 'success');
+    // Not "The server answered 400": the page heard the API for itself.
+    await expect(done).resolves.toEqual({ ...METADATA, size: 5 });
+    expect(registration.failureReason).toBe('bad-status');
+    const puts = api.callsTo('PUT', '/buckets/b/object');
+    expect(puts.map((call) => call.headers.get('Idempotency-Key'))).toEqual(['key-bare']);
+    expect(puts.map((call) => call.body)).toEqual(['hello']);
+    expect(rekeyed).toEqual([]);
+    expect(backgroundFetchStall.seen).toBe(true);
+    expect(uploadsCarried()).toBe(0);
+  });
+
+  it('is sent from the page under the same key after a bare 5xx, and stored once', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': (call) => json(200, { ...METADATA, size: call.body.length }) });
+    offerBackgroundFetch();
+    registration.response = new Response('<html>502 Bad Gateway</html>', { status: 502 });
+    const done = uploadObjectWithProgress('b', 'k', new File(['hello'], 'hello.txt'), () => undefined, 'key-502');
+    await until(() => requests.length === 1);
+    registration.step(5, 'success');
+    await expect(done).resolves.toEqual({ ...METADATA, size: 5 });
+    const puts = api.callsTo('PUT', '/buckets/b/object');
+    expect(puts.map((call) => call.headers.get('Idempotency-Key'))).toEqual(['key-502']);
+  });
+
+  it('is not sent again after a bare 401: the session is over, and is told so once', async () => {
+    const api = fakeApi();
+    offerBackgroundFetch();
+    registration.response = new Response('', { status: 401 });
+    const done = uploadObjectWithProgress('b', 'k', new File(['x'], 'x.txt'), () => undefined);
+    await until(() => requests.length === 1);
+    registration.step(1, 'success');
+    const error: unknown = await done.catch((caught: unknown) => caught);
+    expect(error instanceof ApiError && error.problem.status === 401).toBe(true);
+    expect(api.xhrs).toHaveLength(0);
+    expect(backgroundFetchStall.seen).toBe(false);
   });
 
   it('is sent from the page under a new key when a node stored another size than the file', async () => {

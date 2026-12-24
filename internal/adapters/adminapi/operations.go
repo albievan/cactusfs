@@ -535,6 +535,9 @@ type bodyNotWholeError struct {
 
 // Error implements error.
 func (e *bodyNotWholeError) Error() string {
+	if e.body < 0 {
+		return fmt.Sprintf("the body has no Content-Length; the file is %d bytes", e.file)
+	}
 	return fmt.Sprintf("the body is %d bytes; the file is %d", e.body, e.file)
 }
 
@@ -545,6 +548,13 @@ func (e *bodyNotWholeError) Unwrap() error { return domain.ErrBodyNotWhole }
 func (o *operations) PutObject(ctx context.Context, request api.PutObjectRequestObject) (api.PutObjectResponseObject, error) {
 	size := infoOf(ctx).contentLength
 	if size < 0 {
+		// A client that said how large the file is and sent no
+		// Content-Length did not send the file as said: refused as a body
+		// that is not whole, whose answer is not kept, so that the same
+		// upload sent again under its key is carried out (PLAN BK.4).
+		if file := request.Params.XCactusFSContentLength; file != nil {
+			return nil, &bodyNotWholeError{body: size, file: *file}
+		}
 		return nil, fmt.Errorf("%w: Content-Length is required", domain.ErrInvalidArgument)
 	}
 	// The size of the file the client means to send (PLAN BK.1): a body
