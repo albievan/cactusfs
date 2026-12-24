@@ -109,6 +109,15 @@ function pagerNote(pager: HTMLElement = bottomPager()): string | undefined {
   return [...pager.querySelectorAll('.pager-note')].map((note) => note.textContent).join(' ') || undefined;
 }
 
+/** The object browser's search form, by the DOM: a query by role over a page of rows is slow (PLAN BJ.9). */
+function objectSearch(): HTMLElement {
+  const form = document.querySelector<HTMLElement>('form[role="search"][aria-label="Object search"]');
+  if (form === null) {
+    throw new Error('no object search');
+  }
+  return form;
+}
+
 /** Types a page into a pager and presses Enter. */
 function typePage(text: string, pager: HTMLElement = bottomPager()) {
   const field = within(pager).getByLabelText('Go to page');
@@ -704,10 +713,14 @@ describe('object browser', () => {
       await waitFor(() => {
         expect(pagerNote()).toBe('There are only 15 pages.');
       });
-      fireEvent.change(screen.getByLabelText('Search objects in photos'), { target: { value: 'k0' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      // The search form by the DOM, its controls by role within it: a
+      // button by role over the page of 100 rows took 300 of the test's
+      // 530 ms, past 5 s on a loaded machine (PLAN BJ.9).
+      const search = objectSearch();
+      fireEvent.change(within(search).getByLabelText('Search objects in photos'), { target: { value: 'k0' } });
+      fireEvent.click(within(search).getByRole('button', { name: 'Search' }));
       await screen.findByText(/^Nothing found\./);
-      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+      fireEvent.click(within(objectSearch()).getByRole('button', { name: 'Clear search' }));
       await waitFor(() => {
         expect(shownKeys()).toHaveLength(100);
       });

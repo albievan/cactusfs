@@ -19,7 +19,10 @@ import (
 // sets, replaces or removes one: their keys are refused on every path
 // (object.RefuseAutomaticTags), a change of the tag set keeps them, and a
 // copy carries them as lineage. The bucket's tag rules judge them apart
-// (bucket.TagRules.Keep and Check).
+// (bucket.TagRules.Keep and Check). An S3 upload is given none, unless the
+// bucket's tag rules have S3OriginalFilename on: then it gets
+// original_filename, the key's file name, where its client's own tags
+// leave room (admitTags, ADR-0054 item 12).
 
 // withAutomaticTags reads the head of an upload's body - at most
 // filetype.HeadSize bytes, after the upload was authorized - and returns

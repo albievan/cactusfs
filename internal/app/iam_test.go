@@ -1399,6 +1399,9 @@ func TestBucketConfigurationChangesAreAudited(t *testing.T) {
 		{func() error {
 			return buckets.SetTagRules(ctx, alice, "site", bucket.TagRules{CatalogueOnly: true})
 		}, "s3:PutBucketTagRules", [2]string{"catalogue_only", "true"}},
+		{func() error {
+			return buckets.SetTagRules(ctx, alice, "site", bucket.TagRules{S3OriginalFilename: true})
+		}, "s3:PutBucketTagRules", [2]string{"s3_original_filename", "true"}},
 		{func() error { return buckets.DeleteTagRules(ctx, alice, "site") }, "s3:PutBucketTagRules", [2]string{"tag_rules", "removed"}},
 	}
 	for i, step := range steps {

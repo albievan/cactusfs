@@ -246,13 +246,20 @@ type PutInput struct {
 	// Automatic, when not nil, gives the new version the automatic tags
 	// of the store (ADR-0054) beside the client's own: an upload through
 	// the management API's putObject. It is nil for S3, whose clients
-	// expect back exactly the tags they set.
+	// expect back exactly the tags they set - but for original_filename,
+	// where the bucket's tag rules ask for it (ADR-0054 item 12).
 	Automatic *AutomaticInput
 
 	// ifAbsent commits the version only if its key holds no live object
 	// then (object.Version.IfAbsent): a transformation's copy, which is
 	// written once (ADR-0044). Only this package sets it.
 	ifAbsent bool
+
+	// s3Upload says that the put is an S3 upload's - neither a replica
+	// nor an upload of the management API, nor a copy, which put is
+	// called for directly: the bucket's rules may give it
+	// original_filename (ADR-0054 item 12). Only putObject sets it.
+	s3Upload bool
 
 	// clientTags, when not nil, says that the tags given are a client's,
 	// judged once the put is authorized: none sets an automatic tag
@@ -300,6 +307,7 @@ func (s *ObjectService) putObject(ctx context.Context, principal iam.Principal, 
 	if in.Replica == nil {
 		in.clientTags = &map[string]string{}
 	}
+	in.s3Upload = in.Replica == nil && in.Automatic == nil
 	version, err := s.put(ctx, principal, in, tags)
 	if err != nil {
 		return object.Version{}, fmt.Errorf("object.Put: %w", err)
@@ -369,7 +377,7 @@ func (s *ObjectService) put(ctx context.Context, principal iam.Principal, in Put
 			return object.Version{}, err
 		}
 	}
-	tags, err := s.admitTags(ctx, principal, resource, tags)
+	tags, err := s.admitTags(ctx, principal, resource, tags, in.s3Upload)
 	if err != nil {
 		return object.Version{}, err
 	}

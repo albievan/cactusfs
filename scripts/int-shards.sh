@@ -23,8 +23,8 @@
 # test that check finds in one shard is matched by that shard's -run and by
 # no other's. The shard "others" is the integration build of every package
 # but test/integration (make test-int INT_SHARD=others); together the shards
-# run what `go test -tags=integration ./...` runs, which `make check` still
-# runs in one go.
+# run what `go test -tags=integration ./...` runs; `make check` runs them one
+# after another, each with its own 30 minutes (PLAN BJ.10).
 set -eu
 LC_ALL=C
 export LC_ALL

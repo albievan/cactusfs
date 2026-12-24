@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
@@ -48,7 +49,13 @@ func readTagRules(ctx context.Context, buckets BucketPolicySource, name string) 
 // the store's account of an upload, or a copy's lineage - among them a
 // transformation's original_filename (Albie, 2026-12-21, open question
 // 121; an automatic tag since PLAN Goal BS).
-func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, resource iam.Resource, tags map[string]string) (map[string]string, error) {
+//
+// s3Upload says that the tags are those of an S3 upload's client -
+// PutObject, or CreateMultipartUpload for the object its completion makes;
+// never a copy or a replica - which, where the bucket's rules have
+// S3OriginalFilename on, is given original_filename beside them when
+// they leave room for it, and is never refused for it (ADR-0054 item 12).
+func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, resource iam.Resource, tags map[string]string, s3Upload bool) (map[string]string, error) {
 	if len(tags) > 0 {
 		if err := object.ValidateTags(tags, object.MaxObjectTags); err != nil {
 			return nil, err
@@ -63,7 +70,26 @@ func (s *ObjectService) admitTags(ctx context.Context, principal iam.Principal, 
 	if err != nil {
 		return nil, err
 	}
+	if s3Upload {
+		tags = withS3OriginalFilename(rules, resource.Key, tags)
+	}
 	return s.keepObjectTags(ctx, rules, resource.Key, tags)
+}
+
+// withS3OriginalFilename returns the tags of an S3 upload's client with
+// original_filename beside them where the bucket's rules say so and they
+// leave room for it (bucket.TagRules.AddsS3OriginalFilename); tags
+// themselves otherwise. A client gives no automatic tag (they are refused
+// or dropped before), so every tag counted is its own. tags is not changed.
+func withS3OriginalFilename(rules bucket.TagRules, key string, tags map[string]string) map[string]string {
+	name, ok := rules.AddsS3OriginalFilename(key, len(tags))
+	if !ok {
+		return tags
+	}
+	out := make(map[string]string, len(tags)+1)
+	maps.Copy(out, tags)
+	out[object.TagOriginalFilename] = name
+	return out
 }
 
 // givenBeside reports whether tags hold a key other than those of the

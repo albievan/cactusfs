@@ -268,7 +268,7 @@ function requiredOf(rows: readonly RequiredRow[]): RequiredTag[] {
 }
 
 /** Rules that ask nothing: what a bucket without rules is answered with. */
-const NO_RULES: TagRules = { lowercase: false, catalogue_only: false, required: [] };
+const NO_RULES: TagRules = { lowercase: false, catalogue_only: false, required: [], s3_original_filename: false };
 
 /**
  * The tag rules of a bucket (ADR-0018), folded until they are asked for:
@@ -325,7 +325,8 @@ function TagRulesBody({ bucket }: { bucket: string }) {
   }
 
   const shown = kept ?? rules.data;
-  const none = !shown.lowercase && !shown.catalogue_only && shown.required.length === 0;
+  const none =
+    !shown.lowercase && !shown.catalogue_only && shown.required.length === 0 && !shown.s3_original_filename;
   const explain = firstOf(
     TAG_RULES_ON_AN_OLDER_NODE,
     onCode('InvalidArgument', `The rules were refused: bucket ${bucket} keeps the rules it had.`),
@@ -401,6 +402,8 @@ function TagRulesForm({ bucket, initial, suggestions, action, explain, onSave, r
   const focusRow = useRef<string | null>(null);
   const [lowercase, setLowercase] = useState(initial.lowercase);
   const [catalogueOnly, setCatalogueOnly] = useState(initial.catalogue_only);
+  const [s3Filename, setS3Filename] = useState(initial.s3_original_filename);
+  const s3HintId = useId();
   const [rows, setRows] = useState(() => requiredRowsOf(initial.required));
 
   // The keyboard goes to the key of a row that was added, once it is drawn.
@@ -433,7 +436,12 @@ function TagRulesForm({ bucket, initial, suggestions, action, explain, onSave, r
   const save = (event: FormEvent) => {
     event.preventDefault();
     void action.run(() =>
-      onSave({ lowercase, catalogue_only: catalogueOnly, required: requiredOf(rows) }),
+      onSave({
+        lowercase,
+        catalogue_only: catalogueOnly,
+        required: requiredOf(rows),
+        s3_original_filename: s3Filename,
+      }),
     );
   };
 
@@ -465,6 +473,28 @@ function TagRulesForm({ bucket, initial, suggestions, action, explain, onSave, r
         />{' '}
         Allow only the tags of the catalogue, with the values it allows
       </label>
+      <label className="check field-full tag-rule-check">
+        <input
+          className="form-check-input"
+          type="checkbox"
+          name="s3_original_filename"
+          checked={s3Filename}
+          disabled={action.busy}
+          aria-describedby={s3HintId}
+          onChange={(event) => {
+            setS3Filename(event.target.checked);
+          }}
+        />{' '}
+        Add original_filename to S3 uploads
+      </label>
+      <p id={s3HintId} className="form-hint field-full">
+        Off by default. When on, S3 uploads into this bucket (PutObject and multipart uploads, not copies) get the tag
+        original_filename, the file name of the object&apos;s key, unless the client set 10 tags of its own; then it is
+        left off, and the upload is refused only if original_filename is a required tag. S3 clients then read back a tag
+        they did not set. Uploads through the console and the management API always get it. Turn it on only once every
+        node runs 0.21.4 or later, and off before rolling back: a node of 0.21.3 or earlier answers every upload into
+        this bucket with an error that reports damaged data.
+      </p>
       <div
         className="field-full tag-rows"
         role="group"

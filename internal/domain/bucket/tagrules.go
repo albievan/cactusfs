@@ -32,8 +32,17 @@ const (
 	tagValueRule = "at most 256 characters, each a letter, a digit, a space or one of + - = . _ : / @"
 )
 
-// tagRulesVersion is the version of the stored document.
-const tagRulesVersion = 1
+// Versions of the stored document. Version 2 adds S3OriginalFilename
+// (PLAN BS.13, ADR-0054 item 12) and is written only when it is on, so
+// rules that never use it stay version 1 and a release before it - which
+// refuses a version it does not know - still reads them. This release
+// reads both.
+const (
+	// tagRulesVersion1 is the version of rules without S3OriginalFilename.
+	tagRulesVersion1 = 1
+	// tagRulesVersion2 is the version of rules with S3OriginalFilename on.
+	tagRulesVersion2 = 2
+)
 
 // RequiredTag is one tag that an object must carry.
 type RequiredTag struct {
@@ -57,6 +66,13 @@ type TagRules struct {
 	CatalogueOnly bool `json:"catalogue_only"`
 	// Required are the tags every object must carry.
 	Required []RequiredTag `json:"required"`
+	// S3OriginalFilename says that S3 uploads into the bucket - PutObject
+	// and CompleteMultipartUpload, not copies or replicas - get the
+	// automatic tag original_filename, the file name of their key, where
+	// the client's own tags leave room for it (ADR-0054 item 12). Off, an
+	// S3 upload carries only the tags its client gave. It is stored only
+	// when on, in a document of version 2.
+	S3OriginalFilename bool `json:"s3_original_filename,omitempty"`
 }
 
 type tagRulesDocument struct {
@@ -118,12 +134,18 @@ func (r TagRules) Document() ([]byte, error) {
 	if r.Required == nil {
 		r.Required = []RequiredTag{}
 	}
-	return json.Marshal(tagRulesDocument{Version: tagRulesVersion, TagRules: r})
+	version := tagRulesVersion1
+	if r.S3OriginalFilename {
+		version = tagRulesVersion2
+	}
+	return json.Marshal(tagRulesDocument{Version: version, TagRules: r})
 }
 
-// ParseTagRules reads a stored document. An empty document is no rules. The
-// error wraps domain.ErrInvalidArgument, or domain.ErrUnsupportedFormat for
-// a document of a version this code does not know.
+// ParseTagRules reads a stored document, of version 1 or 2. An empty
+// document is no rules. The error wraps domain.ErrInvalidArgument - a
+// version 1 document holding s3_original_filename among other things - or
+// domain.ErrUnsupportedFormat for a document of a version this code does
+// not know.
 func ParseTagRules(document []byte) (TagRules, error) {
 	if len(document) == 0 {
 		return TagRules{}, nil
@@ -140,7 +162,13 @@ func ParseTagRules(document []byte) (TagRules, error) {
 	if decoder.More() {
 		return TagRules{}, invalidTagRules("something follows the document")
 	}
-	if doc.Version != tagRulesVersion {
+	switch doc.Version {
+	case tagRulesVersion1:
+		if doc.S3OriginalFilename {
+			return TagRules{}, invalidTagRules("a document of version %d does not hold s3_original_filename", tagRulesVersion1)
+		}
+	case tagRulesVersion2:
+	default:
 		return TagRules{}, fmt.Errorf("%w: tag rules of version %d", domain.ErrUnsupportedFormat, doc.Version)
 	}
 	if err := doc.Validate(); err != nil {
@@ -262,5 +290,18 @@ func (r TagRules) Check(key string, tags map[string]string, defined Defined) err
 
 // Empty reports whether the rules ask for nothing.
 func (r TagRules) Empty() bool {
-	return !r.Lowercase && !r.CatalogueOnly && len(r.Required) == 0
+	return !r.Lowercase && !r.CatalogueOnly && len(r.Required) == 0 && !r.S3OriginalFilename
+}
+
+// AddsS3OriginalFilename reports whether an S3 upload of key into the bucket
+// gets the automatic tag original_filename: the rules say so, the key has
+// a file name (object.KeyFilenameTag; a key ending in a slash has none), and
+// the client's own tags, own of them, leave room for it among
+// object.MaxObjectTags. A full set leaves it off; the upload is never
+// refused for it.
+func (r TagRules) AddsS3OriginalFilename(key string, own int) (string, bool) {
+	if !r.S3OriginalFilename || own >= object.MaxObjectTags {
+		return "", false
+	}
+	return object.KeyFilenameTag(key)
 }

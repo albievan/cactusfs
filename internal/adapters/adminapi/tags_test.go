@@ -187,8 +187,8 @@ func TestABucketMadeHereLowerCasesItsTags(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"some-bucket": `{"catalogue_only":false,"lowercase":true,"required":[]}`,
-		"from-s3":     `{"catalogue_only":false,"lowercase":false,"required":[]}`,
+		"some-bucket": `{"catalogue_only":false,"lowercase":true,"required":[],"s3_original_filename":false}`,
+		"from-s3":     `{"catalogue_only":false,"lowercase":false,"required":[],"s3_original_filename":false}`,
 	} {
 		if r := f.must(http.StatusOK, call{method: "GET", path: "/buckets/" + name + "/tag-rules"}); strings.TrimSpace(string(r.body)) != want {
 			t.Errorf("the rules of %s = %s, want %s", name, r.body, want)
@@ -297,7 +297,7 @@ func TestABucketThatCannotBeTakenBackIsMade(t *testing.T) {
 	}
 	f.meta.FailConfig, f.meta.FailDeleteBucket = nil, nil
 	f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket"})
-	if r := f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket/tag-rules"}); strings.TrimSpace(string(r.body)) != `{"catalogue_only":false,"lowercase":false,"required":[]}` {
+	if r := f.must(http.StatusOK, call{method: "GET", path: "/buckets/some-bucket/tag-rules"}); strings.TrimSpace(string(r.body)) != `{"catalogue_only":false,"lowercase":false,"required":[],"s3_original_filename":false}` {
 		t.Errorf("the rules of a bucket made without them = %s", r.body)
 	}
 	var made []audit.Record
@@ -417,7 +417,7 @@ func TestBucketTagRules(t *testing.T) {
 			map[string]any{"key": "owner", "sub_bucket": "reports"},
 		},
 	}
-	want := `{"catalogue_only":false,"lowercase":true,"required":[{"key":"stage","values":["draft","final"]},{"key":"owner","sub_bucket":"reports"}]}`
+	want := `{"catalogue_only":false,"lowercase":true,"required":[{"key":"stage","values":["draft","final"]},{"key":"owner","sub_bucket":"reports"}],"s3_original_filename":false}`
 	put := call{method: "PUT", path: path, body: rules, headers: map[string]string{"Idempotency-Key": "rules-1"}}
 	first := f.must(http.StatusOK, put)
 	if strings.TrimSpace(string(first.body)) != want {
@@ -465,7 +465,7 @@ func TestBucketTagRules(t *testing.T) {
 	if n := succeeded(f, start, string(iam.ActionPutBucketTagRules), "some-bucket"); n != 2 {
 		t.Errorf("a PUT and a DELETE sent twice with one key each were recorded %d times", n)
 	}
-	if r := f.must(http.StatusOK, call{method: "GET", path: path}); strings.TrimSpace(string(r.body)) != `{"catalogue_only":false,"lowercase":false,"required":[]}` {
+	if r := f.must(http.StatusOK, call{method: "GET", path: path}); strings.TrimSpace(string(r.body)) != `{"catalogue_only":false,"lowercase":false,"required":[],"s3_original_filename":false}` {
 		t.Errorf("the rules after DELETE = %s", r.body)
 	}
 

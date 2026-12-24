@@ -1650,7 +1650,20 @@ build it runs are shown under the logo.
   (it is the last part of the source's `original_filepath`, or the source key's file
   name), and otherwise is given the file name of the source's key - or none when the
   source already has 10 tags (ADR-0052). S3's
-  `PutObject` gives none. **A browser does not tell a web page where a file is on your
+  `PutObject` gives none, unless the bucket asks for one: the tag rules setting
+  **`s3_original_filename`** (off by default; Bucket details, Tag rules, "Add
+  original_filename to S3 uploads") gives S3 `PutObject` and multipart uploads into the
+  bucket `original_filename`, the file name of the object's key, beside the client's own
+  tags - left off when the client already set 10 (then the upload is refused only if the
+  bucket's `required` tags list `original_filename`); a copy or a replica carries its
+  source's tags as before, and a multipart copy (`aws s3 cp` of a large object) gets the
+  name of its own key. S3 clients then read back a tag they did not set, which is why it
+  is off by default. **Turn it on only once every node runs 0.21.4 or later, and off
+  before rolling back**: rules with it on are stored as version 2 of the tag rules, which
+  a 0.21.3 node cannot read - it answers every upload and tag change in that bucket with
+  a 500 that reports stored data failing integrity verification (a false alarm; nothing
+  is lost, and the request succeeds through an upgraded node). Nothing refuses turning it
+  on in a mixed cluster yet (PLAN BS.18; ADR-0054 item 12). **A browser does not tell a web page where a file is on your
   disk**: the console sends `File.webkitRelativePath` - the path below a picked folder,
   "Holiday/2026/beach.jpg" - where the browser gives one, and otherwise the file's
   name. Its upload form picks files, not folders (a folder picker is open question 125

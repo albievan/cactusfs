@@ -283,6 +283,7 @@ describe('the tag rules of a bucket', () => {
       { key: 'stage', values: ['draft', 'final'] },
       { key: 'period', sub_bucket: 'reports' },
     ],
+    s3_original_filename: false,
   };
 
   it('are folded until asked for, then shown: lower case, the catalogue, the required tags and their bounds', async () => {
@@ -313,7 +314,7 @@ describe('the tag rules of a bucket', () => {
 
   it('says that a bucket has none', async () => {
     signedIn({
-      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [] }),
+      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [], s3_original_filename: false }),
     });
     render(<TagRulesSection bucket="photos" />);
     unfold();
@@ -354,9 +355,10 @@ describe('the tag rules of a bucket', () => {
         { key: 'stage', values: ['draft', 'final'] },
         { key: 'team', sub_bucket: 'reports' },
       ],
+      s3_original_filename: false,
     };
     const api = signedIn({
-      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [] }),
+      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [], s3_original_filename: false }),
       'PUT /buckets/photos/tag-rules': () => json(200, saved),
     });
     render(<TagRulesSection bucket="photos" />);
@@ -384,7 +386,7 @@ describe('the tag rules of a bucket', () => {
 
   it('shows why the API refused rules, keeping what was typed', async () => {
     signedIn({
-      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: true, catalogue_only: false, required: [] }),
+      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: true, catalogue_only: false, required: [], s3_original_filename: false }),
       'PUT /buckets/photos/tag-rules': () =>
         refusedWith(400, 'InvalidArgument', 'Invalid argument', 'required tag 1: the key must be in lower case'),
     });
@@ -399,6 +401,39 @@ describe('the tag rules of a bucket', () => {
     expect(alert.textContent).toContain('The rules were refused: bucket photos keeps the rules it had.');
     expect(alert.textContent).toContain('The server said: Invalid argument: required tag 1: the key must be in lower case');
     expect(valueIn(required(), 'Key of required tag 1')).toBe('Stage');
+  });
+
+  it('offer original_filename for S3 uploads, off by default, with its caution, and save it', async () => {
+    const saved = { lowercase: false, catalogue_only: false, required: [], s3_original_filename: true };
+    const api = signedIn({
+      'GET /buckets/photos/tag-rules': () =>
+        json(200, { lowercase: false, catalogue_only: false, required: [], s3_original_filename: false }),
+      'PUT /buckets/photos/tag-rules': () => json(200, saved),
+    });
+    render(<TagRulesSection bucket="photos" />);
+    unfold();
+
+    await screen.findByRole('group', { name: 'Required tags of bucket photos' });
+    const toggle = screen.getByLabelText('Add original_filename to S3 uploads') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    const help = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+    expect(help).toContain('Off by default.');
+    expect(help).toContain('S3 clients then read back a tag they did not set');
+    expect(help).toContain('unless the client set 10 tags of its own');
+    expect(help).toContain('refused only if original_filename is a required tag');
+    expect(help).toContain('Turn it on only once every node runs 0.21.4 or later, and off before rolling back');
+    expect(help).toContain('a node of 0.21.3 or earlier answers every upload into this bucket with an error');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Save rules' }));
+
+    expect(await screen.findByText('Saved. Objects stored before keep the tags they have.')).toBeDefined();
+    const [put] = api.callsTo('PUT', '/buckets/photos/tag-rules');
+    expect(bodyOf(put)).toEqual(saved);
+    expectSentAsAChange(put);
+    expect((screen.getByLabelText('Add original_filename to S3 uploads') as HTMLInputElement).checked).toBe(true);
+    // Rules that ask only this are rules: they can be removed.
+    expect(screen.getByRole('button', { name: 'Remove rules' })).toBeDefined();
+    expect(screen.queryByText(/^This bucket has no tag rules/)).toBeNull();
   });
 
   it('are removed only after the question, with a DELETE', async () => {
@@ -725,7 +760,7 @@ describe('the tags of an upload', () => {
 
   it('sends no header when there are no tags', async () => {
     const api = uploadRoutes({
-      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [] }),
+      'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [], s3_original_filename: false }),
     });
     renderObjects(<ObjectsScreen bucket="photos" prefix="" />);
     await screen.findByText('There is nothing here.');
@@ -795,7 +830,7 @@ describe('the tags of an upload', () => {
     const stop = onLocked(locked);
     try {
       uploadRoutes({
-        'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [] }),
+        'GET /buckets/photos/tag-rules': () => json(200, { lowercase: false, catalogue_only: false, required: [], s3_original_filename: false }),
         'PUT /buckets/photos/object': () => refusal(423, 'SessionLocked', 'The session is locked'),
       });
       renderObjects(<ObjectsScreen bucket="photos" prefix="" />);

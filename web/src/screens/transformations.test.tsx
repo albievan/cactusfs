@@ -1563,12 +1563,37 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
       target: { value: 'catalogue' },
     });
     chooseInTree('catalogue', 'catalogue');
+    // Each level waited for by the DOM and opened by its toggle, which reads
+    // it as choosing it does, without drawing the form again; the roles are
+    // checked once, at the end. Three queries by role over the form and a
+    // choice at each of 14 levels did not fit 5 s on a loaded machine: the
+    // walk down took 660-835 ms then, 355-460 ms now, in one run on a
+    // loaded Mac (PLAN BJ.9).
+    const levelRow = (name: string): Promise<HTMLElement> =>
+      waitFor(() => {
+        const row = document
+          .querySelector('[role="tree"][aria-label="Target sub-bucket in bucket catalogue"]')
+          ?.querySelector(`[role="treeitem"][aria-label="${name}"] > .sbt-row`);
+        expect(row).toBeInstanceOf(HTMLElement);
+        return row as HTMLElement;
+      });
     for (let depth = 1; depth <= 14; depth += 1) {
-      await within(targetTree('catalogue')).findByRole('treeitem', { name: chain[depth - 1] });
-      chooseInTree('catalogue', chain[depth - 1] ?? '');
+      const toggle = (await levelRow(chain[depth - 1] ?? '')).querySelector(':scope > .sbt-toggle');
+      expect(toggle).toBeInstanceOf(HTMLElement);
+      fireEvent.click(toggle as HTMLElement);
     }
+    await levelRow('f');
+    const tree = targetTree('catalogue');
+    for (const name of chain) {
+      expect(within(tree).getByRole('treeitem', { name })).toBeDefined();
+    }
+    // Level 14 itself may be chosen, and is.
+    expect(within(tree).getByRole('treeitem', { name: 'd14' }).className).not.toContain('sbt-blocked');
+    chooseInTree('catalogue', 'd14');
+    const atD14 = `catalogue › ${chain.join(' › ')} › <item>/<GUID>.<ext>`;
+    expect(whereTheCopiesGo()).toBe(atD14);
 
-    const f = await within(targetTree('catalogue')).findByRole('treeitem', { name: 'f' });
+    const f = within(tree).getByRole('treeitem', { name: 'f' });
     const words = targetTooDeepWords(`${pathAt(14)}/f`, MAX_TARGET_SUB_BUCKET_DEPTH);
     expect(f.className).toContain('sbt-blocked');
     expect(f.querySelector(':scope > .sbt-row')?.getAttribute('title')).toBe(words);
@@ -1576,6 +1601,8 @@ describe('a folder of the target bucket as the target (Albie, 2026-12-18)', () =
     expect(within(form()).getByText(words, { selector: '.sbt-why' })).toBeDefined();
     expect(within(form()).queryByText(/is a folder, not a sub-bucket yet/)).toBeNull();
     expect(whereTheCopiesGo()).not.toContain(' f ');
+    // The refused choice leaves the deep one made before it alone.
+    expect(whereTheCopiesGo()).toBe(atD14);
 
     // At level 14 a folder is chosen as a sub-bucket there is, and made one when the rule is saved.
     const g = within(targetTree('catalogue')).getByRole('treeitem', { name: 'g' });

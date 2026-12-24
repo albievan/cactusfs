@@ -132,7 +132,10 @@ func (s *ObjectService) createUpload(ctx context.Context, principal iam.Principa
 	if in.ReplicaFrom == "" {
 		maps.DeleteFunc(tags, func(key, _ string) bool { return object.IsAutomaticTag(key) })
 	}
-	if tags, err = s.admitTags(ctx, principal, resource, tags); err != nil {
+	// The object the completion makes is an S3 upload's: where the
+	// bucket's rules, read now, say so, it carries original_filename
+	// (ADR-0054 item 12) - kept with the upload's tags, as it begins.
+	if tags, err = s.admitTags(ctx, principal, resource, tags, in.ReplicaFrom == ""); err != nil {
 		return object.Upload{}, err
 	}
 	random, err := s.random(object.IDSize)

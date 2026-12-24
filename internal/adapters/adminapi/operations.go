@@ -2243,9 +2243,12 @@ func (o *operations) DeleteObjectTags(ctx context.Context, request api.DeleteObj
 }
 
 // tagRulesIn are the rules of a request, the required tags in the order
-// given.
+// given; s3_original_filename left out is off, as the contract says.
 func tagRulesIn(body api.TagRulesPut) bucket.TagRules {
-	rules := bucket.TagRules{Lowercase: body.Lowercase, CatalogueOnly: body.CatalogueOnly, Required: make([]bucket.RequiredTag, len(body.Required))}
+	rules := bucket.TagRules{
+		Lowercase: body.Lowercase, CatalogueOnly: body.CatalogueOnly, Required: make([]bucket.RequiredTag, len(body.Required)),
+		S3OriginalFilename: optional(body.S3OriginalFilename),
+	}
 	for i, required := range body.Required {
 		rules.Required[i] = bucket.RequiredTag{Key: required.Key, SubBucket: optional(required.SubBucket), Values: optional(required.Values)}
 	}
@@ -2255,7 +2258,10 @@ func tagRulesIn(body api.TagRulesPut) bucket.TagRules {
 // tagRulesOut are rules as the contract answers them: every field, and
 // required an empty list - never null - when there are none.
 func tagRulesOut(rules bucket.TagRules) api.TagRules {
-	out := api.TagRules{Lowercase: rules.Lowercase, CatalogueOnly: rules.CatalogueOnly, Required: make([]api.RequiredTag, len(rules.Required))}
+	out := api.TagRules{
+		Lowercase: rules.Lowercase, CatalogueOnly: rules.CatalogueOnly, Required: make([]api.RequiredTag, len(rules.Required)),
+		S3OriginalFilename: rules.S3OriginalFilename,
+	}
 	for i, required := range rules.Required {
 		out.Required[i] = api.RequiredTag{Key: required.Key, SubBucket: stringOrNil(required.SubBucket)}
 		if len(required.Values) > 0 {

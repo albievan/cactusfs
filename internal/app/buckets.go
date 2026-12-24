@@ -968,7 +968,7 @@ func (s *BucketService) SetTagRules(ctx context.Context, principal iam.Principal
 	if s.auditor != nil {
 		details := map[string]string{
 			"lowercase": strconv.FormatBool(rules.Lowercase), "catalogue_only": strconv.FormatBool(rules.CatalogueOnly),
-			"required": strconv.Itoa(len(rules.Required)),
+			"required": strconv.Itoa(len(rules.Required)), "s3_original_filename": strconv.FormatBool(rules.S3OriginalFilename),
 		}
 		s.auditor.Succeeded(ctx, s.auditor.Record(principal, iam.ActionPutBucketTagRules, iam.Resource{Bucket: name}, audit.Succeeded, details))
 	}

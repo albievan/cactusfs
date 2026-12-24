@@ -51,6 +51,8 @@ export interface DocxParts {
   parts?: Record<string, string | Uint8Array>;
   /** Replaces the whole of word/document.xml. */
   document?: string;
+  /** How the parts are packed: deflated (6, as Word does) or stored (0). */
+  level?: 0 | 6;
 }
 
 /** A DOCX whose body is `body` (the XML inside `w:body`). */
@@ -74,7 +76,7 @@ export function docxOf(body: string, extra: DocxParts = {}): Uint8Array<ArrayBuf
   parts['word/_rels/document.xml.rels'] = rels(relationships);
   // Last, so that a test may replace any part.
   Object.assign(parts, extra.parts);
-  return zipOf(parts);
+  return zipOf(parts, extra.level);
 }
 
 /** A paragraph of plain text runs. */
@@ -94,6 +96,8 @@ export interface XlsxParts {
   workbookPr?: string;
   /** More parts, or parts replaced, by their names in the zip. */
   parts?: Record<string, string | Uint8Array>;
+  /** How the parts are packed: deflated (6, as Excel does) or stored (0). */
+  level?: 0 | 6;
 }
 
 /** An XLSX of these sheets. */
@@ -129,7 +133,7 @@ export function xlsxOf(workbook: XlsxParts): Uint8Array<ArrayBuffer> {
   }
   parts['xl/_rels/workbook.xml.rels'] = rels(relationships);
   Object.assign(parts, workbook.parts);
-  return zipOf(parts);
+  return zipOf(parts, workbook.level);
 }
 
 /** The first bytes of a PNG of this size: its signature and IHDR. Enough for the readers; no browser draws it. */

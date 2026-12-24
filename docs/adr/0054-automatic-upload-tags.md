@@ -17,7 +17,9 @@
 - **No metadata level, no Raft entry change:** tags stay the map they are on a version.
 - **Amended 2026-12-24 (PLAN Goal BS):** a fourth automatic tag, `original_filename` -
   see "Amendment: original_filename, a fourth automatic tag" below, and its second part
-  "original_filename without a path" (PLAN BS.8 to BS.11). Where this ADR says
+  "original_filename without a path" (PLAN BS.8 to BS.11), and its third part, the
+  bucket setting `s3_original_filename` (item 12, PLAN BS.12 to BS.18, release 0.21.4:
+  tag rules document version 2, written only when on; a 0.21.3 node cannot read it). Where this ADR says
   "three" and "7 of the client's own", read four and 6.
 
 ## Context
@@ -337,8 +339,8 @@ the same". Amends items 1 and 4 above (by items 8 and 11), item 2's "S3 uploads 
    (decision item 1) stands for now. **Albie decided (2026-12-24, open question 186):
    "Per-bucket setting (Recommended)"** - a bucket setting, off by default, that adds
    `original_filename` (the key's file name) to S3 uploads into that bucket, left off
-   when the client's own tags leave no room and never refused. Planned as PLAN BS.12 to
-   BS.17, not built; s3-compat is unaffected because the default is off.
+   when the client's own tags leave no room and never refused. Built as item 12 below
+   (PLAN BS.12 to BS.17); s3-compat is unaffected because the default is off.
 10. **A copy is never refused for the name.** A transformation's copy of a source with no
     `original_filename` whose tags already number 10 is made without the tag (the name
     stays in `MetaSourceName`); before, it was `rejected` (ADR-0052 item 6). A replaced
@@ -353,6 +355,97 @@ the same". Amends items 1 and 4 above (by items 8 and 11), item 2's "S3 uploads 
     case variant - never two values. Replicas carry the source's tags as before. S3 and
     admin `CopyObject` are unchanged: `COPY` carries the source's tags as they are,
     `REPLACE` takes the client's (only an unchanged echo of an automatic tag).
+
+### original_filename on S3 uploads, a bucket setting (PLAN BS.12 to BS.17, 2026-12-24)
+
+12. **`s3_original_filename`, a setting of the bucket's tag rules, off by default**
+    (Albie, open question 186, "Per-bucket setting (Recommended)").
+    - **The contract.** A boolean `s3_original_filename` in `TagRules` (always answered)
+      and `TagRulesPut` (optional: a client of an earlier release leaves it out, and it
+      is then off, since a PUT replaces the rules whole) of `GET/PUT
+      /buckets/{bucket}/tag-rules`. An added optional property: no breaking change.
+    - **What it does.** When on, S3 `PutObject` and the object `CompleteMultipartUpload`
+      makes get `original_filename` = `object.KeyFilenameTag(key)` - the key's file name,
+      none for a key ending in `/` - set by the store (`app.admitTags` with `s3Upload`,
+      `bucket.TagRules.AddsS3OriginalFilename`). A multipart upload is given it at
+      `CreateMultipartUpload`, with the upload's tags, under the rules of that moment
+      (the completion takes the upload's tags; adding it there would need a field in
+      the completion's Raft entry). Where the client's own tags already number 10, the
+      tag is left off and the upload is never refused for it. A client still may not
+      set it: `PutObject`, `PutObjectTagging` and `CopyObject` `REPLACE` refuse it
+      (`InvalidTag`), `CreateMultipartUpload` drops it, as before. Replicas carry their
+      source's tags; S3 and admin `CopyObject` and a transformation's copy carry the
+      source's as before; an admin upload gets the tag whatever the setting (items 1
+      and 8). `required` may require `original_filename`; `lowercase` and
+      `catalogue_only` do not judge it (it is automatic). There is no `PostObject`.
+    - **Off (the default)** is exactly the behaviour before: an S3 upload carries only
+      its client's tags, so the s3-compat baseline is untouched.
+    - **Storage, no Raft entry schema rise.** Tag rules are one versioned document kept
+      as the bucket configuration kind `tagrules` through the existing
+      `SetBucketConfig` entry (since entry schema 3); the state machine reads only its
+      `required` keys (`raftmeta/tagdefs.go`, a lenient read that ignores other fields).
+      The document is **version 2 only when the setting is on**; rules with it off are
+      written as version 1, byte for byte as before. This release reads both (a version
+      1 document that holds the field is refused as malformed; unknown fields stay
+      refused). A new configuration kind would have needed an entry schema rise; not
+      chosen.
+    - **Rolling upgrade and rollback - what really happens on an older node** (review of
+      BS.12-17, 2026-12-24, which found the first text of this bullet false). Release
+      0.21.3 decodes the document with `DisallowUnknownFields` *before* it looks at the
+      version, so a version 2 document - which always holds `"s3_original_filename":true` -
+      fails on the unknown field, not on the version: its `readTagRules` answers
+      `ErrIntegrity` ("stored data failed integrity verification"), a 500 (S3
+      `InternalError`), for every upload, completion and change of tags in that bucket and
+      for reading its rules, and reports it as damaged stored data - a false signal of
+      corruption. Nothing is written wrongly or lost: no object is stored that the rules
+      might not allow, and the request succeeds when sent again through an upgraded node.
+      The version check of this release (2 known, 3 and later `ErrUnsupportedFormat` ->
+      `ErrUnavailable`, 503) helps only the releases after it.
+      `TestTagRulesAsRelease0213ReadsThem` freezes 0.21.3's reader (a copy of its
+      `ParseTagRules`) and proves the claim both ways: what this release writes with the
+      setting off is read by 0.21.3 as written; with it on, it is refused as malformed.
+    - **The gate that would prevent it is not built** (PLAN BS.18, blocked on Albie's
+      decision). Every mechanism the store has to refuse a change "while a member of an
+      older release remains" is the metadata level - the newest Raft entry schema every
+      member can apply (`MetadataLevel`, `ports.BelowLevelError`, as mail settings,
+      e-mailed shares and quotas use it). 0.21.4 adds no entry schema, so its nodes and
+      0.21.3's are at the same level and no level can tell them apart; a gate needs an entry
+      schema rise (an ADR, a migration, an upgrade test) or a new kind of gate, which is
+      Albie's call. Until then the operator's rule holds: **turn it on only once every node
+      runs 0.21.4 or later, and turn it off before rolling back** - every bucket that never
+      had it on is read by the earlier release as before. A PUT of the rules through a
+      0.21.3 node writes version 1 and so turns the setting off.
+    - **Required and a full set.** "Never refused for it" holds unless `required` lists
+      `original_filename`: an S3 upload whose client set 10 tags of its own does not get
+      the name, and the required rule then refuses it, as it refuses any upload without a
+      required tag (`TestS3UploadsGetTheirFilename`, "on, ten of its own: required
+      original_filename is unmet").
+    - **Multipart copies.** A multipart copy (`UploadPartCopy`; `aws s3 cp` or `sync` of a
+      large object, which sends the source's tags on `CreateMultipartUpload`) is an S3
+      multipart upload: the source's automatic tags are dropped as before (As built item
+      11) and, with the setting on, the object gets the name of its own (destination) key,
+      not the source's.
+    - **What S3 clients see.** With the setting on, `GetObjectTagging` and
+      `x-amz-tagging-count` include a tag the client did not set, and a later
+      `PutObjectTagging` keeps it (item 6 of the amendment). That is the point of the
+      setting and why it is per bucket and off by default.
+    - **Audit.** A change of the rules is audited as before, with
+      `s3_original_filename=true|false` among its details.
+
+    Tests: `TestTagRulesS3OriginalFilenameDocument` (version 1 byte for byte when off,
+    version 2 when on), `TestTagRulesOfEarlierReleasesAreRead` (documents of earlier
+    releases; version 1 holding the field, version 3), `TestTagRulesAsRelease0213ReadsThem`
+    (the upgrade test: 0.21.3's frozen reader against this release's documents), `TestAddsS3OriginalFilename`,
+    `FuzzParseTagRules` seeds (domain); `TestS3UploadsGetTheirFilename`,
+    `TestS3MultipartUploadsGetTheirFilename`, `TestS3FilenameIsNotGivenToCopiesOrAdminUploads`,
+    `TestS3FilenameIsNotGivenToReplicas`, a step of
+    `TestBucketConfigurationChangesAreAudited` (app); `TestBucketTagRulesS3OriginalFilename` (adminapi: round
+    trip, stored version, Idempotency-Key, audit, a non-boolean refused);
+    `TestS3UploadsGetTheirFilenameWhereTheBucketSaysSo`, `TestS3FilenameStaysTheStores`,
+    `TestReplicasAreNotGivenTheS3Filename` (s3api); `TestAutomaticTagsAcrossTheCluster`
+    (integration: on through node 2, PutObject through node 3 read through node 1,
+    multipart across three nodes, ten own tags not refused, off again); the console's
+    toggle test in `screens/tags.test.tsx`.
 
 Tests (second part): `TestKeyFilenameTag` (domain); `TestAutomaticTags` (no path: the
 key's name, no `original_filepath`; a path ending in a separator; a key ending in `/`; 7
@@ -460,7 +553,7 @@ rolling upgrade:
 - Console: both send paths send the header; at most 7 tags; reserved keys refused in
   words; the automatic tags read-only.
 
-## Open questions (threat model 123 to 130, 183 to 186)
+## Open questions (threat model 123 to 130, 183 to 187)
 
 123. The key `original_clientuploadip` (Albie wrote "original_clienuploadip").
 124. Should S3 uploads get the tags too, by a bucket setting?
@@ -482,4 +575,8 @@ rolling upgrade:
      `original_filepath`, not the source key's name as Goal AW defined it (the key's name
      stays in `MetaSourceName`) - acceptable?
 186. `original_filename` on S3 uploads (second part, item 9). **Answered by Albie,
-     2026-12-24: "Per-bucket setting (Recommended)"** - off by default (PLAN BS.12+).
+     2026-12-24: "Per-bucket setting (Recommended)"** - off by default; built as item 12
+     (PLAN BS.12 to BS.17).
+187. A gate refusing `s3_original_filename` while a 0.21.3 member remains (item 12, PLAN
+     BS.18): it needs a metadata level, so a Raft entry schema rise, or another kind of
+     gate - or the documented operator rule stays. Albie to decide.

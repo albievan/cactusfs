@@ -805,26 +805,70 @@ func TestLeaderChange(t *testing.T) {
 	}
 	acknowledged := map[string]string{}
 	var written byte
-	put := func(node string, i int) {
-		t.Helper()
+	tryPut := func(node string, i int) error {
 		written++
 		version := porttest.SampleVersion("bkt", fmt.Sprintf("k%03d", i), written)
 		if _, err := c.store(node).PutVersion(ctx, version); err != nil {
-			t.Fatalf("PutVersion %d on %s: %v", i, node, err)
+			return fmt.Errorf("PutVersion %d on %s: %w", i, node, err)
 		}
 		acknowledged[version.Key] = version.VersionID.String()
+		return nil
+	}
+	put := func(node string, i int) {
+		t.Helper()
+		if err := tryPut(node, i); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := range 10 {
 		put("s4", i)
 	}
 
+	fallbacks := 0
 	for round := range 3 {
 		old := c.leader()
 		c.stop(old)
 		// The very next write, on a node that just lost its leader, waits
-		// for the election instead of failing.
-		for i := range 10 {
-			put("s4", 100*(round+1)+i)
+		// for the election instead of failing: it is answered once a
+		// leader is elected. Only when no leader is elected within the
+		// store's whole leader wait - as on a busy Windows runner, where
+		// the two voters left can split their votes more than once (PLAN
+		// BJ.8) - may it fail, as unavailable and certain to have changed
+		// nothing, and not before it has waited all of it; it is then
+		// made again once the test cluster has a leader. That is allowed
+		// in one round of the three at most, and never when s4 had named
+		// one leader, unchanged, for followerGrace before the write failed
+		// and that leader still leads, in the same term, when it fails: a
+		// store that knew a leader that long and still failed has stopped
+		// following the leader it was told of.
+		first := 100 * (round + 1)
+		s4 := c.store("s4")
+		watch := watchLeaderOf(c, s4, old)
+		begun := time.Now()
+		err := tryPut("s4", first)
+		seen := watch()
+		if err != nil {
+			took, wait := time.Since(begun), s4.leaderWait
+			t.Logf("round %d: the first write after %s stopped failed after %s (s4 named the leader %q for %s; it still leads in that term: %t): %v",
+				round, old, took, seen.ID, seen.For, seen.StillLeads, err)
+			if !errors.Is(err, domain.ErrUnavailable) || errors.Is(err, domain.ErrOutcomeUnknown) {
+				t.Fatalf("round %d: the first write after the leader stopped: %v; want it answered, or unavailable after the leader wait", round, err)
+			}
+			if took < wait {
+				t.Fatalf("round %d: the first write after the leader stopped failed after %s, before the leader wait of %s: %v", round, took, wait, err)
+			}
+			if seen.ID != "" && seen.StillLeads && seen.For >= followerGrace(s4) {
+				t.Fatalf("round %d: s4 named the leader %s for %s, which still leads in that term, and failed the write: %v",
+					round, seen.ID, seen.For, err)
+			}
+			if fallbacks++; fallbacks > 1 {
+				t.Fatalf("round %d: the first write after the leader stopped failed in %d rounds; one at most may meet a slow election", round, fallbacks)
+			}
+			c.leader()
+			put("s4", first)
+		}
+		for i := 1; i < 10; i++ {
+			put("s4", first+i)
 		}
 		if now := c.leader(); now == old {
 			t.Fatalf("round %d: the stopped node %s still leads", round, old)
@@ -837,6 +881,93 @@ func TestLeaderChange(t *testing.T) {
 				t.Fatalf("round %d: %s on the returned node: %s, %v; want %s", round, key, got.VersionID, err, want)
 			}
 		}
+	}
+}
+
+// followerGrace is how long a store may know a leader and still fail to
+// reach it, in the timing of the test cluster: a leader that stepped down
+// can be named for its lease and two heartbeats more, and one forwarded
+// attempt can take a round of confirmations (confirmWait); onLeader looks
+// for the leader at least every 100 ms, and half a second is a margin.
+func followerGrace(s *Store) time.Duration {
+	timing := clusterTiming()
+	return timing.LeaderLease + 2*timing.Heartbeat + s.confirmWait + 500*time.Millisecond
+}
+
+// leaderSeen is what watchLeaderOf found when it was stopped.
+type leaderSeen struct {
+	// ID is the leader s named at the end, other than the stopped node and
+	// s itself; "" for none.
+	ID string
+	// For is how long s had named it without a change, at the end.
+	For time.Duration
+	// StillLeads: the store named still led at the end, in the term it was
+	// in when s first named it.
+	StillLeads bool
+}
+
+// watchLeaderOf watches the leader store s names until the returned
+// function is called, which says what it found then.
+func watchLeaderOf(c *testCluster, s *Store, stopped string) func() leaderSeen {
+	var (
+		mu    sync.Mutex
+		id    string
+		since time.Time
+		term  uint64
+	)
+	termOf := func(node string) (uint64, bool) {
+		store := c.store(node)
+		if store == nil {
+			return 0, false
+		}
+		t, err := store.Term()
+		return t, err == nil
+	}
+	look := func() {
+		_, seen := s.raft.LeaderWithID()
+		now := string(seen)
+		if now == stopped || now == s.nodeID {
+			now = ""
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if now != id {
+			id, since, term = now, time.Now(), 0
+			if now != "" {
+				term, _ = termOf(now)
+			}
+		}
+	}
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			look()
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() leaderSeen {
+		close(done)
+		<-finished
+		look()
+		mu.Lock()
+		defer mu.Unlock()
+		seen := leaderSeen{ID: id}
+		if id == "" {
+			return seen
+		}
+		seen.For = time.Since(since)
+		store := c.store(id)
+		now, ok := termOf(id)
+		seen.StillLeads = store != nil && store.IsLeader() && ok && term != 0 && now == term
+		return seen
 	}
 }
 

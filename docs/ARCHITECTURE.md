@@ -2015,7 +2015,18 @@ four at a time.
   (`filetype.Of` of the first 4 KiB, read by `ObjectService.put` after authorization
   and the upload limits and given back in front of the body, so the stored bytes and
   the ETag do not change). `PutInput.Automatic` is nil on every S3 path, so the use
-  case knows which path it serves. The four keys are reserved on every path
+  case knows which path it serves. An S3 upload (`PutObject`, and a non-replica
+  `CreateUpload` for the object its completion makes) gets `original_filename` = the
+  key's file name only where the bucket's tag rules have `S3OriginalFilename` on
+  (ADR-0054 item 12, PLAN BS.12 to BS.17): `app.admitTags(..., s3Upload)` adds it after
+  the client's tags are validated and before the rules keep them, and leaves it off
+  when the client's own tags number 10. The setting is a field of the `tagrules`
+  document, written as document version 2 only when on (version 1, byte for byte as
+  before, otherwise), so no Raft entry changed. A 0.21.3 node cannot read version 2: it
+  decodes with `DisallowUnknownFields` before its version check and answers
+  `ErrIntegrity` (500) for the bucket until it is upgraded; no gate refuses turning the
+  setting on in a mixed cluster (that needs a metadata level, PLAN BS.18), so it is turned
+  on once every node runs 0.21.4 (`TestTagRulesAsRelease0213ReadsThem`). The four keys are reserved on every path
   (`object.IsAutomaticTag`); an unchanged echo of a version's own is dropped, not
   refused (`object.DropUnchangedAutomatic`); a non-replica `CreateUpload` drops them
   silently; a copy with `COPY` and a transformation carry them as lineage (a
@@ -2671,7 +2682,12 @@ each one fails on.
   `env:` of any kind), or the release's publish does not need
   `int` or has an `if:` of its own (PLAN BJ.4); `scripts/int-shards-test.sh`, run
   first, tries each case.
-  Locally `make check` runs `test-int` in one `go test ./...`.
+  Locally `make check` runs the same shards one after another (PLAN BJ.10): `make
+  test-int` without `INT_SHARD` runs `go test` once for each shard of
+  `scripts/int-shards.sh shards`, each with its own 30 minutes, runs every shard even
+  when one before it failed, and fails at the end naming the shards that did - every
+  test runs once, as in the single `go test ./...` it replaced (1468 s to over
+  1800 s by 0.21.3).
 
 - `make test-chaos` and `make test-rolling` are outside `make check` and CI jobs of
   their own. The second builds the release before this entry schema from the history

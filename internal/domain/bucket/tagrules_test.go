@@ -100,7 +100,7 @@ func TestTagRulesRefused(t *testing.T) {
 			t.Errorf("%s: ParseTagRules = %v, want %v", name, err, domain.ErrInvalidArgument)
 		}
 	}
-	if _, err := bucket.ParseTagRules([]byte(`{"version":2,"required":[]}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
+	if _, err := bucket.ParseTagRules([]byte(`{"version":3,"required":[]}`)); !errors.Is(err, domain.ErrUnsupportedFormat) {
 		t.Errorf("a document of a later version: %v, want %v", err, domain.ErrUnsupportedFormat)
 	}
 }
@@ -201,6 +201,8 @@ func FuzzParseTagRules(f *testing.F) {
 	f.Add([]byte(`{"version":1,"lowercase":true,"catalogue_only":false,"required":[{"key":"a","values":["x"]}]}`))
 	f.Add([]byte(`{"version":1,"required":[{"sub_bucket":"reports","key":"stage"}]}`))
 	f.Add([]byte(`{`))
+	f.Add([]byte(`{"version":2,"lowercase":false,"catalogue_only":false,"required":[],"s3_original_filename":true}`))
+	f.Add([]byte(`{"version":1,"required":[],"s3_original_filename":true}`))
 	f.Fuzz(func(t *testing.T, document []byte) {
 		rules, err := bucket.ParseTagRules(document)
 		if err != nil {
@@ -218,7 +220,8 @@ func FuzzParseTagRules(f *testing.F) {
 		if err != nil {
 			t.Fatalf("rules that were written cannot be read: %v", err)
 		}
-		if len(back.Required) != len(rules.Required) || back.Lowercase != rules.Lowercase || back.CatalogueOnly != rules.CatalogueOnly {
+		if len(back.Required) != len(rules.Required) || back.Lowercase != rules.Lowercase || back.CatalogueOnly != rules.CatalogueOnly ||
+			back.S3OriginalFilename != rules.S3OriginalFilename {
 			t.Fatalf("rules changed on the way: %+v, then %+v", rules, back)
 		}
 		// Checking never panics, whatever the rules.

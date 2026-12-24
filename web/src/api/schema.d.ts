@@ -555,8 +555,9 @@ export interface paths {
          * Get the tag rules of a bucket
          * @description The rules for the tags of the bucket's objects (ADR-0018): whether tags are kept in lower case, whether
          *     an object may carry only tags of the deployment's catalogue (`/tag-definitions`), and which tags every
-         *     object must carry. A bucket without rules is answered too: `lowercase` and `catalogue_only` are then
-         *     false and `required` is empty. A bucket made through this API or the console by a release that
+         *     object must carry, and whether S3 uploads into it get the automatic tag `original_filename`
+         *     (`s3_original_filename`). A bucket without rules is answered too: `lowercase`, `catalogue_only` and
+         *     `s3_original_filename` are then false and `required` is empty. A bucket made through this API or the console by a release that
          *     implements tag rules lower-cases its tags from the start (see `createBucket`); one made with S3's
          *     `CreateBucket`, or by an earlier release, does not until its rules say so.
          */
@@ -578,6 +579,17 @@ export interface paths {
          *     - `required`: at most 10 tags every object must carry - or, with `sub_bucket`, every object of that
          *       sub-bucket - each with one of `values` when they are given. A key is required once for the bucket
          *       and once for each sub-bucket.
+         *     - `s3_original_filename` (off when left out): S3's `PutObject` and the object `CompleteMultipartUpload`
+         *       makes get the automatic tag `original_filename` (ADR-0054), set by the store to the file name of the
+         *       object's key - what follows its last `/`; a key ending in `/` gets none. A client still may not
+         *       set the tag itself. Where the client's own tags already number 10, the tag is left off and the
+         *       upload is not refused for want of it - unless `required` lists `original_filename`, which such an
+         *       upload then does not carry: the required rule refuses it, as it refuses any upload without a
+         *       required tag. A replica and an S3 `CopyObject` carry the tags of their source as before; a
+         *       multipart copy (`UploadPartCopy`, `aws s3 cp` of a large object) is a multipart upload and gets the
+         *       name of its own key, the source's automatic tags dropped as before. Uploads through this API get
+         *       the tag whether it is on or off. Off, S3 uploads carry only the tags their client gave, as S3
+         *       clients expect.
          *
          *     Rules that do not keep to these bounds are refused with 400 and the problem code `InvalidArgument`,
          *     and the rules the bucket had are kept. A rule is read once a request: an upload that races a change
@@ -589,6 +601,14 @@ export interface paths {
          *     checking it against the rules - through S3 or through this API - and an older node's upload ignores
          *     `X-CactusFS-Tagging` and stores the object without tags. Objects stored so are left as they are, as
          *     those stored before the rules were set.
+         *
+         *     Turn `s3_original_filename` on only once every node runs 0.21.4 or later. Rules with it on are kept
+         *     as version 2 of the rules document, which a node of 0.21.3 or earlier cannot read: it takes the
+         *     document for a damaged one and answers every upload and change of tags in the bucket with 500 (S3
+         *     `500 InternalError`), reporting stored data that failed integrity verification - a false signal
+         *     of corruption - until it is upgraded. Nothing is lost or written wrongly; the requests can be sent
+         *     again through an upgraded node. Rules with it off are kept as before and read by earlier releases,
+         *     so a cluster rolled back reads every bucket that never had it on; turn it off before rolling back.
          *
          *     Answers 503 until every member of the metadata group is of a release that knows tag rules.
          */
@@ -3360,7 +3380,8 @@ export interface components {
          * @description The key of a tag the store gives every upload through `putObject` itself (ADR-0054): the path the
          *     client gave in `X-CactusFS-Original-Path`, the client's address as the listener decided it, the
          *     `FileType` of the body, and the file name the path ends with, or without a path the key's
-         *     (`original_filename`, which a transformation's copy also carries). Reserved: no client may set, replace or remove a tag of one of these keys, in
+         *     (`original_filename`, which a transformation's copy also carries, and S3 uploads into a bucket whose tag
+         *     rules have `s3_original_filename` on). Reserved: no client may set, replace or remove a tag of one of these keys, in
          *     any case; repeating one with the value the object has is no change, and is not refused. Values are
          *     only ever added to.
          * @enum {string}
@@ -3844,15 +3865,25 @@ export interface components {
             catalogue_only: boolean;
             /** @description The tags every object must carry, in the order they were given. */
             required: components["schemas"]["RequiredTag"][];
+            /**
+             * @description Whether S3's `PutObject` and `CompleteMultipartUpload` give the object the automatic tag
+             *     `original_filename`, the file name of its key, where its client's own tags leave room for it
+             *     (ADR-0054). Off by default. Turn it on only once every node runs 0.21.4 or later (see
+             *     `putBucketTagRules`).
+             */
+            s3_original_filename: boolean;
         };
         /**
          * @description What the tag rules of a bucket are to be. Every field is given: a PUT replaces the rules whole, and a
-         *     field left out would otherwise switch a rule off.
+         *     field left out would otherwise switch a rule off. `s3_original_filename`, added later, may be left out
+         *     by a client of an earlier release; it is then off.
          */
         TagRulesPut: {
             lowercase: boolean;
             catalogue_only: boolean;
             required: components["schemas"]["RequiredTag"][];
+            /** @description Whether S3 uploads get the automatic tag `original_filename`. Off when left out. */
+            s3_original_filename?: boolean;
         };
         /**
          * @description The key a definition of the catalogue is of: a key a tag can have (`TagKey`: letters, digits, spaces

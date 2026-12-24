@@ -64,7 +64,12 @@ func objectTagsThrough(ctx context.Context, client *s3.Client, bucketName, key s
 // S3 upload carries none and may not set one; S3's
 // PutObjectTagging keeps them; and a transformation's copy carries them,
 // its original_filename the source's, while the copy of an S3 upload is
-// given the name of its source's key.
+// given the name of its source's key. In a bucket whose tag rules have
+// s3_original_filename on (ADR-0054 item 12), set through one node, S3's
+// PutObject and CompleteMultipartUpload through others give
+// original_filename, the key's file name, but not beside 10 tags of the
+// client's own, which are not refused; turned off, S3 uploads carry their
+// client's tags alone.
 func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
@@ -205,5 +210,89 @@ func TestAutomaticTagsAcrossTheCluster(t *testing.T) {
 		default:
 			t.Errorf("a copy of %q, which was not uploaded", copied.SourceName)
 		}
+	}
+
+	s3OriginalFilename(ctx, t, c, mustAdmin)
+}
+
+// s3OriginalFilename is the part of TestAutomaticTagsAcrossTheCluster that
+// asks the bucket setting s3_original_filename (ADR-0054 item 12, PLAN
+// BS.17).
+func s3OriginalFilename(ctx context.Context, t *testing.T, c *clustertest.Cluster,
+	mustAdmin func(id string, headers map[string]string, want int, method, path string, body any) []byte,
+) {
+	t.Helper()
+	root := gridBearer(c.AccessKey, c.SecretKey)
+	mustAdmin("node1", root, http.StatusCreated, http.MethodPost, "/buckets", map[string]any{"name": "s3names"})
+	on := map[string]any{"lowercase": true, "catalogue_only": false, "required": []any{}, "s3_original_filename": true}
+	mustAdmin("node2", root, http.StatusOK, http.MethodPut, "/buckets/s3names/tag-rules", on)
+	if answer := mustAdmin("node4", root, http.StatusOK, http.MethodGet, "/buckets/s3names/tag-rules", nil); !bytes.Contains(answer, []byte(`"s3_original_filename":true`)) {
+		t.Errorf("the tag rules read through node4 = %s", answer)
+	}
+
+	// PutObject through node3, read through node1.
+	if _, err := c.S3("node3").PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("s3names"), Key: aws.String("scans/Big Report.PDF"), Body: bytes.NewReader([]byte("words")), Tagging: aws.String("Stage=Draft"),
+	}); err != nil {
+		t.Fatalf("PutObject s3names/scans/Big Report.PDF through node3: %v", err)
+	}
+	if tags, err := objectTagsThrough(ctx, c.S3("node1"), "s3names", "scans/Big Report.PDF"); err != nil ||
+		!maps.Equal(tags, map[string]string{"stage": "draft", "original_filename": "Big Report.PDF"}) {
+		t.Errorf("the tags of an S3 upload into s3names = %v (%v), want stage and the key's name", tags, err)
+	}
+	// A client still may not set it.
+	_, err := c.S3("node3").PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("s3names"), Key: aws.String("forged.txt"), Body: bytes.NewReader([]byte("words")), Tagging: aws.String("original_filename=a.txt"),
+	})
+	if err := mustRefuseTag("PutObject with original_filename into s3names through node3", err); err != nil {
+		t.Error(err)
+	}
+	// Ten of the client's own: stored as they are, not refused.
+	ten := "t0=v&t1=v&t2=v&t3=v&t4=v&t5=v&t6=v&t7=v&t8=v&t9=v"
+	if _, err := c.S3("node2").PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("s3names"), Key: aws.String("full.txt"), Body: bytes.NewReader([]byte("words")), Tagging: aws.String(ten),
+	}); err != nil {
+		t.Fatalf("PutObject with ten tags into s3names through node2: %v", err)
+	}
+	if tags, err := objectTagsThrough(ctx, c.S3("node4"), "s3names", "full.txt"); err != nil || len(tags) != 10 || tags["original_filename"] != "" {
+		t.Errorf("the tags of an S3 upload with ten of its own = %v (%v), want those ten", tags, err)
+	}
+
+	// A multipart upload begun through node1, completed through node2.
+	created, err := c.S3("node1").CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: aws.String("s3names"), Key: aws.String("films/Long Take.mov"), Tagging: aws.String("stage=draft"),
+	})
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload into s3names through node1: %v", err)
+	}
+	sent, err := c.S3("node3").UploadPart(ctx, &s3.UploadPartInput{
+		Bucket: aws.String("s3names"), Key: aws.String("films/Long Take.mov"), UploadId: created.UploadId, PartNumber: aws.Int32(1),
+		Body: bytes.NewReader([]byte("the whole of it")),
+	})
+	if err != nil {
+		t.Fatalf("UploadPart into s3names through node3: %v", err)
+	}
+	if _, err := c.S3("node2").CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: aws.String("s3names"), Key: aws.String("films/Long Take.mov"), UploadId: created.UploadId,
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: []types.CompletedPart{{PartNumber: aws.Int32(1), ETag: sent.ETag, ChecksumCRC32: sent.ChecksumCRC32}}},
+	}); err != nil {
+		t.Fatalf("CompleteMultipartUpload into s3names through node2: %v", err)
+	}
+	if tags, err := objectTagsThrough(ctx, c.S3("node4"), "s3names", "films/Long Take.mov"); err != nil ||
+		!maps.Equal(tags, map[string]string{"stage": "draft", "original_filename": "Long Take.mov"}) {
+		t.Errorf("the tags of a multipart upload into s3names = %v (%v), want stage and the key's name", tags, err)
+	}
+
+	// Turned off - by a client that leaves the field out - S3 uploads carry
+	// their client's tags alone again.
+	mustAdmin("node3", root, http.StatusOK, http.MethodPut, "/buckets/s3names/tag-rules",
+		map[string]any{"lowercase": true, "catalogue_only": false, "required": []any{}})
+	if _, err := c.S3("node4").PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("s3names"), Key: aws.String("scans/after.txt"), Body: bytes.NewReader([]byte("words")), Tagging: aws.String("stage=final"),
+	}); err != nil {
+		t.Fatalf("PutObject into s3names after the setting was turned off: %v", err)
+	}
+	if tags, err := objectTagsThrough(ctx, c.S3("node1"), "s3names", "scans/after.txt"); err != nil || !maps.Equal(tags, map[string]string{"stage": "final"}) {
+		t.Errorf("the tags of an S3 upload after the setting was turned off = %v (%v), want stage alone", tags, err)
 	}
 }

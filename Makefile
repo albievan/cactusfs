@@ -89,7 +89,7 @@ ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 
 # Targets that run inside the builder image.
 BUILDER_TARGETS := gen settings-docs fmt fmt-check lint vet test cover test-int int-shards s3-compat \
-	s3-compat-record test-chaos test-rolling test-k8s vuln contracts licences web-install web-lock web-check \
+	s3-compat-record test-chaos test-rolling test-k8s vuln contracts licences web-install web-lock web-check web-test \
 	web-build build build-all image sbom sign-verify helm-lint observability-check verify-clone tidy \
 	trusted-root policy-corpus brand-png deploy-check check check-without-int
 
@@ -107,6 +107,7 @@ help:
 	@echo "  vuln           govulncheck                licences    dependency licence allow-list; console notices file"
 	@echo "  contracts      generated code + API contracts in sync"
 	@echo "  web-check      console lint, typecheck, test"
+	@echo "  web-test       console tests only, or those of WEB_TESTS=<files> (not part of check)"
 	@echo "  build          cactusfs for this OS -> bin/"
 	@echo "  build-all      six OS/arch targets -> dist/"
 	@echo "  image          container images for linux/amd64 and linux/arm64 (< 100 MB)"
@@ -217,7 +218,8 @@ BUILDER_RUN = $(ENGINE) run --rm $(BUILDER_LABEL) \
 	-e HOST_GOOS=$(HOST_GOOS) -e HOST_GOARCH=$(HOST_GOARCH) \
 	-e CONTRACT_BASE -e CACTUSFS_TEST_IMAGE \
 	-e ROLLING_FROM_COMMIT=$(ROLLING_FROM_COMMIT) -e ROLLING_TEST=$(ROLLING_TEST) \
-	-e INT_RUN='$(INT_RUN)' -e INT_SHARD='$(INT_SHARD)' \
+	-e INT_RUN='$(INT_RUN)' -e INT_SHARD='$(INT_SHARD)' -e WEB_TESTS='$(WEB_TESTS)' \
+	-e WEB_P='$(WEB_P)' \
 	$(if $(GO_P),-e GOFLAGS=-p=$(GO_P) -e GOMAXPROCS=$(GO_P))
 
 builder:
@@ -474,9 +476,14 @@ cover:
 # release workflow run each shard as a job of their own; together the shards
 # run what the run without INT_SHARD runs:
 #   make test-int INT_SHARD=2
-# `make check` runs them all in one run of go test, as before, and refuses
-# INT_RUN and INT_SHARD. int-shards (scripts/int-shards.sh) fails when a test
-# of test/integration is in no shard or in two, or a workflow's job "int" does
+# Without INT_RUN and INT_SHARD - and so in `make check`, which refuses both -
+# test-int runs the same shards one after another (PLAN BJ.10), each a run of
+# go test with its own 30 minutes, every shard even when one before it failed,
+# and fails at the end when any did, naming them: every test still runs once,
+# and no run nears the limit the one run over ./... reached. It fails at once
+# when the list of shards names none of test/integration, only "others" or
+# nothing. int-shards (scripts/int-shards.sh) fails when a test of test/integration is in no
+# shard or in two, or a workflow's job "int" does
 # not run every shard as it is, or the release's publish does not need it;
 # every form of test-int runs it first, after scripts/int-shards-test.sh, which
 # tries each way it must fail (PLAN BJ.4). The packages of INT_SHARD=others
@@ -510,8 +517,26 @@ else ifneq ($(INT_SHARD),)
 		-run "$$(scripts/int-shards.sh regex '$(INT_SHARD)')" ./test/integration/
 	@echo "test-int: PASS (shard $(INT_SHARD) of test/integration)"
 else
-	go test -race -count=1 -timeout 30m -tags=integration ./...
-	@echo "test-int: PASS"
+	@failed=; shards=$$(scripts/int-shards.sh shards) || exit 1; \
+	named=$$(printf '%s\n' $$shards | grep -cvx -e others -e ''); \
+	if [ "$$named" -eq 0 ]; then \
+		echo "test-int: FAIL - scripts/int-shards.sh shards names no shard of test/integration (got: '$$shards'): nothing of it would run" >&2; \
+		exit 1; \
+	fi; \
+	for s in $$shards; do \
+		echo "test-int: shard $$s"; \
+		if [ "$$s" = others ]; then \
+			pkgs=$$(scripts/int-shards.sh others) && \
+			go test -race -count=1 -timeout 30m -tags=integration $$pkgs || \
+				failed="$$failed $$s"; \
+		else \
+			re=$$(scripts/int-shards.sh regex "$$s") && \
+			go test -race -count=1 -timeout 30m -tags=integration -run "$$re" ./test/integration/ || \
+				failed="$$failed $$s"; \
+		fi; \
+	done; \
+	if [ -n "$$failed" ]; then echo "test-int: FAIL - shards:$$failed" >&2; exit 1; fi
+	@echo "test-int: PASS (every shard, one after another)"
 endif
 
 s3-compat:
@@ -584,11 +609,26 @@ web-install:
 web-lock:
 	$(PNPM) install --lockfile-only --store-dir /cache/pnpm
 
+# WEB_P, when set, is how many test files vitest runs at once (its
+# --maxWorkers); unset, vitest picks (CPUs - 1). On a host whose builder VM is
+# busy with other work, fewer workers keep each test within its own timeout:
+# every test still runs, and no timeout changes (PLAN BJ.9).
+#   make check GO_P=2 WEB_P=3
+WEB_P ?=
+WEB_WORKERS = $(if $(WEB_P),--maxWorkers=$(WEB_P))
+
 web-check: web-install
 	$(PNPM) lint
 	$(PNPM) typecheck
-	$(PNPM) test
+	$(PNPM) test $(WEB_WORKERS)
 	@echo "web-check: PASS"
+
+# The console's tests alone, without lint and typecheck - all of them, or the
+# files WEB_TESTS names, for working on a test (PLAN BJ.9). Not a gate:
+# web-check runs every test.
+#   make web-test WEB_TESTS='src/preview/malicious.test.ts'
+web-test: web-install
+	$(PNPM) test $(WEB_WORKERS) $(WEB_TESTS)
 
 web-build: web-install
 	$(PNPM) build

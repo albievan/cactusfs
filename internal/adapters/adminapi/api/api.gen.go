@@ -3390,14 +3390,24 @@ type TagRules struct {
 
 	// Required The tags every object must carry, in the order they were given.
 	Required []RequiredTag `json:"required"`
+
+	// S3OriginalFilename Whether S3's `PutObject` and `CompleteMultipartUpload` give the object the automatic tag
+	// `original_filename`, the file name of its key, where its client's own tags leave room for it
+	// (ADR-0054). Off by default. Turn it on only once every node runs 0.21.4 or later (see
+	// `putBucketTagRules`).
+	S3OriginalFilename bool `json:"s3_original_filename"`
 }
 
 // TagRulesPut What the tag rules of a bucket are to be. Every field is given: a PUT replaces the rules whole, and a
-// field left out would otherwise switch a rule off.
+// field left out would otherwise switch a rule off. `s3_original_filename`, added later, may be left out
+// by a client of an earlier release; it is then off.
 type TagRulesPut struct {
 	CatalogueOnly bool          `json:"catalogue_only"`
 	Lowercase     bool          `json:"lowercase"`
 	Required      []RequiredTag `json:"required"`
+
+	// S3OriginalFilename Whether S3 uploads get the automatic tag `original_filename`. Off when left out.
+	S3OriginalFilename *bool `json:"s3_original_filename,omitempty"`
 }
 
 // TagValue The value of a tag - at most 256 characters, of those a key may have.

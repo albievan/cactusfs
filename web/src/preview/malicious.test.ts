@@ -31,6 +31,7 @@ import {
 import { gifOf } from '../test/ooxml';
 import { answer, readOoxml } from './ooxml';
 import { OoxmlError } from './ooxml-error';
+import { OOXML_BOUNDS } from './ooxml-model';
 import { PreviewButton } from './PreviewButton';
 
 // pdf.js draws on a canvas, which jsdom has not got: it is a fake here that
@@ -291,6 +292,24 @@ describe('a DOCX or XLSX that would unpack to too much', () => {
     expect(readers()).toHaveLength(1);
     expect(readers()[0]?.terminate).toHaveBeenCalledTimes(1);
     nothingRanOrWasFollowed(dialog, api, key, address);
+  });
+
+  it.each([
+    ['DOCX', 'docx', docxManyParts],
+    ['XLSX', 'xlsx', xlsxManyParts],
+  ] as const)('stops the %s of 10 001 parts by its count of entries, one past the bound, before reading any', (_, kind, bytes) => {
+    // Its parts are stored, not deflated (PLAN BJ.9): what refuses it is
+    // the count, whatever the packing.
+    expect(OOXML_BOUNDS.entries).toBe(10_000);
+    let refused: unknown = null;
+    try {
+      readOoxml(kind, bytes());
+    } catch (error: unknown) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(OoxmlError);
+    expect((refused as OoxmlError).problem).toBe('too-large');
+    expect((refused as OoxmlError).message).toBe('too-large: more entries than the bound');
   });
 
   it('stops many parts, each within its bounds, that unpack to more than the total', () => {

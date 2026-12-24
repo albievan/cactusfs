@@ -112,9 +112,14 @@ export function docxRatioBomb(): Uint8Array<ArrayBuffer> {
   return docxOf(para('x'), { parts: { 'word/document.xml': new Uint8Array(ZEROS) } });
 }
 
-/** A DOCX of more parts than a document may have. */
+/**
+ * A DOCX of more parts than a document may have. Stored, not deflated: the
+ * count of entries is refused before any is read, so how they are packed
+ * changes nothing of what is tested, and deflating 10 001 parts one by one
+ * took most of the test's time - past 5 s on a loaded machine (PLAN BJ.9).
+ */
 export function docxManyParts(): Uint8Array<ArrayBuffer> {
-  return docxOf(para('x'), { parts: emptyParts(TOO_MANY_ENTRIES) });
+  return docxOf(para('x'), { parts: emptyParts(TOO_MANY_ENTRIES), level: 0 });
 }
 
 /** An XLSX whose one sheet is 8 MiB of zeros. */
@@ -122,9 +127,9 @@ export function xlsxRatioBomb(): Uint8Array<ArrayBuffer> {
   return xlsxOf({ sheets: [{ name: 'One' }], parts: { 'xl/worksheets/sheet1.xml': new Uint8Array(ZEROS) } });
 }
 
-/** An XLSX of more parts than a document may have. */
+/** An XLSX of more parts than a document may have; stored, as docxManyParts is (PLAN BJ.9). */
 export function xlsxManyParts(): Uint8Array<ArrayBuffer> {
-  return xlsxOf({ sheets: [{ name: 'One', data: '' }], parts: emptyParts(TOO_MANY_ENTRIES) });
+  return xlsxOf({ sheets: [{ name: 'One', data: '' }], parts: emptyParts(TOO_MANY_ENTRIES), level: 0 });
 }
 
 /**

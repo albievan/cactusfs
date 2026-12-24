@@ -3,8 +3,9 @@
 # exactly one shard - "<shard> <test>", one test a line. CI and the release
 # workflow run each shard as a job of its own (make test-int INT_SHARD=<shard>,
 # whose -run is ^(<the shard's tests>)$), so that each finishes well inside
-# the 30 minutes a run of go test is given; `make check` still runs every
-# test in one run of go test ./..., as before. The shard "others" is not
+# the 30 minutes a run of go test is given; `make check` (make test-int with
+# no INT_SHARD) runs the same shards one after another, each with its own 30
+# minutes (PLAN BJ.10). The shard "others" is not
 # here: it is the integration build of every other package
 # (internal/adapters/aeszip's test with 7-Zip, and the unit tests again).
 #

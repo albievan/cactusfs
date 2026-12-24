@@ -139,7 +139,7 @@ func TestBucketTagRules(t *testing.T) {
 
 	// Rules this release cannot read are not taken for none.
 	for document, want := range map[string]error{
-		`{"version":2,"lowercase":false,"catalogue_only":false,"required":[]}`: domain.ErrUnavailable,
+		`{"version":3,"lowercase":false,"catalogue_only":false,"required":[]}`: domain.ErrUnavailable,
 		`{"version":1,"lowercase":false,"unknown":true}`:                       domain.ErrIntegrity,
 	} {
 		if err := f.meta.SetBucketConfig(ctx, "b", bucket.ConfigTagRules, []byte(document)); err != nil {
