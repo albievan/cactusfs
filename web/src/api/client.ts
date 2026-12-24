@@ -904,10 +904,15 @@ export function uploadObjectWithProgress(
   // browser offers Background Fetch it carries the upload, which then goes
   // on when the tab is closed (PLAN Goal AG); where it does not, or refuses
   // this request, it is sent from the page.
-  const fromPage = (withKey: string) => sendObject(url, file, onProgress, withKey, signal, tagging);
-  const send = () =>
-    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-      ? sendInBackground(url, file, onProgress, idempotencyKey, signal, tagging).then((sent) => {
+  //
+  // The file is read whole first (PLAN BK.5): a browser that cannot read it
+  // from the disk sends fewer bytes than it says, which the proxy in front
+  // of the API refuses with a bare 400 (Chrome on macOS, 2026-12-24). A file
+  // that cannot be read is not sent, and the user is told in words.
+  const send = (whole: File) => {
+    const fromPage = (withKey: string) => sendObject(url, whole, onProgress, withKey, signal, tagging);
+    return typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+      ? sendInBackground(url, whole, onProgress, idempotencyKey, signal, tagging).then((sent) => {
           if ('stored' in sent) {
             return sent.stored;
           }
@@ -917,7 +922,59 @@ export function uploadObjectWithProgress(
           return fromPage(sent.fromPage);
         })
       : fromPage(idempotencyKey);
-  return unlocking === null ? send() : unlocking.then(send);
+  };
+  const go = () => readWhole(file).then(send);
+  return unlocking === null ? go() : unlocking.then(go);
+}
+
+/** The code of the ApiError of a file the browser could not read whole from the disk. Made by the console. */
+export const FILE_NOT_READABLE = 'FileNotReadable';
+
+/**
+ * The code of the ApiError of an upload the proxy in front of the API
+ * refused because fewer bytes came than the request said. Made by the console.
+ */
+export const UPLOAD_CUT_SHORT = 'UploadCutShort';
+
+/**
+ * Files up to this size are copied into memory before they are sent, so that
+ * the body is the bytes read and nothing the disk can still take away (PLAN
+ * BK.5). Four uploads go at once (UPLOADS_AT_ONCE), so at most 128 MiB is held.
+ * A larger file is sent from the disk as it always was: reading it through
+ * first would not keep the disk from failing later, and would read it twice.
+ */
+export const READ_WHOLE_IN_MEMORY = 32 * 1024 * 1024;
+
+/** The ApiError of a file the browser could not read whole from the disk. */
+function notReadable(file: File): ApiError {
+  return new ApiError({
+    type: 'about:blank',
+    title: `This browser could not read ${file.name} whole from your disk - it may have changed or moved since you chose it. Choose it again and upload it.`,
+    status: 0,
+    code: FILE_NOT_READABLE,
+  });
+}
+
+// Copies a file of up to READ_WHOLE_IN_MEMORY into memory before it is sent.
+// It resolves to the file to send, or rejects with FILE_NOT_READABLE when the
+// browser cannot read all of it.
+async function readWhole(file: File): Promise<File> {
+  if (file.size > READ_WHOLE_IN_MEMORY || typeof file.arrayBuffer !== 'function') {
+    return file;
+  }
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await file.arrayBuffer();
+  } catch {
+    throw notReadable(file);
+  }
+  if (bytes.byteLength !== file.size) {
+    throw notReadable(file);
+  }
+  const copy = new File([bytes], file.name, { type: file.type, lastModified: file.lastModified });
+  // The folder the file came from is its own, not the copy's.
+  Object.defineProperty(copy, 'webkitRelativePath', { value: file.webkitRelativePath });
+  return copy;
 }
 
 /**
@@ -1426,6 +1483,17 @@ function sendObject(
         // The console and the API are one origin: every header of the answer
         // can be read.
         reject(new ApiError(body, request.getResponseHeader(REPLAYED_HEADER) === 'true'));
+      } else if (request.status === 400) {
+        // Not the API, whose every refusal is a problem: a proxy in front of
+        // it, which refuses a body shorter than its Content-Length.
+        reject(
+          new ApiError({
+            type: 'about:blank',
+            title: `A proxy in front of CactusFS refused ${file.name} (400): fewer bytes came than the file holds. Choose the file again and upload it.`,
+            status: 400,
+            code: UPLOAD_CUT_SHORT,
+          }),
+        );
       } else {
         reject(unexpected(`The server answered ${String(request.status)} ${request.statusText}`.trim()));
       }

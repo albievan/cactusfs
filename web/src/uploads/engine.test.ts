@@ -326,9 +326,11 @@ describe('the sending of uploads', () => {
 
     engine.start('photos', three('p'));
     engine.start('films', three('f'));
-    // Three and three: four are being sent, two wait their turn.
-    expect(api.xhrs).toHaveLength(UPLOADS_AT_ONCE);
+    // Three and three: four are being sent, two wait their turn. Each file
+    // is read before it is sent (PLAN BK.5), so the requests follow a tick on.
     expect(statesOf(engine)).toEqual(['sending', 'sending', 'sending', 'sending', 'waiting', 'waiting']);
+    await until(() => api.xhrs.length === UPLOADS_AT_ONCE, 'four requests made');
+    expect(api.xhrs).toHaveLength(UPLOADS_AT_ONCE);
     await until(() => requests.held().length === UPLOADS_AT_ONCE, 'four requests');
     expect(requests.held().sort()).toEqual(['films/f1.txt', 'photos/p1.txt', 'photos/p2.txt', 'photos/p3.txt']);
 
@@ -522,6 +524,28 @@ describe('a file larger than the upload limit (PLAN AM.7)', () => {
       title: '1 of 1 object was not stored in photos',
       detail: 'Not stored: the file is larger than your upload limit of 8 MiB.',
     });
+  });
+
+  it('makes one attempt at a file the browser cannot read, sends nothing, and says to choose it again (PLAN BK.5)', async () => {
+    const api = fakeApi({ 'PUT /buckets/photos/object': stores });
+    const { engine, notices } = uploadsOf();
+    const unreadable = file('a.txt');
+    let reads = 0;
+    Object.defineProperty(unreadable, 'arrayBuffer', {
+      value: () => {
+        reads += 1;
+        return Promise.reject(new DOMException('gone', 'NotReadableError'));
+      },
+    });
+
+    engine.start('photos', [{ file: unreadable, key: 'a.txt' }]);
+    await until(() => notices.length === 1, 'the notice of the failure');
+    await vi.advanceTimersByTimeAsync(UPLOAD_RETRY_MS * 4);
+
+    expect(reads).toBe(1);
+    expect(api.xhrs).toHaveLength(0);
+    expect(engine.getState().uploads[0]?.state).toBe('failed');
+    expect(engine.getState().uploads[0]?.reason).toContain('Choose it again');
   });
 
   it('draws no new key when a repeat is answered with a kept 413: the file is as large as it was', async () => {

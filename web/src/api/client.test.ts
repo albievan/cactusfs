@@ -235,7 +235,10 @@ describe('the API client', () => {
     const stop = new AbortController();
 
     const upload = uploadObjectWithProgress('photos', 'hello.txt', file, () => undefined, 'the-same-key', stop.signal);
-    expect(fake.xhrs).toHaveLength(1);
+    // The file is read before it is sent (PLAN BK.5).
+    await vi.waitFor(() => {
+      expect(fake.xhrs).toHaveLength(1);
+    });
     expect(fake.xhrs[0]?.aborted).toBe(false);
     stop.abort();
 

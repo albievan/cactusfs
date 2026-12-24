@@ -1,8 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fakeApi, json } from '../test/fakeApi';
 import { createUploads } from '../uploads/engine';
-import { ApiError, backgroundFetchStall, UPLOAD_NOT_WHOLE, uploadObjectWithProgress, uploadsCarried } from './client';
+import {
+  ApiError,
+  backgroundFetchStall,
+  FILE_NOT_READABLE,
+  READ_WHOLE_IN_MEMORY,
+  UPLOAD_CUT_SHORT,
+  UPLOAD_NOT_WHOLE,
+  uploadObjectWithProgress,
+  uploadsCarried,
+} from './client';
 
 // Uploads carried by the browser's Background Fetch (PLAN Goal AG): they go
 // on after the tab is closed. jsdom has none: a fake stands for it.
@@ -487,5 +496,84 @@ describe('an upload that does not arrive whole', () => {
     // Not sent again under a new key: it may have been stored.
     expect(api.xhrs).toHaveLength(0);
     expect(backgroundFetchStall.seen).toBe(false);
+  });
+});
+
+describe('a file read whole before it is sent (PLAN BK.5)', () => {
+  it('is not sent when the browser cannot read it, and says so in words', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    offerBackgroundFetch();
+    const file = new File(['hello'], 'CD293974.webp', { type: 'image/webp' });
+    Object.defineProperty(file, 'arrayBuffer', { value: () => Promise.reject(new DOMException('gone', 'NotReadableError')) });
+    const error: unknown = await uploadObjectWithProgress('b', 'k', file, () => undefined).catch((caught: unknown) => caught);
+    expect(error instanceof ApiError && error.problem.code === FILE_NOT_READABLE).toBe(true);
+    expect(error instanceof ApiError && error.problem.title).toContain('CD293974.webp');
+    expect(error instanceof ApiError && error.problem.title).toContain('Choose it again');
+    // Nothing went to the browser or the API.
+    expect(requests).toHaveLength(0);
+    expect(api.xhrs).toHaveLength(0);
+  });
+
+  it('is not sent when the browser reads fewer bytes than the file has', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    const file = new File(['hello'], 'short.webp');
+    Object.defineProperty(file, 'arrayBuffer', { value: () => Promise.resolve(new ArrayBuffer(2)) });
+    const error: unknown = await uploadObjectWithProgress('b', 'k', file, () => undefined).catch((caught: unknown) => caught);
+    expect(error instanceof ApiError && error.problem.code === FILE_NOT_READABLE).toBe(true);
+    expect(api.xhrs).toHaveLength(0);
+  });
+
+  it('sends the bytes it read, with the path the file came from', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': (call) => json(200, { ...METADATA, size: call.body.length }) });
+    const file = new File(['hello'], 'beach.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'Holiday/beach.jpg' });
+    await expect(uploadObjectWithProgress('b', 'k', file, () => undefined)).resolves.toEqual({ ...METADATA, size: 5 });
+    const [put] = api.callsTo('PUT', '/buckets/b/object');
+    expect(put?.body).toBe('hello');
+    expect(put?.headers.get('X-CactusFS-Original-Path')).toBe(encodeURIComponent('Holiday/beach.jpg'));
+    expect(put?.headers.get('Content-Type')).toBe('image/jpeg');
+  });
+
+  it('keeps the path the file came from when Background Fetch carries the copy', async () => {
+    fakeApi({ 'PUT /buckets/b/object': () => json(200, METADATA) });
+    offerBackgroundFetch();
+    const file = new File(['hello'], 'beach.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'Holiday/beach.jpg' });
+    void uploadObjectWithProgress('b', 'k', file, () => undefined).catch(() => undefined);
+    await until(() => requests.length === 1);
+    expect(requests[0]?.request.headers.get('X-CactusFS-Original-Path')).toBe(encodeURIComponent('Holiday/beach.jpg'));
+  });
+
+  it('sends a file larger than it copies into memory as it is, from the disk', async () => {
+    const api = fakeApi({ 'PUT /buckets/b/object': (call) => json(200, { ...METADATA, size: call.body.length }) });
+    const file = new File(['hello'], 'big.bin');
+    Object.defineProperty(file, 'size', { value: READ_WHOLE_IN_MEMORY + 1 });
+    let read = false;
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: () => {
+        read = true;
+        return Promise.resolve(new ArrayBuffer(0));
+      },
+    });
+    void uploadObjectWithProgress('b', 'k', file, () => undefined).catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(api.xhrs).toHaveLength(1);
+    });
+    expect(read).toBe(false);
+  });
+
+  it('names a proxy when it refuses a body shorter than it said, not the server', async () => {
+    fakeApi({
+      'PUT /buckets/b/object': () =>
+        new Response('<html><head><title>400 Bad Request</title></head><body><center>a proxy</center></body></html>', {
+          status: 400,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+    });
+    const error: unknown = await uploadObjectWithProgress('b', 'k', new File(['hello'], 'CD293974.webp'), () => undefined).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error instanceof ApiError && error.problem.code === UPLOAD_CUT_SHORT).toBe(true);
+    expect(error instanceof ApiError && error.problem.title).toContain('A proxy in front of CactusFS refused CD293974.webp');
   });
 });

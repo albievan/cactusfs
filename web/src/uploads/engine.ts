@@ -1,4 +1,4 @@
-import { ApiError, SESSION_LOCKED, UPLOAD_NOT_WHOLE, uploadObjectWithProgress } from '../api/client';
+import { ApiError, FILE_NOT_READABLE, SESSION_LOCKED, UPLOAD_NOT_WHOLE, uploadObjectWithProgress } from '../api/client';
 import type { NoticeInput } from '../notices/state';
 import { routeHref } from '../router';
 import { limiter } from '../ui/limiter';
@@ -168,7 +168,12 @@ function mayPass(error: unknown): boolean {
   if (!(error instanceof ApiError)) {
     return false;
   }
-  const { status } = error.problem;
+  const { status, code } = error.problem;
+  // A file the browser could not read is read no better a moment later: it
+  // must be chosen again (PLAN BK.5).
+  if (code === FILE_NOT_READABLE) {
+    return false;
+  }
   return status === 0 || status === 502 || status === 503 || status === 504;
 }
 
