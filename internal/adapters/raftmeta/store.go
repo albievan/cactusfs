@@ -67,8 +67,11 @@ type Config struct {
 	Logger *slog.Logger
 	// Entropy names a new node. It must be cryptographically secure.
 	Entropy io.Reader
-	// Timing overrides Raft's timeouts; the zero value keeps the defaults.
-	// Tests shorten them.
+	// Timing overrides Raft's timeouts, each field on its own; a field left
+	// at zero keeps its default (DefaultTiming, and a commit timeout of
+	// 10 ms in a cluster and 50 ms alone). Open refuses a Timing that breaks
+	// the rules between them (ADR-0060). Operators set it through the
+	// command's settings; tests shorten it.
 	Timing Timing
 	// NodeID names this node. It is fixed at the first start: when empty a
 	// name is generated then, and a later start with another name is
@@ -107,12 +110,22 @@ type wallClock struct{}
 // Now implements ports.Clock.
 func (wallClock) Now() time.Time { return time.Now().UTC() }
 
-// Timing holds the Raft timeouts a caller may override.
+// Timing holds the Raft timeouts a caller may override. Each field
+// overrides only itself; zero keeps its default.
 type Timing struct {
-	Heartbeat   time.Duration
-	Election    time.Duration
+	// Heartbeat is how long a follower goes without hearing from the
+	// leader before it stands for election (raft's HeartbeatTimeout).
+	Heartbeat time.Duration
+	// Election is how long a candidate waits for votes, and the limit of a
+	// leadership transfer (raft's ElectionTimeout). At least Heartbeat.
+	Election time.Duration
+	// LeaderLease is how long a leader keeps leading without hearing from
+	// a quorum (raft's LeaderLeaseTimeout). From half of Heartbeat to
+	// Heartbeat.
 	LeaderLease time.Duration
-	Commit      time.Duration
+	// Commit is how long a follower may wait to learn that an entry is
+	// committed (raft's CommitTimeout).
+	Commit time.Duration
 	// LeaderWait is how long an operation waits for the group to have a
 	// leader before it fails as unavailable. The default is ten seconds.
 	LeaderWait time.Duration
@@ -206,6 +219,11 @@ func Open(ctx context.Context, cfg Config) (_ *Store, err error) {
 			_ = cfg.Cluster.Listener.Close()
 		}
 	}()
+	// A timing Raft would run badly with is refused before anything is
+	// opened or made (ADR-0060 item 4).
+	if _, err := cfg.Timing.merged(cfg.Cluster != nil); err != nil {
+		return nil, fmt.Errorf("raftmeta.Open: %w", err)
+	}
 	if err := os.MkdirAll(cfg.Dir, dirMode); err != nil {
 		return nil, fmt.Errorf("raftmeta.Open: %w", err)
 	}
@@ -298,25 +316,9 @@ func (s *Store) start(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("open snapshot store: %w", err)
 	}
 
-	conf := raft.DefaultConfig()
-	conf.LocalID = raft.ServerID(s.nodeID)
-	conf.Logger = logger
-	// The state database is durable on its own. Restoring the latest
-	// snapshot over it at every start would move it back in time.
-	conf.NoSnapshotRestoreOnStart = true
-	if cfg.Cluster != nil {
-		// A follower learns that an entry is committed with the leader's
-		// next message, at the latest after this long. Every read on a
-		// node that does not lead waits for that, so it is kept short;
-		// the price is more frequent heartbeats on an idle cluster.
-		conf.CommitTimeout = clusterCommitTimeout
-	}
-	if cfg.Timing.TrailingLogs > 0 {
-		conf.TrailingLogs = cfg.Timing.TrailingLogs
-	}
-	if t := cfg.Timing; t.Heartbeat > 0 {
-		conf.HeartbeatTimeout, conf.ElectionTimeout = t.Heartbeat, t.Election
-		conf.LeaderLeaseTimeout, conf.CommitTimeout = t.LeaderLease, t.Commit
+	conf, err := raftConfig(s.nodeID, cfg, logger)
+	if err != nil {
+		return fmt.Errorf("raft config: %w", err)
 	}
 
 	var transport raft.Transport
@@ -360,6 +362,7 @@ func (s *Store) start(ctx context.Context, cfg Config) error {
 	if s.raft, err = raft.NewRaft(conf, s.fsm, stores, stores, snapshots, transport); err != nil {
 		return fmt.Errorf("start raft: %w", err)
 	}
+	logTiming(cfg.Logger, conf)
 	return nil
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/adminapi"
 	"github.com/albievan/cactusfs/internal/adapters/egress"
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
+	"github.com/albievan/cactusfs/internal/adapters/raftmeta"
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
@@ -286,6 +287,41 @@ func serverSettings() []settingSpec {
 			Name: "topology-host", Env: envTopologyHost, Flag: true, Group: groupCluster, Kind: plain, Scope: node,
 			Usage: "`host` this node runs on, for placement",
 			bind:  func(t *settingTargets) any { return &t.cfg.Labels.Host },
+		},
+		{
+			Name: "raft-heartbeat-timeout", Env: envRaftHeartbeat, Flag: true, Default: durationText(raftmeta.DefaultTiming().Heartbeat),
+			Group: groupCluster, Kind: plain, Scope: all,
+			Usage: "how long a follower goes without hearing from the metadata leader before it stands for election, " +
+				"from 100ms to 2s; change it with the election and the lease, alike on every node",
+			Doc: "how long a follower of the metadata group goes without hearing from the leader before it stands for " +
+				"election, from `100ms` to `2s` (ADR-0060). A dead leader is noticed within about three times this; at the cap " +
+				"a failover can take up to about 10s, during which operations may fail as unavailable. On a loaded or " +
+				"virtualised host whose leaders step down without cause, change it together with `raft-election-timeout` and " +
+				"`raft-leader-lease-timeout`, in one rolling restart, one node at a time, keeping every node's lease at most " +
+				"every node's heartbeat: one roll at most doubles or halves the heartbeat, with the lease half of it (`1s`/`1s`/" +
+				"`500ms` to `2s`/`2s`/`1s`)",
+			bind: func(t *settingTargets) any { return &t.cfg.RaftHeartbeatTimeout },
+		},
+		{
+			Name: "raft-election-timeout", Env: envRaftElection, Flag: true, Default: durationText(raftmeta.DefaultTiming().Election),
+			Group: groupCluster, Kind: plain, Scope: all,
+			Usage: "how long a candidate for metadata leader waits for votes, and the limit of a hand-over; from the " +
+				"heartbeat timeout to 2s",
+			Doc: "how long a candidate for leader of the metadata group waits for votes, and how long a hand-over of the " +
+				"leadership may take; from `raft-heartbeat-timeout` to `2s` (ADR-0060). Changed with the heartbeat and the lease",
+			bind: func(t *settingTargets) any { return &t.cfg.RaftElectionTimeout },
+		},
+		{
+			Name: "raft-leader-lease-timeout", Env: envRaftLease, Flag: true, Default: durationText(raftmeta.DefaultTiming().LeaderLease),
+			Group: groupCluster, Kind: plain, Scope: all,
+			Usage: "how long the metadata leader keeps leading without hearing from a quorum; from half the heartbeat " +
+				"timeout, and at least 50ms, to the heartbeat timeout",
+			Doc: "how long the leader of the metadata group keeps leading without hearing from a quorum before it steps " +
+				"down; from half of `raft-heartbeat-timeout`, and at least `50ms`, to the heartbeat (ADR-0060). Every node's " +
+				"lease must be at most the smallest heartbeat of any node, or two nodes may both run the leader's background " +
+				"work for a moment: in a rolling change the new lease is at most the old heartbeat when raising, and the old " +
+				"lease at most the new heartbeat when lowering",
+			bind: func(t *settingTargets) any { return &t.cfg.RaftLeaderLeaseTimeout },
 		},
 
 		// TLS.

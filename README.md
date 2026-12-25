@@ -607,6 +607,22 @@ A copy of the files is a backup of the whole deployment, at one moment, or of no
 - **Online:** replication to another site (ADR-0026), or an S3-level copy with a read-only
   key (`aws s3 sync`), needs no node stopped.
 
+### Raft timing on loaded hosts
+
+If the leaders of the metadata group step down without cause ("failed to contact quorum
+of nodes, stepping down" in the log) on an oversubscribed or virtualised host, give Raft
+more time (ADR-0060). Change the three timers together, in one rolling restart, one node
+at a time, for example from the defaults to `CACTUSFS_RAFT_HEARTBEAT_TIMEOUT=2s`,
+`CACTUSFS_RAFT_ELECTION_TIMEOUT=2s` and `CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT=1s`. Every
+node's lease must stay at most every node's heartbeat at every moment: when raising, the
+new lease is at most the old heartbeat; when lowering, the old lease is at most the new
+heartbeat. So one roll at most doubles or halves the heartbeat, with the lease half of
+it; a larger change takes several rolls. Setting the heartbeat alone is refused - the
+lease must stay at least half of it. The Settings screen lists a node whose values
+differ. A node out of the bounds in the table below does not start, and says which
+variables. A longer heartbeat notices a dead leader later: at the cap of 2s a failover
+can take up to about 10s, during which operations may fail as unavailable.
+
 <!-- settings:begin -->
 
 **Listeners: where clients reach the node**
@@ -647,6 +663,9 @@ A copy of the files is a backup of the whole deployment, at one moment, or of no
 | `--topology-zone` | `CACTUSFS_TOPOLOGY_ZONE` | — | zone this node is in, for placement |
 | `--topology-rack` | `CACTUSFS_TOPOLOGY_RACK` | — | rack this node is in, for placement |
 | `--topology-host` | `CACTUSFS_TOPOLOGY_HOST` | — | host this node runs on, for placement |
+| `--raft-heartbeat-timeout` | `CACTUSFS_RAFT_HEARTBEAT_TIMEOUT` | `1s` | how long a follower of the metadata group goes without hearing from the leader before it stands for election, from `100ms` to `2s` (ADR-0060). A dead leader is noticed within about three times this; at the cap a failover can take up to about 10s, during which operations may fail as unavailable. On a loaded or virtualised host whose leaders step down without cause, change it together with `raft-election-timeout` and `raft-leader-lease-timeout`, in one rolling restart, one node at a time, keeping every node's lease at most every node's heartbeat: one roll at most doubles or halves the heartbeat, with the lease half of it (`1s`/`1s`/`500ms` to `2s`/`2s`/`1s`). The same on every node |
+| `--raft-election-timeout` | `CACTUSFS_RAFT_ELECTION_TIMEOUT` | `1s` | how long a candidate for leader of the metadata group waits for votes, and how long a hand-over of the leadership may take; from `raft-heartbeat-timeout` to `2s` (ADR-0060). Changed with the heartbeat and the lease. The same on every node |
+| `--raft-leader-lease-timeout` | `CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT` | `500ms` | how long the leader of the metadata group keeps leading without hearing from a quorum before it steps down; from half of `raft-heartbeat-timeout`, and at least `50ms`, to the heartbeat (ADR-0060). Every node's lease must be at most the smallest heartbeat of any node, or two nodes may both run the leader's background work for a moment: in a rolling change the new lease is at most the old heartbeat when raising, and the old lease at most the new heartbeat when lowering. The same on every node |
 
 **TLS: certificates of the listeners and of the node**
 

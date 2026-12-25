@@ -742,7 +742,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 // or, for a member of a cluster, a store that waits to be part of one.
 func (n *node) openMetadata(ctx context.Context, cfg serverConfig, logger *slog.Logger) (err error) {
 	config := raftmeta.Config{
-		Dir: cfg.MetaDir, Logger: logger, Entropy: rand.Reader, Timing: cfg.raftTiming, NodeID: cfg.NodeID, Events: n.publisher,
+		Dir: cfg.MetaDir, Logger: logger, Entropy: rand.Reader, Timing: cfg.metaTiming(), NodeID: cfg.NodeID, Events: n.publisher,
 		Clock: n.clock,
 	}
 	if cfg.clustered() {

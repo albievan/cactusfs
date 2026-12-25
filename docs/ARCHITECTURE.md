@@ -270,6 +270,9 @@ test. The binary reads no file of variables: what starts it hands it its environ
 | `--topology-zone` | `CACTUSFS_TOPOLOGY_ZONE` | — | zone this node is in, for placement |
 | `--topology-rack` | `CACTUSFS_TOPOLOGY_RACK` | — | rack this node is in, for placement |
 | `--topology-host` | `CACTUSFS_TOPOLOGY_HOST` | — | host this node runs on, for placement |
+| `--raft-heartbeat-timeout` | `CACTUSFS_RAFT_HEARTBEAT_TIMEOUT` | `1s` | how long a follower of the metadata group goes without hearing from the leader before it stands for election, from `100ms` to `2s` (ADR-0060). A dead leader is noticed within about three times this; at the cap a failover can take up to about 10s, during which operations may fail as unavailable. On a loaded or virtualised host whose leaders step down without cause, change it together with `raft-election-timeout` and `raft-leader-lease-timeout`, in one rolling restart, one node at a time, keeping every node's lease at most every node's heartbeat: one roll at most doubles or halves the heartbeat, with the lease half of it (`1s`/`1s`/`500ms` to `2s`/`2s`/`1s`). The same on every node |
+| `--raft-election-timeout` | `CACTUSFS_RAFT_ELECTION_TIMEOUT` | `1s` | how long a candidate for leader of the metadata group waits for votes, and how long a hand-over of the leadership may take; from `raft-heartbeat-timeout` to `2s` (ADR-0060). Changed with the heartbeat and the lease. The same on every node |
+| `--raft-leader-lease-timeout` | `CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT` | `500ms` | how long the leader of the metadata group keeps leading without hearing from a quorum before it steps down; from half of `raft-heartbeat-timeout`, and at least `50ms`, to the heartbeat (ADR-0060). Every node's lease must be at most the smallest heartbeat of any node, or two nodes may both run the leader's background work for a moment: in a rolling change the new lease is at most the old heartbeat when raising, and the old lease at most the new heartbeat when lowering. The same on every node |
 
 **TLS: certificates of the listeners and of the node**
 
@@ -1047,6 +1050,68 @@ is damaged is shown without keys and without a summary; when the policies or the
 records cannot be read, the list fails. How much a bucket holds stays a question of
 its own (`GET /api/v1/buckets/{bucket}/usage`), which the console asks row by row,
 four at a time.
+
+### Raft timing **(implemented, ADR-0060; PLAN Goal BT)**
+
+Three of Raft's timers are settings of every node, group `cluster`, scope `cluster`
+(`--raft-heartbeat-timeout`, `--raft-election-timeout`, `--raft-leader-lease-timeout`;
+`CACTUSFS_RAFT_HEARTBEAT_TIMEOUT`, `CACTUSFS_RAFT_ELECTION_TIMEOUT`,
+`CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT`). In hashicorp/raft v1.8.0:
+
+- the **heartbeat** T is a follower's failure detector: its timer fires after T to 2T and
+  re-arms while the leader was heard from within T, so a dead leader is noticed within
+  about 3T. An idle leader sends heartbeats every T/10 to T/5 and backs off up to T/2 after
+  a failed send;
+- the **election** E is how long a candidate waits for votes (E to 2E when votes split)
+  and the limit of a hand-over at shutdown;
+- the **leader lease** L is how long a leader keeps leading without hearing from a quorum
+  before it steps down.
+
+The defaults are today's and Raft's own - 1s, 1s, 500ms - written as literals in
+`raftmeta.DefaultTiming()`, which `TestDefaultTimingIsRaftsDefault` pins to them and to
+`raft.DefaultConfig()`, so that a Raft upgrade that moves its defaults fails a test. The
+commit timeout (10 ms in a cluster, 50 ms alone), snapshots, trailing logs and the wait
+for a leader (10 s) are not settings. A node refuses to start, naming every variable a
+rule involves, when T is outside 100ms to 2s, E outside T to 2s, or L outside max(50ms,
+T/2) to T (`validateRaftTiming`); a heartbeat raised alone is refused - above 1s for the
+election, above 1s too for the default lease of 500ms. `raftmeta.Open` checks the merged
+timing again before anything is opened (the relations and the 2s cap; the floors are the settings', so that
+tests may run faster), and `raft.ValidateConfig` stays a further net. Each field of
+`raftmeta.Timing` overrides only itself. The timing Raft runs with is logged once at its
+start (`"msg":"raft timing"`, heartbeat, election, lease and commit, from the
+`raft.Config` used). A failover takes up to 3T to notice the dead leader, plus an
+election round of E to 2E when the first candidate is refused (a voter that still knows a
+leader refuses votes) or votes split: 3T + 2E. The 2s cap keeps that at about 10s at
+most - the 10s an operation waits for a leader - so at the cap operations may fail as
+unavailable during a failover; with the defaults it is about 5s. The cap also keeps a
+single voter's first election (at most 4s) inside the 30s start limit and a hand-over at
+shutdown (at most 4s) inside compose's 40s grace.
+
+**Agreement across nodes.** Every node's lease must be at most the smallest heartbeat of
+any voter. The leader's background work - delivery to targets, replication and its
+resync, tests of targets, the usage counter, the scrubber, the lifecycle worker, the
+share and session sweepers - runs where `IsLeader` is true. A leader cut off from its
+quorum believes it leads until its own lease ends; its peers elect after their own
+heartbeat. A lease longer than a peer's heartbeat lets two nodes run that work for a
+moment (ADR-0060, question 189: what each worker does then). Commits and reads do not
+depend on these timers: a commit needs a majority and a read waits for a read index that
+a majority of voters confirms. A node cannot know its peers' values at start, so a
+difference is not refused: `GET /api/v1/settings` lists it among the mismatches, which
+the console shows as a warning that needs action.
+
+**Changing them** takes a rolling restart, one node at a time, in which each node is
+given its new heartbeat, election and lease together - the binary refuses a heartbeat
+without a lease of at least half of it, so the three cannot move one at a time. At every
+moment every node's lease must be at most every node's heartbeat: when raising, the new
+lease is at most the old heartbeat; when lowering, the old lease is at most the new
+heartbeat. With the lease half the heartbeat, one roll at most doubles or halves the
+heartbeat; a larger change takes several rolls. Raft's `ReloadConfig` is not used (it
+cannot change the lease). On a loaded or virtualised host whose leaders step down
+without cause (PLAN BJ.11), go from 1s/1s/500ms to heartbeat 2s, election 2s and lease
+1s in one roll. A longer heartbeat notices a dead
+leader later (up to about 3T); a longer lease keeps a cut-off leader taking proposals,
+which then fail, for longer. Compose passes the three variables through; the chart takes
+them in `extraEnv`.
 
 ### Usage and quotas **(implemented, ADR-0023, ADR-0024; PLAN 8A)**
 

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -377,6 +379,19 @@ func TestSettingsOfEveryNode(t *testing.T) {
 		// address: a connection there is refused at once, and no span
 		// leaves the node.
 		collectorShown = "http://127.0.0.1:9/v1/traces"
+		// The Raft timers every node is given (ADR-0060): heartbeat and
+		// election 1500ms, lease 1s - and oddNode, which does not vote, a
+		// longer lease that is still no longer than any node's heartbeat.
+		// That difference is a mismatch. A failover takes at most about
+		// three heartbeats and two elections, 4.5s + 3s = 7.5s, inside the
+		// wait for a leader.
+		heartbeat, election, lease, oddLease = "1500ms", "1500ms", "1s", "1500ms"
+		// timerShown is 1500ms as a node shows it: parsed, and written as a
+		// duration is typed.
+		timerShown = "1.5s"
+		// leaderWait is how long an operation waits for the metadata group
+		// to have a leader before it fails as unavailable.
+		leaderWait = 10 * time.Second
 	)
 	// A node refuses a collector whose URL carries a credential - userinfo,
 	// a query - before it starts (the unit tests hold that, and that such a
@@ -393,13 +408,19 @@ func TestSettingsOfEveryNode(t *testing.T) {
 	}
 	nodeEnv[debugNode]["CACTUSFS_LOG_LEVEL"] = "debug"
 	nodeEnv[oddNode]["CACTUSFS_GC_GRACE"] = oddGrace
+	nodeEnv[oddNode]["CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT"] = oddLease
 
 	// The CAs are the test's own, as in the test of certificate rotation, so
 	// that it can show node RPC a certificate: "cactusfs dev-init" keeps no
 	// CA key, as it should not.
 	pki := newRotationPKI(t)
 	c := clustertest.Start(t, clustertest.Options{
-		Env:     map[string]string{"CACTUSFS_OTLP_ENDPOINT": collector},
+		Env: map[string]string{
+			"CACTUSFS_OTLP_ENDPOINT":             collector,
+			"CACTUSFS_RAFT_HEARTBEAT_TIMEOUT":    heartbeat,
+			"CACTUSFS_RAFT_ELECTION_TIMEOUT":     election,
+			"CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT": lease,
+		},
 		NodeEnv: nodeEnv,
 		Prepare: func(c *clustertest.Cluster) { pki.install(t, c) },
 		// The test asks every node over node RPC what it would send another.
@@ -469,7 +490,7 @@ func TestSettingsOfEveryNode(t *testing.T) {
 		}
 
 		versions, counts, owners := map[string]bool{}, map[int]bool{}, map[string]string{}
-		wantMismatch := "gc-grace:"
+		wantMismatch, wantLease := "gc-grace:", "raft-leader-lease-timeout:"
 		for i, node := range view.Nodes {
 			id := nodes[i]
 			if node.NodeID != id {
@@ -486,7 +507,12 @@ func TestSettingsOfEveryNode(t *testing.T) {
 			if id == oddNode {
 				grace, graceSource = oddGrace, "environment"
 			}
+			nodeLease := lease
+			if id == oddNode {
+				nodeLease = timerShown
+			}
 			wantMismatch += " " + id + "=" + grace
+			wantLease += " " + id + "=" + nodeLease
 			if _, reasoned := members.Nodes[i]["reason"]; !node.Answered || reasoned {
 				t.Errorf("%s, through %s: answered: %t, reason %q; want an answer and no reason", id, asked, node.Answered, node.Reason)
 				continue
@@ -531,6 +557,10 @@ func TestSettingsOfEveryNode(t *testing.T) {
 				"meta-dir":     {kind: "path", source: "environment", set: true, value: clustertest.MetaDir(), valued: true},
 				"log-level":    logLevel,
 				"gc-grace":     {kind: "plain", source: graceSource, set: true, value: grace, valued: true},
+				// The Raft timers, as each node was given them.
+				"raft-heartbeat-timeout":    {kind: "plain", source: "environment", set: true, value: timerShown, valued: true},
+				"raft-election-timeout":     {kind: "plain", source: "environment", set: true, value: timerShown, valued: true},
+				"raft-leader-lease-timeout": {kind: "plain", source: "environment", set: true, value: nodeLease, valued: true},
 				// Of a URL: where, and nothing a credential travels in.
 				"otlp-endpoint": {kind: "url", source: "environment", set: true, value: collectorShown, valued: true},
 				// Of a secret, and of the file that holds one: that it is set.
@@ -605,12 +635,13 @@ func TestSettingsOfEveryNode(t *testing.T) {
 		if len(owners) != wantDrives {
 			t.Errorf("through %s the nodes that answered have %d drives between them, want %d", asked, len(owners), wantDrives)
 		}
-		// The nodes that answered differ in the one setting they should
-		// agree on, and each is listed with what it has. The log level is
-		// each node's own, and so is the collector: neither is a mismatch.
-		// Nothing is said of the node that is stopped.
-		if got := view.mismatches(); got != wantMismatch+"; " {
-			t.Errorf("the mismatches through %s = %q, want %q", asked, got, wantMismatch+"; ")
+		// The nodes that answered differ in the two settings they should
+		// agree on - the grace and the leader lease - and each is listed
+		// with what it has. The log level is each node's own, and so is the
+		// collector: neither is a mismatch. Nothing is said of the node that
+		// is stopped.
+		if want := wantMismatch + "; " + wantLease + "; "; view.mismatches() != want {
+			t.Errorf("the mismatches through %s = %q, want %q", asked, view.mismatches(), want)
 		}
 	}
 
@@ -756,6 +787,52 @@ func TestSettingsOfEveryNode(t *testing.T) {
 		check(id, view, body, "")
 	}
 
+	// With these timers the metadata group survives the loss of its leader
+	// (ADR-0060): the leader is killed - no hand-over - and a PutObject
+	// through the node that does not vote is served by a new leader within
+	// the wait for one. With a heartbeat of 1.5s a follower notices within
+	// about three heartbeats; a refused or split vote adds up to two
+	// elections.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	if _, err := c.S3(oddNode).CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("raft-timing")}); err != nil {
+		t.Fatalf("CreateBucket through %s: %v", oddNode, err)
+	}
+	if leader, _, err = settingsCluster(t, c, oddNode, root); err != nil {
+		t.Fatal(err)
+	}
+	killed := time.Now()
+	c.Kill(leader)
+	var putErr error
+	for time.Since(killed) < leaderWait {
+		if putErr = c.Put(ctx, oddNode, "raft-timing", "after-failover", []byte("served by the next leader")); putErr == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if took := time.Since(killed); putErr != nil || took > leaderWait {
+		t.Fatalf("with %s, the leader, killed: PutObject through %s after %s: %v; want it served within %s", leader, oddNode, took, putErr, leaderWait)
+	}
+	if next, _, err := settingsCluster(t, c, oddNode, root); err != nil || next == leader || next == "" {
+		t.Errorf("after %s was killed the leader is %q (%v); want another voter", leader, next, err)
+	}
+	if got, err := c.Get(ctx, oddNode, "raft-timing", "after-failover"); err != nil || string(got) != "served by the next leader" {
+		t.Errorf("the object written after the failover, read through %s: %q, %v", oddNode, got, err)
+	}
+	c.Restart(leader)
+	c.Eventually("every node to give its settings after the failover", 2*time.Minute, func() bool {
+		for _, id := range nodes {
+			if view, _, err := settingsRead(t, c, id, root); err != nil || !view.whole(len(nodes)) {
+				return false
+			}
+		}
+		return true
+	})
+	for _, id := range nodes {
+		view, body := read(id, root)
+		check(id, view, body, "")
+	}
+
 	// Still the one refusal: none of the readings since has added to it.
 	if denied, err := settingsDenials(t, c, "node3", root); err != nil || len(denied) != 1 {
 		t.Errorf("at the end the audit trail, through node3, holds %d refusals of the settings (%v), want the one", len(denied), err)
@@ -770,5 +847,19 @@ func TestSettingsOfEveryNode(t *testing.T) {
 			t.Errorf("the log of %s that was searched is not the node's: %d bytes without its start", id, len(log))
 		}
 		settingsScan(t, "the log of "+id, log, marked)
+		// Raft was started with the timers the node was given, and said
+		// so (durations in nanoseconds, as slog writes them).
+		wantLease := `"leader_lease_timeout":1000000000`
+		if id == oddNode {
+			wantLease = `"leader_lease_timeout":1500000000`
+		}
+		said := false
+		for line := range strings.SplitSeq(log, "\n") {
+			said = said || strings.Contains(line, `"msg":"raft timing"`) && strings.Contains(line, `"heartbeat_timeout":1500000000`) &&
+				strings.Contains(line, `"election_timeout":1500000000`) && strings.Contains(line, wantLease)
+		}
+		if !said {
+			t.Errorf("the log of %s has no line \"raft timing\" with the heartbeat and the election 1.5s and %s", id, wantLease)
+		}
 	}
 }

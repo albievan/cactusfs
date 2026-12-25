@@ -63,6 +63,12 @@ Usage of cactusfs server:
     	the largest object the console is sent to preview, in MiB, 1 to 256; of text, CSV and JSON the first MiB is sent whatever their size ($CACTUSFS_PREVIEW_MAX_SIZE) (default 32)
   -raft-addr address
     	listen address of the Raft transport ($CACTUSFS_RAFT_ADDR) (default ":9003")
+  -raft-election-timeout duration
+    	how long a candidate for metadata leader waits for votes, and the limit of a hand-over; from the heartbeat timeout to 2s ($CACTUSFS_RAFT_ELECTION_TIMEOUT) (default 1s)
+  -raft-heartbeat-timeout duration
+    	how long a follower goes without hearing from the metadata leader before it stands for election, from 100ms to 2s; change it with the election and the lease, alike on every node ($CACTUSFS_RAFT_HEARTBEAT_TIMEOUT) (default 1s)
+  -raft-leader-lease-timeout duration
+    	how long the metadata leader keeps leading without hearing from a quorum; from half the heartbeat timeout, and at least 50ms, to the heartbeat timeout ($CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT) (default 500ms)
   -region region
     	region name reported to S3 clients; default us-east-1 ($CACTUSFS_REGION)
   -replication-rate-mib int

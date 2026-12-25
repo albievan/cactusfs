@@ -7,6 +7,11 @@ Supersedes parts of [0003](0003-metadata.md) (the single voter on an in-memory
 transport) and of [0004](0004-erasure-and-topology.md) (a topology of one node's drives).
 Everything else in both stands.
 
+Amended by [0060](0060-configurable-raft-timing.md) (2026-12-25, PLAN Goal BT): Raft's
+heartbeat, election and leader lease timeouts, hashicorp/raft's defaults until then,
+are settings of every node (`CACTUSFS_RAFT_*`) whose defaults are those same values
+(1s, 1s, 500ms). The commit timeout below is unchanged and not a setting.
+
 ## Context
 
 Milestones 1 and 2 built a node that runs alone: a Raft group of one voter, drives that
@@ -55,7 +60,7 @@ its own bbolt database and reads it locally; nobody proxies reads.
   when the last node has been upgraded. Downgrading after that is not supported.
 
 Followers learn of a commit with the leader's next message; `CommitTimeout` is 10 ms in a
-cluster, so a read on a node that does not lead costs one round trip to the leader, one
+cluster (the other timers of Raft are settings since ADR-0060), so a read on a node that does not lead costs one round trip to the leader, one
 round of term confirmations and at most that wait.
 
 ### Node RPC

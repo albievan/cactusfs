@@ -110,6 +110,11 @@ x-environment: &environment
   CACTUSFS_LIFECYCLE_INTERVAL: ${CACTUSFS_LIFECYCLE_INTERVAL:-}
   CACTUSFS_GC_INTERVAL: ${CACTUSFS_GC_INTERVAL:-}
   CACTUSFS_GC_GRACE: ${CACTUSFS_GC_GRACE:-}
+  # The Raft timers of the metadata group (ADR-0060): the same on every node,
+  # since these four take them from one place.
+  CACTUSFS_RAFT_HEARTBEAT_TIMEOUT: ${CACTUSFS_RAFT_HEARTBEAT_TIMEOUT:-}
+  CACTUSFS_RAFT_ELECTION_TIMEOUT: ${CACTUSFS_RAFT_ELECTION_TIMEOUT:-}
+  CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT: ${CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT:-}
 
 services:
   # Runs once: writes the certificates and the shared key file into the config

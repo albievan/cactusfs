@@ -178,6 +178,7 @@ func TestParseServerConfig(t *testing.T) {
 			SessionLifetime: 30 * time.Minute, SessionUploadGrace: 90 * time.Second, SessionLockMax: 12 * time.Hour,
 			DeliveryTimeout: 30 * time.Second, NotificationAudit: "each", ReplicationWorkers: 4, PreviewMaxSizeMiB: 32,
 			Roles: cluster.AllRoles(), RPCAddr: ":9002", RaftAddr: ":9003",
+			RaftHeartbeatTimeout: time.Second, RaftElectionTimeout: time.Second, RaftLeaderLeaseTimeout: 500 * time.Millisecond,
 			UpdateCheckInterval: 24 * time.Hour, UpdateChannel: "stable", UpgradeMode: "off",
 			ClientIPHeader: "x-forwarded-for",
 			secrets:        secrets{kmsPassphrase: "unit test passphrase"},

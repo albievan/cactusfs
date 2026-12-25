@@ -79,6 +79,9 @@ const (
 	envRaftAddr        = "CACTUSFS_RAFT_ADDR"
 	envAdvertiseRPC    = "CACTUSFS_ADVERTISE_RPC"
 	envAdvertiseRaft   = "CACTUSFS_ADVERTISE_RAFT"
+	envRaftHeartbeat   = "CACTUSFS_RAFT_HEARTBEAT_TIMEOUT"
+	envRaftElection    = "CACTUSFS_RAFT_ELECTION_TIMEOUT"
+	envRaftLease       = "CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT"
 	envNodeTLSCert     = "CACTUSFS_NODE_TLS_CERT"
 	envNodeTLSKey      = "CACTUSFS_NODE_TLS_KEY"
 	envNodeTLSCA       = "CACTUSFS_NODE_TLS_CA"
@@ -355,6 +358,15 @@ type serverConfig struct {
 	NodeTLSCA   string
 	// Labels say where the node is, for placement.
 	Labels cluster.Labels
+	// RaftHeartbeatTimeout, RaftElectionTimeout and RaftLeaderLeaseTimeout
+	// are the Raft timers of the metadata group (ADR-0060): how long a
+	// follower waits to hear from the leader, how long a candidate waits
+	// for votes, and how long a leader leads without hearing from a
+	// quorum. Zero, in a configuration that was not parsed, is raftmeta's
+	// default.
+	RaftHeartbeatTimeout   time.Duration
+	RaftElectionTimeout    time.Duration
+	RaftLeaderLeaseTimeout time.Duration
 	// secrets come from the environment and are never logged or printed.
 	secrets secrets
 	// sources says where the value of each setting came from. It has no
@@ -375,8 +387,9 @@ type serverConfig struct {
 	// passwordParams overrides the cost of console password hashes. It has
 	// no flag: tests lower it, production keeps the default.
 	passwordParams passwords.Params
-	// raftTiming overrides Raft's timeouts. It has no flag: tests shorten
-	// the timeouts, production keeps Raft's defaults.
+	// raftTiming overrides Raft's timeouts, each field that is not zero on
+	// its own, over the settings above (metaTiming). It has no flag: tests
+	// shorten the timeouts below what an operator may set.
 	raftTiming raftmeta.Timing
 }
 
@@ -605,6 +618,53 @@ func (c *serverConfig) validateDelivery() error {
 	return nil
 }
 
+// validateRaftTiming rejects Raft timers out of the bounds of ADR-0060 item
+// 3, naming every variable a rule involves: the heartbeat from 100 ms to
+// 2 s; the election from the heartbeat to 2 s; the leader lease from half the
+// heartbeat, and at least 50 ms, to the heartbeat. A heartbeat raised on its
+// own above the election is refused until the election is raised with it.
+func (c *serverConfig) validateRaftTiming() error {
+	heartbeat := fmt.Sprintf("raft-heartbeat-timeout (%s) %s", envRaftHeartbeat, durationText(c.RaftHeartbeatTimeout))
+	election := fmt.Sprintf("raft-election-timeout (%s) %s", envRaftElection, durationText(c.RaftElectionTimeout))
+	lease := fmt.Sprintf("raft-leader-lease-timeout (%s) %s", envRaftLease, durationText(c.RaftLeaderLeaseTimeout))
+	floor := max(raftmeta.MinLeaderLease, c.RaftHeartbeatTimeout/2)
+	switch {
+	case c.RaftHeartbeatTimeout < raftmeta.MinHeartbeat || c.RaftHeartbeatTimeout > raftmeta.MaxTiming:
+		return fmt.Errorf("%s: must be between %s and %s", heartbeat,
+			durationText(raftmeta.MinHeartbeat), durationText(raftmeta.MaxTiming))
+	case c.RaftElectionTimeout > raftmeta.MaxTiming:
+		return fmt.Errorf("%s: must be at most %s", election, durationText(raftmeta.MaxTiming))
+	case c.RaftElectionTimeout < c.RaftHeartbeatTimeout:
+		return fmt.Errorf("%s is shorter than %s: the election must be at least the heartbeat; raise %s with %s",
+			election, heartbeat, envRaftElection, envRaftHeartbeat)
+	case c.RaftLeaderLeaseTimeout > c.RaftHeartbeatTimeout:
+		return fmt.Errorf("%s is longer than %s: the lease must be at most the heartbeat; lower %s or raise %s",
+			lease, heartbeat, envRaftLease, envRaftHeartbeat)
+	case c.RaftLeaderLeaseTimeout < floor:
+		return fmt.Errorf("%s is shorter than %s, half of %s and at least %s: a leader would step down while it is healthy; raise %s",
+			lease, durationText(floor), heartbeat, durationText(raftmeta.MinLeaderLease), envRaftLease)
+	}
+	return nil
+}
+
+// metaTiming is the timing the metadata store is opened with: the settings,
+// with each field of raftTiming that is not zero over its setting, and
+// raftTiming's commit timeout, leader wait and trailing logs. A field that is
+// zero in both keeps raftmeta's default.
+func (c *serverConfig) metaTiming() raftmeta.Timing {
+	t := c.raftTiming
+	if t.Heartbeat == 0 {
+		t.Heartbeat = c.RaftHeartbeatTimeout
+	}
+	if t.Election == 0 {
+		t.Election = c.RaftElectionTimeout
+	}
+	if t.LeaderLease == 0 {
+		t.LeaderLease = c.RaftLeaderLeaseTimeout
+	}
+	return t
+}
+
 // validate rejects configurations that would break a data-security rule and
 // fills in the settings that derive from others.
 func (c *serverConfig) validate() error {
@@ -634,6 +694,9 @@ func (c *serverConfig) validate() error {
 		return fmt.Errorf("preview-max-size %d: must be between %d and %d (MiB)", c.PreviewMaxSizeMiB, minPreviewMaxSizeMiB, maxPreviewMaxSizeMiB)
 	}
 	if err := c.validateDelivery(); err != nil {
+		return err
+	}
+	if err := c.validateRaftTiming(); err != nil {
 		return err
 	}
 	if err := c.validateUpdates(buildinfo.Packaging()); err != nil {

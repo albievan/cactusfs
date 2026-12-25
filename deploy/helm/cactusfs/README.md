@@ -168,6 +168,32 @@ the words of the refusal.
 Every setting of a node that the chart does not set is listed in the README of the
 repository ("Settings"); `extraEnv` passes one.
 
+**The Raft timers** of the metadata group
+([ADR-0060](../../../docs/adr/0060-configurable-raft-timing.md)) are such settings:
+`CACTUSFS_RAFT_HEARTBEAT_TIMEOUT` (default `1s`, from `100ms` to `2s`),
+`CACTUSFS_RAFT_ELECTION_TIMEOUT` (default `1s`, from the heartbeat to `2s`) and
+`CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT` (default `500ms`, from half the heartbeat, at least
+`50ms`, to the heartbeat). A node out of those bounds does not start, and says which
+variables. On a loaded or virtualised cluster whose leaders step down without cause,
+change the three together, in one `helm upgrade`:
+
+```yaml
+extraEnv:
+  - {name: CACTUSFS_RAFT_HEARTBEAT_TIMEOUT, value: "2s"}
+  - {name: CACTUSFS_RAFT_ELECTION_TIMEOUT, value: "2s"}
+  - {name: CACTUSFS_RAFT_LEADER_LEASE_TIMEOUT, value: "1s"}
+```
+
+The StatefulSet moves one pod at a time, and every node's lease must stay at most every
+node's heartbeat at every moment: when raising, the new lease is at most the old
+heartbeat; when lowering, the old lease is at most the new heartbeat. With the lease half
+the heartbeat, one upgrade at most doubles or halves the heartbeat (1s/1s/500ms to
+2s/2s/1s is one); a larger change takes several, each after the previous rollout has
+finished. Setting the heartbeat alone is refused. At the cap of 2s a failover can take up
+to about 10s, during which operations may fail as unavailable. Every node is given the
+same values; the console's Settings screen lists a node that differs among the
+mismatches.
+
 ## Who may reach it
 
 S3 is reachable from the LAN by default
