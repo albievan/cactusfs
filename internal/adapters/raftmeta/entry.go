@@ -462,6 +462,10 @@ type versionRecord struct {
 	// ADR-0044), never in the state: the put is made only if its key holds
 	// no live object when the entry is applied.
 	IfAbsent bool `json:"if_absent,omitempty"`
+	// Fence is set only in an entry that puts a version (schema 19,
+	// ADR-0058), never in the state: the put is made only while the
+	// restore it names is held by its node at its epoch.
+	Fence *fenceRecord `json:"restore_fence,omitempty"`
 
 	ContentType        string            `json:"content_type,omitempty"`
 	ContentEncoding    string            `json:"content_encoding,omitempty"`
@@ -850,7 +854,8 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// the tenth would put without it. (The kind of configuration and
 		// the cursor of schema 11 are refused where they are applied, as
 		// that binary refuses a kind and a target it does not know.)
-		ok = ok && e.PutObject != nil && (!e.PutObject.IfAbsent || data[0] >= entrySchema11)
+		ok = ok && e.PutObject != nil && (!e.PutObject.IfAbsent || data[0] >= entrySchema11) &&
+			(e.PutObject.Fence == nil || data[0] >= entrySchema19)
 	case cmdDeleteObject:
 		ok = ok && e.DeleteObject != nil
 	case cmdSetRoot:
@@ -929,8 +934,8 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// (ADR-0053): a binary of the sixteenth would replace them.
 		ok = ok && e.EmailShare != nil && data[0] >= entrySchema16 && shareCmdFits(e.Type, *e.EmailShare) &&
 			(!e.EmailShare.IfNone || e.Type == cmdPutSharingSettings && data[0] >= entrySchema17)
-	case cmdPutBackupDest, cmdDeleteBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
-		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup,
+	case cmdPutBackupDest, cmdDeleteBackupDest, cmdSweepBackupDest, cmdUnsweepBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
+		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup, cmdClearedTombstones,
 		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion:
 		ok = ok && e.Backup != nil && data[0] >= entrySchema19 && backupCmdFits(e.Type, *e.Backup)
 	default:
@@ -998,6 +1003,7 @@ func versionToRecord(v object.Version) *versionRecord {
 		CreatedBy:          v.CreatedBy,
 		Replica:            replicaToRecord(v.Replica),
 		IfAbsent:           v.IfAbsent,
+		Fence:              fenceToRecord(v.Fence),
 		ContentType:        v.ContentType,
 		ContentEncoding:    v.ContentEncoding,
 		ContentDisposition: v.ContentDisposition,

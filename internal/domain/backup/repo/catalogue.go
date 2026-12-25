@@ -574,9 +574,9 @@ func (k Keys) ListID(plaintext []byte) ID {
 	return mac(k.index[:], []byte("list"), plaintext)
 }
 
-// SealPage seals a page, and returns its sealed bytes and how a manifest
+// sealPage seals a page, and returns its sealed bytes and how a manifest
 // names it.
-func (k Keys) SealPage(p Page, entropy io.Reader) ([]byte, PageRef, error) {
+func (k Keys) sealPage(p Page, entropy io.Reader) ([]byte, PageRef, error) {
 	if !sameID(k.PageID(p.Plaintext), p.ID) {
 		return nil, PageRef{}, invalid("a page that is not its ID's")
 	}
@@ -610,9 +610,9 @@ func (k Keys) OpenPage(ref PageRef, sealed []byte) ([]Entry, error) {
 	return entries, nil
 }
 
-// SealChunkList encodes and seals a chunk list, and returns its sealed
+// sealChunkList encodes and seals a chunk list, and returns its sealed
 // bytes and its Ref.
-func (k Keys) SealChunkList(refs []Ref, entropy io.Reader) ([]byte, Ref, error) {
+func (k Keys) sealChunkList(refs []Ref, entropy io.Reader) ([]byte, Ref, error) {
 	plaintext, err := EncodeChunkList(refs)
 	if err != nil {
 		return nil, Ref{}, err

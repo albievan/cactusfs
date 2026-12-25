@@ -13,6 +13,8 @@ Usage of cactusfs server:
     	write every audit record to standard output as a JSON line with "stream":"audit" ($CACTUSFS_AUDIT_EXPORT)
   -background-workers int
     	the most workers this node gives background work - bulk deletions - while it serves nothing else; each upload in flight takes 4 of them and each download 2, down to one per activity; 0: four for each processor ($CACTUSFS_BACKGROUND_WORKERS)
+  -backup-dir name=/path
+    	a directory a filesystem backup destination may name, as name=/path; repeat the flag or separate them with commas ($CACTUSFS_BACKUP_DIR)
   -client-ip-header header
     	the header a trusted proxy names the client in: x-forwarded-for or cf-connecting-ip; read only from --trusted-proxies ($CACTUSFS_CLIENT_IP_HEADER) (default "x-forwarded-for")
   -data directory

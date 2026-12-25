@@ -148,23 +148,26 @@ func mustStart(t *testing.T, r backup.Run) backup.Run {
 
 func TestPreviousManifest(t *testing.T) {
 	t.Parallel()
-	done := func(n int, repoID string, cut time.Time, state backup.RunState) backup.Run {
+	// done is a run of index cut, at time at.
+	done := func(n int, repoID string, cut uint64, at time.Time, state backup.RunState) backup.Run {
 		r := run(n)
-		r.DataRepo, r.State, r.CutTime, r.Manifest = repoID, state, cut, hash(n)
+		r.DataRepo, r.State, r.Cut, r.CutTime, r.Manifest = repoID, state, cut, at, hash(n)
 		return r
 	}
 	repoA, repoB := strings.Repeat("aa", 16), strings.Repeat("bb", 16)
 	stored := []backup.Run{
-		done(1, repoA, now, backup.RunSucceeded),
-		done(2, repoA, now.Add(time.Hour), backup.RunSucceeded),
-		done(3, repoA, now.Add(2*time.Hour), backup.RunFailed),
-		done(4, repoB, now.Add(3*time.Hour), backup.RunSucceeded),
-		done(5, repoA, now.Add(time.Hour), backup.RunSucceeded),
+		done(1, repoA, 10, now, backup.RunSucceeded),
+		done(2, repoA, 20, now.Add(time.Hour), backup.RunSucceeded),
+		done(3, repoA, 40, now.Add(2*time.Hour), backup.RunFailed),
+		done(4, repoB, 50, now.Add(3*time.Hour), backup.RunSucceeded),
+		// Cut later than 2 at the same time - after a change of leader -
+		// with an ID that sorts before it: the index decides.
+		done(0, repoA, 30, now.Add(time.Hour), backup.RunSucceeded),
 	}
 	tests := []struct {
 		name, repo, want string
 	}{
-		{"the newest success of the repository, by ID at one cut", repoA, hash(5)},
+		{"the newest success of the repository, by the index of its cut", repoA, hash(0)},
 		{"another repository", repoB, hash(4)},
 		{"a repository without a backup", strings.Repeat("cc", 16), ""},
 		{"no repository", "", ""},
@@ -174,6 +177,29 @@ func TestPreviousManifest(t *testing.T) {
 			t.Parallel()
 			if got := backup.PreviousManifest(stored, tt.repo); got != tt.want {
 				t.Errorf("PreviousManifest = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCompareChain: by the cut's index first, whatever the IDs, and by ID
+// within one cut.
+func TestCompareChain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		a, b backup.Run
+		want int
+	}{
+		{"an earlier cut, a higher ID", backup.Run{ID: "9", Cut: 1}, backup.Run{ID: "1", Cut: 2}, -1},
+		{"a later cut, a lower ID", backup.Run{ID: "1", Cut: 3}, backup.Run{ID: "9", Cut: 2}, 1},
+		{"one cut, by ID", backup.Run{ID: "1", Cut: 2}, backup.Run{ID: "2", Cut: 2}, -1},
+		{"the same", backup.Run{ID: "1", Cut: 2}, backup.Run{ID: "1", Cut: 2}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := backup.CompareChain(tc.a, tc.b); got != tc.want {
+				t.Errorf("CompareChain = %d, want %d", got, tc.want)
 			}
 		})
 	}

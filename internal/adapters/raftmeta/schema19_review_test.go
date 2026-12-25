@@ -1,7 +1,9 @@
 package raftmeta
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -337,5 +339,63 @@ func TestACancelDuringASlowCopyDoesNotWait(t *testing.T) {
 	}
 	if _, err := s.OpenBackupCut(ctx, r.ID); !errors.Is(err, domain.ErrEntityNotFound) {
 		t.Errorf("OpenBackupCut of a dropped copy = %v", err)
+	}
+}
+
+// TestARestoredSnapshotDropsTheCopiesOfCuts (re-review minor 1): the copies
+// of cuts are of the state a snapshot replaces; none outlives its install.
+func TestARestoredSnapshotDropsTheCopiesOfCuts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	snap, err := s.fsm.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &memorySink{}
+	if err := snap.Persist(sink); err != nil {
+		t.Fatal(err)
+	}
+	snap.Release()
+	for _, d := range []backup.Destination{
+		porttest.SampleDestination("data", "vault-a", backup.PurposeData, 1),
+		porttest.SampleDestination("config", "vault-b", backup.PurposeConfig, 2),
+	} {
+		if _, err := s.PutBackupDestination(ctx, d, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.PutBackupPlan(ctx, backup.Plan{Name: "nightly", DataDestination: "data", ConfigDestination: "config"}, audit.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.StartBackup(ctx, porttest.SampleRun(1, "nightly"), "", audit.Record{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.fsm.copies.wait(ctx, r.ID); err != nil {
+		t.Fatalf("wait = %v", err)
+	}
+	cut, err := s.OpenBackupCut(ctx, r.ID)
+	if err != nil {
+		t.Fatalf("OpenBackupCut before the restore = %v", err)
+	}
+	if err := cut.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.fsm.Restore(io.NopCloser(bytes.NewReader(sink.Bytes()))); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), cutPrefix) {
+			t.Errorf("left behind: %s", e.Name())
+		}
+	}
+	if _, err := s.OpenBackupCut(ctx, r.ID); !errors.Is(err, domain.ErrEntityNotFound) {
+		t.Errorf("OpenBackupCut after the restore = %v, want ErrEntityNotFound", err)
 	}
 }

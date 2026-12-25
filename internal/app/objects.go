@@ -992,11 +992,24 @@ func (s *ObjectService) open(ctx context.Context, version object.Version, in Get
 // byte the body yields is authenticated, and the first segment is before it
 // is returned. The caller has authorized the read and closes the body.
 func (s *ObjectService) openSpan(ctx context.Context, version object.Version, span object.Range, customerKey []byte) (io.ReadCloser, error) {
+	return s.openSpanFrom(ctx, version, span, customerKey, s.index.ObjectParts)
+}
+
+// openHeld opens the whole stored data of a version a backup's cut names,
+// whose data the backup's hold keeps: the version's record and its parts'
+// are the cut's, as the version may have been removed since (PLAN BQ.15).
+// It is read without a customer's key; the caller closes the body.
+func (s *ObjectService) openHeld(ctx context.Context, version object.Version, parts partsSource) (io.ReadCloser, error) {
+	return s.openSpanFrom(ctx, version, object.Range{Offset: 0, Length: version.Size}, nil, parts)
+}
+
+// openSpanFrom is openSpan with the part records read from parts.
+func (s *ObjectService) openSpanFrom(ctx context.Context, version object.Version, span object.Range, customerKey []byte, parts partsSource) (io.ReadCloser, error) {
 	if err := admitKey(version.Encryption, customerKey); err != nil {
 		return nil, err
 	}
 	if version.Multipart() {
-		return s.openParts(ctx, version, span, customerKey)
+		return s.openParts(ctx, version, span, customerKey, parts)
 	}
 
 	stream, err := s.openVersionKeys(ctx, version, customerKey)

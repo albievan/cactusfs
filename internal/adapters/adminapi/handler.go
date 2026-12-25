@@ -164,6 +164,16 @@ const patternTestTransformationRules = "POST " + BasePath + "/buckets/{bucket}/t
 // each time it is asked, and is never answered from a kept answer.
 const patternTestTarget = "POST " + BasePath + "/targets/{name}/test"
 
+// patternTestBackupDestination is the test of a backup destination
+// (ADR-0058): it probes the destination each time it is asked, and is never
+// answered from a kept answer.
+const patternTestBackupDestination = "POST " + BasePath + "/backup/destinations/{name}/test"
+
+// patternPutBackupDestination is the definition of a backup destination,
+// whose answer carries the recovery key of a repository it made: the answer
+// kept for a repeat is kept without it (keptAnswer).
+const patternPutBackupDestination = "PUT " + BasePath + "/backup/destinations/{name}"
+
 // keyIgnored are the operations that take Idempotency-Key and do nothing
 // with it, as signing in does: unlocking a session, starting an upgrade and
 // sending a file by email, whose bodies hold a password (patternUnlock,
@@ -174,12 +184,13 @@ const patternTestTarget = "POST " + BasePath + "/targets/{name}/test"
 // does that of the rules of every version or of a draft (ADR-0049), nor the
 // count of what is under prefixes of a bucket (PLAN BC.2), and the test of
 // a target, which is to send its message again whenever it is asked
-// (ADR-0056). Each is carried out again whatever key it comes with, and nothing of it is
-// reserved.
+// (ADR-0056), nor that of a backup destination (ADR-0058). Each is carried
+// out again whatever key it comes with, and nothing of it is reserved.
 func keyIgnored(pattern string) bool {
 	switch pattern {
 	case patternUnlock, patternUpgrade, patternSendEmailShare, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy,
-		patternTestTransformations, patternTestTransformationRules, patternCountUnderPrefixes, patternTestTarget:
+		patternTestTransformations, patternTestTransformationRules, patternCountUnderPrefixes, patternTestTarget,
+		patternTestBackupDestination:
 		return true
 	}
 	return false
@@ -294,11 +305,22 @@ type Config struct {
 	// Transforms reads and changes the name transformations of buckets
 	// (ADR-0044). It may be nil on a node that was not given the use case:
 	// its operations then answer 501. Run now is Activities'.
-	Transforms  *app.TransformService
-	Idempotency *app.IdempotencyService
-	Identities  Identities
-	Clock       ports.Clock
-	Logger      *slog.Logger
+	Transforms *app.TransformService
+	// Backups and restores (ADR-0058): where backups go, their plans,
+	// their runs - started, cancelled, listed - their deletion, their
+	// verification, what they hold, and restores. Each may be nil on a node
+	// that was not given the use case: its operations then answer 501.
+	BackupDestinations *app.BackupDestinationService
+	BackupPlans        *app.BackupPlanService
+	Backups            *app.BackupScheduler
+	BackupPruner       *app.BackupPruner
+	BackupVerifier     *app.BackupVerifier
+	BackupBrowser      *app.BackupBrowser
+	Restores           *app.RestoreService
+	Idempotency        *app.IdempotencyService
+	Identities         Identities
+	Clock              ports.Clock
+	Logger             *slog.Logger
 	// SpecYAML and SpecJSON are the contract, served as it is.
 	SpecYAML []byte
 	SpecJSON []byte
@@ -800,8 +822,10 @@ func (h *Handler) idempotent(w http.ResponseWriter, r *http.Request, info *reque
 		// key - is to be stored, not told "incomplete" for a day.
 		err = h.cfg.Idempotency.Abandon(done, reservation)
 	} else {
+		// What is kept is what may be given again: never a recovery key.
 		err = h.cfg.Idempotency.Complete(done, reservation, app.IdempotentAnswer{
-			Status: recorder.status, ContentType: recorder.Header().Get("Content-Type"), Body: recorder.body.Bytes(),
+			Status: recorder.status, ContentType: recorder.Header().Get("Content-Type"),
+			Body: keptAnswer(r.Pattern, recorder.status, recorder.body.Bytes()),
 		})
 	}
 	if err != nil {

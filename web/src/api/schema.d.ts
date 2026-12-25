@@ -3148,7 +3148,7 @@ export interface paths {
          * @description Reads the backup back in the background and checks it: `quick` reads its manifest and checks that every
          *     chunk it names is there; `full` reads and decrypts every chunk too. The outcome is recorded on the
          *     backup (`verified_at`, `verified_mode`, `verify_class`) and published as `cactusfs.backup.verified.v1`.
-         *     409 when the backup did not succeed.
+         *     409 when the backup did not succeed; 429 while a node already verifies four backups in the background.
          */
         post: operations["verifyBackup"];
         delete?: never;
@@ -4851,27 +4851,34 @@ export interface components {
         };
         BackupContents: {
             /** @description Without `bucket`, the buckets the backup holds; otherwise empty. */
-            buckets: {
-                name: string;
-                /** Format: int64 */
-                versions: number;
-                /** Format: int64 */
-                bytes: number;
-            }[];
+            buckets: components["schemas"]["BackupContentsBucket"][];
             /** @description With `bucket`, a page of its versions. */
-            versions: {
-                key: string;
-                version_id: string;
-                latest: boolean;
-                delete_marker: boolean;
-                /** Format: int64 */
-                size?: number;
-                etag?: string;
-                /** Format: date-time */
-                modified_at: string;
-            }[];
+            versions: components["schemas"]["BackupContentsVersion"][];
             /** @description Where the next page begins, as `after`; absent on the last page. */
             next?: string;
+        };
+        /** @description A bucket a backup holds, with the versions and delete markers it holds of it and their bytes. */
+        BackupContentsBucket: {
+            name: string;
+            /** Format: int64 */
+            versions: number;
+            /** Format: int64 */
+            bytes: number;
+        };
+        /** @description A version a backup holds, as S3 lists it - never its data, its key material or its user metadata. */
+        BackupContentsVersion: {
+            key: string;
+            version_id: string;
+            latest: boolean;
+            delete_marker: boolean;
+            /**
+             * Format: int64
+             * @description Absent for a delete marker.
+             */
+            size?: number;
+            etag?: string;
+            /** Format: date-time */
+            modified_at: string;
         };
         RestoreSelection: {
             /** @description A bucket the backup holds. */
@@ -4925,6 +4932,13 @@ export interface components {
             failed?: number;
             /** Format: int64 */
             entities?: number;
+            /**
+             * Format: int64
+             * @description Keys the initiator may not restore, as their rights on each key say - to read it where it was, to write
+             *     it where it goes, with its lock and tags when they are kept. They are not written; the restore ends
+             *     `partial`.
+             */
+            denied?: number;
         };
         Restore: {
             id: components["schemas"]["BackupIDValue"];
@@ -4949,14 +4963,58 @@ export interface components {
         RestoreDryRun: {
             backup: components["schemas"]["BackupIDValue"];
             stats: components["schemas"]["RestoreStats"];
-            /** @description Kind `config`. Every change the restore would make. */
+            /**
+             * @description Kind `config`. Every entity of the sections and buckets asked for, and what the restore would do
+             *     with it: `create` it; leave it as it is because the deployment has one of that name (`exists` - a
+             *     configuration restore only creates, so it never changes or removes anything, the caller's own access
+             *     and the default `admin` included); or hold it back (`held_back`), with the reason in `reason`.
+             */
             changes: {
                 /** @enum {string} */
                 section: "buckets" | "iam" | "targets" | "settings";
+                /** @description The entity, as `user/<name>`, `group/<name>`, `role/<name>`, `policy/<name>`, `key/<access key ID>`, `target/<name>` or `bucket/<name>`. */
                 entity: string;
-                /** @enum {string} */
-                action: "create" | "update" | "keep";
+                /** @description More actions may be added; a client shows one it does not know as it is. */
+                action: string;
+                /**
+                 * @description Why an entity is held back, or what was changed in one created: `secret_not_kept` (an API key,
+                 *     or a target that needs a secret: secrets are not in a backup - issue a new key, set the target
+                 *     again); `rules_disabled_notifications_held_back` (a bucket comes back with its lifecycle,
+                 *     transformation and replication rules disabled and without its notification configuration);
+                 *     `rules_disabled_replication_held_back` (as that, and without its replication configuration too:
+                 *     its target is neither in the deployment nor restored with it); `default_admin` (the default console user of ADR-0014 is never made again once deleted);
+                 *     `default_password` (a user whose password is the default one comes back without a password);
+                 *     `bounded_sign_in` (an API key with a policy of its own restores no user with a password or an
+                 *     email address); `invalid` (the use case that makes such an entity would refuse it);
+                 *     `sub_bucket_scope` (a target scoped to a sub-bucket); `no_store`; `unknown_section`. More may be
+                 *     added; a client shows one it does not know as it is.
+                 */
+                reason?: string;
             }[];
+            /**
+             * @description Kind `data`. What each selection holds and would do, as `stats` counts them all; `denied` counts what
+             *     the caller may not read where it was or write where it goes, which is not written.
+             */
+            selections?: components["schemas"]["RestoreSelectionReport"][];
+        };
+        RestoreSelectionReport: {
+            bucket: string;
+            target: string;
+            target_exists: boolean;
+            /** @description The target is not there; the restore creates it, keeping versions, with Object Lock when the bucket backed up had it. */
+            creates_target: boolean;
+            /** Format: int64 */
+            versions: number;
+            /** Format: int64 */
+            delete_markers: number;
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            conflicts: number;
+            /** Format: int64 */
+            skipped: number;
+            /** Format: int64 */
+            denied: number;
         };
         /** @description The name of a target. Lower-case letters, digits and hyphens; it is part of the ARNs the S3 API uses. */
         TargetNameValue: string;
@@ -6414,8 +6472,11 @@ export interface components {
              *     before each object. Of the last, `deleted` counts the objects dealt with. `transform` is the leader's
              *     copying of a bucket's new objects by its name transformations, and `transform-run` a run of them over
              *     the objects there are (`startBucketTransformationRun`); of these, `deleted` counts the objects dealt
-             *     with and `refusals` those not copied, by the reasons of `TransformSkip`. More kinds may be added; a
-             *     client shows one it does not know as it is.
+             *     with and `refusals` those not copied, by the reasons of `TransformSkip`. `backup` and `restore` are a
+             *     backup run and a restore this node holds (ADR-0058): `deleted` counts the versions dealt with and
+             *     `bytes` what was read; they are stopped, and seen whole, by `cancelBackup` and `cancelRestore` - stopping
+             *     one here stops this node's part, and another node goes on from its checkpoint. More kinds may be
+             *     added; a client shows one it does not know as it is.
              */
             kind: string;
             /** @description The bucket it works in; empty for a pass over every bucket. */
@@ -12191,6 +12252,20 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            /**
+             * @description The node verifies four backups in the background already (`code` is `TooManyRequests`). Nothing was
+             *     started; the same request can be sent again once one is done.
+             */
+            429: {
+                headers: {
+                    /** @description After how many seconds to send the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             default: components["responses"]["Problem"];

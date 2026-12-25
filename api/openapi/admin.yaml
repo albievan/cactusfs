@@ -5729,7 +5729,7 @@ paths:
         Reads the backup back in the background and checks it: `quick` reads its manifest and checks that every
         chunk it names is there; `full` reads and decrypts every chunk too. The outcome is recorded on the
         backup (`verified_at`, `verified_mode`, `verify_class`) and published as `cactusfs.backup.verified.v1`.
-        409 when the backup did not succeed.
+        409 when the backup did not succeed; 429 while a node already verifies four backups in the background.
       x-cactusfs-action: admin:VerifyBackup
       parameters:
         - $ref: '#/components/parameters/BackupID'
@@ -5748,6 +5748,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupRun'
+        '429':
+          description: |
+            The node verifies four backups in the background already (`code` is `TooManyRequests`). Nothing was
+            started; the same request can be sent again once one is done.
+          headers:
+            Retry-After:
+              description: After how many seconds to send the request again.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
   /backups/{id}/contents:
@@ -8458,43 +8472,50 @@ components:
           type: array
           description: Without `bucket`, the buckets the backup holds; otherwise empty.
           items:
-            type: object
-            required: [name, versions, bytes]
-            properties:
-              name:
-                type: string
-              versions:
-                type: integer
-                format: int64
-              bytes:
-                type: integer
-                format: int64
+            $ref: '#/components/schemas/BackupContentsBucket'
         versions:
           type: array
           description: With `bucket`, a page of its versions.
           items:
-            type: object
-            required: [key, version_id, latest, delete_marker, modified_at]
-            properties:
-              key:
-                type: string
-              version_id:
-                type: string
-              latest:
-                type: boolean
-              delete_marker:
-                type: boolean
-              size:
-                type: integer
-                format: int64
-              etag:
-                type: string
-              modified_at:
-                type: string
-                format: date-time
+            $ref: '#/components/schemas/BackupContentsVersion'
         next:
           type: string
           description: Where the next page begins, as `after`; absent on the last page.
+    BackupContentsBucket:
+      type: object
+      description: A bucket a backup holds, with the versions and delete markers it holds of it and their bytes.
+      required: [name, versions, bytes]
+      properties:
+        name:
+          type: string
+        versions:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+    BackupContentsVersion:
+      type: object
+      description: A version a backup holds, as S3 lists it - never its data, its key material or its user metadata.
+      required: [key, version_id, latest, delete_marker, modified_at]
+      properties:
+        key:
+          type: string
+        version_id:
+          type: string
+        latest:
+          type: boolean
+        delete_marker:
+          type: boolean
+        size:
+          type: integer
+          format: int64
+          description: Absent for a delete marker.
+        etag:
+          type: string
+        modified_at:
+          type: string
+          format: date-time
     RestoreSelection:
       type: object
       required: [bucket]
@@ -8584,6 +8605,13 @@ components:
         entities:
           type: integer
           format: int64
+        denied:
+          type: integer
+          format: int64
+          description: |
+            Keys the initiator may not restore, as their rights on each key say - to read it where it was, to write
+            it where it goes, with its lock and tags when they are kept. They are not written; the restore ends
+            `partial`.
     Restore:
       type: object
       required: [id, backup, request, initiator, state, stats, cancel_requested, created_at]
@@ -8626,7 +8654,11 @@ components:
           $ref: '#/components/schemas/RestoreStats'
         changes:
           type: array
-          description: Kind `config`. Every change the restore would make.
+          description: |
+            Kind `config`. Every entity of the sections and buckets asked for, and what the restore would do
+            with it: `create` it; leave it as it is because the deployment has one of that name (`exists` - a
+            configuration restore only creates, so it never changes or removes anything, the caller's own access
+            and the default `admin` included); or hold it back (`held_back`), with the reason in `reason`.
           items:
             type: object
             required: [section, entity, action]
@@ -8636,9 +8668,65 @@ components:
                 enum: [buckets, iam, targets, settings]
               entity:
                 type: string
+                description: The entity, as `user/<name>`, `group/<name>`, `role/<name>`, `policy/<name>`, `key/<access key ID>`, `target/<name>` or `bucket/<name>`.
               action:
                 type: string
-                enum: [create, update, keep]
+                description: More actions may be added; a client shows one it does not know as it is.
+                x-extensible-enum: [create, exists, held_back]
+              reason:
+                type: string
+                description: |
+                  Why an entity is held back, or what was changed in one created: `secret_not_kept` (an API key,
+                  or a target that needs a secret: secrets are not in a backup - issue a new key, set the target
+                  again); `rules_disabled_notifications_held_back` (a bucket comes back with its lifecycle,
+                  transformation and replication rules disabled and without its notification configuration);
+                  `rules_disabled_replication_held_back` (as that, and without its replication configuration too:
+                  its target is neither in the deployment nor restored with it); `default_admin` (the default console user of ADR-0014 is never made again once deleted);
+                  `default_password` (a user whose password is the default one comes back without a password);
+                  `bounded_sign_in` (an API key with a policy of its own restores no user with a password or an
+                  email address); `invalid` (the use case that makes such an entity would refuse it);
+                  `sub_bucket_scope` (a target scoped to a sub-bucket); `no_store`; `unknown_section`. More may be
+                  added; a client shows one it does not know as it is.
+                x-extensible-enum: [secret_not_kept, rules_disabled_notifications_held_back, rules_disabled_replication_held_back,
+                  default_admin, default_password, bounded_sign_in, invalid, sub_bucket_scope, no_store, unknown_section]
+        selections:
+          type: array
+          description: |
+            Kind `data`. What each selection holds and would do, as `stats` counts them all; `denied` counts what
+            the caller may not read where it was or write where it goes, which is not written.
+          items:
+            $ref: '#/components/schemas/RestoreSelectionReport'
+    RestoreSelectionReport:
+      type: object
+      required: [bucket, target, target_exists, creates_target, versions, delete_markers, bytes, conflicts, skipped, denied]
+      properties:
+        bucket:
+          type: string
+        target:
+          type: string
+        target_exists:
+          type: boolean
+        creates_target:
+          type: boolean
+          description: The target is not there; the restore creates it, keeping versions, with Object Lock when the bucket backed up had it.
+        versions:
+          type: integer
+          format: int64
+        delete_markers:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+        conflicts:
+          type: integer
+          format: int64
+        skipped:
+          type: integer
+          format: int64
+        denied:
+          type: integer
+          format: int64
     TargetNameValue:
       type: string
       description: The name of a target. Lower-case letters, digits and hyphens; it is part of the ARNs the S3 API uses.
@@ -10846,9 +10934,12 @@ components:
             before each object. Of the last, `deleted` counts the objects dealt with. `transform` is the leader's
             copying of a bucket's new objects by its name transformations, and `transform-run` a run of them over
             the objects there are (`startBucketTransformationRun`); of these, `deleted` counts the objects dealt
-            with and `refusals` those not copied, by the reasons of `TransformSkip`. More kinds may be added; a
-            client shows one it does not know as it is.
-          x-extensible-enum: [delete-keys, delete-all, upload, scrub, heal, lifecycle, gc, replication-resync, transform, transform-run]
+            with and `refusals` those not copied, by the reasons of `TransformSkip`. `backup` and `restore` are a
+            backup run and a restore this node holds (ADR-0058): `deleted` counts the versions dealt with and
+            `bytes` what was read; they are stopped, and seen whole, by `cancelBackup` and `cancelRestore` - stopping
+            one here stops this node's part, and another node goes on from its checkpoint. More kinds may be
+            added; a client shows one it does not know as it is.
+          x-extensible-enum: [delete-keys, delete-all, upload, scrub, heal, lifecycle, gc, replication-resync, transform, transform-run, backup, restore]
         bucket:
           type: string
           description: The bucket it works in; empty for a pass over every bucket.

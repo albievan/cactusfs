@@ -29,6 +29,18 @@ var (
 	// ErrSlotTaken is a scheduled start of a slot of a plan that has
 	// started already: a new leader proposing it again.
 	ErrSlotTaken = fmt.Errorf("%w: backup: the slot has started already", domain.ErrConflict)
+	// ErrSweeping is a run refused while a sweep of one of its
+	// repositories holds its fence, and a sweep refused while a run writes
+	// to the repository or another node sweeps it.
+	ErrSweeping = fmt.Errorf("%w: backup: the repository is being swept, or written to", domain.ErrConflict)
+	// ErrNotWriter is a backup into, or a sweep of, a repository whose
+	// deployment slot another deployment has written since this one
+	// created or connected it (Destination.Slot): this deployment only
+	// restores from it until it connects again.
+	ErrNotWriter = fmt.Errorf("%w: backup: another deployment holds the repository; connect again with the recovery key to write to it", domain.ErrConflict)
+	// ErrTombstoned is a run started under the ID of a backup that was
+	// forgotten and whose manifest is still to be removed (Tombstone).
+	ErrTombstoned = fmt.Errorf("%w: backup: a forgotten backup of that ID is still being removed", domain.ErrConflict)
 	// ErrTargetNotEmpty is a faithful restore into a bucket that holds
 	// something: only a new or empty bucket takes one.
 	ErrTargetNotEmpty = fmt.Errorf("%w: a faithful restore needs a new or empty bucket", domain.ErrBucketNotEmpty)

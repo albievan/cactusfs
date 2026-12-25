@@ -1012,46 +1012,54 @@ func (s *Store) ScanUploads(ctx context.Context, bucketName string, start ports.
 func (s *Store) ObjectParts(ctx context.Context, bucketName string, dataID object.ID, offset int64, limit int) ([]object.Part, error) {
 	var out []object.Part
 	err := s.view(ctx, func(tx *bbolt.Tx) error {
-		out = nil
-		extents, err := nested(tx, extentsBucket(), bucketName, false)
-		if err != nil || extents == nil {
-			return err
-		}
-		c := extents.Cursor()
-		at := extentKey(dataID, max(offset, 0))
-		k, raw := c.Seek(at)
-		if !bytes.Equal(k, at) {
-			// The part that holds the byte begins before it.
-			var pk, praw []byte
-			if k == nil {
-				pk, praw = c.Last()
-			} else {
-				pk, praw = c.Prev()
-			}
-			if pk != nil && bytes.HasPrefix(pk, dataID[:]) {
-				k, raw = pk, praw
-			} else {
-				k, raw = c.Seek(at)
-			}
-		}
-		for ; k != nil && bytes.HasPrefix(k, dataID[:]) && len(out) < limit; k, raw = c.Next() {
-			record, err := decodePart(raw)
-			if err != nil {
-				return err
-			}
-			part, err := record.toDomain()
-			if err != nil {
-				return err
-			}
-			if part.Offset+part.Size <= offset && part.Size > 0 {
-				continue
-			}
-			out = append(out, part)
-		}
-		return nil
+		var err error
+		out, err = objectPartsIn(tx, bucketName, dataID, offset, limit)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("raftmeta.ObjectParts: %w", err)
+	}
+	return out, nil
+}
+
+// objectPartsIn reads the parts of ObjectParts in a transaction: of the
+// store, or of the copy of a backup's cut.
+func objectPartsIn(tx *bbolt.Tx, bucketName string, dataID object.ID, offset int64, limit int) ([]object.Part, error) {
+	var out []object.Part
+	extents, err := nested(tx, extentsBucket(), bucketName, false)
+	if err != nil || extents == nil {
+		return nil, err
+	}
+	c := extents.Cursor()
+	at := extentKey(dataID, max(offset, 0))
+	k, raw := c.Seek(at)
+	if !bytes.Equal(k, at) {
+		// The part that holds the byte begins before it.
+		var pk, praw []byte
+		if k == nil {
+			pk, praw = c.Last()
+		} else {
+			pk, praw = c.Prev()
+		}
+		if pk != nil && bytes.HasPrefix(pk, dataID[:]) {
+			k, raw = pk, praw
+		} else {
+			k, raw = c.Seek(at)
+		}
+	}
+	for ; k != nil && bytes.HasPrefix(k, dataID[:]) && len(out) < limit; k, raw = c.Next() {
+		record, err := decodePart(raw)
+		if err != nil {
+			return nil, err
+		}
+		part, err := record.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		if part.Offset+part.Size <= offset && part.Size > 0 {
+			continue
+		}
+		out = append(out, part)
 	}
 	return out, nil
 }

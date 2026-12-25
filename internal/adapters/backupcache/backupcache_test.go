@@ -44,13 +44,13 @@ func TestCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AddChunks(ctx, repoA, [][32]byte{id("1"), id("2")}); err != nil {
+	if err := c.AddChunks(ctx, repoA, 1, [][32]byte{id("1"), id("2")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AddChunks(ctx, repoB, [][32]byte{id("3")}); err != nil {
+	if err := c.AddChunks(ctx, repoB, 1, [][32]byte{id("3")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AddChunks(ctx, repoB, nil); err != nil {
+	if err := c.AddChunks(ctx, repoB, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {
@@ -67,7 +67,7 @@ func TestCache(t *testing.T) {
 		{"00000000000000000000000000000000", [][32]byte{id("1")}, []bool{false}},
 		{repoA, nil, []bool{}},
 	} {
-		got, err := c.HasChunks(ctx, tc.repo, tc.ids)
+		got, err := c.HasChunks(ctx, tc.repo, 1, tc.ids)
 		if err != nil || len(got) != len(tc.want) {
 			t.Fatalf("HasChunks(%s) = %v, %v", tc.repo, got, err)
 		}
@@ -83,10 +83,10 @@ func TestCache(t *testing.T) {
 	if err := c.ForgetRepository(ctx, repoA); err != nil {
 		t.Fatalf("forgetting twice: %v", err)
 	}
-	if got, _ := c.HasChunks(ctx, repoA, [][32]byte{id("1")}); got[0] {
+	if got, _ := c.HasChunks(ctx, repoA, 1, [][32]byte{id("1")}); got[0] {
 		t.Error("a forgotten repository's chunk is known")
 	}
-	if got, _ := c.HasChunks(ctx, repoB, [][32]byte{id("3")}); !got[0] {
+	if got, _ := c.HasChunks(ctx, repoB, 1, [][32]byte{id("3")}); !got[0] {
 		t.Error("forgetting one repository forgot another's")
 	}
 	if info, err := os.Stat(filepath.Join(dir, backupcache.FileName)); err != nil || info.Mode().Perm()&0o077 != 0 {
@@ -115,10 +115,10 @@ func TestRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := c.HasChunks(tc.ctx, tc.repo, tc.ids); !errors.Is(err, tc.want) {
+			if _, err := c.HasChunks(tc.ctx, tc.repo, 1, tc.ids); !errors.Is(err, tc.want) {
 				t.Errorf("HasChunks = %v, want %v", err, tc.want)
 			}
-			if err := c.AddChunks(tc.ctx, tc.repo, tc.ids); !errors.Is(err, tc.want) {
+			if err := c.AddChunks(tc.ctx, tc.repo, 1, tc.ids); !errors.Is(err, tc.want) {
 				t.Errorf("AddChunks = %v, want %v", err, tc.want)
 			}
 			if tc.ids == nil {
@@ -183,10 +183,10 @@ func TestRebuilt(t *testing.T) {
 			dir := t.TempDir()
 			tc.make(t, filepath.Join(dir, backupcache.FileName))
 			c := open(t, dir)
-			if got, err := c.HasChunks(t.Context(), repoA, [][32]byte{id("1")}); err != nil || got[0] {
+			if got, err := c.HasChunks(t.Context(), repoA, 1, [][32]byte{id("1")}); err != nil || got[0] {
 				t.Errorf("HasChunks = %v, %v", got, err)
 			}
-			if err := c.AddChunks(t.Context(), repoA, [][32]byte{id("1")}); err != nil {
+			if err := c.AddChunks(t.Context(), repoA, 1, [][32]byte{id("1")}); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -200,7 +200,7 @@ func TestConcurrentAdds(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 16 {
 		wg.Go(func() {
-			if err := c.AddChunks(t.Context(), repoA, [][32]byte{id(strconv.Itoa(i))}); err != nil {
+			if err := c.AddChunks(t.Context(), repoA, 1, [][32]byte{id(strconv.Itoa(i))}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -210,7 +210,7 @@ func TestConcurrentAdds(t *testing.T) {
 	for i := range ids {
 		ids[i] = id(strconv.Itoa(i))
 	}
-	got, err := c.HasChunks(t.Context(), repoA, ids)
+	got, err := c.HasChunks(t.Context(), repoA, 1, ids)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,5 +218,43 @@ func TestConcurrentAdds(t *testing.T) {
 		if !known {
 			t.Errorf("chunk %d not known", i)
 		}
+	}
+}
+
+// TestCacheSweepEpochs: what is remembered under a sweep epoch is not known
+// under a newer one - a sweep may have deleted it - and what a run still
+// at an older epoch adds once a newer one is seen is not kept.
+func TestCacheSweepEpochs(t *testing.T) {
+	t.Parallel()
+	c := open(t, t.TempDir())
+	ctx := t.Context()
+	if err := c.AddChunks(ctx, repoA, 3, [][32]byte{id("old")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddChunks(ctx, repoA, 4, [][32]byte{id("new")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddChunks(ctx, repoA, 3, [][32]byte{id("late")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		epoch uint64
+		chunk string
+		want  bool
+	}{
+		{"older epoch's chunk under the newer", 4, "old", false},
+		{"newer epoch's chunk", 4, "new", true},
+		{"the older epoch is gone", 3, "old", false},
+		{"added at an older epoch after a newer", 3, "late", false},
+		{"added at an older epoch, asked at the newer", 4, "late", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := c.HasChunks(t.Context(), repoA, tc.epoch, [][32]byte{id(tc.chunk)})
+			if err != nil || got[0] != tc.want {
+				t.Errorf("HasChunks = %v, %v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }

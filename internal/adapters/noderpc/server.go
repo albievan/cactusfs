@@ -80,6 +80,11 @@ type ServerConfig struct {
 	// nil one is a node that cannot be asked, and answers as a release
 	// without the call.
 	Tester ports.TargetTester
+	// Backups tests a backup destination and reads what a backup holds on
+	// this node, for a node that cannot reach the destination (ADR-0058).
+	// A nil one is a node that cannot be asked, and answers as a release
+	// without the calls.
+	Backups ports.BackupReach
 	// Activities says what this node runs in the background and stops it
 	// (PLAN Goal AG). A nil one is a node that cannot be asked, and answers
 	// as a release without the calls.

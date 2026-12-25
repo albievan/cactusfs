@@ -110,9 +110,9 @@ type ConfigRef struct {
 	Name    string
 }
 
-// SealConfig encodes and seals a document, and returns its sealed bytes and
+// sealConfig encodes and seals a document, and returns its sealed bytes and
 // how a manifest names it.
-func (k Keys) SealConfig(d ConfigDocument, entropy io.Reader) ([]byte, ConfigRef, error) {
+func (k Keys) sealConfig(d ConfigDocument, entropy io.Reader) ([]byte, ConfigRef, error) {
 	plaintext, err := EncodeConfig(d)
 	if err != nil {
 		return nil, ConfigRef{}, err

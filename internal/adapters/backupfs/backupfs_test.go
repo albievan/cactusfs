@@ -106,6 +106,41 @@ func TestObjectsAreReadOnlyAndBelowTheRoot(t *testing.T) {
 	}
 }
 
+// TestAPresentObjectIsHealed: an object an earlier Put placed but did not
+// make read-only (it failed after the link) is made read-only when the
+// name is written again, and left as it is.
+func TestAPresentObjectIsHealed(t *testing.T) {
+	t.Parallel()
+	r, dir := openRepo(t)
+	name := chunk(t, "left writable")
+	if created, err := r.Put(t.Context(), name, strings.NewReader("sealed"), 6); err != nil || !created {
+		t.Fatalf("Put = %v, %v", created, err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	local := filepath.Join(repo.Root, filepath.FromSlash(name))
+	if err := root.Chmod(local, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := r.Put(t.Context(), name, strings.NewReader("sealed"), 6); err != nil || created {
+		t.Fatalf("Put of a present name = %v, %v; want false, nil", created, err)
+	}
+	info, err := root.Lstat(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o222 != 0 {
+		t.Errorf("mode after a second Put = %v, want read-only", info.Mode().Perm())
+	}
+	got, err := root.ReadFile(local)
+	if err != nil || string(got) != "sealed" {
+		t.Errorf("content = %q, %v", got, err)
+	}
+}
+
 // TestMarker: a directory holds a repository once its header is there.
 func TestMarker(t *testing.T) {
 	t.Parallel()
@@ -267,6 +302,37 @@ func TestOpenNamesNoPath(t *testing.T) {
 	}
 }
 
+// TestDirsApart: a backup directory is no drive and no metadata directory,
+// nor inside or around one (review of PLAN BQ.21).
+func TestDirsApart(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dirs, err := backupfs.ParseDirs([]string{"tape=" + filepath.Join(root, "backups")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		dirs []string
+		ok   bool
+	}{
+		{"apart", []string{filepath.Join(root, "d1"), filepath.Join(root, "backups-2")}, true},
+		{"none", nil, true},
+		{"a drive", []string{filepath.Join(root, "d1"), filepath.Join(root, "backups")}, false},
+		{"inside a drive", []string{root}, false},
+		{"around the metadata directory", []string{filepath.Join(root, "backups", ".meta")}, false},
+		{"written otherwise", []string{filepath.Join(root, "d1", "..", "backups") + string(filepath.Separator)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := dirs.Apart(tc.dirs)
+			if (err == nil) != tc.ok || (err != nil && !errors.Is(err, domain.ErrInvalidArgument)) {
+				t.Errorf("Apart = %v, ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 // TestParseDirs reads the setting backup-dir.
 func TestParseDirs(t *testing.T) {
 	t.Parallel()
@@ -278,7 +344,10 @@ func TestParseDirs(t *testing.T) {
 		ok     bool
 	}{
 		{"none", nil, []string{}, true},
-		{"two", []string{"tape=" + abs, "nas-1=" + filepath.Join(abs, "x")}, []string{"nas-1", "tape"}, true},
+		{"two", []string{"tape=" + filepath.Join(abs, "a"), "nas-1=" + filepath.Join(abs, "ab")}, []string{"nas-1", "tape"}, true},
+		{"one path, two names", []string{"tape=" + abs, "nas-1=" + abs + string(filepath.Separator)}, nil, false},
+		{"one inside another", []string{"tape=" + abs, "nas-1=" + filepath.Join(abs, "x")}, nil, false},
+		{"one around another", []string{"nas-1=" + filepath.Join(abs, "x", "y"), "tape=" + abs}, nil, false},
 		{"no equals", []string{"tape"}, nil, false},
 		{"bad name", []string{"Tape=" + abs}, nil, false},
 		{"twice", []string{"tape=" + abs, "tape=" + abs}, nil, false},
@@ -318,7 +387,7 @@ func TestDirsOpen(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	writable(t, dir)
-	dirs, err := backupfs.ParseDirs([]string{"tape=" + dir, "gone=" + filepath.Join(dir, "missing")})
+	dirs, err := backupfs.ParseDirs([]string{"tape=" + dir, "gone=" + filepath.Join(t.TempDir(), "missing")})
 	if err != nil {
 		t.Fatal(err)
 	}

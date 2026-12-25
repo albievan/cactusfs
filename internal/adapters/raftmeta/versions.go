@@ -486,6 +486,13 @@ func applyPutObject(tx *bbolt.Tx, v versionRecord, now applied) (applyResult, er
 		}
 		v.IfAbsent = false
 	}
+	// A put under the claim of a restore (schema 19, ADR-0058) is made
+	// only while the node still holds it at that epoch. The fence is not
+	// kept.
+	if refused := checkFence(tx, v.Fence); refused != nil {
+		return *refused, nil
+	}
+	v.Fence = nil
 	usage, err := keepUsage(tx, v.Bucket)
 	if err != nil {
 		return applyResult{}, err

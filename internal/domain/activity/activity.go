@@ -42,6 +42,13 @@ const (
 	// the memory of the node that runs it, as a pass of the node's own work
 	// does; it is no deletion and is not a durable record.
 	KindTransformRun Kind = "transform-run"
+	// KindBackup is this node's part of a backup run, and KindRestore its
+	// part of a restore (ADR-0058): the record of each is in the metadata
+	// store, and what is shown here is only that this node works on it.
+	// Stopping one stops this node's part; the lease of the run passes on
+	// and another node goes on from its checkpoint.
+	KindBackup  Kind = "backup"
+	KindRestore Kind = "restore"
 )
 
 // Deletion reports whether the kind is a bulk deletion: what callers start,

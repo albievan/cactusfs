@@ -84,6 +84,11 @@ type fixture struct {
 	emailShares *app.EmailShareService
 	// activities runs the bulk deletions (PLAN Goal AG).
 	activities *app.ActivityService
+	// backupStore and backupRepos are where backups are recorded and
+	// written (ADR-0058), and backupEngine runs them.
+	backupStore  *porttest.MemBackupStore
+	backupRepos  *porttest.MemBackupRepositories
+	backupEngine *app.BackupEngine
 	*httptest.Server
 	store *porttest.MemIAM
 	// watched is the store as the session and the idempotency use cases
@@ -483,12 +488,50 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 		Store: f.store, Trail: f.explainTrail, Authz: authz, Explainer: app.NewExplainer(authz), Auditor: f.auditor,
 		Clock: f.clock, Logger: logger,
 	})
+	f.backups(&config, kms, objects, sessions, logger)
 	if tune != nil {
 		tune(&config)
 	}
 	f.Server = httptest.NewTLSServer(adminapi.NewHandler(config))
 	t.Cleanup(f.Close)
 	return f
+}
+
+// backups gives the handler the use cases of backups and restores
+// (ADR-0058), over a store and repositories in memory: their audit records
+// go to the trail, as those of targets do.
+func (f *fixture) backups(config *adminapi.Config, kms ports.KMS, objects *app.ObjectService, sessions *app.SessionService, logger *slog.Logger) {
+	f.backupStore = porttest.NewMemBackupStore(f.meta, "node-a", f.clock.Now)
+	f.backupStore.IAM = f.store
+	f.backupRepos = porttest.NewMemBackupRepositories(false, f.clock)
+	authz := f.authz
+	config.BackupDestinations = app.NewBackupDestinationService(app.BackupDestinationServiceConfig{
+		Store: f.backupStore, Authz: authz, Auditor: f.auditor, KMS: kms, Clock: f.clock, Entropy: rand.Reader,
+		Repositories: f.backupRepos, Node: "node-a",
+	})
+	config.BackupPlans = app.NewBackupPlanService(app.BackupPlanServiceConfig{Store: f.backupStore, Authz: authz, Auditor: f.auditor, Clock: f.clock})
+	f.backupEngine = app.NewBackupEngine(app.BackupEngineConfig{
+		Store: f.backupStore, Repositories: f.backupRepos, KMS: kms, Objects: objects, Clock: f.clock, Entropy: rand.Reader,
+		Logger: logger, Auditor: f.auditor, Node: "node-a", Tracker: f.activities,
+	})
+	config.BackupVerifier = app.NewBackupVerifier(app.BackupVerifierConfig{
+		Store: f.backupStore, Repositories: f.backupRepos, KMS: kms, Authz: authz, Auditor: f.auditor, Logger: logger,
+	})
+	f.t.Cleanup(config.BackupVerifier.Close)
+	config.BackupPruner = app.NewBackupPruner(app.BackupPrunerConfig{
+		Store: f.backupStore, Repositories: f.backupRepos, KMS: kms, Authz: authz, Auditor: f.auditor, Clock: f.clock,
+		Logger: logger, Sessions: sessions,
+	})
+	config.BackupBrowser = app.NewBackupBrowser(app.BackupBrowserConfig{Store: f.backupStore, Repositories: f.backupRepos, KMS: kms, Authz: authz})
+	stores := app.ConfigRestoreStores{IAM: f.store, Targets: f.meta, Buckets: f.meta, Quotas: f.meta}
+	config.Restores = app.NewRestoreService(app.RestoreServiceConfig{
+		Store: f.backupStore, Repositories: f.backupRepos, KMS: kms, Buckets: f.meta, Index: f.meta, Config: stores, Authz: authz,
+		Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger,
+	})
+	config.Backups = app.NewBackupScheduler(app.BackupSchedulerConfig{
+		Store: f.backupStore, Dirs: f.backupRepos, Engine: f.backupEngine, Verifier: config.BackupVerifier, Pruner: config.BackupPruner,
+		Authz: authz, Auditor: f.auditor, Clock: f.clock, Entropy: rand.Reader, Logger: logger, Node: "node-a",
+	})
 }
 
 // heldIndex is an index whose walks a test can hold up: while hold is set,

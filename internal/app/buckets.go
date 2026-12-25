@@ -322,12 +322,9 @@ func (s *BucketService) SetDefaultRetention(ctx context.Context, principal iam.P
 	if err := s.authorize(ctx, principal, iam.ActionPutBucketObjectLock, name); err != nil {
 		return fmt.Errorf("bucket.SetDefaultRetention: %w", err)
 	}
-	details := map[string]string{"default_retention": "none"}
-	if d != nil {
-		if err := d.Validate(); err != nil {
-			return fmt.Errorf("bucket.SetDefaultRetention: %w", err)
-		}
-		details = map[string]string{"mode": string(d.Mode), "days": strconv.Itoa(d.Days), "years": strconv.Itoa(d.Years)}
+	details, err := retentionDetails(d)
+	if err != nil {
+		return fmt.Errorf("bucket.SetDefaultRetention: %w", err)
 	}
 	if err := s.buckets.SetBucketDefaultRetention(ctx, name, d); err != nil {
 		return fmt.Errorf("bucket.SetDefaultRetention: %w", err)
@@ -785,11 +782,10 @@ func (s *BucketService) SetPolicy(ctx context.Context, principal iam.Principal, 
 	}
 	details := map[string]string{"policy": "removed"}
 	if document != nil {
-		policy, err := iam.ParseBucketPolicy(document, name)
-		if err != nil {
-			return fmt.Errorf("bucket.SetPolicy: %w", refusedPolicy{err})
+		var err error
+		if details, err = bucketPolicyDetails(document, name); err != nil {
+			return fmt.Errorf("bucket.SetPolicy: %w", err)
 		}
-		details = map[string]string{"statements": strconv.Itoa(len(policy.Document.Statements)), "open_to_anyone": strconv.FormatBool(policy.OpenToAnyone())}
 	}
 	if err := s.buckets.SetBucketConfig(ctx, name, bucket.ConfigPolicy, document); err != nil {
 		return fmt.Errorf("bucket.SetPolicy: %w", err)
@@ -798,6 +794,31 @@ func (s *BucketService) SetPolicy(ctx context.Context, principal iam.Principal, 
 		s.auditor.Succeeded(ctx, s.auditor.Record(principal, action, iam.Resource{Bucket: name}, audit.Succeeded, details))
 	}
 	return nil
+}
+
+// bucketPolicyDetails parses the policy of a bucket strictly and returns
+// what its audit record says of it: how many statements, and whether it
+// opens the bucket to anyone. SetPolicy and a configuration restore judge
+// and audit a bucket policy by it.
+func bucketPolicyDetails(document []byte, name string) (map[string]string, error) {
+	policy, err := iam.ParseBucketPolicy(document, name)
+	if err != nil {
+		return nil, refusedPolicy{err}
+	}
+	return map[string]string{"statements": strconv.Itoa(len(policy.Document.Statements)), "open_to_anyone": strconv.FormatBool(policy.OpenToAnyone())}, nil
+}
+
+// retentionDetails judges the default retention of a bucket and returns
+// what its audit record says of it; nil is none. SetDefaultRetention and a
+// configuration restore judge and audit it by this.
+func retentionDetails(d *bucket.DefaultRetention) (map[string]string, error) {
+	if d == nil {
+		return map[string]string{"default_retention": "none"}, nil
+	}
+	if err := d.Validate(); err != nil {
+		return nil, err
+	}
+	return map[string]string{"mode": string(d.Mode), "days": strconv.Itoa(d.Days), "years": strconv.Itoa(d.Years)}, nil
 }
 
 // refusedPolicy is a bucket policy the parser refused: it reads as the
@@ -966,13 +987,19 @@ func (s *BucketService) SetTagRules(ctx context.Context, principal iam.Principal
 		return fmt.Errorf("bucket.SetTagRules: %w", err)
 	}
 	if s.auditor != nil {
-		details := map[string]string{
-			"lowercase": strconv.FormatBool(rules.Lowercase), "catalogue_only": strconv.FormatBool(rules.CatalogueOnly),
-			"required": strconv.Itoa(len(rules.Required)), "s3_original_filename": strconv.FormatBool(rules.S3OriginalFilename),
-		}
-		s.auditor.Succeeded(ctx, s.auditor.Record(principal, iam.ActionPutBucketTagRules, iam.Resource{Bucket: name}, audit.Succeeded, details))
+		s.auditor.Succeeded(ctx, s.auditor.Record(principal, iam.ActionPutBucketTagRules, iam.Resource{Bucket: name}, audit.Succeeded, tagRulesDetails(rules)))
 	}
 	return nil
+}
+
+// tagRulesDetails is what the audit record of tag rules set says of them:
+// what they ask, never the keys or values they name. SetTagRules and a
+// configuration restore audit tag rules by it.
+func tagRulesDetails(rules bucket.TagRules) map[string]string {
+	return map[string]string{
+		"lowercase": strconv.FormatBool(rules.Lowercase), "catalogue_only": strconv.FormatBool(rules.CatalogueOnly),
+		"required": strconv.Itoa(len(rules.Required)), "s3_original_filename": strconv.FormatBool(rules.S3OriginalFilename),
+	}
 }
 
 // DeleteTagRules removes the tag rules of a bucket: from then on its tags

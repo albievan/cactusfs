@@ -301,18 +301,9 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 // included, and TestEveryOperationIsWritten and TestALockedSessionOnlyUploads
 // hold them to it, so that the list does not outlive its reason.
 func notYetWritten() map[string]string {
-	// Backups and restores (ADR-0058): in the contract with PLAN BQ.1,
-	// written with BQ.20 once the services of BQ.13 to BQ.19 are.
-	notYet := map[string]string{}
-	for _, id := range []string{
-		"listBackupDestinations", "getBackupDestination", "putBackupDestination", "deleteBackupDestination",
-		"testBackupDestination", "connectBackupRepository", "listBackupPlans", "getBackupPlan", "putBackupPlan",
-		"deleteBackupPlan", "startBackup", "listBackups", "getBackup", "deleteBackup", "cancelBackup", "verifyBackup",
-		"browseBackup", "listRestores", "startRestore", "getRestore", "cancelRestore",
-	} {
-		notYet[id] = "backups and restores: their use cases are PLAN BQ.13 to BQ.19, the handlers BQ.20"
-	}
-	return notYet
+	// None: the last were the backups and restores of ADR-0058, written
+	// with PLAN BQ.20.
+	return map[string]string{}
 }
 
 func wellFormedCalls(keyID string, document map[string]any) map[string]call {
@@ -598,9 +589,11 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 	// unlocking does: with a key they are asked as without one. The
 	// validations of a policy change nothing (ADR-0032), nor does the test
 	// of a name against the name transformations of a bucket (ADR-0044).
+	// The tests of a target and of a backup destination are carried out
+	// each time they are asked (ADR-0056, ADR-0058).
 	keyIgnored := []string{
 		"startUpgrade", "sendEmailShare", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations",
-		"testBucketTransformationRules", "countUnderPrefixes", "testTarget",
+		"testBucketTransformationRules", "countUnderPrefixes", "testTarget", "testBackupDestination",
 	}
 	// The calls that are refused for another action than the contract
 	// names for their operation: the first question the use case asks. A

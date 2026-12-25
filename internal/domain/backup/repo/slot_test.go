@@ -252,3 +252,42 @@ func FuzzKeySlot(f *testing.F) {
 		}
 	})
 }
+
+// TestSlotFingerprint: a slot written again under a new data key or nonce
+// has another fingerprint; the same slot, decoded again, the same one.
+func TestSlotFingerprint(t *testing.T) {
+	t.Parallel()
+	master, dataKey, _, deployment, recovery := slots(t)
+	again, err := repo.NewDeploymentSlot("vault:backup", dataKey, []byte("wrapped-by-kms"), master, repoID, &counter{next: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(deployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded repo.Slot
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	shifted := deployment
+	shifted.KMSKeyID, shifted.WrappedKey = "vault:backu", append([]byte("p"), deployment.WrappedKey...)
+	for _, tc := range []struct {
+		name string
+		a, b repo.Slot
+		same bool
+	}{
+		{"decoded again", deployment, decoded, true},
+		{"written again", deployment, again, false},
+		{"another kind", deployment, recovery, false},
+		{"a byte moved between fields", deployment, shifted, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fa, fb := tc.a.Fingerprint(), tc.b.Fingerprint()
+			if (fa == fb) != tc.same || len(fa) != 64 {
+				t.Errorf("fingerprints %s and %s, same %v", fa, fb, tc.same)
+			}
+		})
+	}
+}

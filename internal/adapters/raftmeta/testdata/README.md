@@ -184,7 +184,7 @@ came to be. The files of schemas 7 to 17 are unchanged
 
 `schema19.golden.txt` is **frozen from PLAN BQ.5 on**, the step in which this release
 announced entry schema 19 (`MetadataVersion = 19`, ADR-0058, one rise). It holds one entry
-of each of the eighteen commands of backups and restores, in the life of two runs and two
+of each of the twenty-one commands of backups and restores, in the life of two runs and two
 restores: two `backupdest.put` (a data and a configuration destination, each with its
 `repo_id`), a `backupplan.put`, a `backup.start` that runs and is cut at its own index, a
 `backup.claim` by the holder, two `backup.progress` (into the data phase, then to the
@@ -193,13 +193,21 @@ seal), a `backup.complete` with both manifest hashes, a `backup.verified`, a sec
 cancelled, a faithful `restore.start` into an empty bucket that keeps versions, its
 `restore.claim`, a `version.restore` written as it was (version ID, sequence and time),
 a `restore.progress` and a `restore.end`, a `restore.start` of the current versions and
-its `restore.cancel`, a `backup.pruned` by hand, a `backupplan.delete` and a
-`backupdest.delete`. Every command carries the `node` that proposed it. Then what each
+its `restore.cancel`, a `backup.pruned` by hand (which leaves a tombstone at each of the
+run's destinations), a `backup.tombstones_cleared` at the data destination, a
+`backupplan.delete` and a `backupdest.delete` (between them a `backupdest.sweep` and
+`backupdest.unsweep`). Every command carries the `node` that proposed it. Then what each
 answered, and the stored records of the buckets of schema 19 (`backupdest`, `backupplans`,
-`backupruns`, `backupholds`, `backupheld`, `restores`, `restoringbuckets`) and of the
+`backupruns`, `backupholds`, `backupheld`, `restores`, `restoringbuckets`,
+`backuptombstones`) and of the
 objects and versions. A destination of kind s3 keeps its secret only sealed; none is in
 the file. `TestTheEntriesOfSchema19ArePinned` holds the code to it and
-`TestTheGoldenFileOfSchema19IsFrozen` holds it to its SHA-256 (`d1503883…27fe`); the
+`TestTheGoldenFileOfSchema19IsFrozen` holds it to its SHA-256 (`33c8605a…eb69c1`, pinned
+again three times before release: when the review of BQ.16-BQ.19 added the fence of a
+sweep - see ADR-0058, "As built"; it was `d1503883…27fe` - when the review of BQ.21 added
+the tombstones of forgotten backups; it was `5a8bdf88…3c27e2` - and when its second
+review added the slot a destination's deployment wrote (`slot`, one writer per
+repository); it was `edb637a6…e1a00a`); the
 writer `TestWriteSchema19Golden` (`schema19_golden_gen_test.go`) is kept to show how it
 came to be. The files of schemas 7 to 18 are unchanged
 (`TestTheGoldenFilesOfSchema18AndBeforeAreUnchanged`).

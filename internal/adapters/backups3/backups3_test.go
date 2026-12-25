@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,8 +114,8 @@ func TestProbe(t *testing.T) {
 	if caps, err := plain.repository(backup.LockNone).Probe(t.Context()); err != nil || caps.ObjectLock {
 		t.Errorf("Probe of a plain bucket = %+v, %v", caps, err)
 	}
-	if _, err := plain.repository(backup.LockGovernance).Probe(t.Context()); !errors.Is(err, domain.ErrNotSupported) {
-		t.Errorf("Probe of a lock mode over a plain bucket = %v, want %v", err, domain.ErrNotSupported)
+	if _, err := plain.repository(backup.LockGovernance).Probe(t.Context()); !errors.Is(err, domain.ErrLockNotConfigured) {
+		t.Errorf("Probe of a lock mode over a plain bucket = %v, want %v", err, domain.ErrLockNotConfigured)
 	}
 }
 
@@ -273,5 +274,135 @@ func TestOpen(t *testing.T) {
 				t.Errorf("Open = %v", err)
 			}
 		})
+	}
+}
+
+// TestAWriteFoundPresentIsGivenItsRetention: an object an earlier Put left
+// without its retention (a stream whose retention did not take) is given it
+// when the name is written again.
+func TestAWriteFoundPresentIsGivenItsRetention(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, true)
+	r := s.repository(backup.LockGovernance)
+	name := chunk(t, "left bare")
+	if status, body := s.root(http.MethodPut, "/"+bucketName+"/"+prefix+"/"+repo.Root+"/"+name, nil, []byte("sealed")); status != http.StatusOK {
+		t.Fatalf("put = %d %s", status, body)
+	}
+	if created, err := r.Put(t.Context(), name, strings.NewReader("sealed"), 6); err != nil || created {
+		t.Fatalf("Put of a present name = %v, %v; want false, nil", created, err)
+	}
+	info, err := r.Stat(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := siteNow.Add(7 * 24 * time.Hour); !info.RetainUntil.Equal(want) {
+		t.Errorf("retention = %v, want %v", info.RetainUntil, want)
+	}
+}
+
+// scriptedObject is one version an endpoint scripted by a test keeps.
+type scriptedObject struct {
+	id        string
+	marker    bool
+	legalHold bool
+}
+
+// TestDeleteMeetsMarkersAndHolds: a delete marker hiding older versions is
+// deleted by its version ID and the versions after it; a refusal under a
+// legal hold is a lock, one without a hold or retention a denial.
+func TestDeleteMeetsMarkersAndHolds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		versions []scriptedObject // the newest last
+		want     error
+		left     int
+	}{
+		{"marker over versions", []scriptedObject{{id: "v1"}, {id: "v2"}, {id: "m1", marker: true}}, nil, 0},
+		{"marker alone", []scriptedObject{{id: "m1", marker: true}}, nil, 0},
+		{"legal hold", []scriptedObject{{id: "v1", legalHold: true}}, domain.ErrObjectLocked, 1},
+		{"held under a marker", []scriptedObject{{id: "v1", legalHold: true}, {id: "m1", marker: true}}, domain.ErrObjectLocked, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSite(t, false)
+			r := s.repository(backup.LockNone)
+			versions := append([]scriptedObject(nil), tc.versions...)
+			var mu sync.Mutex
+			s.mu.Lock()
+			s.script = func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch req.Method {
+				case http.MethodHead:
+					if len(versions) == 0 {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					top := versions[len(versions)-1]
+					w.Header().Set("X-Amz-Version-Id", top.id)
+					if top.marker {
+						w.Header().Set("X-Amz-Delete-Marker", "true")
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if top.legalHold {
+						w.Header().Set("X-Amz-Object-Lock-Legal-Hold", "ON")
+					}
+					w.Header().Set("Content-Length", "1")
+					w.WriteHeader(http.StatusOK)
+				case http.MethodDelete:
+					id := req.URL.Query().Get("versionId")
+					for i, v := range versions {
+						if v.id != id {
+							continue
+						}
+						if v.legalHold {
+							w.WriteHeader(http.StatusForbidden)
+							_, _ = fmt.Fprint(w, "<Error><Code>AccessDenied</Code></Error>")
+							return
+						}
+						versions = append(versions[:i], versions[i+1:]...)
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					w.WriteHeader(http.StatusNotImplemented)
+				}
+			}
+			s.mu.Unlock()
+			if err := r.Delete(t.Context(), chunk(t, "x")); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Errorf("Delete = %v, want %v", err, tc.want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(versions) != tc.left {
+				t.Errorf("left %v, want %d versions", versions, tc.left)
+			}
+		})
+	}
+}
+
+// TestADenialWithoutAHoldIsADenial: a 403 for a version with neither a
+// retention nor a legal hold is not taken for a lock.
+func TestADenialWithoutAHoldIsADenial(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, false)
+	r := s.repository(backup.LockNone)
+	s.mu.Lock()
+	s.script = func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodHead {
+			w.Header().Set("X-Amz-Version-Id", "v1")
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, "<Error><Code>AccessDenied</Code></Error>")
+	}
+	s.mu.Unlock()
+	if err := r.Delete(t.Context(), chunk(t, "x")); !errors.Is(err, domain.ErrAccessDenied) {
+		t.Errorf("Delete = %v, want %v", err, domain.ErrAccessDenied)
 	}
 }

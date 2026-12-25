@@ -3,6 +3,8 @@ package raftmeta
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -21,6 +23,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
+	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -47,12 +50,15 @@ const (
 func cutFile(runID string) string { return cutPrefix + runID + cutSuffix }
 
 // cutCopies follows the copies of cuts a state machine is writing, and
-// those it could not write. Nothing in it waits: Apply never waits for a
-// copy (a long read transaction would hold it, and with it every read of
-// the state). A copy that is dropped while it is written is marked, and
-// removes itself when it ends; a copy is renamed into place under mu, so a
-// drop either comes before the rename - and the copy is never placed - or
-// after it, and removes the file.
+// those it could not write. Apply never waits for a copy (a long read
+// transaction would hold it, and with it every read of the state): what
+// Apply does here takes mu, which is held only for bookkeeping, a rename
+// and the removal of a file - never across a copy's write or a sync. A copy
+// that is dropped while it is written is marked, and removes itself when it
+// ends; a copy is renamed into place under mu, so a drop either comes before
+// the rename - and the copy is never placed - or after it, and removes the
+// file. The rename is made durable by a sync of the directory after mu is
+// let go.
 type cutCopies struct {
 	mu      sync.Mutex
 	gen     uint64
@@ -102,18 +108,31 @@ func (c *cutCopies) begin(run string) *cutCopy {
 }
 
 // finish ends a copy: it places the file written - unless the copy was
-// dropped, when it removes it - and records how it ended.
+// dropped, when it removes it - syncs the directory once mu is let go, and
+// records how it ended.
 func (c *cutCopies) finish(root *os.Root, run string, cp *cutCopy, written error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	defer close(cp.done)
+	c.mu.Lock()
 	err := written
+	placed := false
 	if err == nil && !cp.dropped {
-		err = placeCut(root, cp.tempName(run), cutFile(run))
+		if renameErr := root.Rename(cp.tempName(run), cutFile(run)); renameErr != nil {
+			err = fmt.Errorf("copy of the cut: %w", renameErr)
+		} else {
+			placed = true
+		}
 	}
 	if cp.dropped || err != nil {
 		c.remove(root, run, cp.tempName(run))
 	}
+	c.mu.Unlock()
+	if placed {
+		if syncErr := fsutil.SyncDir(root, "."); syncErr != nil {
+			err = fmt.Errorf("copy of the cut: %w", syncErr)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.pending[run] != cp {
 		return // dropped, or begun again: the run's state is another's
 	}
@@ -123,15 +142,30 @@ func (c *cutCopies) finish(root *os.Root, run string, cp *cutCopy, written error
 	}
 }
 
-// placeCut renames a written copy into place and makes the rename durable.
-func placeCut(root *os.Root, temp, name string) error {
-	if err := root.Rename(temp, name); err != nil {
-		return fmt.Errorf("copy of the cut: %w", err)
+// dropAll forgets every copy, after the state was replaced by a snapshot:
+// what was copied is of a state that is gone. Copies being written remove
+// themselves when they end; every copy in the directory is removed now
+// (one that cannot be is counted, and removed by the sweep at the next
+// start).
+func (c *cutCopies) dropAll(root *os.Root) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for run, cp := range c.pending {
+		cp.dropped = true
+		delete(c.pending, run)
 	}
-	if err := fsutil.SyncDir(root, "."); err != nil {
-		return fmt.Errorf("copy of the cut: %w", err)
+	clear(c.failed)
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		c.removalFailures.Add(1)
+		return
 	}
-	return nil
+	for _, e := range entries {
+		if name := e.Name(); strings.HasPrefix(name, cutPrefix) {
+			run := strings.TrimSuffix(strings.TrimPrefix(name, cutPrefix), cutSuffix)
+			c.remove(root, run, name)
+		}
+	}
 }
 
 // drop forgets a run's copy: the one being written is marked to remove
@@ -268,13 +302,14 @@ func (f *fsm) dropCut(run string) {
 }
 
 // sweepCuts removes, at start, every copy of a cut but those of the runs
-// this node holds in their catalogue phase, and every copy half written.
+// this node holds in their catalogue and data phases (backup.Run.KeepsCut),
+// and every copy half written.
 func (s *Store) sweepCuts() error {
 	keep := map[string]bool{}
 	if err := s.fsm.view(func(tx *bbolt.Tx) error {
 		runs, err := readRuns(tx)
 		for _, r := range runs {
-			if r.State == backup.RunRunning && r.Phase == backup.PhaseCatalogue && r.Holder == s.nodeID {
+			if r.KeepsCut() && r.Holder == s.nodeID {
 				keep[cutFile(r.ID)] = true
 			}
 		}
@@ -412,6 +447,117 @@ func (c *cutReader) BucketConfig(ctx context.Context, bucketName, kind string) (
 		return nil, fmt.Errorf("raftmeta.BackupCut.BucketConfig: %w", err)
 	}
 	return document, nil
+}
+
+// Config implements ports.BackupCut: IAM, targets and the audit head of
+// the copy, read as the store reads its own.
+func (c *cutReader) Config(ctx context.Context) (ports.CutConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.CutConfig{}, err
+	}
+	var out ports.CutConfig
+	err := c.db.View(func(tx *bbolt.Tx) error {
+		out = ports.CutConfig{}
+		if err := eachRecord(tx, usersBucket(), func(r userRecord) error {
+			out.Users = append(out.Users, r.toDomain())
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := eachRecord(tx, keysBucket(), func(r keyRecord) error {
+			k, err := r.toDomain()
+			out.Keys = append(out.Keys, k)
+			return err
+		}); err != nil {
+			return err
+		}
+		if err := eachRecord(tx, groupsBucket(), func(r groupRecord) error {
+			out.Groups = append(out.Groups, iam.Group{Name: r.Name, Roles: r.Roles, CreatedAt: r.CreatedAt})
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := eachRecord(tx, rolesBucket(), func(r roleRecord) error {
+			if !iam.IsBuiltIn(r.Name) {
+				out.Roles = append(out.Roles, iam.Role{Name: r.Name, Policies: r.Policies, CreatedAt: r.CreatedAt})
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := eachRecord(tx, policiesBucket(), func(r policyRecord) error {
+			if iam.IsBuiltIn(r.Name) {
+				return nil
+			}
+			p, err := policyFromRecord(r)
+			out.Policies = append(out.Policies, p)
+			return err
+		}); err != nil {
+			return err
+		}
+		if targets := tx.Bucket(targetsBucket()); targets != nil {
+			if err := targets.ForEach(func(name, raw []byte) error {
+				record, err := decodeTarget(string(name), raw)
+				if err != nil {
+					return err
+				}
+				out.Targets = append(out.Targets, record.toDomain())
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		if trail := tx.Bucket(auditBucket()); trail != nil {
+			if key, raw := trail.Cursor().Last(); key != nil {
+				if len(key) != 8 {
+					return fmt.Errorf("%w: stored audit key of %d bytes", domain.ErrIntegrity, len(key))
+				}
+				var record auditRecord
+				if err := json.Unmarshal(raw, &record); err != nil {
+					return fmt.Errorf("%w: stored audit record: %w", domain.ErrIntegrity, err)
+				}
+				out.AuditSequence, out.AuditHash = binary.BigEndian.Uint64(key), record.toDomain().Hash
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ports.CutConfig{}, fmt.Errorf("raftmeta.BackupCut.Config: %w", err)
+	}
+	return out, nil
+}
+
+// eachRecord decodes every record of a bucket of the state, when it has
+// one.
+func eachRecord[R any](tx *bbolt.Tx, name []byte, visit func(R) error) error {
+	b := tx.Bucket(name)
+	if b == nil {
+		return nil
+	}
+	return b.ForEach(func(key, raw []byte) error {
+		var record R
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return fmt.Errorf("%w: stored %s %q: %w", domain.ErrIntegrity, name, key, err)
+		}
+		return visit(record)
+	})
+}
+
+// Parts implements ports.BackupCut.
+func (c *cutReader) Parts(ctx context.Context, bucketName string, dataID object.ID, offset int64, limit int) ([]object.Part, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []object.Part
+	err := c.db.View(func(tx *bbolt.Tx) error {
+		var err error
+		out, err = objectPartsIn(tx, bucketName, dataID, offset, limit)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("raftmeta.BackupCut.Parts: %w", err)
+	}
+	return out, nil
 }
 
 // Versions implements ports.BackupCut: the versions of a bucket by key and,

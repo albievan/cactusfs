@@ -247,6 +247,39 @@ func BackupRepositoryContract(t *testing.T, lock bool, open func(t *testing.T) (
 		}
 	})
 
+	t.Run("the header alone is replaced, whole", func(t *testing.T) {
+		t.Parallel()
+		r, _ := open(t)
+		if err := r.ReplaceHeader(ctx, []byte(`{"first":true}`)); err != nil {
+			t.Fatalf("ReplaceHeader of a header not there = %v", err)
+		}
+		if got := readAll(ctx, t, r, repo.HeaderName); string(got) != `{"first":true}` {
+			t.Fatalf("header = %q", got)
+		}
+		if err := r.ReplaceHeader(ctx, []byte(`{"second":"slot"}`)); err != nil {
+			t.Fatalf("ReplaceHeader = %v", err)
+		}
+		if got := readAll(ctx, t, r, repo.HeaderName); string(got) != `{"second":"slot"}` {
+			t.Errorf("header after a replacement = %q", got)
+		}
+		if err := r.ReplaceHeader(ctx, make([]byte, repo.MaxHeaderBytes+1)); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("ReplaceHeader of a header too large = %v, want %v", err, domain.ErrInvalidArgument)
+		}
+		page, _, err := r.List(ctx, "", "", 10)
+		if err != nil || len(page) != 1 || page[0].Name != repo.HeaderName {
+			t.Errorf("List after replacements = %v, %v: one header and nothing else", page, err)
+		}
+	})
+
+	t.Run("a probe says what the destination can do", func(t *testing.T) {
+		t.Parallel()
+		r, _ := open(t)
+		caps, err := r.Probe(ctx)
+		if err != nil || caps.ObjectLock != lock {
+			t.Errorf("Probe = %+v, %v; want Object Lock %v", caps, err, lock)
+		}
+	})
+
 	t.Run("a context that ended does nothing", func(t *testing.T) {
 		t.Parallel()
 		r, _ := open(t)

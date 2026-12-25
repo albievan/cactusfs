@@ -69,9 +69,10 @@ type settingTargets struct {
 	// export is the configuration of "cactusfs export", whose settings are
 	// declared as the server's are (exportSettings).
 	export *exportConfig
-	// data, driveLabels, egressAllow and trustedProxies are lists; a list
+	// data, driveLabels, egressAllow, trustedProxies and backupDirs are
+	// lists; a list
 	// is taken from the variable when its flag names nothing.
-	data, driveLabels, egressAllow, trustedProxies stringList
+	data, driveLabels, egressAllow, trustedProxies, backupDirs stringList
 	// roles, peers and logLevel are parsed after the flags, so that what is
 	// wrong with one is reported as every other error of the configuration
 	// is and not as a mistake of the command line.
@@ -210,6 +211,18 @@ func serverSettings() []settingSpec {
 			DefaultNote: "`<first data directory>/" + metaDirName + "`",
 			Usage:       "metadata `directory`; default <first data directory>/" + metaDirName,
 			bind:        func(t *settingTargets) any { return &t.cfg.MetaDir },
+		},
+		{
+			Name: "backup-dir", Env: envBackupDir, Flag: true, Group: groupStorage, Kind: path, Scope: node,
+			DefaultNote: "none",
+			Usage: "a directory a filesystem backup destination may name, as `name=/path`; repeat the flag or separate " +
+				"them with commas",
+			Doc: "the directories a filesystem backup destination may name on this node, each `name=/path`: the name " +
+				"(1 to 63 lowercase letters, digits and hyphens) is what the destination says, and the absolute path " +
+				"stays here (ADR-0058). Repeat the flag or separate them with commas. The directory must exist - a share " +
+				"that is not mounted is not written into. A destination is reached from the nodes that declare its " +
+				"name; another node asks one of them",
+			bind: func(t *settingTargets) any { return &t.backupDirs },
 		},
 		{
 			Name: "host-locations-file", Env: envHostLocations, Flag: true, Group: groupStorage, Kind: path, Scope: node,
@@ -806,7 +819,7 @@ func (s settingSpec) text(targets *settingTargets) string {
 // name, as settingSpec.text gives it.
 func settingTexts(cfg serverConfig, specs []settingSpec) map[string]string {
 	targets := settingTargets{
-		cfg: &cfg, data: cfg.Data, driveLabels: cfg.DriveLabels, egressAllow: prefixesText(cfg.EgressAllow),
+		cfg: &cfg, data: cfg.Data, driveLabels: cfg.DriveLabels, backupDirs: cfg.BackupDirs, egressAllow: prefixesText(cfg.EgressAllow),
 		trustedProxies: prefixesText(cfg.TrustedProxies),
 		roles:          cfg.Roles.String(), peers: peersText(cfg.Peers), logLevel: strings.ToLower(cfg.LogLevel.String()),
 	}

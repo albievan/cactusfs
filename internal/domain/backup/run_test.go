@@ -158,9 +158,16 @@ func TestRunLifecycle(t *testing.T) {
 	if _, err := backup.CheckpointRun(r, "n2", 2, backup.RunProgress{Phase: backup.PhaseData, Cursor: backup.Cursor{Key: strings.Repeat("k", 2000)}}, at); !errors.Is(err, backup.ErrInvalid) {
 		t.Errorf("a long cursor = %v", err)
 	}
-	// A data-phase claim keeps its cut and cursor.
+	// Another node's data-phase claim cuts again: the records the data
+	// phase reads are in the copy of the old cut, on the node that lost
+	// the run (PLAN BQ.15). The holder's own claim keeps its cut.
+	own, err = backup.ClaimRun(r, "n2", 2, 300, at)
+	if err != nil || own.Cut != 150 || own.Phase != backup.PhaseData || own.Cursor.Key != "k" {
+		t.Fatalf("the holder's own data-phase claim = %+v, %v", own, err)
+	}
 	again, err := backup.ClaimRun(r, "n3", 2, 300, at.Add(backup.Lease))
-	if err != nil || again.Cut != 150 || again.Cursor.Key != "k" {
+	if err != nil || again.Cut != 300 || again.Phase != backup.PhaseCatalogue || again.Cursor != (backup.Cursor{}) ||
+		!again.StartedAt.Equal(r.StartedAt) || !again.KeepsCut() {
 		t.Fatalf("a data-phase claim = %+v, %v", again, err)
 	}
 	if _, err := backup.CompleteRun(again, "n3", 3, hash(1), hash(2), backup.RunStats{}, at); !errors.Is(err, backup.ErrInvalid) {

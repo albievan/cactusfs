@@ -122,6 +122,20 @@ type Version struct {
 	// copy is written once). It is said by whoever commits the version and
 	// is not kept.
 	IfAbsent bool
+	// Fence, when not nil, commits the version only while the restore it
+	// names is held by its node at its epoch, decided where the change is
+	// committed: a node whose claim was taken over writes nothing more
+	// (ADR-0058). It is said by whoever commits the version and is not
+	// kept.
+	Fence *Fence
+}
+
+// Fence names the claim a commit is made under: a restore, the node that
+// holds it and the epoch of the hold.
+type Fence struct {
+	Restore string
+	Node    string
+	Epoch   uint64
 }
 
 // ReplicationStatus is where a version stands in replication between

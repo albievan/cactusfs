@@ -11,6 +11,10 @@ import (
 // directory $CACTUSFS_SCHEMA19_GOLDEN_OUT. It is run once, before schema 19
 // is announced (PLAN BQ.5); from then on the file is FROZEN, and a change
 // of it needs a schema 20. It refuses to write over a file that exists.
+// It was run a second time, once, before any release wrote schema 19
+// (2026-12-25, ADR-0058 "Re-pin of the golden file"), and a third, once,
+// also before any release wrote it, for the tombstones of forgotten
+// backups (2026-12-25, review of PLAN BQ.21).
 func TestWriteSchema19Golden(t *testing.T) {
 	dir := os.Getenv("CACTUSFS_SCHEMA19_GOLDEN_OUT")
 	if dir == "" {

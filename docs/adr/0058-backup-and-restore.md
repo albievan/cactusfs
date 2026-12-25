@@ -105,7 +105,7 @@ one catalogue entry and no read (question 152).
    hold is open, a removal of a version moves its data ID and parts into `backupheld`,
    which `IsDataReferenced` honours, so garbage collection and `discardData` keep what
    the cut names. The runner copies the bbolt state at that index (`tx.WriteTo` into
-   `<meta>/backup-cut-<id>.db`, mode 0600, removed after phase 1 and swept at boot) and
+   `<meta>/backup-cut-<id>.db`, mode 0600, removed after phase 2 and swept at boot) and
    reads the catalogue and the configuration from the copy. Uploads in flight are not
    in the cut. A hold lives at most 24 h (`backup.MaxHold`) counted from the run's first
    cut (`StartedAt`), which a re-cut does not move; a run past it fails `hold_expired`
@@ -115,6 +115,28 @@ one catalogue entry and no read (question 152).
    the cut copies of the runs the node holds. One backup runs at a
    time in a cluster; others queue and take their cut when promoted
    (`backup.StartRun`, `NextQueued`, `Promote`).
+   *Amended (PLAN BQ.15, 2026-12-25):* the copy is kept through the data phase
+   (`backup.Run.KeepsCut`): phase 2 reads the records of the versions it uploads, and of
+   their parts (`ports.BackupCut.Parts`), from it, since a version removed after the cut
+   leaves the index while the hold keeps only its data. A claim by another node in the
+   data phase therefore re-cuts too; what the run uploaded is found in the repository and
+   not uploaded again. No on-disk format changes: the copy is node-local. What
+   `backup.claim` does when applied changed (a claim by another node re-cuts in the
+   catalogue *or* data phase, `backup.ClaimRun`); schema 19 is unreleased, so no
+   released state machine applies it otherwise. Residuals: a late takeover reads the
+   data again under a new cut while `MaxHold` still counts from the first cut, so it may
+   end `hold_expired`; and the full bbolt copy stays on the holder's disk through the
+   data phase (removed at the seal, swept at boot).
+   *Amended (review of BQ.13-BQ.15, 2026-12-25):* the configuration backup reads
+   everything from the copy - buckets, users, API keys, groups, roles, policies, targets
+   and the audit head (`ports.BackupCut.Config`) - so it is the state at the cut, as the
+   manifest's `Cut` says. Its documents are explicit JSON documents of schema 1, not the
+   domain types. Its manifest is written at the seal from what phase 1 left under the
+   run's cut, so a run cut again never seals the documents of its old cut.
+   *Hold expiry in a quiet cluster (PLAN BQ.16):* expiry is applied before every schema
+   19 command, so the leader's scheduler proposes, at most once an hour and only when a
+   run is past `MaxHold`, a `backup.claim` at an epoch no run reaches: apply expires the
+   hold, then refuses the claim. No entry of its own.
 
 4. **Repository format v1** (`internal/domain/backup/repo`). Below the destination's
    prefix or directory:
@@ -127,6 +149,8 @@ one catalogue entry and no read (question 152).
      lists/<2 hex>/<64 hex>         chunk lists of versions over 32 GiB
      configs/<2 hex>/<64 hex>       configuration documents
      manifests/<32 hex>             one per backup, named by its run
+     probes/<2 hex>/<64 hex>        what a test of the destination writes (random,
+                                    never sealed; a sweep removes one a lock kept)
    ```
 
    Every name is hex the repository chose; no object key, bucket name or path given to
@@ -145,6 +169,22 @@ one catalogue entry and no read (question 152).
      documents are their own class, so a document is never opened as a page.
    - **Chunks.** Fixed 8 MiB (`repo.ChunkSize`); ID = HMAC-SHA256(dedup key, plaintext);
      uploaded only if absent. A version of more than 4096 chunks names chunk lists.
+   - **Content sealing (PLAN BQ.13, 2026-12-25).** Chunks, pages, chunk lists and
+     configuration documents are sealed deterministically: the salt and nonce prefix are
+     HKDF-SHA256 of the class key with the object's ID. `Keys.SealContent(class,
+     plaintext)` computes the ID itself (`Keys.ContentID`: the HMAC of the plaintext
+     under the dedup key for a chunk, the index key otherwise) and is the only exported
+     sealer of these classes; a caller never passes an ID (review of BQ.13-BQ.15). The
+     sealers taking entropy from the caller remain, unexported, for the golden vectors
+     and tests. The same plaintext seals to the same bytes on any node and in any
+     backup, so a resumed run, or a Ref computed without an upload, names exactly what is
+     stored, and a write-once destination never holds two sealings of one object. A key
+     still seals one ID, and an ID is an HMAC of its plaintext, so no nonce repeats under a
+     key for different plaintext. Manifests and the run's own objects (draft index, done
+     pages, the configuration documents' list), whose IDs are HMACs of labels and not of
+     their plaintexts, are sealed with random entropy through `Keys.Seal`, never
+     `SealContent`. An object found already present must be of the Ref's sealed size or
+     the write fails `corrupt`.
    - **Catalogue.** One entry per bucket (its configuration) and per version, in
      (bucket, key) order, canonically encoded. Pages have **content-defined boundaries**:
      a page may end after an entry whose HMAC under the index key falls below
@@ -169,6 +209,13 @@ one catalogue entry and no read (question 152).
    stored. A fresh deployment, or one that lost its KMS key, connects with it and adds a
    deployment slot of its own. Losing both loses the backups (question 151). No change to
    `ports.KMS`.
+   *As built (PLAN BQ.13, 2026-12-25):* connecting replaces `repo.json` through
+   `BackupRepository.ReplaceHeader`, the one object of a repository ever replaced,
+   atomically. A destination with versions keeps the earlier header; one without depends
+   on that write alone (residual). A deployment that connects writes its own deployment
+   slot in place of the one there: the first deployment then connects again with the
+   recovery key. A destination defined at a place that holds a repository is kept
+   unconnected until it is connected.
 
 6. **Integrity and verification.** A chunk reference carries the sealed size and SHA-256;
    every segment is authenticated; every manifest has an HMAC and names its
@@ -177,6 +224,25 @@ one catalogue entry and no read (question 152).
    recomputes every ID. A restore always verifies; an object that fails is never written
    (`corrupt`; the restore ends `partial`). Retention leaves gaps in the chain, which are
    reported, and told apart from loss by the deployment's prune records.
+   Residual (review of BQ.13-BQ.15): a backup reuses a chunk the previous backup names,
+   or one the local chunk cache says the repository holds, without asking the
+   destination for it; a chunk lost at the destination is found by `quick`
+   verification, not by the next backup. A content object a backup finds already
+   present is checked by its sealed size only.
+   *The sweep is fenced* (review of BQ.16-BQ.19, BLOCKER 1, 2026-12-25): a sweep removes
+   what no manifest names, so a run that started while it ran - its drafts named by no
+   manifest yet - or a node whose chunk cache remembers a chunk it removed would leave a
+   backup naming what is gone. A sweep therefore holds a fence on the destination's
+   record through Raft (`backupdest.sweep`, `backup.Sweep`): it begins only when no run
+   into the repository is queued or running, no run into it starts while the fence is
+   held (`ErrSweeping`, 409), and each sweep raises the repository's **sweep epoch**.
+   Every node's chunk cache is keyed by (repository, epoch) - an entry of an older
+   epoch is not believed and is dropped - so a sweep makes every node ask the
+   destination again. The fence has a lease of 15 minutes, is renewed as the sweep
+   goes (each renewal checks again that no run writes), and the sweep stops deleting a
+   minute before it could lapse; it is let go (`backupdest.unsweep`) and the node's own
+   cache forgotten on every exit once anything was removed. The sweep is the system's
+   own work, never a caller's (unexported).
 
 7. **Destinations** (at most 16, `backup.Destination`). `s3`: any S3-compatible endpoint,
    https only, path-style, normalised by `backup.CheckEndpoint` (no user, query, fragment
@@ -188,11 +254,55 @@ one catalogue entry and no read (question 152).
    repository's marker; written through `os.Root`, atomically, never overwritten. Both
    are air-gap safe. A test writes, reads, lists and deletes a probe and reports
    capabilities. Each destination has a purpose, `data` or `config`.
+   - *Wiring as built (PLAN BQ.21):* `--backup-dir` / `CACTUSFS_BACKUP_DIR` (repeatable,
+     `name=/path`, scope node) is parsed by `backupfs.ParseDirs` at start. A
+     filesystem destination is defined at a node that declares its directory - its
+     repository is made there; elsewhere the definition is refused (400) and says so.
+     Tests and listings of contents at a node that does not declare it ask the other
+     members over node RPC, in the order of their IDs, the first that answers with
+     anything but unreachable or "an older release" being the answer. An s3
+     destination is reached through an egress client of its own per destination
+     (`--egress-allow`, system roots, no redirect, response bodies up to
+     `backups3.MaxObjectBytes`), made again when the destination changes. The chunk
+     cache is `backup-chunks.db` in the metadata directory (node-local, rebuildable,
+     no setting). Every outbound port of backups - the store, the opener of
+     repositories, each repository, the chunk cache, the other nodes - goes through a
+     telemetry decorator. A backup directory may not be a drive or the metadata
+     directory, nor inside or around one, and one directory may not be declared under
+     two names, or inside another's: two repositories in one place would each sweep
+     the other (paths compared as written, cleaned; links are not seen through). The
+     opener of repositories opens nothing once the node closed it.
 
 8. **Object Lock at the destination.** An `s3` destination may put governance or
    compliance retention of L days on everything it writes; a seal extends the retention
    of reused chunks; pruning skips what is locked. A filesystem destination makes its
    files read-only (0444) and is **not** ransomware-proof.
+   - **Write-once, as built (BQ.10-BQ.11, re-review 2026-12-25).** *s3:* `Put` asks
+     HEAD first and leaves a present object as it is (giving it the destination's
+     retention if it has none, which heals a stream whose retention did not take);
+     otherwise a body of up to 16 MiB is sent whole with `If-None-Match: *`,
+     `x-amz-checksum-sha256` and the retention headers, and a 412 means another
+     writer won. An endpoint that answers 501 to `If-None-Match` (this product's own
+     S3 API among them) is remembered and written to without it: two writers of one
+     content-addressed name write the same bytes, so the race only rewrites equal
+     bytes - but on a versioned bucket it can leave a second, equal version. A body
+     over 16 MiB is streamed with signed chunks and carries no `If-None-Match` unless
+     the endpoint is known to take it; its retention is put after it
+     (`PutObjectRetention`), so for a moment it is unretained, and if that fails
+     `Put` reports `(true, err)` (the port's comment) and the retry heals it.
+     **AWS residual:** a bucket with a default retention requires `Content-MD5` or an
+     `x-amz-checksum-*` header on every PUT; streamed bodies carry neither (chunks,
+     8 MiB sealed, are always sent whole; a manifest or a catalogue object can exceed
+     16 MiB), so a destination over such a bucket refuses those until streams carry a
+     trailing checksum (`x-amz-trailer`), an open item of BQ.11. `Delete` removes every version newest first, a delete marker by
+     its version ID included; a 403 for a version under a retention or a legal hold
+     is `ErrObjectLocked`. *filesystem:* a temporary file (`O_EXCL`, 0600) is written
+     and fsynced, then hard-linked to its name, which fails if the name exists; where
+     the filesystem has no hard links, it is renamed only if the name is still free
+     (a check then a rename: two writers of one name race, but write equal bytes).
+     The file is made 0444 and the directory fsynced; a `Put` that finds the name
+     present makes it 0444 and syncs the directory again, healing an earlier `Put`
+     that failed after the link.
 
 9. **Retention and pruning** (`backup.Retention.Select`). Per plan `keep_last`,
    `keep_daily`, `keep_weekly`, `keep_monthly` (in the plan's zone) and `min_age`;
@@ -205,6 +315,55 @@ one catalogue entry and no read (question 152).
    (Raft first, then the destination), then a mark-and-sweep removes unreferenced
    objects older than a 1 h grace; one prune or backup per repository at a time; no
    reference counts in Raft.
+   *Forgotten manifests (review of BQ.21, 2026-12-25):* a deletion or prune that stops
+   after Raft forgot a backup would leave its manifest, keeping what it names for ever. So
+   the entry that forgets a backup leaves a **tombstone** in Raft at each destination the
+   run wrote to (`backup.Tombstone`: destination, repository, run). Only a manifest a
+   tombstone names is ever removed as forgotten: the sweep, under its fence and before it
+   marks, deletes the manifests its destination's tombstones name and clears each
+   tombstone once its manifest is gone or absent, or names a repository the destination
+   is no longer connected to; a manifest still retained keeps its tombstone. Every node's
+   scheduler takes the tombstones up every 5 minutes (`BackupPruner.RemoveForgotten`):
+   a manifest gone is cleared, a retained one is looked at, one that may go has its
+   destination swept. A manifest no tombstone names is never removed as forgotten. A
+   `backup.start` that forgets unsuccessful runs older than `keep_unsuccessful` leaves
+   their tombstones too (a run may write its manifest and end before it completes), and
+   refuses a run ID still tombstoned at either destination. A backup being verified on
+   the node that prunes is not pruned; one verified on another node is not known to the
+   pruner (residual: the store keeps no verifications in flight).
+   *One writer per repository (second review of BQ.21, 2026-12-25):* the fence of a sweep
+   and the runs in flight live in each deployment's own Raft, so a deployment cannot see
+   another's: its sweep would delete what the other's run has uploaded and no manifest
+   names yet. So **one deployment writes to a repository at a time: the one whose
+   deployment slot the header holds** (item 5). Each destination remembers the
+   fingerprint of the slot its deployment wrote when it created or connected the
+   repository (`Destination.Slot`, `repo.Slot.Fingerprint`: a new data key and nonce
+   each time, so a slot written again differs even under the same KMS key). The
+   deployment reads the header and compares at the start of a run (both repositories),
+   again before it writes the manifests, when it looks whether forgotten backups are
+   due (`forgottenDue`: nothing is due, at debug level, without a sweep), at the start
+   of a sweep, before each page of deletes it lists, and at each renewal of the sweep's
+   fence (every half lease). A deployment whose slot was replaced - another connected
+   with the recovery key - is **restore-only**: its runs fail with class `repository`
+   (`backup.ErrNotWriter`), its sweeps - the scheduled ones in the background included -
+   are skipped and logged, and it still reads, verifies and restores; connecting again
+   with the recovery key takes the slot back, and the other deployment becomes
+   restore-only.
+   *The quiet period after a connect:* a sweep of the losing deployment that is already
+   deleting stops only at its next page or renewal, at the latest when its fence would
+   have ended - and meanwhile the new holder could reuse, through create-if-absent, an
+   old chunk that sweep has not marked, which the sweep then deletes. So the put that
+   writes a new slot (`backup.TakeOver`, in the same entry) also takes the destination's
+   sweep fence for `SweepLease` under the holder `connect` and a new epoch (every node
+   forgets the chunks it remembers): no backup of the new holder starts
+   (`CheckNotSwept`) and no sweep of it begins (`BeginSweep`; no node sweeps as
+   `connect`) until any sweep of the other deployment must have stopped. A put that
+   keeps the slot keeps the fence; a destination's first put takes none. A put that
+   makes a repository at a destination already recorded unconnected also takes it
+   (the store cannot tell it from a connect): a quiet period on the safe side.
+   Residual: within one page the losing sweep deletes until its next check (at most a
+   page of objects, all older than the 1 h grace and unmarked when it marked); the
+   new holder writes nothing during the quiet period, so it cannot have reused them.
 
 10. **Scheduling** (`backup.Schedule`). Plans (at most 16) with a 5-field cron expression
     (ranges, lists, steps, month and day names) and an IANA zone (default UTC; `Local`
@@ -218,8 +377,8 @@ one catalogue entry and no read (question 152).
       (`Plan.CheckZone`), and next runs are computed by the leader, which proposes
       `backup.start` with the slot's time; apply only refuses a (plan, slot time)
       already taken (`ErrSlotTaken`), so a leader change never starts it twice; missed
-      slots coalesce into one run. `cmd/cactusfs` will import `time/tzdata` (PLAN BQ.21)
-      so that a host without a zone database can propose; nothing imports it today.
+      slots coalesce into one run. `cmd/cactusfs` imports `time/tzdata` (PLAN BQ.21) so
+      that a host without a zone database can propose.
     - **At least 5 minutes between two backups** (`Schedule.MinGap`,
       `backup.MinScheduleGap`): the shortest gap between the minutes a day matches,
       and from the last of a day to the first of the next, as if every day matched.
@@ -255,7 +414,137 @@ one catalogue entry and no read (question 152).
       removes the restoring caller's own access and never restores the default `admin`
       user over an existing one; each entity restored is an audit record. Restored API
       key records are disabled until reissued.
-
+    - *As built (PLAN BQ.18, BQ.19, 2026-12-25):* a faithful restore numbers the
+      versions it brings back below 2^40 in catalogue order (`version.restore` keeps
+      their IDs and order); a current-state restore checkpoints after each key it writes,
+      so a takeover never writes a key twice, except one written in the instant between
+      its commit and that checkpoint. The executor asks again every 5 s whether the
+      initiator may still `s3:PutObject` each target (root, or a user as they are now; a
+      user removed or disabled ends it `forbidden`); a user who asked with an API key is
+      judged by the user's policies, not the key's bound (residual: the record names the
+      user, not the key). A key the target has under `conflict: fail` ends the restore
+      `failed`, class `forbidden` (no class of its own). Configuration restore is
+      reported by its dry run only; starting one answers `ErrNotSupported` until it is
+      built. (Superseded below: the rights by key, the API key and configuration
+      restore.)
+    - *Amended by the review of BQ.16-BQ.19 (2026-12-25):*
+      - **Rights, key by key** (BLOCKER 2, MAJOR 2). A data restore copies what a bucket
+        held into another, so its initiator needs what a copy would: `s3:ListBucket` on
+        each source bucket (asked at the start and again every 5 s), and, for each key,
+        `s3:GetObject` on the source key and `s3:PutObject` on the target key - plus
+        `s3:PutObjectRetention` / `s3:PutObjectLegalHold` when a lock that is present is
+        kept, and `s3:PutObjectTagging` when tags are present. A key denied is not
+        written and is counted (`denied`, which makes the restore `partial`); the dry run
+        counts the keys denied per selection; a restore of which no key may be written is
+        refused at its start. The source buckets are named by the backup and need not
+        exist here: their rights are judged on their names (the stricter reading -
+        open question 167).
+      - **A missing target is created** (MAJOR 1) by the restore, in both modes, as its
+        caller - `s3:CreateBucket`, and `s3:PutBucketVersioning` without Object Lock -
+        keeping versions and with Object Lock as the backed-up bucket had it; the
+        creation is audited as the caller's. Created before `restore.start`; a restore
+        refused after it leaves the empty bucket.
+      - **The claim holds through a long object** (BLOCKER 3): before each chunk is
+        read, the claim is renewed when due (`restore.progress` with the cursor it has);
+        a current-state commit is fenced by the claim where it is applied (`object.put`
+        carries `restore_fence` {restore, node, epoch}, schema 19, refused unless the
+        node holds the restore at that epoch, not kept), and made only where the key is
+        still absent (`if_absent`) unless the policy is `new-version`; a key written into
+        the target between the look and the commit is a conflict, not overwritten.
+      - **An initiator who asked with an API key is held by that key** (MAJOR 3): the
+        restore records the key's ID (`initiator_key`, schema 19); each time the rights
+        are asked the key is found again - revoked, expired or another user's ends the
+        restore `forbidden` - and its inline policy bounds the principal. This closes the
+        residual above.
+      - The cursor moves past a key once it is finished (`key + "\x00"`), so a takeover
+        does not write it again; only repository errors (missing, not verifying, wrong
+        key, shorter than the catalogue said) count as `corrupt` - a target, a key of the
+        KMS or a destination removed ends the restore instead; a verification of a backup
+        whose destination was removed is `destination_unreachable`, not `corrupt`.
+    - *Configuration restore as built (2026-12-25):* run by the restore executor under a
+      claim, as data restores are; its dry run and its run make the same plan.
+      - It **only creates**: an entity the deployment has (a user, group, role, policy,
+        target or bucket of that name) is left as it is (`exists`, counted as a
+        conflict). So it never removes or changes the caller's access, and never
+        restores the default `admin` over an existing one.
+      - The caller must be allowed every creation it would make - the admin action of
+        each IAM entity and target, `s3:CreateBucket` and the actions of each bucket
+        setting - before anything is written: one denied ends it `failed`, `forbidden`,
+        with nothing written. Each entity created is an audit record of the caller with
+        the restore, the backup and what was changed.
+      - Order: policies, roles, groups, users, keys, targets, buckets. Users come back
+        with their password hashes (question 149b's reading: hashes in).
+      - **API keys are held back** (`secret_not_kept`): their secrets are not in a
+        backup, and a key record has no disabled state to restore them in without a
+        schema change - stricter than "disabled until reissued"; the owner issues new
+        keys. **Targets that need a secret** (a secret, a signing key or a sealed path -
+        `needs_secret` in the document) are held back for the same reason.
+      - A bucket comes back with its versioning, Object Lock and default retention,
+        quota, tags, CORS, policy and the rest of its configuration; its lifecycle,
+        transformation and replication rules **disabled** (question 161); its
+        notification configuration is held back (it has no switch, and its targets'
+        secrets are absent); a replica's source is not restored, so the bucket is
+        writable.
+      - The `settings` section is not backed up yet, so there is nothing to restore
+        (open, BQ.23).
+      - A restore taken over plans again: what an earlier holder created now exists.
+      - *As built after the review of BQ.20 (2026-12-25):* every entity is judged by the
+        checks of the use case that makes one, shared with it - `checkNewUser`
+        (address, upload and sharing limits) and `narrowsSignIn` with `IAMService`;
+        `iam.ParsePolicy`; `checkTargetName`, `delivery.CheckCA`, `CheckEndpoint`,
+        `Target.Validate` with `TargetService`; `bucketPolicyDetails`,
+        `retentionDetails`, `tagRulesDetails` and the parsers of each bucket setting
+        with `BucketService` - and one they would refuse is held back (`invalid`).
+        A target sent the audit trail asks `admin:GetAuditLog` as well as
+        `admin:PutTarget`, as `TargetService.Put` does; it is created only if absent
+        (`PutTargetIf`). Every webhook is held back (`secret_not_kept`): it always has
+        a signing key. A target scoped to a sub-bucket is held back
+        (`sub_bucket_scope`). Each change is audited as its use case audits it - the
+        bucket right after it is made, then one record per setting (versioning,
+        default retention, each configuration document with what its use case
+        records, `open_to_anyone` of a policy included) - with the restore, the
+        backup, the entity and what was changed. **ADR-0014 holds:** the default
+        console user `admin`, absent from the deployment, is held back
+        (`default_admin`) whatever its password in the backup - it is never made
+        again; any other user whose hash verifies as the default password comes back
+        without a password (`default_password`), and so does every hash when no hasher
+        is wired. A principal narrowed by an inline policy restores no user with a
+        password hash or an email address: such a user is held back
+        (`bounded_sign_in`) and the refusal audited, as `IAMService.boundedPassword`
+        refuses it. The restore checkpoints after each entity, renewing its claim and
+        stopping when it was asked to.
+      - *As built after the review of BQ.21 (2026-12-25):* an entity a restore creates
+        is made **now** - users, groups, roles, policies, targets and buckets take the
+        executor's clock as their time of creation, and the time they had is in the
+        record (`backed_up_created_at`). A user removed and restored is therefore not
+        the user who was (`UserCreatedAt`): her activities and the transformations she
+        owned do not come back to life. Restored transformation rules are owned by
+        the initiator and set now. A bucket is made, then its versioning, default
+        retention and quota, then its documents (tag rules before tags, kept by them).
+        A replication document whose target is neither in the deployment nor created
+        by the restore is held back at plan time
+        (`rules_disabled_replication_held_back`): the store would refuse it after the
+        bucket is made. Before a bucket is made its name is checkpointed as the
+        restore's cursor, `created` once the restore made it, then
+        `created/01-versioning`, `created/02-retention`, `created/03-quota` and
+        `created/NN-<kind>` as each setting is set (the names sort in the order they
+        are taken), and `settled` once all are or the attempt ended. A restore taken up
+        again resumes only the bucket of a cursor at `created` or one of its steps that
+        exists, was made by the initiator and not before the restore began (a bucket
+        removed and made again by hand with an earlier time is not the restore's). It
+        takes only the steps after the last one recorded, and of those only what the
+        bucket still lacks, read just before each - versioning while it keeps none, a
+        default retention and a quota while it has none, a document of a kind it has
+        none of (audited `changed=resumed`): a setting set before the stop and changed
+        or removed since stays as it is, and a bucket the restore did not make, or
+        finished, is never touched. Residuals: between that read and the set, someone
+        else's change of the same setting is overwritten; a bucket made again by the
+        initiator after the restore began, before it was taken up, is taken for the
+        restore's; a bucket's time of creation is the clock of the node that made it,
+        the restore's start the leader's, so a node whose clock is behind the leader's
+        can leave a bucket the restore made looking older than the restore, and it is
+        left unfinished rather than taken up (the safe side). Buckets are made in the order of
+        their names. A quota is checked (`bucket.ValidateQuota`) when planned.
 13. **IAM.** Actions `admin:ListBackupDestinations`, `GetBackupDestination`,
     `PutBackupDestination`, `DeleteBackupDestination`, `TestBackupDestination`,
     `ConnectBackupRepository`, `ListBackupPlans`, `GetBackupPlan`, `PutBackupPlan`,
@@ -268,6 +557,21 @@ one catalogue entry and no read (question 152).
     `bucket-admin` none (question 154). A restore also needs the initiator's own s3
     rights on each target, checked again every 5 s. `DeleteBackup` asks for the
     password, and is refused while the backup is locked (question 155).
+    *As built (PLAN BQ.20, 2026-12-25):* the password is that of the console session
+    the deletion is asked from, judged by the use case as an upgrade's is; an API key,
+    the root key included, has no password to type and deletes no backup. The answer
+    kept for a repeat of a destination's definition is kept without `recovery_key`,
+    and a test of a destination is never answered from a kept answer. A test, or a
+    listing of what a backup holds, at a directory this node does not declare is
+    made by a node that declares it, over node RPC (`TestBackupDestination`,
+    `BrowseBackup`): the node asked authorizes and audits, the one that answers
+    authorizes nothing. The fifth wrong password ends the session that asked and
+    clears its cookie, as for an unlock. A deletion forgets the backup through Raft
+    before it answers; removing its manifests and sweeping the repository is left to
+    the background of the node, stopped and waited for when the node stops. A node
+    verifies at most 4 backups in the background at a time; one more is refused
+    (429). A restore asks `s3:DeleteObject`, not `s3:PutObject`, for a delete marker it
+    writes.
 
 14. **Status, events, audit, metrics.** Runs and restores show state, phase, counts,
     bytes read, uploaded and reused, and a failure class
@@ -295,6 +599,14 @@ one catalogue entry and no read (question 152).
       Lock; and the bucket's quota is held to, as for the copy of a replica (ADR-0024):
       a restore that would take the bucket past it is refused version by version, and
       the restore ends `partial`.
+    - *Added by the review of BQ.16-BQ.19 (2026-12-25), before any release wrote
+      schema 19:* `backupdest.sweep` / `backupdest.unsweep` (the fence of a sweep, kept
+      as `sweep_epoch`, `sweep_holder`, `sweep_until` on the destination's record; a put
+      of the destination keeps them); `object.put` may carry `restore_fence` (written as
+      schema 19); a restore records `initiator_key`; restore counts gain `denied`; a
+      plan records `last_slot`, set by the `backup.start` of a scheduled run and kept by
+      a put, and a scheduled slot no newer is refused (`ErrSlotTaken`) even when its run
+      was forgotten.
     - A cancel of a run or a restore that ended is refused (`ErrEnded`, 409) and audits
       nothing; a second cancel once the holder's lease has lapsed ends it. A plan is not
       removed while a run of it has not ended, nor a destination while a run writes to it
@@ -342,6 +654,50 @@ one catalogue entry and no read (question 152).
   of a member of 18 is never asked to keep what it cannot see.
 - `TestRollingUpgradeFromSchema18ToSchema19` with the binaries of the release before.
 
+## Re-pin of the golden file (2026-12-25)
+
+`testdata/schema19.golden.txt` was frozen when schema 19 was announced (SHA-256
+`d1503883...327fe`). The review of BQ.16-BQ.19 added, to schema 19, the fence of a sweep,
+the fence of a put under a restore's claim, the API key of a restore's initiator, the
+`denied` count and a plan's `last_slot` (items 6, 12, 15). No release has written schema
+19 (the newest release, 0.22.0, is of schema 18), so the coordinator allowed one re-pin
+instead of a schema 20: the generator (`-tags fixturegen`) wrote the file again with the
+new commands among its steps (`backupdest.sweep`, `backupdest.unsweep`, a claim of the
+current-state restore, an `object.put` under its claim, its end), the sum is now
+`5a8bdf88...3c27e2`, and `TestRollingUpgradeFromSchema18ToSchema19` was run again. From
+here the file is frozen again: a further change needs a schema 20.
+
+**Second re-pin (2026-12-25, review of BQ.21).** Still before any release wrote schema 19,
+the coordinator decided a second re-pin, for the **tombstones of forgotten backups**
+(item 9): a `backup.pruned` now also writes, in the same transaction, one record per
+destination of each run it forgets into the new bucket `backuptombstones`
+(`"<destination>/<run>"` -> `{v, destination, repo_id, run, since}`, derived from the run
+record, so the entry itself is unchanged), and the new command
+`backup.tombstones_cleared` (`name` the destination, `ids` 1 to 64 runs) removes them;
+removing a destination drops its tombstones. The generator wrote the file again with a
+`backup.tombstones_cleared` among its steps and the bucket among those dumped; the sum is
+now `edb637a6...e1a00a` (it was `5a8bdf88...3c27e2`), and
+`TestRollingUpgradeFromSchema18ToSchema19` was run again. The file is frozen again.
+
+**Third re-pin (2026-12-25, second review of BQ.21).** Still before any release wrote
+schema 19, for **one writer per repository** (item 9): a destination record gains
+`slot`, the fingerprint (SHA-256 over the length-prefixed fields) of the deployment slot
+this deployment wrote into the repository's header when it created or connected it. A
+put keeps the stored slot unless it names another (as it keeps the repository); a
+connect writes the new one. The field is `omitempty`, so a record without it decodes as
+a destination this deployment does not hold until it connects again. The generator wrote
+the file again, its destinations carrying a slot; the sum is now `33c8605a...eb69c1` (it
+was `edb637a6...e1a00a`), and `TestRollingUpgradeFromSchema18ToSchema19` was run again.
+In its final check, without changing the file (its destinations are each put once): a
+put that writes another slot than the stored one also takes the destination's sweep
+fence for `SweepLease` (`backup.TakeOver`, holder `connect`, epoch + 1), the quiet
+period of item 9; `Schema19ClockedContract` holds stores to it.
+In the same review, and without changing the file: a `backup.start` (startRun) that
+forgets unsuccessful runs older than `keep_unsuccessful` now writes their tombstones as
+`backup.pruned` does - a run may have written its manifest and ended before it completed
+- and refuses a run ID that is tombstoned at either destination (`ErrTombstoned`, a
+conflict). The file is frozen again.
+
 ## Tests
 
 - Domain (BQ.2 to BQ.4, written): table tests of destinations, plans, schedules, runs,
@@ -388,3 +744,7 @@ one catalogue entry and no read (question 152).
 164. `auditor` sees plans, runs and destinations, not contents?
 165. Schedules in UTC unless a zone is set?
 166. A plaintext `cactusfs backup extract` left out of Goal BQ?
+167. *(Review of BQ.16-BQ.19.)* A data restore asks `s3:GetObject` and `s3:ListBucket` on
+     each source bucket by its name in the backup, as a copy would - the stricter reading.
+     Is that right when the source no longer exists here (disaster recovery), or should
+     `admin:StartRestore` alone stand for the right to read the backup?

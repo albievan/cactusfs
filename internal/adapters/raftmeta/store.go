@@ -963,6 +963,12 @@ func (s *Store) ListBuckets(ctx context.Context) ([]bucket.Bucket, error) {
 
 // PutVersion implements ports.ObjectIndex.
 func (s *Store) PutVersion(ctx context.Context, v object.Version) (ports.PutResult, error) {
+	// A put under the claim of a restore says what only schema 19 can.
+	if v.Fence != nil {
+		if err := s.belowLevel19(); err != nil {
+			return ports.PutResult{}, fmt.Errorf("raftmeta.PutVersion: %w", err)
+		}
+	}
 	result, err := s.propose(ctx, entry{Type: cmdPutObject, PutObject: versionToRecord(v)})
 	if err != nil {
 		return ports.PutResult{}, fmt.Errorf("raftmeta.PutVersion: %w", err)
@@ -974,6 +980,7 @@ func (s *Store) PutVersion(ctx context.Context, v object.Version) (ports.PutResu
 	if err != nil {
 		return ports.PutResult{}, fmt.Errorf("raftmeta.PutVersion: %w: %w", domain.ErrOutcomeUnknown, err)
 	}
+	v.Fence = nil
 	out := ports.PutResult{Stored: v, Removed: removed, RemovedParts: removedParts(result.previous)}
 	// A leader of the previous release does not say what it stored; then
 	// the bucket cannot keep versions, and what was proposed is it - less

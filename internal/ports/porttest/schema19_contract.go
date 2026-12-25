@@ -39,7 +39,10 @@ func SampleBackupID(n int) string {
 // a filesystem destination naming the directory dir, connected to a
 // repository.
 func SampleDestination(name, dir string, purpose backup.Purpose, repo byte) backup.Destination {
-	return backup.Destination{Name: name, Kind: backup.KindFilesystem, Purpose: purpose, Dir: dir, RepoID: SampleRepoID(repo)}
+	return backup.Destination{
+		Name: name, Kind: backup.KindFilesystem, Purpose: purpose, Dir: dir, RepoID: SampleRepoID(repo),
+		Slot: strings.Repeat(fmt.Sprintf("%02x", repo+0x10), 32),
+	}
 }
 
 // SampleS3Destination returns an s3 destination whose secret is sealed
@@ -242,6 +245,21 @@ func Schema19Contract(t *testing.T, open func(t *testing.T) (Schema19, string)) 
 		if _, err := s.StartBackup(ctx, again, node, audit.Record{}); !errors.Is(err, domain.ErrConflict) {
 			t.Errorf("the same slot again = %v, want %v", err, domain.ErrConflict)
 		}
+		// The plan keeps the slot, whatever becomes of its run, and a put
+		// of the plan keeps it too: an earlier slot is not started either.
+		plan, err := s.GetBackupPlan(ctx, "nightly")
+		if err != nil || !plan.LastSlot.Equal(slot) {
+			t.Errorf("the plan's last slot = %v, %v", plan.LastSlot, err)
+		}
+		plan.LastSlot = time.Time{}
+		if put, err := s.PutBackupPlan(ctx, plan, audit.Record{}); err != nil || !put.LastSlot.Equal(slot) {
+			t.Errorf("a put of the plan = %v, %v: the slot is kept", put.LastSlot, err)
+		}
+		earlier := r
+		earlier.ID, earlier.Slot = SampleBackupID(3), slot.Add(-time.Hour)
+		if _, err := s.StartBackup(ctx, earlier, node, audit.Record{}); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("an earlier slot = %v, want %v", err, domain.ErrConflict)
+		}
 	})
 
 	t.Run("a change by a node that does not hold the run is refused", func(t *testing.T) {
@@ -270,6 +288,61 @@ func Schema19Contract(t *testing.T, open func(t *testing.T) (Schema19, string)) 
 		}
 		if _, err := s.GetBackup(ctx, SampleBackupID(99)); !errors.Is(err, domain.ErrEntityNotFound) {
 			t.Errorf("GetBackup of no run = %v", err)
+		}
+	})
+
+	t.Run("a sweep is fenced: not while a run writes, and no run while it sweeps", func(t *testing.T) {
+		t.Parallel()
+		s, node := opened(t)
+		backupScene(ctx, t, s)
+		if _, err := s.SweepBackupDestination(ctx, "nowhere", node); !errors.Is(err, domain.ErrEntityNotFound) {
+			t.Errorf("a sweep of no destination = %v", err)
+		}
+		running, err := s.StartBackup(ctx, SampleRun(1, "nightly"), node, audit.Record{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SweepBackupDestination(ctx, "data", node); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a sweep while a run writes = %v", err)
+		}
+		if _, err := s.CancelBackup(ctx, running.ID, "user/alice", audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.FailBackup(ctx, running.ID, node, running.Epoch, backup.ClassCancelled, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		fenced, err := s.SweepBackupDestination(ctx, "data", node)
+		if err != nil || fenced.Sweep.Epoch != 1 || fenced.Sweep.Holder != node {
+			t.Fatalf("a sweep = %+v, %v", fenced.Sweep, err)
+		}
+		if _, err := s.SweepBackupDestination(ctx, "data", "another-node"); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a second node's sweep = %v", err)
+		}
+		if _, err := s.StartBackup(ctx, SampleRun(2, "nightly"), node, audit.Record{}); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a run while the sweep holds its fence = %v", err)
+		}
+		renewed, err := s.SweepBackupDestination(ctx, "data", node)
+		if err != nil || renewed.Sweep.Epoch != 1 {
+			t.Errorf("the holder renewing = %+v, %v", renewed.Sweep, err)
+		}
+		// A put of the destination keeps the fence: it is the sweep's.
+		if put, err := s.PutBackupDestination(ctx, SampleDestination("data", "vault-a", backup.PurposeData, 1), audit.Record{}); err != nil || put.Sweep.Holder != node {
+			t.Errorf("a put during the sweep = %+v, %v", put.Sweep, err)
+		}
+		if err := s.UnsweepBackupDestination(ctx, "data", "another-node", 1); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("another node ending the sweep = %v", err)
+		}
+		if err := s.UnsweepBackupDestination(ctx, "data", node, 1); err != nil {
+			t.Fatal(err)
+		}
+		if d, err := s.GetBackupDestination(ctx, "data"); err != nil || d.Sweep.Holder != "" || d.Sweep.Epoch != 1 {
+			t.Errorf("after the sweep = %+v, %v", d.Sweep, err)
+		}
+		if _, err := s.StartBackup(ctx, SampleRun(2, "nightly"), node, audit.Record{}); err != nil {
+			t.Errorf("a run after the sweep = %v", err)
+		}
+		if again, err := s.SweepBackupDestination(ctx, "config", node); err == nil || again.Sweep.Epoch != 0 {
+			t.Errorf("a sweep of the run's other repository = %+v, %v", again.Sweep, err)
 		}
 	})
 
@@ -320,6 +393,39 @@ func Schema19Contract(t *testing.T, open func(t *testing.T) (Schema19, string)) 
 		if _, err := s.GetBackup(ctx, done.ID); !errors.Is(err, domain.ErrEntityNotFound) {
 			t.Errorf("a deleted backup is there: %v", err)
 		}
+		// The forgotten backup left a tombstone at each destination it
+		// wrote to, cleared one destination at a time.
+		tombstones, err := s.ListBackupTombstones(ctx)
+		if err != nil || len(tombstones) != 2 {
+			t.Fatalf("the tombstones of a deleted backup = %+v, %v", tombstones, err)
+		}
+		want := backup.TombstonesOf(done, tombstones[0].Since)
+		got := map[string]backup.Tombstone{}
+		for _, ts := range tombstones {
+			got[ts.Destination] = ts
+		}
+		for _, w := range want {
+			if g := got[w.Destination]; g.RepoID != w.RepoID || g.Run != done.ID || g.Since.IsZero() {
+				t.Errorf("the tombstone at %s = %+v, want %+v", w.Destination, g, w)
+			}
+		}
+		// No run starts under the ID of a backup still being removed.
+		if _, err := s.StartBackup(ctx, SampleRun(1, "nightly"), node, audit.Record{}); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a run under a tombstoned ID = %v, want %v", err, domain.ErrConflict)
+		}
+		for _, bad := range [][]string{nil, make([]string, backup.MaxTombstonesCleared+1)} {
+			if err := s.ClearBackupTombstones(ctx, want[0].Destination, bad); !errors.Is(err, domain.ErrInvalidArgument) {
+				t.Errorf("clearing %d tombstones = %v, want %v", len(bad), err, domain.ErrInvalidArgument)
+			}
+		}
+		for range 2 {
+			if err := s.ClearBackupTombstones(ctx, want[0].Destination, []string{done.ID}); err != nil {
+				t.Fatalf("ClearBackupTombstones = %v", err)
+			}
+		}
+		if left, err := s.ListBackupTombstones(ctx); err != nil || len(left) != 1 || left[0].Destination != want[1].Destination {
+			t.Errorf("after one destination was cleared = %+v, %v", left, err)
+		}
 	})
 
 	t.Run("an open hold keeps the data the cut names", func(t *testing.T) {
@@ -349,6 +455,60 @@ func Schema19Contract(t *testing.T, open func(t *testing.T) (Schema19, string)) 
 		sealRun(ctx, t, s, r, node, 10)
 		if held, err := s.IsDataReferenced(ctx, gone.DataID); err != nil || held {
 			t.Errorf("once the hold is closed, the data is referenced: %v, %v", held, err)
+		}
+	})
+
+	t.Run("a put under a restore's claim is made only while its node holds it", func(t *testing.T) {
+		t.Parallel()
+		s, node := opened(t)
+		backupScene(ctx, t, s)
+		r, err := s.StartBackup(ctx, SampleRun(1, "nightly"), node, audit.Record{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := sealRun(ctx, t, s, r, node, 10)
+		if err := s.CreateBucket(ctx, bucket.Bucket{Name: "fresh", CreatedAt: contractTime}); err != nil {
+			t.Fatal(err)
+		}
+		started, err := s.StartRestore(ctx, backup.Restore{ID: SampleBackupID(8), Backup: done.ID, Initiator: "user/alice", Request: backup.RestoreRequest{
+			Kind: backup.RestoreData, Backup: done.ID, Mode: backup.ModeCurrent, Selections: []backup.Selection{{Bucket: "photos", Target: "fresh"}},
+		}}, audit.Record{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := s.ClaimRestore(ctx, started.ID, node, started.Epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fenced := func(n byte, f object.Fence) object.Version {
+			v := SampleVersion("fresh", fmt.Sprintf("k%d", n), n)
+			v.Fence = &f
+			return v
+		}
+		for _, tc := range []struct {
+			name  string
+			n     byte
+			fence object.Fence
+			want  error
+		}{
+			{"another node", 20, object.Fence{Restore: started.ID, Node: "another-node", Epoch: claimed.Epoch}, domain.ErrConflict},
+			{"an older epoch", 21, object.Fence{Restore: started.ID, Node: node, Epoch: claimed.Epoch - 1}, domain.ErrConflict},
+			{"no such restore", 22, object.Fence{Restore: SampleBackupID(99), Node: node, Epoch: claimed.Epoch}, domain.ErrEntityNotFound},
+			{"its holder", 23, object.Fence{Restore: started.ID, Node: node, Epoch: claimed.Epoch}, nil},
+		} {
+			put, err := s.PutVersion(ctx, fenced(tc.n, tc.fence))
+			if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+				t.Errorf("%s: PutVersion = %v, want %v", tc.name, err, tc.want)
+			}
+			if err == nil && put.Stored.Fence != nil {
+				t.Errorf("%s: the fence was kept: %+v", tc.name, put.Stored.Fence)
+			}
+		}
+		if _, err := s.EndRestore(ctx, started.ID, node, claimed.Epoch, backup.RestoreDone, "", backup.RestoreStats{}, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutVersion(ctx, fenced(30, object.Fence{Restore: started.ID, Node: node, Epoch: claimed.Epoch})); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("a put under an ended restore = %v", err)
 		}
 	})
 
@@ -510,7 +670,8 @@ func BelowLevel19Contract(t *testing.T, open func(t *testing.T) Schema19) {
 			_, err := s.CancelBackup(ctx, r.ID, "user/alice", audit.Record{})
 			return err
 		},
-		"PruneBackups": func() error { return s.PruneBackups(ctx, "", []string{r.ID}, true, audit.Record{}) },
+		"PruneBackups":          func() error { return s.PruneBackups(ctx, "", []string{r.ID}, true, audit.Record{}) },
+		"ClearBackupTombstones": func() error { return s.ClearBackupTombstones(ctx, "data", []string{r.ID}) },
 		"StartRestore": func() error {
 			_, err := s.StartRestore(ctx, backup.Restore{ID: SampleBackupID(2), Backup: r.ID, Initiator: "user/alice"}, audit.Record{})
 			return err
@@ -534,10 +695,93 @@ func BelowLevel19Contract(t *testing.T, open func(t *testing.T) Schema19) {
 	if all, err := s.ListBackups(ctx); err != nil || len(all) != 0 {
 		t.Errorf("ListBackups below level 19 = %v, %v", all, err)
 	}
+	if all, err := s.ListBackupTombstones(ctx); err != nil || len(all) != 0 {
+		t.Errorf("ListBackupTombstones below level 19 = %v, %v", all, err)
+	}
 	if all, err := s.ListRestores(ctx); err != nil || len(all) != 0 {
 		t.Errorf("ListRestores below level 19 = %v, %v", all, err)
 	}
 	if _, err := s.GetBackupDestination(ctx, "data"); !errors.Is(err, domain.ErrEntityNotFound) {
 		t.Errorf("GetBackupDestination below level 19 = %v", err)
 	}
+}
+
+// Schema19ClockedContract is the behaviour of a store of entry schema 19
+// that needs time to pass. open returns a new, empty store every member of
+// whose cluster knows entry schema 19, the node it proposes as, and the
+// clock its entries take their time from, which the contract moves
+// forward.
+func Schema19ClockedContract(t *testing.T, open func(t *testing.T) (Schema19, string, *Clock)) {
+	t.Helper()
+	ctx := context.Background()
+
+	t.Run("a start forgets old unsuccessful runs and leaves their tombstones", func(t *testing.T) {
+		t.Parallel()
+		s, node, clock := open(t)
+		backupScene(ctx, t, s)
+		r, err := s.StartBackup(ctx, SampleRun(1, "nightly"), node, audit.Record{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Its manifest may be written: it ends before it completes.
+		failed, err := s.FailBackup(ctx, r.ID, node, r.Epoch, backup.ClassInternal, audit.Record{})
+		if err != nil || failed.State != backup.RunFailed {
+			t.Fatalf("FailBackup = %+v, %v", failed, err)
+		}
+		clock.Advance(backup.KeepUnsuccessful + time.Hour)
+		if _, err := s.StartBackup(ctx, SampleRun(2, "nightly"), node, audit.Record{}); err != nil {
+			t.Fatalf("a later start = %v", err)
+		}
+		if _, err := s.GetBackup(ctx, failed.ID); !errors.Is(err, domain.ErrEntityNotFound) {
+			t.Errorf("the old failed run was not forgotten: %v", err)
+		}
+		tombstones, err := s.ListBackupTombstones(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]backup.Tombstone{}
+		for _, ts := range tombstones {
+			got[ts.Destination] = ts
+		}
+		want := backup.TombstonesOf(failed, clock.Now())
+		if len(tombstones) != len(want) || len(want) != 2 {
+			t.Fatalf("the tombstones = %+v, want one at each of %+v", tombstones, want)
+		}
+		for _, w := range want {
+			if g := got[w.Destination]; g.RepoID != w.RepoID || g.Run != failed.ID || !g.Since.Equal(clock.Now()) {
+				t.Errorf("the tombstone at %s = %+v, want %+v", w.Destination, g, w)
+			}
+		}
+	})
+
+	t.Run("a connect takes the fence for a lease", func(t *testing.T) {
+		t.Parallel()
+		s, node, clock := open(t)
+		backupScene(ctx, t, s)
+		before, err := s.GetBackupDestination(ctx, "data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		connected := before
+		connected.Slot = strings.Repeat("ee", 32)
+		got, err := s.PutBackupDestination(ctx, connected, audit.Record{})
+		want := backup.Sweep{Epoch: before.Sweep.Epoch + 1, Holder: backup.ConnectHolder, Until: clock.Now().Add(backup.SweepLease)}
+		if err != nil || got.Slot != connected.Slot || got.Sweep.Epoch != want.Epoch || got.Sweep.Holder != want.Holder || !got.Sweep.Until.Equal(want.Until) {
+			t.Fatalf("a put of another slot = %+v, %v; want the fence %+v", got, err, want)
+		}
+		// The same slot again keeps the fence as it is.
+		if again, err := s.PutBackupDestination(ctx, got, audit.Record{}); err != nil || again.Sweep.Epoch != want.Epoch || !again.Sweep.Until.Equal(want.Until) {
+			t.Errorf("a put of the same slot = %+v, %v", again, err)
+		}
+		if _, err := s.StartBackup(ctx, SampleRun(1, "nightly"), node, audit.Record{}); !errors.Is(err, backup.ErrSweeping) {
+			t.Errorf("a backup in the quiet period = %v, want %v", err, backup.ErrSweeping)
+		}
+		if _, err := s.SweepBackupDestination(ctx, "data", ""); !errors.Is(err, backup.ErrSweeping) {
+			t.Errorf("a sweep in the quiet period = %v, want %v", err, backup.ErrSweeping)
+		}
+		clock.Advance(backup.SweepLease)
+		if _, err := s.StartBackup(ctx, SampleRun(1, "nightly"), node, audit.Record{}); err != nil {
+			t.Errorf("a backup after the quiet period = %v", err)
+		}
+	})
 }

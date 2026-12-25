@@ -204,18 +204,7 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 	// console is served by nodes with the console role. All of it shares
 	// the admin listener, and so one origin.
 	if cfg.Roles.Has(cluster.RoleGateway) {
-		admin.Handle(adminapi.BasePath+"/", tel.TraceAdmin(adminapi.NewHandler(adminapi.Config{
-			Buckets: n.buckets, Objects: n.objects, Search: n.search, Counts: n.counts, IAM: n.iam, Sessions: n.sessions, Cluster: n.cluster,
-			Settings: n.settings, SubBuckets: n.subBuckets, SubBucketSettings: n.subBucketSettings, UploadSettings: n.uploadSettings, Targets: n.targets, TagDefinitions: n.tagDefinitions, Updates: n.updates,
-			Quotas: n.quotas, Counter: n.counter, Notifications: n.notifications, Replication: n.replication,
-			PolicyTools: n.policyTools, Explain: n.explain, BucketLinks: n.bucketLinks,
-			MailSettings: n.mailSettings, PasswordResets: n.passwordResets, Activities: n.activities, Transforms: n.transforms,
-			EmailShares: n.emailShares, Receive: n.receive, SharingSettings: n.sharingSettings,
-			Idempotency: n.idempotency, Identities: n.identities,
-			Clock: n.clock, Logger: logger,
-			SpecYAML: openapi.AdminYAML(), SpecJSON: openapi.AdminJSON(), Observe: tel.ObserveAdmin,
-			Build: build, ClientAddresses: cfg.clientAddresses(),
-		})))
+		admin.Handle(adminapi.BasePath+"/", tel.TraceAdmin(adminapi.NewHandler(n.adminConfig(cfg, tel, logger, build))))
 		swaggerui.Register(admin)
 	}
 	if cfg.Roles.Has(cluster.RoleConsole) {
@@ -537,5 +526,24 @@ func waitFor(running *sync.WaitGroup, limit time.Duration) bool {
 		return true
 	case <-timer.C:
 		return false
+	}
+}
+
+// adminConfig is what the management API is given of the node: every use
+// case it serves.
+func (n *node) adminConfig(cfg serverConfig, tel *telemetry.Telemetry, logger *slog.Logger, build buildinfo.Info) adminapi.Config {
+	return adminapi.Config{
+		Buckets: n.buckets, Objects: n.objects, Search: n.search, Counts: n.counts, IAM: n.iam, Sessions: n.sessions, Cluster: n.cluster,
+		Settings: n.settings, SubBuckets: n.subBuckets, SubBucketSettings: n.subBucketSettings, UploadSettings: n.uploadSettings, Targets: n.targets, TagDefinitions: n.tagDefinitions, Updates: n.updates,
+		Quotas: n.quotas, Counter: n.counter, Notifications: n.notifications, Replication: n.replication,
+		PolicyTools: n.policyTools, Explain: n.explain, BucketLinks: n.bucketLinks,
+		MailSettings: n.mailSettings, PasswordResets: n.passwordResets, Activities: n.activities, Transforms: n.transforms,
+		EmailShares: n.emailShares, Receive: n.receive, SharingSettings: n.sharingSettings,
+		BackupDestinations: n.backupDests, BackupPlans: n.backupPlans, Backups: n.backupScheduler, BackupPruner: n.backupPruner,
+		BackupVerifier: n.backupVerifier, BackupBrowser: n.backupBrowser, Restores: n.restores,
+		Idempotency: n.idempotency, Identities: n.identities,
+		Clock: n.clock, Logger: logger,
+		SpecYAML: openapi.AdminYAML(), SpecJSON: openapi.AdminJSON(), Observe: tel.ObserveAdmin,
+		Build: build, ClientAddresses: cfg.clientAddresses(),
 	}
 }

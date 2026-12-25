@@ -571,3 +571,9 @@ func uploadsContract(t *testing.T, open func(t *testing.T) Metadata) {
 		}
 	})
 }
+
+// CompletionOf is the completion of an upload with parts, as the contracts
+// complete one, for the tests of an adapter.
+func CompletionOf(u object.Upload, versionFill byte, parts ...object.Part) ports.Completion {
+	return completionOf(u, versionFill, parts...)
+}

@@ -75,8 +75,10 @@ type Dirs struct {
 var _ ports.BackupDirs = Dirs{}
 
 // ParseDirs reads the values of the setting backup-dir, each "name=/path":
-// a name backup.ValidName takes, declared once, and an absolute path. The
-// error wraps domain.ErrInvalidArgument and repeats the name only.
+// a name backup.ValidName takes, declared once, and an absolute path that
+// is neither another name's path nor inside or around one: two names of
+// one repository would each sweep what the other wrote. The error wraps
+// domain.ErrInvalidArgument and repeats the names only.
 func ParseDirs(values []string) (Dirs, error) {
 	paths := make(map[string]string, len(values))
 	for _, value := range values {
@@ -89,9 +91,86 @@ func ParseDirs(values []string) (Dirs, error) {
 		case !filepath.IsAbs(dir):
 			return Dirs{}, fmt.Errorf("backupfs.ParseDirs: %w: the path of the backup directory %s is not absolute", domain.ErrInvalidArgument, name)
 		}
-		paths[name] = filepath.Clean(dir)
+		dir = filepath.Clean(dir)
+		for other, path := range paths {
+			if overlaps(dir, path) {
+				return Dirs{}, fmt.Errorf("backupfs.ParseDirs: %w: the backup directories %s and %s are one directory, or one is inside the other",
+					domain.ErrInvalidArgument, min(name, other), max(name, other))
+			}
+		}
+		paths[name] = dir
 	}
 	return Dirs{paths: paths}, nil
+}
+
+// Apart refuses a declared directory that is one of dirs - the node's
+// drives and metadata directory - or inside or around one, and two
+// declared directories that are one or nest: a repository there would be
+// swept into, or sweep, what the node keeps. Each of dirs is made absolute
+// first. Paths are compared as written, cleaned, and again with every
+// symbolic link of the part of them that exists resolved
+// (filepath.EvalSymlinks), so another name of a directory through a link
+// is seen through. Names are compared as bytes: on a filesystem that
+// ignores case, two spellings of one directory are not seen as one
+// (docs/threat-model.md). The error wraps domain.ErrInvalidArgument and
+// names the backup directories only.
+func (d Dirs) Apart(dirs []string) error {
+	resolved := make(map[string]string, len(d.paths))
+	for _, name := range d.Names() {
+		resolved[name] = resolve(d.paths[name])
+	}
+	for _, dir := range dirs {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return fmt.Errorf("backupfs.Apart: %w", err)
+		}
+		real := resolve(abs)
+		for _, name := range d.Names() {
+			if overlaps(d.paths[name], abs) || overlaps(resolved[name], real) {
+				return fmt.Errorf("backupfs.Apart: %w: the backup directory %s is a drive or the metadata directory, or inside or around one",
+					domain.ErrInvalidArgument, name)
+			}
+		}
+	}
+	names := d.Names()
+	for i, a := range names {
+		for _, b := range names[i+1:] {
+			if overlaps(resolved[a], resolved[b]) {
+				return fmt.Errorf("backupfs.Apart: %w: the backup directories %s and %s are one directory, or one is inside the other",
+					domain.ErrInvalidArgument, a, b)
+			}
+		}
+	}
+	return nil
+}
+
+// resolve returns a clean absolute path with the symbolic links of its
+// longest part that exists resolved, the rest as written.
+func resolve(path string) string {
+	rest := ""
+	for at := path; ; {
+		if real, err := filepath.EvalSymlinks(at); err == nil {
+			return filepath.Join(real, rest)
+		}
+		parent := filepath.Dir(at)
+		if parent == at {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(at), rest)
+		at = parent
+	}
+}
+
+// overlaps reports whether two clean absolute paths are one, or one is
+// inside the other.
+func overlaps(a, b string) bool {
+	return a == b || within(a, b) || within(b, a)
+}
+
+// within reports whether path is inside dir.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // Names implements ports.BackupDirs.
@@ -222,8 +301,10 @@ func (r *Repository) Put(ctx context.Context, name string, body io.Reader, size 
 }
 
 func (r *Repository) put(ctx context.Context, local string, body io.Reader, size int64) (bool, error) {
-	if there, err := r.present(local); err != nil || there {
+	if there, err := r.present(local); err != nil {
 		return false, err
+	} else if there {
+		return false, r.heal(local)
 	}
 	dir := filepath.Dir(local)
 	if err := r.makeDirs(dir); err != nil {
@@ -255,16 +336,38 @@ func (r *Repository) put(ctx context.Context, local string, body io.Reader, size
 	// it is removed before the object is made read-only, which on Windows
 	// is a mark of the file and not of the name.
 	discard()
-	if err != nil || !created {
+	switch {
+	case err != nil:
 		return false, err
+	case !created:
+		return false, r.heal(local)
 	}
 	if err := r.root.Chmod(local, fileMode); err != nil {
 		return false, fmt.Errorf("make the object read-only: %w", pathless(err))
 	}
 	if err := fsutil.SyncDir(r.root, dir); err != nil {
-		return false, err
+		return false, fmt.Errorf("sync the directory: %w", pathless(err))
 	}
 	return true, nil
+}
+
+// heal finishes an object found present, which a Put that failed after it
+// placed the file may have left writable or its name not yet durable: it
+// is made read-only, if it is not, and its directory synced.
+func (r *Repository) heal(local string) error {
+	info, err := r.root.Lstat(local)
+	if err != nil {
+		return fmt.Errorf("look for the object: %w", pathless(err))
+	}
+	if info.Mode().Perm()&0o222 != 0 {
+		if err := r.root.Chmod(local, fileMode); err != nil {
+			return fmt.Errorf("make the object read-only: %w", pathless(err))
+		}
+	}
+	if err := fsutil.SyncDir(r.root, filepath.Dir(local)); err != nil {
+		return fmt.Errorf("sync the directory: %w", pathless(err))
+	}
+	return nil
 }
 
 // present reports whether an object is at local. Anything but a regular
@@ -338,7 +441,7 @@ func (r *Repository) makeDirs(dir string) error {
 	}
 	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
 		if err := fsutil.SyncDir(r.root, parent); err != nil {
-			return err
+			return fmt.Errorf("sync the directory: %w", pathless(err))
 		}
 		if parent == "." {
 			return nil
@@ -488,7 +591,7 @@ func (r *Repository) Delete(ctx context.Context, name string) error {
 		return fmt.Errorf("backupfs.Delete: %w", pathless(err))
 	}
 	if err := fsutil.SyncDir(r.root, filepath.Dir(local)); err != nil {
-		return fmt.Errorf("backupfs.Delete: %w", err)
+		return fmt.Errorf("backupfs.Delete: %w", pathless(err))
 	}
 	return nil
 }
@@ -509,6 +612,83 @@ func (r *Repository) Retain(ctx context.Context, name string, _ time.Time) error
 // Object Lock.
 func (r *Repository) Capabilities() ports.BackupCapabilities {
 	return ports.BackupCapabilities{ReadOnlyFiles: true}
+}
+
+// Probe implements ports.BackupRepository: what the directory can do is
+// what it is configured to, once its root can be read.
+func (r *Repository) Probe(ctx context.Context) (ports.BackupCapabilities, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.BackupCapabilities{}, fmt.Errorf("backupfs.Probe: %w", err)
+	}
+	if _, err := r.root.Lstat("."); err != nil {
+		return ports.BackupCapabilities{}, fmt.Errorf("backupfs.Probe: %w: %w", domain.ErrUnavailable, pathless(err))
+	}
+	return r.Capabilities(), nil
+}
+
+// ReplaceHeader implements ports.BackupRepository: the header is written to
+// a temporary file, synced, made read-only and renamed over the one there
+// (made writable first, which Windows needs to replace it), and the
+// directory synced.
+func (r *Repository) ReplaceHeader(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("backupfs.ReplaceHeader: %w", err)
+	}
+	if len(data) > repo.MaxHeaderBytes {
+		return fmt.Errorf("backupfs.ReplaceHeader: %w: a header is at most %d bytes", domain.ErrInvalidArgument, repo.MaxHeaderBytes)
+	}
+	if err := r.replaceHeader(ctx, data); err != nil {
+		return fmt.Errorf("backupfs.ReplaceHeader: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) replaceHeader(ctx context.Context, data []byte) error {
+	local, err := checkName(repo.HeaderName)
+	if err != nil {
+		return err
+	}
+	if there, err := r.present(local); err != nil {
+		return err
+	} else if !there {
+		_, err := r.put(ctx, local, strings.NewReader(string(data)), int64(len(data)))
+		return err
+	}
+	dir := filepath.Dir(local)
+	random := make([]byte, 12)
+	_, _ = rand.Read(random) // crypto/rand.Read never fails
+	tmp := filepath.Join(dir, tempPrefix+hex.EncodeToString(random)+tempSuffix)
+	file, err := r.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, writeMode)
+	if err != nil {
+		return fmt.Errorf("create the temporary file: %w", pathless(err))
+	}
+	discard := func() { _ = r.root.Remove(tmp) }
+	if err := fill(ctx, file, strings.NewReader(string(data)), int64(len(data))); err != nil {
+		_ = file.Close()
+		discard()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		discard()
+		return fmt.Errorf("close the temporary file: %w", pathless(err))
+	}
+	if err := r.root.Chmod(tmp, fileMode); err != nil {
+		discard()
+		return fmt.Errorf("make the header read-only: %w", pathless(err))
+	}
+	if err := r.root.Chmod(local, writeMode); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		discard()
+		return fmt.Errorf("make the header writable: %w", pathless(err))
+	}
+	if err := r.root.Rename(tmp, local); err != nil {
+		_ = r.root.Chmod(local, fileMode)
+		discard()
+		return fmt.Errorf("replace the header: %w", pathless(err))
+	}
+	if err := fsutil.SyncDir(r.root, dir); err != nil {
+		return fmt.Errorf("sync the directory: %w", pathless(err))
+	}
+	return nil
 }
 
 // RemoveStale removes the temporary files of writes that were cut off - by

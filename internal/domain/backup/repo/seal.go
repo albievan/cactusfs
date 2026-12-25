@@ -29,6 +29,11 @@ const (
 	ClassConfig Class = 4
 	// ClassManifest is a backup's manifest.
 	ClassManifest Class = 5
+	// ClassProbe names what a test of a destination writes, reads back and
+	// deletes: random bytes, never sealed and never a chunk, which a
+	// sweep removes when a lock kept it (review of PLAN BQ.13). Seal
+	// refuses it.
+	ClassProbe Class = 6
 )
 
 // String names the class as Layout does.
@@ -44,6 +49,8 @@ func (c Class) String() string {
 		return "config"
 	case ClassManifest:
 		return "manifest"
+	case ClassProbe:
+		return "probe"
 	}
 	return fmt.Sprintf("class(%d)", byte(c))
 }
@@ -252,9 +259,9 @@ func (r *reader) ref() Ref {
 	return Ref{ID: r.id(), Size: r.uint32(), SealedSize: r.uint32(), SealedHash: r.id()}
 }
 
-// SealChunk seals a chunk of a version's data and returns it with its Ref:
+// sealChunk seals a chunk of a version's data and returns it with its Ref:
 // its ID is ChunkID of the plaintext.
-func (k Keys) SealChunk(plaintext []byte, entropy io.Reader) ([]byte, Ref, error) {
+func (k Keys) sealChunk(plaintext []byte, entropy io.Reader) ([]byte, Ref, error) {
 	id := k.ChunkID(plaintext)
 	sealed, err := k.Seal(ClassChunk, id, plaintext, entropy)
 	if err != nil {

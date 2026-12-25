@@ -103,6 +103,11 @@ func TestDestinationValidate(t *testing.T) {
 		{"no kind", with(good, func(d *backup.Destination) { d.Kind = "nfs" }), false},
 		{"no purpose", with(good, func(d *backup.Destination) { d.Purpose = "" }), false},
 		{"a bad repository", with(good, func(d *backup.Destination) { d.RepoID = "ABCD" }), false},
+		{"a slot of its repository", with(good, func(d *backup.Destination) {
+			d.RepoID, d.Slot = strings.Repeat("ab", 16), strings.Repeat("cd", 32)
+		}), true},
+		{"a slot without a repository", with(good, func(d *backup.Destination) { d.RepoID, d.Slot = "", strings.Repeat("cd", 32) }), false},
+		{"a short slot", with(good, func(d *backup.Destination) { d.RepoID, d.Slot = strings.Repeat("ab", 16), "cd" }), false},
 		{"http", with(good, func(d *backup.Destination) { d.Endpoint = "http://x.example.com" }), false},
 		{"not normal", with(good, func(d *backup.Destination) { d.Endpoint = "https://X.example.com/" }), false},
 		{"a bad region", with(good, func(d *backup.Destination) { d.Region = "US East" }), false},

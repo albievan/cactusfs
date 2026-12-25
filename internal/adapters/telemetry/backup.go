@@ -164,6 +164,22 @@ func (r *backupRepository) Capabilities() ports.BackupCapabilities {
 	return r.next.Capabilities()
 }
 
+// Probe implements ports.BackupRepository.
+func (r *backupRepository) Probe(ctx context.Context) (ports.BackupCapabilities, error) {
+	ctx, done := r.t.call(ctx, portBackupRepository, "Probe")
+	caps, err := r.next.Probe(ctx)
+	done(err)
+	return caps, err
+}
+
+// ReplaceHeader implements ports.BackupRepository.
+func (r *backupRepository) ReplaceHeader(ctx context.Context, data []byte) error {
+	ctx, done := r.t.call(ctx, portBackupRepository, "ReplaceHeader")
+	err := r.next.ReplaceHeader(ctx, data)
+	done(err)
+	return err
+}
+
 // InstrumentChunkCache returns next wrapped so that every call is traced
 // and counted under the port "chunk_cache", and its lookups by result.
 func (t *Telemetry) InstrumentChunkCache(next ports.ChunkCache) ports.ChunkCache {
@@ -178,9 +194,9 @@ type chunkCache struct {
 func (*chunkCache) instrumented() {}
 
 // HasChunks implements ports.ChunkCache.
-func (c *chunkCache) HasChunks(ctx context.Context, repoID string, ids [][32]byte) ([]bool, error) {
+func (c *chunkCache) HasChunks(ctx context.Context, repoID string, epoch uint64, ids [][32]byte) ([]bool, error) {
 	ctx, done := c.t.call(ctx, portChunkCache, "HasChunks")
-	known, err := c.next.HasChunks(ctx, repoID, ids)
+	known, err := c.next.HasChunks(ctx, repoID, epoch, ids)
 	done(err)
 	if err == nil {
 		hits := 0
@@ -196,9 +212,9 @@ func (c *chunkCache) HasChunks(ctx context.Context, repoID string, ids [][32]byt
 }
 
 // AddChunks implements ports.ChunkCache.
-func (c *chunkCache) AddChunks(ctx context.Context, repoID string, ids [][32]byte) error {
+func (c *chunkCache) AddChunks(ctx context.Context, repoID string, epoch uint64, ids [][32]byte) error {
 	ctx, done := c.t.call(ctx, portChunkCache, "AddChunks")
-	err := c.next.AddChunks(ctx, repoID, ids)
+	err := c.next.AddChunks(ctx, repoID, epoch, ids)
 	done(err)
 	return err
 }

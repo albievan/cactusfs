@@ -379,12 +379,22 @@ func Promote(r Run, index uint64, at time.Time) (Run, error) {
 	return cut(r, index, at), nil
 }
 
-// ClaimRun gives a running run to a node. A run another node takes over in
-// the catalogue phase starts it again at a new cut - the index and time of
-// the claim's entry - since the copy of the state at the old cut is on the
-// node that lost it; a node taking its own run back keeps its cut, whose
-// copy it still has. The data hold stays open from the first cut, and
-// MaxHold is counted from it (StartedAt), never from a re-cut.
+// KeepsCut reports whether the holder of a run keeps a copy of the state at
+// its cut: while the run is running in its catalogue phase, which writes
+// the catalogue from it, or its data phase, which reads the records of the
+// versions from it (PLAN BQ.15).
+func (r Run) KeepsCut() bool {
+	return r.State == RunRunning && (r.Phase == PhaseCatalogue || r.Phase == PhaseData)
+}
+
+// ClaimRun gives a running run to a node. A run another node takes over
+// while its holder keeps a copy of its cut (KeepsCut) starts it again at a
+// new cut - the index and time of the claim's entry - since the copy of the
+// state at the old cut is on the node that lost it; a node taking its own
+// run back keeps its cut, whose copy it still has. What the run uploaded
+// before is in the repository, and is not uploaded again. The data hold
+// stays open from the first cut, and MaxHold is counted from it
+// (StartedAt), never from a re-cut.
 func ClaimRun(r Run, node string, fromEpoch uint64, index uint64, at time.Time) (Run, error) {
 	if r.State != RunRunning {
 		if r.State.Final() {
@@ -396,7 +406,7 @@ func ClaimRun(r Run, node string, fromEpoch uint64, index uint64, at time.Time) 
 	if err != nil {
 		return Run{}, err
 	}
-	if r.Phase == PhaseCatalogue && r.Holder != "" && r.Holder != node {
+	if r.KeepsCut() && r.Holder != "" && r.Holder != node {
 		started := r.StartedAt
 		r = cut(r, index, at)
 		r.StartedAt = started

@@ -1,6 +1,7 @@
 package raftmeta
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -58,6 +59,8 @@ const stateSchema19 = 19
 const (
 	cmdPutBackupDest     = "backupdest.put"
 	cmdDeleteBackupDest  = "backupdest.delete"
+	cmdSweepBackupDest   = "backupdest.sweep"
+	cmdUnsweepBackupDest = "backupdest.unsweep"
 	cmdPutBackupPlan     = "backupplan.put"
 	cmdDeleteBackupPlan  = "backupplan.delete"
 	cmdStartBackup       = "backup.start"
@@ -68,6 +71,7 @@ const (
 	cmdCancelBackup      = "backup.cancel"
 	cmdVerifiedBackup    = "backup.verified"
 	cmdPrunedBackup      = "backup.pruned"
+	cmdClearedTombstones = "backup.tombstones_cleared"
 	cmdStartRestore      = "restore.start"
 	cmdClaimRestore      = "restore.claim"
 	cmdProgressRestore   = "restore.progress"
@@ -86,6 +90,25 @@ func backupHoldsBucket() []byte      { return []byte("backupholds") }
 func backupHeldBucket() []byte       { return []byte("backupheld") }
 func restoresBucket() []byte         { return []byte("restores") }
 func restoringBucketsBucket() []byte { return []byte("restoringbuckets") }
+func backupTombstonesBucket() []byte { return []byte("backuptombstones") }
+
+// backupTombstoneRecord is a backup.Tombstone as it is stored, under
+// "<destination>/<run>": a backup.pruned writes it, from the run it
+// forgets, and a backup.tombstones_cleared removes it. No entry carries
+// one.
+type backupTombstoneRecord struct {
+	V           int       `json:"v"`
+	Destination string    `json:"destination"`
+	RepoID      string    `json:"repo_id"`
+	Run         string    `json:"run"`
+	Since       time.Time `json:"since"`
+}
+
+func tombstoneKey(destination, run string) string { return destination + "/" + run }
+
+func (r backupTombstoneRecord) toDomain() backup.Tombstone {
+	return backup.Tombstone{Destination: r.Destination, RepoID: r.RepoID, Run: r.Run, Since: r.Since}
+}
 
 // backupDestRecord is a backup.Destination as an entry carries it and as it
 // is stored. The secret is sealed through the KMS by the use case before it
@@ -105,15 +128,22 @@ type backupDestRecord struct {
 	LockDays    int           `json:"lock_days,omitempty"`
 	Dir         string        `json:"dir,omitempty"`
 	RepoID      string        `json:"repo_id,omitempty"`
-	CreatedAt   time.Time     `json:"created_at"`
-	UpdatedAt   time.Time     `json:"updated_at"`
+	Slot        string        `json:"slot,omitempty"`
+	// SweepEpoch, SweepHolder and SweepUntil are the fence of a sweep
+	// (backup.Sweep), set by backupdest.sweep only.
+	SweepEpoch  uint64    `json:"sweep_epoch,omitempty"`
+	SweepHolder string    `json:"sweep_holder,omitempty"`
+	SweepUntil  time.Time `json:"sweep_until,omitzero"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func destToRecord(d backup.Destination) backupDestRecord {
 	return backupDestRecord{
 		V: backupRecordVersion, Name: d.Name, Kind: string(d.Kind), Purpose: string(d.Purpose), Endpoint: d.Endpoint, Region: d.Region,
 		Bucket: d.Bucket, Prefix: d.Prefix, AccessKeyID: d.AccessKeyID, Secret: sealedToRecord(d.Secret), Lock: string(d.Lock),
-		LockDays: d.LockDays, Dir: d.Dir, RepoID: d.RepoID, CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC(),
+		LockDays: d.LockDays, Dir: d.Dir, RepoID: d.RepoID, Slot: d.Slot, SweepEpoch: d.Sweep.Epoch, SweepHolder: d.Sweep.Holder,
+		SweepUntil: utcOrZero(d.Sweep.Until), CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC(),
 	}
 }
 
@@ -121,7 +151,8 @@ func (r backupDestRecord) toDomain() backup.Destination {
 	return backup.Destination{
 		Name: r.Name, Kind: backup.DestinationKind(r.Kind), Purpose: backup.Purpose(r.Purpose), Endpoint: r.Endpoint, Region: r.Region,
 		Bucket: r.Bucket, Prefix: r.Prefix, AccessKeyID: r.AccessKeyID, Secret: r.Secret.toDomain(), Lock: backup.LockMode(r.Lock),
-		LockDays: r.LockDays, Dir: r.Dir, RepoID: r.RepoID, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		LockDays: r.LockDays, Dir: r.Dir, RepoID: r.RepoID, Slot: r.Slot, Sweep: backup.Sweep{Epoch: r.SweepEpoch, Holder: r.SweepHolder, Until: r.SweepUntil},
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
 
@@ -149,8 +180,10 @@ type backupPlanRecord struct {
 	RateMiB           int             `json:"rate_mib,omitempty"`
 	Concurrency       int             `json:"concurrency"`
 	Verify            string          `json:"verify,omitempty"`
-	CreatedAt         time.Time       `json:"created_at"`
-	UpdatedAt         time.Time       `json:"updated_at"`
+	// LastSlot is set by backup.start only (backup.Plan.LastSlot).
+	LastSlot  time.Time `json:"last_slot,omitzero"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func planToRecord(p backup.Plan) backupPlanRecord {
@@ -161,7 +194,8 @@ func planToRecord(p backup.Plan) backupPlanRecord {
 			KeepLast: p.Retention.KeepLast, KeepDaily: p.Retention.KeepDaily, KeepWeekly: p.Retention.KeepWeekly,
 			KeepMonthly: p.Retention.KeepMonthly, MinAge: int64(p.Retention.MinAge / time.Second),
 		},
-		RateMiB: p.RateMiB, Concurrency: p.Concurrency, Verify: string(p.Verify), CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC(),
+		RateMiB: p.RateMiB, Concurrency: p.Concurrency, Verify: string(p.Verify), LastSlot: utcOrZero(p.LastSlot),
+		CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC(),
 	}
 }
 
@@ -173,7 +207,8 @@ func (r backupPlanRecord) toDomain() backup.Plan {
 			KeepLast: r.Retention.KeepLast, KeepDaily: r.Retention.KeepDaily, KeepWeekly: r.Retention.KeepWeekly,
 			KeepMonthly: r.Retention.KeepMonthly, MinAge: time.Duration(r.Retention.MinAge) * time.Second,
 		},
-		RateMiB: r.RateMiB, Concurrency: r.Concurrency, Verify: backup.VerifyMode(r.Verify), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		RateMiB: r.RateMiB, Concurrency: r.Concurrency, Verify: backup.VerifyMode(r.Verify), LastSlot: r.LastSlot,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
 
@@ -313,6 +348,7 @@ type restoreStatsRecord struct {
 	Corrupt       int64 `json:"corrupt,omitempty"`
 	Failed        int64 `json:"failed,omitempty"`
 	Entities      int64 `json:"entities,omitempty"`
+	Denied        int64 `json:"denied,omitempty"`
 }
 
 // restoreRecord is a backup.Restore as restore.start carries it and as it
@@ -323,6 +359,7 @@ type restoreRecord struct {
 	Backup          string               `json:"backup"`
 	Request         restoreRequestRecord `json:"request"`
 	Initiator       string               `json:"initiator"`
+	InitiatorKey    string               `json:"initiator_key,omitempty"`
 	State           string               `json:"state,omitempty"`
 	Holder          string               `json:"holder,omitempty"`
 	Epoch           uint64               `json:"epoch,omitempty"`
@@ -349,7 +386,7 @@ func restoreToRecord(r backup.Restore) restoreRecord {
 		request.Sections = append(request.Sections, string(s))
 	}
 	return restoreRecord{
-		V: backupRecordVersion, ID: r.ID, Backup: r.Backup, Request: request, Initiator: r.Initiator, State: string(r.State),
+		V: backupRecordVersion, ID: r.ID, Backup: r.Backup, Request: request, Initiator: r.Initiator, InitiatorKey: r.InitiatorKey, State: string(r.State),
 		Holder: r.Holder, Epoch: r.Epoch, LeaseUntil: utcOrZero(r.LeaseUntil), Cursor: backupCursorToRecord(r.Cursor),
 		Stats: restoreStatsRecord(r.Stats), CancelRequested: r.CancelRequested, CancelledBy: r.CancelledBy, Class: string(r.Class),
 		CreatedAt: utcOrZero(r.CreatedAt), EndedAt: utcOrZero(r.EndedAt),
@@ -368,7 +405,7 @@ func (r restoreRecord) toDomain() backup.Restore {
 		q.Sections = append(q.Sections, backup.ConfigSection(s))
 	}
 	return backup.Restore{
-		ID: r.ID, Backup: r.Backup, Request: q, Initiator: r.Initiator, State: backup.RestoreState(r.State),
+		ID: r.ID, Backup: r.Backup, Request: q, Initiator: r.Initiator, InitiatorKey: r.InitiatorKey, State: backup.RestoreState(r.State),
 		Claim: backup.Claim{Holder: r.Holder, Epoch: r.Epoch, LeaseUntil: r.LeaseUntil}, Cursor: r.Cursor.toDomain(),
 		Stats: backup.RestoreStats(r.Stats), CancelRequested: r.CancelRequested, CancelledBy: r.CancelledBy, Class: backup.Class(r.Class),
 		CreatedAt: r.CreatedAt, EndedAt: r.EndedAt,
@@ -432,8 +469,8 @@ type backupCmd struct {
 // isBackupCommand reports whether a command is of schema 19.
 func isBackupCommand(kind string) bool {
 	switch kind {
-	case cmdPutBackupDest, cmdDeleteBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
-		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup,
+	case cmdPutBackupDest, cmdDeleteBackupDest, cmdSweepBackupDest, cmdUnsweepBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
+		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup, cmdClearedTombstones,
 		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion:
 		return true
 	}
@@ -451,8 +488,10 @@ func backupCmdFits(kind string, c backupCmd) bool {
 		return c.Destination != nil
 	case cmdPutBackupPlan:
 		return c.Plan != nil
-	case cmdDeleteBackupDest, cmdDeleteBackupPlan:
+	case cmdDeleteBackupDest, cmdDeleteBackupPlan, cmdSweepBackupDest:
 		return c.Name != ""
+	case cmdUnsweepBackupDest:
+		return c.Name != "" && c.Epoch != 0
 	case cmdStartBackup:
 		return c.Run != nil
 	case cmdStartRestore:
@@ -471,6 +510,8 @@ func backupCmdFits(kind string, c backupCmd) bool {
 		return c.ID != "" && c.Mode != ""
 	case cmdPrunedBackup:
 		return len(c.IDs) > 0 && len(c.IDs) <= maxBackupPruneAtOnce && (c.Manual || c.Name != "")
+	case cmdClearedTombstones:
+		return c.Name != "" && len(c.IDs) > 0 && len(c.IDs) <= backup.MaxTombstonesCleared
 	case cmdCancelBackup, cmdCancelRestore:
 		return c.ID != "" && c.By != ""
 	case cmdClaimBackup, cmdClaimRestore, cmdCompleteBackup:
@@ -482,14 +523,49 @@ func backupCmdFits(kind string, c backupCmd) bool {
 // ofSchema19 reports whether an entry says what only schema 19 can: one of
 // the commands of backups and restores.
 func ofSchema19(e entry) bool {
-	return isBackupCommand(e.Type) || e.Backup != nil
+	return isBackupCommand(e.Type) || e.Backup != nil || e.PutObject != nil && e.PutObject.Fence != nil
+}
+
+// fenceRecord is an object.Fence: the claim of a restore a put is made
+// under.
+type fenceRecord struct {
+	Restore string `json:"restore"`
+	Node    string `json:"node"`
+	Epoch   uint64 `json:"epoch"`
+}
+
+func fenceToRecord(f *object.Fence) *fenceRecord {
+	if f == nil {
+		return nil
+	}
+	return &fenceRecord{Restore: f.Restore, Node: f.Node, Epoch: f.Epoch}
+}
+
+// checkFence refuses a put made under the claim of a restore that its node
+// no longer holds at its epoch (backup.ErrNotHolder), or of no restore.
+func checkFence(tx *bbolt.Tx, f *fenceRecord) *applyResult {
+	if f == nil {
+		return nil
+	}
+	restore, err := readRestore(tx, f.Restore)
+	if err != nil {
+		return &applyResult{err: err}
+	}
+	if restore == nil {
+		r, _ := refuse(backup.ErrNotFound, "restore %s", f.Restore)
+		return &r
+	}
+	if err := restore.CheckHolder(f.Node, f.Epoch); err != nil {
+		return &applyResult{err: err}
+	}
+	return nil
 }
 
 // backupBuckets makes the buckets of schema 19 a command writes.
 func backupBuckets(tx *bbolt.Tx) error {
 	for _, name := range [][]byte{
 		backupDestBucket(), backupPlansBucket(), backupRunsBucket(), backupHoldsBucket(), backupHeldBucket(),
-		restoresBucket(), restoringBucketsBucket(),
+		restoresBucket(), restoringBucketsBucket(), backupTombstonesBucket(),
 	} {
 		if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 			return err
@@ -616,7 +692,7 @@ func saveRun(tx *bbolt.Tx, r backup.Run, now applied, result *applyResult) error
 	if err := syncHold(tx, r); err != nil {
 		return err
 	}
-	keep := r.State == backup.RunRunning && r.Phase == backup.PhaseCatalogue && r.Holder != ""
+	keep := r.KeepsCut() && r.Holder != ""
 	result.cuts = append(result.cuts, cutChange{
 		Run: r.ID, Holder: r.Holder, Take: keep && r.Cut == now.index, Keep: keep,
 	})
@@ -704,6 +780,8 @@ func applyBackup(tx *bbolt.Tx, kind string, cmd backupCmd, now applied) (applyRe
 		changed, err = applyPutBackupDest(tx, cmd, now)
 	case cmdDeleteBackupDest:
 		changed, err = applyDeleteBackupDest(tx, cmd)
+	case cmdSweepBackupDest, cmdUnsweepBackupDest:
+		changed, err = applySweepBackupDest(tx, kind, cmd, now)
 	case cmdPutBackupPlan:
 		changed, err = applyPutBackupPlan(tx, cmd, now)
 	case cmdDeleteBackupPlan:
@@ -713,6 +791,8 @@ func applyBackup(tx *bbolt.Tx, kind string, cmd backupCmd, now applied) (applyRe
 		changed, err = applyRunCommand(tx, kind, cmd, now)
 	case cmdPrunedBackup:
 		changed, err = applyPrunedBackups(tx, cmd, now)
+	case cmdClearedTombstones:
+		changed, err = applyClearedTombstones(tx, cmd)
 	case cmdRestoreVersion:
 		changed, err = applyRestoreVersion(tx, cmd, now)
 	default:
@@ -824,8 +904,11 @@ func applyPutBackupDest(tx *bbolt.Tx, cmd backupCmd, now applied) (applyResult, 
 		return applyResult{err: err}, nil
 	}
 	d.CreatedAt, d.UpdatedAt = now.at, now.at
+	// The fence of a sweep is backupdest.sweep's alone: a put keeps the
+	// stored one.
+	d.Sweep = backup.Sweep{}
 	if i := slices.IndexFunc(stored, func(o backup.Destination) bool { return o.Name == d.Name }); i >= 0 {
-		d.CreatedAt = stored[i].CreatedAt
+		d.CreatedAt, d.Sweep = stored[i].CreatedAt, stored[i].Sweep
 		// A repository, once created or connected, stays the
 		// destination's: an entry that names another, or none, keeps it.
 		if stored[i].RepoID != "" && d.RepoID != stored[i].RepoID {
@@ -833,6 +916,48 @@ func applyPutBackupDest(tx *bbolt.Tx, cmd backupCmd, now applied) (applyResult, 
 				return refuse(backup.ErrInvalid, "the destination's repository is %s; remove the destination to change it", stored[i].RepoID)
 			}
 			d.RepoID = stored[i].RepoID
+		}
+		// So does the slot this deployment wrote, until a connect
+		// writes another.
+		if d.Slot == "" && d.RepoID == stored[i].RepoID {
+			d.Slot = stored[i].Slot
+		}
+		// A slot written by a connect takes the fence for a quiet
+		// period (backup.TakeOver).
+		d = backup.TakeOver(stored[i], d, now.at)
+	}
+	record := destToRecord(d)
+	if err := putJSONRow(tx, backupDestBucket(), d.Name, record); err != nil {
+		return applyResult{}, err
+	}
+	return applyResult{backup: &backupAnswer{Destination: &record}}, nil
+}
+
+// applySweepBackupDest begins or renews (backupdest.sweep) or ends
+// (backupdest.unsweep) the sweep of a destination's repository by the node
+// that proposed it (backup.BeginSweep, backup.EndSweep).
+func applySweepBackupDest(tx *bbolt.Tx, kind string, cmd backupCmd, now applied) (applyResult, error) {
+	stored, err := readJSONRow[backupDestRecord](tx, backupDestBucket(), cmd.Name, "backup destination")
+	if err != nil {
+		return applyResult{}, err
+	}
+	if stored == nil {
+		return refuse(backup.ErrNotFound, "destination %s", cmd.Name)
+	}
+	var d backup.Destination
+	if kind == cmdSweepBackupDest {
+		runs, err := readRuns(tx)
+		if err != nil {
+			return applyResult{}, err
+		}
+		d, err = backup.BeginSweep(stored.toDomain(), runs, cmd.Node, now.at)
+		if err != nil {
+			return applyResult{err: err}, nil
+		}
+	} else {
+		d, err = backup.EndSweep(stored.toDomain(), cmd.Node, cmd.Epoch)
+		if err != nil {
+			return applyResult{err: err}, nil
 		}
 	}
 	record := destToRecord(d)
@@ -857,6 +982,9 @@ func applyDeleteBackupDest(tx *bbolt.Tx, cmd backupCmd) (applyResult, error) {
 		return applyResult{}, err
 	} else if using != "" {
 		return refuse(backup.ErrInUse, "destination %s is in use by %s", cmd.Name, using)
+	}
+	if err := dropTombstones(tx, cmd.Name); err != nil {
+		return applyResult{}, err
 	}
 	return applyResult{}, tx.Bucket(backupDestBucket()).Delete([]byte(cmd.Name))
 }
@@ -913,9 +1041,10 @@ func applyPutBackupPlan(tx *bbolt.Tx, cmd backupCmd, now applied) (applyResult, 
 	if err := backup.AdmitPlan(stored, destinations, p); err != nil {
 		return applyResult{err: err}, nil
 	}
-	p.CreatedAt, p.UpdatedAt = now.at, now.at
+	p.CreatedAt, p.UpdatedAt, p.LastSlot = now.at, now.at, time.Time{}
 	if i := slices.IndexFunc(stored, func(o backup.Plan) bool { return o.Name == p.Name }); i >= 0 {
-		p.CreatedAt = stored[i].CreatedAt
+		// The last slot is backup.start's alone: a put keeps it.
+		p.CreatedAt, p.LastSlot = stored[i].CreatedAt, stored[i].LastSlot
 	}
 	record := planToRecord(p)
 	if err := putJSONRow(tx, backupPlansBucket(), p.Name, record); err != nil {
@@ -1028,6 +1157,9 @@ func startRun(tx *bbolt.Tx, runs []backup.Run, cmd backupCmd, now applied) (appl
 		if d.name == "" {
 			continue
 		}
+		if tx.Bucket(backupTombstonesBucket()).Get([]byte(tombstoneKey(d.name, r.ID))) != nil {
+			return applyResult{err: fmt.Errorf("%w: backup %s at %s", backup.ErrTombstoned, r.ID, d.name)}, nil
+		}
 		dest, err := readJSONRow[backupDestRecord](tx, backupDestBucket(), d.name, "backup destination")
 		if err != nil {
 			return applyResult{}, err
@@ -1035,14 +1167,33 @@ func startRun(tx *bbolt.Tx, runs []backup.Run, cmd backupCmd, now applied) (appl
 		if dest == nil || dest.RepoID == "" || dest.RepoID != d.repo {
 			return refuse(backup.ErrInvalid, "destination %s has no repository, or another", d.name)
 		}
+		if err := backup.CheckNotSwept([]backup.Destination{dest.toDomain()}, r, now.at); err != nil {
+			return applyResult{err: err}, nil
+		}
+	}
+	if err := plan.toDomain().CheckSlot(r); err != nil {
+		return applyResult{err: err}, nil
 	}
 	started, err := backup.StartRun(runs, r, now.index, now.at)
 	if err != nil {
 		return applyResult{err: err}, nil
 	}
+	if started.Trigger == backup.TriggerSchedule {
+		plan.LastSlot = started.Slot.UTC()
+		if err := putJSONRow(tx, backupPlansBucket(), plan.Name, *plan); err != nil {
+			return applyResult{}, err
+		}
+	}
 	var result applyResult
+	byID := make(map[string]backup.Run, len(runs))
+	for _, run := range runs {
+		byID[run.ID] = run
+	}
 	for _, id := range backup.PruneRuns(runs, now.at) {
-		if err := forgetRun(tx, id); err != nil {
+		// An unsuccessful run may have written its manifest before it
+		// ended: it is tombstoned too, and one it never wrote is cleared
+		// as absent.
+		if err := forgetWithTombstones(tx, byID[id], now); err != nil {
 			return applyResult{}, err
 		}
 	}
@@ -1123,9 +1274,78 @@ func applyPrunedBackups(tx *bbolt.Tx, cmd backupCmd, now applied) (applyResult, 
 		if err := forgetRun(tx, id); err != nil {
 			return applyResult{}, err
 		}
+		// What the run wrote is removed from its destinations after
+		// this entry: the tombstones say which manifests may go.
+		if err := putTombstones(tx, byID[id], now); err != nil {
+			return applyResult{}, err
+		}
 		result.events = append(result.events, runEvent(ports.EventBackupPruned, byID[id], now))
 	}
 	return result, nil
+}
+
+// putTombstones writes the tombstones of a run forgotten now
+// (backup.TombstonesOf).
+func putTombstones(tx *bbolt.Tx, r backup.Run, now applied) error {
+	for _, t := range backup.TombstonesOf(r, now.at) {
+		rec := backupTombstoneRecord{V: backupRecordVersion, Destination: t.Destination, RepoID: t.RepoID, Run: t.Run, Since: t.Since}
+		if err := putJSONRow(tx, backupTombstonesBucket(), tombstoneKey(t.Destination, t.Run), rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// forgetWithTombstones forgets a run and tombstones what it may have
+// written.
+func forgetWithTombstones(tx *bbolt.Tx, r backup.Run, now applied) error {
+	if err := forgetRun(tx, r.ID); err != nil {
+		return err
+	}
+	return putTombstones(tx, r, now)
+}
+
+// applyClearedTombstones clears the tombstones of runs at a destination:
+// their manifests are gone. One not there is no error.
+func applyClearedTombstones(tx *bbolt.Tx, cmd backupCmd) (applyResult, error) {
+	holder := tx.Bucket(backupTombstonesBucket())
+	for _, run := range cmd.IDs {
+		if err := holder.Delete([]byte(tombstoneKey(cmd.Name, run))); err != nil {
+			return applyResult{}, err
+		}
+	}
+	return applyResult{}, nil
+}
+
+// dropTombstones removes every tombstone of a destination that is removed:
+// its repository is no longer this deployment's to clean.
+func dropTombstones(tx *bbolt.Tx, destination string) error {
+	holder := tx.Bucket(backupTombstonesBucket())
+	prefix := []byte(destination + "/")
+	var keys [][]byte
+	c := holder.Cursor()
+	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+		keys = append(keys, slices.Clone(k))
+	}
+	for _, k := range keys {
+		if err := holder.Delete(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readTombstones returns every tombstone, by destination and run.
+func readTombstones(tx *bbolt.Tx) ([]backup.Tombstone, error) {
+	rows, err := readJSONRows[backupTombstoneRecord](tx, backupTombstonesBucket(), "backup tombstone")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]backup.Tombstone, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.toDomain())
+	}
+	return out, nil
 }
 
 // runEvent is the event of a change of a run.
@@ -1454,7 +1674,7 @@ func restorableVersion(tx *bbolt.Tx, b *bucketRecord, lock backup.LockPolicy, v 
 			return refusal(domain.ErrConflict, "data %s belongs to a version already", v.DataID)
 		}
 	}
-	v.Dropped, v.Replication, v.Replica, v.IfAbsent = nil, "", nil, false
+	v.Dropped, v.Replication, v.Replica, v.IfAbsent, v.Fence = nil, "", nil, false, nil
 	return nil
 }
 

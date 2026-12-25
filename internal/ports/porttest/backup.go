@@ -5,12 +5,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain"
+	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/backup/repo"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -29,6 +31,19 @@ type MemBackupRepository struct {
 
 	mu      sync.Mutex
 	objects map[string]memBackupObject
+	// onGet, when set, is called with the name of each object read,
+	// before it is read.
+	onGet func(name string)
+	// ProbeErr, when set, is what Probe fails with.
+	ProbeErr error
+}
+
+// OnGet has f called with the name of each object read, before it is
+// read: a test's seam to act while a reader is between objects.
+func (m *MemBackupRepository) OnGet(f func(name string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onGet = f
 }
 
 type memBackupObject struct {
@@ -42,6 +57,38 @@ var _ ports.BackupRepository = (*MemBackupRepository)(nil)
 // NewMemBackupRepository returns an empty repository.
 func NewMemBackupRepository(lock bool, clock ports.Clock) *MemBackupRepository {
 	return &MemBackupRepository{Lock: lock, Clock: clock, objects: map[string]memBackupObject{}}
+}
+
+// Names returns the names of the objects held, in order.
+func (m *MemBackupRepository) Names() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Sorted(maps.Keys(m.objects))
+}
+
+// Corrupt flips a bit of the middle byte of an object, as bitrot at the
+// destination would; it reports whether the object was there.
+func (m *MemBackupRepository) Corrupt(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.objects[name]
+	if !ok || len(o.data) == 0 {
+		return false
+	}
+	o.data = bytes.Clone(o.data)
+	o.data[len(o.data)/2] ^= 1
+	m.objects[name] = o
+	return true
+}
+
+// Lose removes an object whatever its retention, as a destination that
+// lost it would; it reports whether it was there.
+func (m *MemBackupRepository) Lose(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.objects[name]
+	delete(m.objects, name)
+	return ok
 }
 
 func (m *MemBackupRepository) now() time.Time {
@@ -100,6 +147,12 @@ func (m *MemBackupRepository) Get(ctx context.Context, name string) (io.ReadClos
 	}
 	if err := checkBackupName(name); err != nil {
 		return nil, 0, err
+	}
+	m.mu.Lock()
+	onGet := m.onGet
+	m.mu.Unlock()
+	if onGet != nil {
+		onGet(name)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -201,4 +254,124 @@ func (m *MemBackupRepository) Retain(ctx context.Context, name string, until tim
 // Capabilities implements ports.BackupRepository.
 func (m *MemBackupRepository) Capabilities() ports.BackupCapabilities {
 	return ports.BackupCapabilities{ObjectLock: m.Lock}
+}
+
+// Probe implements ports.BackupRepository: what Capabilities says, or
+// ProbeErr when it is set.
+func (m *MemBackupRepository) Probe(ctx context.Context) (ports.BackupCapabilities, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.BackupCapabilities{}, err
+	}
+	m.mu.Lock()
+	err := m.ProbeErr
+	m.mu.Unlock()
+	if err != nil {
+		return ports.BackupCapabilities{}, err
+	}
+	return m.Capabilities(), nil
+}
+
+// ReplaceHeader implements ports.BackupRepository.
+func (m *MemBackupRepository) ReplaceHeader(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(data) > repo.MaxHeaderBytes {
+		return fmt.Errorf("%w: a header is at most %d bytes", domain.ErrInvalidArgument, repo.MaxHeaderBytes)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.objects == nil {
+		m.objects = map[string]memBackupObject{}
+	}
+	m.objects[repo.HeaderName] = memBackupObject{data: slices.Clone(data), modTime: m.now()}
+	return nil
+}
+
+// MemBackupRepositories is a ports.BackupRepositories over repositories in
+// memory, one per place a destination names - its directory, or its
+// endpoint, bucket and prefix - so that two destinations of one place, as
+// of two deployments, open one repository. Lock is given to each new
+// repository; Missing names the directories this node does not declare
+// (Open wraps domain.ErrNotSupported); Err, when set, is what Open fails
+// with.
+type MemBackupRepositories struct {
+	Lock    bool
+	Clock   ports.Clock
+	Missing map[string]bool
+	Err     error
+
+	mu    sync.Mutex
+	repos map[string]*MemBackupRepository
+}
+
+var (
+	_ ports.BackupRepositories = (*MemBackupRepositories)(nil)
+	_ ports.BackupDirs         = (*MemBackupRepositories)(nil)
+)
+
+// Has implements ports.BackupDirs: every directory but those Missing names
+// is declared.
+func (m *MemBackupRepositories) Has(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return name != "" && !m.Missing[name]
+}
+
+// Names implements ports.BackupDirs: the directories of the repositories
+// made so far, but those Missing names.
+func (m *MemBackupRepositories) Names() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for p := range m.repos {
+		if dir, ok := strings.CutPrefix(p, "dir:"); ok && !m.Missing[dir] {
+			out = append(out, dir)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// NewMemBackupRepositories returns repositories that are all empty.
+func NewMemBackupRepositories(lock bool, clock ports.Clock) *MemBackupRepositories {
+	return &MemBackupRepositories{Lock: lock, Clock: clock}
+}
+
+// place is where a destination keeps its repository.
+func place(d backup.Destination) string {
+	if d.Kind == backup.KindFilesystem {
+		return "dir:" + d.Dir
+	}
+	return "s3:" + d.Endpoint + "/" + d.Bucket + "/" + d.Prefix
+}
+
+// Open implements ports.BackupRepositories.
+func (m *MemBackupRepositories) Open(ctx context.Context, d backup.Destination) (ports.BackupRepository, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return m.At(d)
+}
+
+// At returns the repository at a destination's place, made when it is
+// first asked for.
+func (m *MemBackupRepositories) At(d backup.Destination) (*MemBackupRepository, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Err != nil {
+		return nil, m.Err
+	}
+	if d.Kind == backup.KindFilesystem && m.Missing[d.Dir] {
+		return nil, fmt.Errorf("%w: this node declares no directory %s", domain.ErrNotSupported, d.Dir)
+	}
+	if m.repos == nil {
+		m.repos = map[string]*MemBackupRepository{}
+	}
+	r := m.repos[place(d)]
+	if r == nil {
+		r = NewMemBackupRepository(m.Lock, m.Clock)
+		m.repos[place(d)] = r
+	}
+	return r, nil
 }

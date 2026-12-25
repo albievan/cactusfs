@@ -351,6 +351,9 @@ type RestoreStats struct {
 	Versions, DeleteMarkers, Bytes      int64
 	Skipped, Conflicts, Corrupt, Failed int64
 	Entities                            int64
+	// Denied counts the keys the initiator may not write, or read, as
+	// their rights on each key say: they are not written.
+	Denied int64
 }
 
 func (s RestoreStats) grown(by RestoreStats) RestoreStats {
@@ -358,6 +361,7 @@ func (s RestoreStats) grown(by RestoreStats) RestoreStats {
 		Versions: max(s.Versions, by.Versions), DeleteMarkers: max(s.DeleteMarkers, by.DeleteMarkers),
 		Bytes: max(s.Bytes, by.Bytes), Skipped: max(s.Skipped, by.Skipped), Conflicts: max(s.Conflicts, by.Conflicts),
 		Corrupt: max(s.Corrupt, by.Corrupt), Failed: max(s.Failed, by.Failed), Entities: max(s.Entities, by.Entities),
+		Denied: max(s.Denied, by.Denied),
 	}
 }
 
@@ -373,6 +377,10 @@ type Restore struct {
 	// Initiator is the principal who asked: their own s3 rights on each
 	// target are checked again as it runs.
 	Initiator string
+	// InitiatorKey is the API key the initiator asked with, when they did:
+	// it is resolved each time the rights are checked, so a key revoked
+	// or expired stops the restore, and its inline policy bounds it.
+	InitiatorKey string
 	// State is where it stands; Claim who runs it.
 	State RestoreState
 	Claim
@@ -404,6 +412,8 @@ func StartRestore(stored []Restore, r Restore, at time.Time) (Restore, error) {
 		return Restore{}, invalid("a restore names its backup")
 	case r.Initiator == "" || len(r.Initiator) > MaxTextBytes:
 		return Restore{}, invalid("a restore names who asked for it")
+	case len(r.InitiatorKey) > MaxTextBytes:
+		return Restore{}, invalid("the key of who asked is too long")
 	case r.Request.DryRun:
 		return Restore{}, invalid("a dry run is answered, not stored")
 	}
@@ -465,7 +475,7 @@ func CheckpointRestore(r Restore, node string, epoch uint64, cursor Cursor, stat
 }
 
 // EndRestore ends a restore by its holder. Done becomes partial when
-// objects failed or were corrupt, and cancelled when it was asked to stop;
+// objects failed, were corrupt or were denied, and cancelled when it was asked to stop;
 // failed needs a class.
 func EndRestore(r Restore, node string, epoch uint64, final RestoreState, class Class, stats RestoreStats, at time.Time) (Restore, error) {
 	if err := heldRestore(r, node, epoch); err != nil {
@@ -474,7 +484,7 @@ func EndRestore(r Restore, node string, epoch uint64, final RestoreState, class 
 	r.Stats = r.Stats.grown(stats)
 	switch final {
 	case RestoreDone, RestorePartial:
-		if r.Stats.Corrupt > 0 || r.Stats.Failed > 0 {
+		if r.Stats.Corrupt > 0 || r.Stats.Failed > 0 || r.Stats.Denied > 0 {
 			final = RestorePartial
 		}
 		if r.CancelRequested {

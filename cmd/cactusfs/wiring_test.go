@@ -88,6 +88,10 @@ var undecorated = map[string]string{
 	"ports.ShardReader": "obtained from a decorated ShardStore.Open; reads are the body of the request",
 	// The readiness checks are the gauge cactusfs_ready.
 	"ports.ReadinessCheck": "what the checks say is exposed as cactusfs_ready",
+	// The names of the backup directories this node declares (ADR-0058):
+	// a set in memory, read without I/O; the directories themselves are
+	// reached through decorated repositories.
+	"ports.BackupDirs": "the names of the directories of --backup-dir, in memory; no I/O",
 }
 
 // wiring walks what a node holds.

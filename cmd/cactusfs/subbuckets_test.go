@@ -88,7 +88,17 @@ func servedAdmin(t *testing.T) (call func(method, path, bearer, body string) (in
 // plaintext on loopback.
 func servedNode(t *testing.T) (call func(method, path, bearer, body string) (int, string), s3Addr, root string, stop func()) {
 	t.Helper()
+	return servedNodeWith(t, nil)
+}
+
+// servedNodeWith is servedNode with a configuration that configure, when
+// not nil, changes first.
+func servedNodeWith(t *testing.T, configure func(*serverConfig)) (call func(method, path, bearer, body string) (int, string), s3Addr, root string, stop func()) {
+	t.Helper()
 	cfg := nodeConfig(t.TempDir())
+	if configure != nil {
+		configure(&cfg)
+	}
 	cfg.AdminAddr, cfg.S3Addr = freeAddr(t), freeAddr(t)
 	cfg.DevPlaintext = true
 	cfg.DrainDelay, cfg.ShutdownTimeout = 0, 5*time.Second

@@ -76,8 +76,21 @@ type Plan struct {
 	Concurrency int
 	// Verify is how each backup is checked after its seal.
 	Verify VerifyMode
+	// LastSlot is the newest scheduled slot a run was started for: set
+	// by the entry that starts it, kept when the plan is put, so that a
+	// slot whose run was forgotten is not started again.
+	LastSlot time.Time
 	// CreatedAt and UpdatedAt are the leader's times of the entries.
 	CreatedAt, UpdatedAt time.Time
+}
+
+// CheckSlot refuses (ErrSlotTaken) a scheduled run of the plan for a slot
+// no newer than the last one started.
+func (p Plan) CheckSlot(r Run) error {
+	if r.Trigger == TriggerSchedule && r.Plan == p.Name && !p.LastSlot.IsZero() && !r.Slot.After(p.LastSlot) {
+		return ErrSlotTaken
+	}
+	return nil
 }
 
 // PlanResource is the admin resource of a plan, as policies name it.

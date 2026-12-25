@@ -8,6 +8,8 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
+	"github.com/albievan/cactusfs/internal/domain/delivery"
+	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
 )
 
@@ -54,6 +56,18 @@ type BackupStore interface {
 	// DeleteBackupDestination removes a destination no plan names
 	// (backup.RemoveDestination). What it wrote stays where it is.
 	DeleteBackupDestination(ctx context.Context, name string, record audit.Record) error
+	// SweepBackupDestination has node hold, or renew, the fence of a sweep
+	// of the destination's repository (backup.BeginSweep): while it is
+	// held no backup into the repository starts, and a new sweep raises
+	// the epoch that keys what nodes remember of the repository. It
+	// returns the destination with the fence, at the leader's time; it
+	// wraps backup.ErrSweeping (domain.ErrConflict, as another node relays
+	// it) while a backup writes to the repository or
+	// another node sweeps it.
+	SweepBackupDestination(ctx context.Context, name, node string) (backup.Destination, error)
+	// UnsweepBackupDestination ends node's sweep of an epoch
+	// (backup.EndSweep).
+	UnsweepBackupDestination(ctx context.Context, name, node string, epoch uint64) error
 
 	// ListBackupPlans returns the plans, by name.
 	ListBackupPlans(ctx context.Context) ([]backup.Plan, error)
@@ -98,8 +112,18 @@ type BackupStore interface {
 	// them (backup.Retention.CheckPrune) and refuses all of them when one
 	// may not be pruned. manual forgets backups a caller deleted by hand:
 	// any successful backup no restore reads. Their manifests and data are
-	// removed from the destination afterwards: Raft first.
+	// removed from the destination afterwards: Raft first. In the same
+	// entry each forgotten backup leaves a tombstone at every destination
+	// it wrote to (backup.TombstonesOf).
 	PruneBackups(ctx context.Context, plan string, ids []string, manual bool, record audit.Record) error
+	// ListBackupTombstones returns the manifests of forgotten backups still
+	// to be removed, by destination and run.
+	ListBackupTombstones(ctx context.Context) ([]backup.Tombstone, error)
+	// ClearBackupTombstones clears the tombstones of runs at a destination,
+	// 1 to backup.MaxTombstonesCleared of them, once their manifests are
+	// gone; one already cleared is no error. A node of the release before
+	// schema 19 cannot apply it (domain.ErrUnavailable).
+	ClearBackupTombstones(ctx context.Context, destination string, runs []string) error
 	// GetBackup returns one run; ListBackups every run kept, oldest first.
 	GetBackup(ctx context.Context, id string) (backup.Run, error)
 	ListBackups(ctx context.Context) ([]backup.Run, error)
@@ -138,12 +162,12 @@ type BackupStore interface {
 	BucketRestoring(ctx context.Context, bucketName string) (string, bool, error)
 
 	// OpenBackupCut opens the copy of the state at a run's cut that this
-	// node keeps while it holds the run in its catalogue phase. The error
+	// node keeps while it holds the run in its catalogue and data phases. The error
 	// wraps domain.ErrEntityNotFound when this node keeps none: another
 	// node cut it, or the copy was released. The caller closes it.
 	OpenBackupCut(ctx context.Context, runID string) (BackupCut, error)
 	// ReleaseBackupCut removes this node's copy of a run's cut, once the
-	// catalogue is written. Removing one that is not there is no error.
+	// catalogue and the data are written. Removing one that is not there is no error.
 	ReleaseBackupCut(ctx context.Context, runID string) error
 }
 
@@ -165,9 +189,36 @@ type BackupCut interface {
 	// bucket after a cursor (the zero cursor is the beginning), and
 	// whether more follow.
 	Versions(ctx context.Context, bucketName string, after backup.Cursor, limit int) ([]object.Version, bool, error)
+	// Parts returns, as MetadataStore.ObjectParts does, up to limit parts
+	// of a version of the cut that is made of parts, beginning with the
+	// part that holds the byte at offset: the part records of a version
+	// removed since the cut, whose data the run's hold keeps, are read
+	// from here (PLAN BQ.15).
+	Parts(ctx context.Context, bucketName string, dataID object.ID, offset int64, limit int) ([]object.Part, error)
+	// Config returns what a configuration backup holds beside the
+	// buckets' configuration, as it was at the cut: users, API keys,
+	// groups, roles and policies (the built-in ones left out), targets,
+	// and the head of the audit trail (PLAN BQ.14, review of BQ.13-BQ.15).
+	Config(ctx context.Context) (CutConfig, error)
 	// Close releases the copy for reading; the copy itself stays until
 	// ReleaseBackupCut.
 	Close() error
+}
+
+// CutConfig is the configuration of the state at a backup's cut that is
+// not a bucket's. Secrets are as stored - sealed - and a backup leaves them
+// out.
+type CutConfig struct {
+	Users    []iam.User
+	Keys     []iam.APIKey
+	Groups   []iam.Group
+	Roles    []iam.Role
+	Policies []iam.Policy
+	Targets  []delivery.Target
+	// AuditSequence and AuditHash are the newest audit record's: zero and
+	// empty when there is none.
+	AuditSequence uint64
+	AuditHash     string
 }
 
 // MaxCutVersions bounds the versions one call of BackupCut.Versions
@@ -213,7 +264,12 @@ type BackupCapabilities struct {
 type BackupRepository interface {
 	// Put writes an object of size bytes under name, atomically: it is
 	// whole, or not there. An object already there is left as it is, and
-	// Put reports false; content addressing makes them equal.
+	// Put reports false; content addressing makes them equal (an
+	// implementation that keeps retentions gives it the destination's
+	// retention if it has none). Put may report true with an error: the
+	// object was written, but what had to follow it - a retention put after
+	// a stream - did not take; the caller retries the Put, which finds the
+	// object and completes it, or fails the run.
 	Put(ctx context.Context, name string, body io.Reader, size int64) (bool, error)
 	// Get opens an object for reading, and returns its size.
 	Get(ctx context.Context, name string) (io.ReadCloser, int64, error)
@@ -229,8 +285,21 @@ type BackupRepository interface {
 	// destination keeps one (BackupCapabilities.ObjectLock); it never
 	// shortens one. Elsewhere it does nothing.
 	Retain(ctx context.Context, name string, until time.Time) error
-	// Capabilities says what the destination can do.
+	// Capabilities says what the destination can do, as it was configured.
 	Capabilities() BackupCapabilities
+	// Probe asks the destination what it can do now: of an s3
+	// destination, whether its bucket has Object Lock - which one with a
+	// lock mode needs, else the error wraps domain.ErrLockNotConfigured. A test
+	// of a destination reports it (PLAN BQ.13).
+	Probe(ctx context.Context) (BackupCapabilities, error)
+	// ReplaceHeader writes the repository's header (repo.HeaderName) in
+	// place of the one there, atomically: a reader finds the old header or
+	// the new one, whole. It is the one object ever replaced, and only to
+	// add a key slot when a deployment connects with the recovery key
+	// (ADR-0058 item 5, PLAN BQ.13); where the destination keeps versions
+	// the old header stays as an older version. A header that is not
+	// there yet is written.
+	ReplaceHeader(ctx context.Context, data []byte) error
 }
 
 // BackupRepositories opens the repository of a destination: the s3 adapter
@@ -262,11 +331,75 @@ type BackupDirs interface {
 // absent by verification. It never holds plaintext or a key.
 type ChunkCache interface {
 	// HasChunks reports, for each ID, whether the repository is known to
-	// hold it.
-	HasChunks(ctx context.Context, repoID string, ids [][32]byte) ([]bool, error)
-	// AddChunks records that the repository holds the chunks.
-	AddChunks(ctx context.Context, repoID string, ids [][32]byte) error
+	// hold it as of the sweep epoch (backup.Sweep.Epoch): what was
+	// remembered under an older epoch is not known, for a sweep may have
+	// deleted it since.
+	HasChunks(ctx context.Context, repoID string, epoch uint64, ids [][32]byte) ([]bool, error)
+	// AddChunks records that the repository holds the chunks as of the
+	// sweep epoch. What is added under an epoch older than one the cache
+	// has seen is not kept.
+	AddChunks(ctx context.Context, repoID string, epoch uint64, ids [][32]byte) error
 	// ForgetRepository forgets everything of a repository: after a sweep
 	// removed chunks, or when its destination is removed.
 	ForgetRepository(ctx context.Context, repoID string) error
+}
+
+// BackupProbe is what a test of a destination found (ADR-0058): whether
+// every step of the probe succeeded and, when one did not, the class of the
+// failure - never an address or the words of an error.
+type BackupProbe struct {
+	OK           bool
+	Class        backup.Class
+	Capabilities BackupCapabilities
+	// Node is the node that made the test.
+	Node string
+}
+
+// BackupBrowseQuery asks for a page of what a backup holds: without Bucket
+// the buckets, with it the versions of that bucket under Prefix, from the
+// cursor After on, at most Limit of them.
+type BackupBrowseQuery struct {
+	Backup, Bucket, Prefix, After string
+	Limit                         int
+}
+
+// BackupPage is a page of what a backup holds, as it may be listed: never
+// the data of a version, its key material or its user metadata.
+type BackupPage struct {
+	Buckets  []BackedUpBucket
+	Versions []BackedUpVersion
+	// Next is where the next page begins; empty on the last.
+	Next string
+}
+
+// BackedUpBucket is a bucket a backup holds: how many versions and delete
+// markers, and how many bytes.
+type BackedUpBucket struct {
+	Name            string
+	Versions, Bytes int64
+}
+
+// BackedUpVersion is a version a backup holds, as S3 lists it.
+type BackedUpVersion struct {
+	Key, VersionID       string
+	Latest, DeleteMarker bool
+	Size                 int64
+	ETag                 string
+	ModifiedAt           time.Time
+}
+
+// BackupReach does on a node what needs the repository of a destination,
+// for a node that cannot reach it: a filesystem destination is reached only
+// by the nodes that declare its directory (ADR-0058 item 7). The node that
+// asks has authorized its caller; the one that answers authorizes nothing.
+// A node that cannot reach the destination either answers wrapping
+// domain.ErrNotSupported.
+type BackupReach interface {
+	// TestBackupDestination tests the destination named, for caller - who
+	// asked, as the node that asked authenticated them - and returns what it
+	// found. domain.ErrEntityNotFound when there is no such destination.
+	TestBackupDestination(ctx context.Context, destination, caller string) (BackupProbe, error)
+	// BrowseBackup lists a page of what a backup holds.
+	// domain.ErrEntityNotFound when there is no such backup.
+	BrowseBackup(ctx context.Context, q BackupBrowseQuery) (BackupPage, error)
 }

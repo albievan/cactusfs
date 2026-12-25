@@ -849,7 +849,7 @@ func (s *ObjectService) ListUploads(ctx context.Context, principal iam.Principal
 }
 
 // openParts opens a version that is made of parts for reading span.
-func (s *ObjectService) openParts(ctx context.Context, version object.Version, span object.Range, customerKey []byte) (io.ReadCloser, error) {
+func (s *ObjectService) openParts(ctx context.Context, version object.Version, span object.Range, customerKey []byte, parts partsSource) (io.ReadCloser, error) {
 	if version.Encryption.SegmentSize <= 0 {
 		return nil, fmt.Errorf("%w: segment size %d", domain.ErrIntegrity, version.Encryption.SegmentSize)
 	}
@@ -870,7 +870,7 @@ func (s *ObjectService) openParts(ctx context.Context, version object.Version, s
 		return nil, err
 	}
 	body := &partsBody{
-		ctx: ctx, service: s, version: version, key: uploadKey, manifest: manifest,
+		ctx: ctx, service: s, parts: parts, version: version, key: uploadKey, manifest: manifest,
 		offset: span.Offset, remaining: span.Length, next: -1,
 	}
 	if version.Size == 0 {
@@ -899,12 +899,19 @@ func (s *ObjectService) openParts(ctx context.Context, version object.Version, s
 	return body, nil
 }
 
+// partsSource reads the part records of a version made of parts, as
+// ports.ObjectIndex.ObjectParts does.
+type partsSource func(ctx context.Context, bucketName string, dataID object.ID, offset int64, limit int) ([]object.Part, error)
+
 // partsBody reads a range of a version made of parts: part after part, each
 // one checked against the seal of its place before a byte of it is read.
 type partsBody struct {
 	// ctx is the context of the request that reads; io.Reader has none.
 	ctx     context.Context
 	service *ObjectService
+	// parts reads the version's part records: the index's, or a backup's
+	// cut's.
+	parts   partsSource
 	version object.Version
 	// key is the data key of the upload, and manifest the seal made from
 	// it; both are forgotten when the body is closed.
@@ -935,7 +942,7 @@ const readPartPage = 16
 // is empty, is sealed as the only part of an empty object, and whose stored
 // stream is that of no bytes.
 func (b *partsBody) verifyEmpty() error {
-	parts, err := b.service.index.ObjectParts(b.ctx, b.version.Bucket, b.version.DataID, 0, 2)
+	parts, err := b.parts(b.ctx, b.version.Bucket, b.version.DataID, 0, 2)
 	if err != nil {
 		return err
 	}
@@ -973,7 +980,7 @@ func (b *partsBody) verifyEmpty() error {
 func (b *partsBody) advance() error {
 	b.closePart()
 	if len(b.queue) == 0 {
-		parts, err := b.service.index.ObjectParts(b.ctx, b.version.Bucket, b.version.DataID, b.offset, readPartPage)
+		parts, err := b.parts(b.ctx, b.version.Bucket, b.version.DataID, b.offset, readPartPage)
 		if err != nil {
 			return err
 		}

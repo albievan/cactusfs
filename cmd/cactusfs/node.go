@@ -17,6 +17,7 @@ import (
 	"time"
 
 	auditexport "github.com/albievan/cactusfs/internal/adapters/audit"
+	"github.com/albievan/cactusfs/internal/adapters/backupcache"
 	"github.com/albievan/cactusfs/internal/adapters/disk"
 	"github.com/albievan/cactusfs/internal/adapters/egress"
 	"github.com/albievan/cactusfs/internal/adapters/erasurecodec"
@@ -138,6 +139,26 @@ type node struct {
 	// ended, and tries again in the background when it cannot at once.
 	ownedStops  *app.OwnedStopper
 	idempotency *app.IdempotencyService
+	// Backups and restores (ADR-0058): where backups go, their plans, the
+	// scheduler that runs them while every member keeps them, their
+	// deletion, verification and contents, and restores. backupRepos and
+	// backupCache are the repositories opened and the chunk cache, closed
+	// when the node stops; backupHere is what node RPC serves to a node
+	// that cannot reach a destination, set once the use cases exist, and
+	// backupRPC node RPC as the backups ask the other nodes through it:
+	// set in openCluster, after the use cases are made, and let go of when
+	// the node stops.
+	backupDests     *app.BackupDestinationService
+	backupPlans     *app.BackupPlanService
+	backupScheduler *app.BackupScheduler
+	backupPruner    *app.BackupPruner
+	backupVerifier  *app.BackupVerifier
+	backupBrowser   *app.BackupBrowser
+	restores        *app.RestoreService
+	backupRepos     *backupRepositories
+	backupCache     *backupcache.Cache
+	backupHere      atomic.Pointer[app.BackupHere]
+	backupRPC       atomic.Pointer[noderpc.Client]
 	// targets defines the places outside the deployment that it sends to;
 	// delivery sends to them, while this node leads (ADR-0023).
 	targets  *app.TargetService
@@ -676,6 +697,12 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	})
 	n.shared.Store(n.activities)
 	n.telemetry.ObserveBackground(n.governor)
+	if err := n.openBackups(cfg, backupDeps{
+		kms: kms, identities: identities, targets: targetStore, buckets: meta, index: meta, usage: usage, hasher: hasher, view: view,
+		version: userAgentVersion(ctx, logger, buildinfo.Get().Version), logger: logger,
+	}); err != nil {
+		return err
+	}
 	if err := n.openUpdates(ctx, cfg, view, others, logger); err != nil {
 		return err
 	}
@@ -1117,6 +1144,14 @@ func (n *node) startBackground(ctx context.Context, cfg serverConfig) {
 	// Closes the publishers of targets that are gone, and all of them
 	// where the node does not lead or stops.
 	n.background.Go(func() { n.publishers.Run(ctx) })
+	// Starts the backups that are due and claims the runs and restores
+	// whose node is gone (ADR-0058); it waits for what it started when it
+	// stops.
+	interval := cfg.backupInterval
+	if interval <= 0 {
+		interval = app.BackupSchedulerInterval
+	}
+	n.background.Go(func() { _ = n.backupScheduler.Run(ctx, interval) })
 }
 
 // Close stops the background tasks, then the auditor (which writes out what
@@ -1143,6 +1178,10 @@ func (n *node) Close() error {
 		n.emailShares.Wait()
 		n.stopEmailShares = nil
 	}
+	// The verifications of backups begun in the background end, and the
+	// repositories and the chunk cache close, while the store and the
+	// auditor are open.
+	closingBackups := n.closeBackups()
 	// The retries of stopping a user's transformations end before the
 	// auditor and the store they use.
 	if n.ownedStops != nil {
@@ -1170,7 +1209,7 @@ func (n *node) Close() error {
 	n.telemetry.ObserveTLS(telemetry.TLSUseNode, nil)
 	n.telemetry.ObserveHandshakes(nil)
 	n.telemetry.ObserveBackground(nil)
-	errs := []error{stopping}
+	errs := []error{stopping, closingBackups}
 	if n.meta != nil {
 		// Let the others carry on without waiting for an election timeout.
 		n.meta.HandOver()
@@ -1186,6 +1225,7 @@ func (n *node) Close() error {
 		n.meta = nil
 	}
 	if n.rpc != nil {
+		n.backupRPC.Store(nil)
 		errs = append(errs, n.rpc.Close())
 		n.rpc = nil
 	}

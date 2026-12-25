@@ -12,11 +12,13 @@
 package backupcache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -32,10 +34,11 @@ const (
 	// FileName is the cache's file in the node's metadata directory.
 	FileName = "backup-chunks.db"
 	// format is the version of the layout: a bucket "meta" whose key
-	// "format" holds it, and a bucket per repository, "repo/<id>", whose
-	// keys are the 32 bytes of a chunk ID with empty values. A file of
-	// another format is replaced, never read.
-	format = "1"
+	// "format" holds it, and a bucket per repository and sweep epoch,
+	// "repo/<id>/<epoch in 16 hex digits>", whose keys are the 32 bytes of
+	// a chunk ID with empty values. A file of another format is replaced,
+	// never read.
+	format = "2"
 	// MaxIDs bounds the IDs of one call.
 	MaxIDs = 1 << 16
 	// lockTimeout is how long Open waits for the file's lock: another
@@ -44,10 +47,12 @@ const (
 	fileMode    = 0o600
 )
 
-var (
-	metaBucket = []byte("meta")
-	formatKey  = []byte("format")
-)
+// metaBucket is the bucket of the file's format; formatKey, its key. Both
+// are functions, not variables: a []byte at package level is state anyone
+// could change.
+func metaBucket() []byte { return []byte("meta") }
+
+func formatKey() []byte { return []byte("format") }
 
 // Cache is the chunk cache of a node. It is safe for concurrent use.
 type Cache struct {
@@ -87,13 +92,13 @@ func openFormatted(path string) (*bolt.DB, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		meta, err := tx.CreateBucketIfNotExists(metaBucket)
+		meta, err := tx.CreateBucketIfNotExists(metaBucket())
 		if err != nil {
 			return err
 		}
-		got := meta.Get(formatKey)
+		got := meta.Get(formatKey())
 		if got == nil && onlyMeta(tx) {
-			return meta.Put(formatKey, []byte(format))
+			return meta.Put(formatKey(), []byte(format))
 		}
 		if string(got) != format {
 			return errFormat
@@ -111,7 +116,7 @@ func openFormatted(path string) (*bolt.DB, error) {
 func onlyMeta(tx *bolt.Tx) bool {
 	only := true
 	_ = tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
-		if string(name) != string(metaBucket) {
+		if string(name) != string(metaBucket()) {
 			only = false
 		}
 		return nil
@@ -127,15 +132,23 @@ func (c *Cache) Close() error {
 	return nil
 }
 
-// bucketName returns the bucket of a repository, once its ID is one.
-func bucketName(repoID string) ([]byte, error) {
+// repoPrefix returns the prefix of the buckets of a repository, once its ID
+// is one.
+func repoPrefix(repoID string) ([]byte, error) {
 	if !backup.ValidRepoID(repoID) {
 		return nil, fmt.Errorf("%w: a repository ID is 32 hex digits", domain.ErrInvalidArgument)
 	}
-	return []byte("repo/" + repoID), nil
+	return []byte("repo/" + repoID + "/"), nil
 }
 
-// check refuses a call that has ended, names no repository or asks too much.
+// bucketName returns the bucket of a repository at a sweep epoch: the
+// epoch in fixed-width hex, so that the buckets of a repository sort by it.
+func bucketName(prefix []byte, epoch uint64) []byte {
+	return fmt.Appendf(slices.Clone(prefix), "%016x", epoch)
+}
+
+// check refuses a call that has ended, names no repository or asks too
+// much; it returns the prefix of the repository's buckets.
 func check(ctx context.Context, repoID string, ids [][32]byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -143,18 +156,29 @@ func check(ctx context.Context, repoID string, ids [][32]byte) ([]byte, error) {
 	if len(ids) > MaxIDs {
 		return nil, fmt.Errorf("%w: more than %d chunk IDs in one call", domain.ErrInvalidArgument, MaxIDs)
 	}
-	return bucketName(repoID)
+	return repoPrefix(repoID)
+}
+
+// bucketsOf returns the names of the buckets of a repository, oldest epoch
+// first.
+func bucketsOf(tx *bolt.Tx, prefix []byte) [][]byte {
+	var out [][]byte
+	c := tx.Cursor()
+	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+		out = append(out, slices.Clone(k))
+	}
+	return out
 }
 
 // HasChunks implements ports.ChunkCache.
-func (c *Cache) HasChunks(ctx context.Context, repoID string, ids [][32]byte) ([]bool, error) {
-	name, err := check(ctx, repoID, ids)
+func (c *Cache) HasChunks(ctx context.Context, repoID string, epoch uint64, ids [][32]byte) ([]bool, error) {
+	prefix, err := check(ctx, repoID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("backupcache.HasChunks: %w", err)
 	}
 	out := make([]bool, len(ids))
 	err = c.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(name)
+		b := tx.Bucket(bucketName(prefix, epoch))
 		if b == nil {
 			return nil
 		}
@@ -170,16 +194,30 @@ func (c *Cache) HasChunks(ctx context.Context, repoID string, ids [][32]byte) ([
 }
 
 // AddChunks implements ports.ChunkCache. Calls of many goroutines are
-// written in one transaction (bolt.DB.Batch).
-func (c *Cache) AddChunks(ctx context.Context, repoID string, ids [][32]byte) error {
-	name, err := check(ctx, repoID, ids)
+// written in one transaction (bolt.DB.Batch). The buckets of the
+// repository's older epochs are removed: nothing asks of them again.
+func (c *Cache) AddChunks(ctx context.Context, repoID string, epoch uint64, ids [][32]byte) error {
+	prefix, err := check(ctx, repoID, ids)
 	if err != nil {
 		return fmt.Errorf("backupcache.AddChunks: %w", err)
 	}
 	if len(ids) == 0 {
 		return nil
 	}
+	name := bucketName(prefix, epoch)
 	err = c.db.Batch(func(tx *bolt.Tx) error {
+		for _, other := range bucketsOf(tx, prefix) {
+			switch cmp := bytes.Compare(other, name); {
+			case cmp > 0:
+				// A newer epoch has been seen: what this one says
+				// may have been swept since.
+				return nil
+			case cmp < 0:
+				if err := tx.DeleteBucket(other); err != nil {
+					return err
+				}
+			}
+		}
 		b, err := tx.CreateBucketIfNotExists(name)
 		if err != nil {
 			return err
@@ -199,13 +237,15 @@ func (c *Cache) AddChunks(ctx context.Context, repoID string, ids [][32]byte) er
 
 // ForgetRepository implements ports.ChunkCache.
 func (c *Cache) ForgetRepository(ctx context.Context, repoID string) error {
-	name, err := check(ctx, repoID, nil)
+	prefix, err := check(ctx, repoID, nil)
 	if err != nil {
 		return fmt.Errorf("backupcache.ForgetRepository: %w", err)
 	}
 	err = c.db.Update(func(tx *bolt.Tx) error {
-		if err := tx.DeleteBucket(name); err != nil && !errors.Is(err, bolterrors.ErrBucketNotFound) {
-			return err
+		for _, name := range bucketsOf(tx, prefix) {
+			if err := tx.DeleteBucket(name); err != nil && !errors.Is(err, bolterrors.ErrBucketNotFound) {
+				return err
+			}
 		}
 		return nil
 	})

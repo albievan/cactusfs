@@ -142,6 +142,12 @@ type ObjectIndex interface {
 	// ADR-0044). Until every member knows entry schema 11 such a put wraps
 	// domain.ErrUnavailable and nothing is proposed. IfAbsent is not kept
 	// with the version: PutResult.Stored has it false.
+	//
+	// v.Fence commits the version only while the restore it names is held
+	// by its node at its epoch when the change is committed: otherwise the
+	// error wraps domain.ErrConflict (backup.ErrNotHolder) and nothing is
+	// changed (ADR-0058). Below metadata level 19 such a put is refused
+	// before it is proposed. The fence is not kept.
 	PutVersion(ctx context.Context, v object.Version) (PutResult, error)
 	// DeleteObject deletes an object, or one of its versions. Without a
 	// version named, what happens is decided by the versioning state of

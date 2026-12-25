@@ -9,6 +9,7 @@ import (
 
 	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/activity"
+	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 )
 
@@ -82,6 +83,38 @@ func (p *Pass) Item(ctx context.Context) (done func(failed bool), err error) {
 		}
 		p.r.mu.Unlock()
 	}, nil
+}
+
+// track begins a pass of kind with tracker, when there is one.
+func track(ctx context.Context, tracker Tracker, kind activity.Kind) (context.Context, *Pass) {
+	if tracker == nil {
+		return ctx, nil
+	}
+	return tracker.BeginService(ctx, kind, "")
+}
+
+// passError is how a pass of a backup or a restore ends: one another node
+// took over, or that ended, is done here; one stopped ends with ctx's error.
+func passError(ctx context.Context, err error) error {
+	switch {
+	case err == nil, errors.Is(err, backup.ErrNotHolder), errors.Is(err, backup.ErrEnded):
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	}
+	return err
+}
+
+// Dealt counts one item dealt with outside Item: a version a backup or a
+// restore took care of.
+func (p *Pass) Dealt() {
+	if p == nil {
+		return
+	}
+	p.r.mu.Lock()
+	p.r.a.Listed++
+	p.r.a.Deleted++
+	p.r.mu.Unlock()
 }
 
 // Bytes counts bytes moved.

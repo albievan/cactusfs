@@ -36,6 +36,10 @@ type Metadata interface {
 // NewMemMetadata.
 type MemMetadata struct {
 	mu sync.Mutex
+	// fence judges the fence of a put (object.Version.Fence): the restores
+	// of the MemBackupStore made over this metadata; nil refuses every
+	// fenced put.
+	fence func(object.Fence) error
 	// held is the data a backup's data hold keeps (HoldData).
 	held    map[object.ID]bool
 	buckets map[string]bucket.Bucket
@@ -298,6 +302,20 @@ func (m *MemMetadata) store(bucketName, key string, versions []object.Version) {
 
 // PutVersion implements ports.ObjectIndex.
 func (m *MemMetadata) PutVersion(_ context.Context, v object.Version) (ports.PutResult, error) {
+	// A put under the claim of a restore is judged by the store of the
+	// restores, before this lock is taken: that store takes this one.
+	if v.Fence != nil {
+		m.mu.Lock()
+		fence := m.fence
+		m.mu.Unlock()
+		if fence == nil {
+			return ports.PutResult{}, fmt.Errorf("%w: restore %s", domain.ErrEntityNotFound, v.Fence.Restore)
+		}
+		if err := fence(*v.Fence); err != nil {
+			return ports.PutResult{}, err
+		}
+		v.Fence = nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.FailWrites != nil {

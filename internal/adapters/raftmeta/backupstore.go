@@ -138,6 +138,30 @@ func (s *Store) DeleteBackupDestination(ctx context.Context, name string, record
 	return err
 }
 
+// SweepBackupDestination implements ports.BackupStore.
+func (s *Store) SweepBackupDestination(ctx context.Context, name, node string) (backup.Destination, error) {
+	if !backup.ValidName(name) {
+		return backup.Destination{}, fmt.Errorf("raftmeta.SweepBackupDestination: %w: destination %q", backup.ErrNotFound, name)
+	}
+	answer, err := s.proposeBackup(ctx, "SweepBackupDestination", cmdSweepBackupDest, backupCmd{Node: node, Name: name}, audit.Record{})
+	if err != nil {
+		return backup.Destination{}, err
+	}
+	if answer.Destination == nil {
+		return backup.Destination{}, fmt.Errorf("raftmeta.SweepBackupDestination: %w: the leader answered no destination", domain.ErrOutcomeUnknown)
+	}
+	return answer.Destination.toDomain(), nil
+}
+
+// UnsweepBackupDestination implements ports.BackupStore.
+func (s *Store) UnsweepBackupDestination(ctx context.Context, name, node string, epoch uint64) error {
+	if !backup.ValidName(name) {
+		return fmt.Errorf("raftmeta.UnsweepBackupDestination: %w: destination %q", backup.ErrNotFound, name)
+	}
+	_, err := s.proposeBackup(ctx, "UnsweepBackupDestination", cmdUnsweepBackupDest, backupCmd{Node: node, Name: name, Epoch: epoch}, audit.Record{})
+	return err
+}
+
 // ListBackupPlans implements ports.BackupStore.
 func (s *Store) ListBackupPlans(ctx context.Context) ([]backup.Plan, error) {
 	var out []backup.Plan
@@ -316,6 +340,30 @@ func (s *Store) ListBackups(ctx context.Context) ([]backup.Run, error) {
 	})
 	slices.SortStableFunc(out, func(a, b backup.Run) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out, err
+}
+
+// ListBackupTombstones implements ports.BackupStore.
+func (s *Store) ListBackupTombstones(ctx context.Context) ([]backup.Tombstone, error) {
+	var out []backup.Tombstone
+	err := s.viewBackups(ctx, "ListBackupTombstones", func(tx *bbolt.Tx) (err error) {
+		out, err = readTombstones(tx)
+		return err
+	})
+	return out, err
+}
+
+// ClearBackupTombstones implements ports.BackupStore.
+func (s *Store) ClearBackupTombstones(ctx context.Context, destination string, runs []string) error {
+	if !backup.ValidName(destination) || len(runs) == 0 || len(runs) > backup.MaxTombstonesCleared {
+		return fmt.Errorf("raftmeta.ClearBackupTombstones: %w: 1 to %d tombstones of a destination at once", backup.ErrInvalid, backup.MaxTombstonesCleared)
+	}
+	for _, run := range runs {
+		if !backup.ValidID(run) {
+			return fmt.Errorf("raftmeta.ClearBackupTombstones: %w: backup %q", backup.ErrInvalid, run)
+		}
+	}
+	_, err := s.proposeBackup(ctx, "ClearBackupTombstones", cmdClearedTombstones, backupCmd{Name: destination, IDs: slices.Clone(runs)}, audit.Record{})
+	return err
 }
 
 // StartRestore implements ports.BackupStore.

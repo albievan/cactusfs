@@ -7,6 +7,7 @@ import (
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,22 @@ type Slot struct {
 	// Nonce and Ciphertext are the sealed master key.
 	Nonce      []byte `json:"nonce"`
 	Ciphertext []byte `json:"ciphertext"`
+}
+
+// Fingerprint names a slot as it was written: the SHA-256, in hex, of its
+// kind, KMS key, wrapped key, salt, nonce and sealed key, each prefixed by
+// its length. Every deployment slot is sealed under a new data key and
+// nonce, so a slot written again - by another deployment that connected
+// with the recovery key - has another fingerprint: a deployment keeps the
+// fingerprint of the slot it wrote, and holds the repository while the
+// header's deployment slot still has it (ADR-0058 item 9).
+func (s Slot) Fingerprint() string {
+	h := sha256.New()
+	for _, part := range [][]byte{[]byte(s.Kind), []byte(s.KMSKeyID), s.WrappedKey, s.Salt, s.Nonce, s.Ciphertext} {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(part))))
+		h.Write(part)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func slotAAD(kind SlotKind, repoID string) []byte {

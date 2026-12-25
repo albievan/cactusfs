@@ -303,6 +303,21 @@ func TestParseServerConfig(t *testing.T) {
 			want: base(func(c *serverConfig) { c.ScrubInterval, c.GCInterval, c.ScrubRateMiB, c.LifecycleInterval = 0, 0, 0, 0 }),
 		},
 		{name: "negative scrub interval", args: dev("--scrub-interval", "-1s"), env: passphrase, wantErr: "must not be negative"},
+		{
+			name: "a backup directory apart from the drives", args: dev("--backup-dir", "tape="+filepath.Join(filepath.Dir(dataDir), "tape")), env: passphrase,
+			want: base(func(c *serverConfig) { c.BackupDirs = []string{"tape=" + filepath.Join(filepath.Dir(dataDir), "tape")} }),
+		},
+		{name: "a backup directory on a drive", args: dev("--backup-dir", "tape="+dataDir), env: passphrase, wantErr: "backup-dir"},
+		{name: "a backup directory in a drive", args: dev("--backup-dir", "tape="+filepath.Join(dataDir, "b")), env: passphrase, wantErr: "backup-dir"},
+		{name: "a backup directory around a drive", args: dev("--backup-dir", "tape="+filepath.Dir(dataDir)), env: passphrase, wantErr: "backup-dir"},
+		{
+			name: "a backup directory in the metadata directory", args: dev("--meta-dir", filepath.Join(filepath.Dir(dataDir), "meta"), "--backup-dir", "tape="+filepath.Join(filepath.Dir(dataDir), "meta", "b")),
+			env: passphrase, wantErr: "backup-dir",
+		},
+		{
+			name: "one backup directory under two names", args: dev("--backup-dir", "tape=/srv/b", "--backup-dir", "nas=/srv/b/"), env: passphrase,
+			wantErr: "backup-dir",
+		},
 		{name: "negative lifecycle interval", args: dev("--lifecycle-interval", "-1s"), env: passphrase, wantErr: "must not be negative"},
 		{name: "bad lifecycle interval variable", env: withPassphrase(map[string]string{envLifecycle: "daily"}), wantErr: envLifecycle},
 		{

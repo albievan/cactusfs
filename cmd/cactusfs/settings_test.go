@@ -94,7 +94,7 @@ func TestSettingsClassification(t *testing.T) {
 		cluster.SettingSecretFile: {"kms-key-file", "kms-passphrase-file", "node-tls-key", "root-access-key-file", "root-secret-key-file", "tls-key", "vault-token-file"},
 		cluster.SettingURL:        {"otlp-endpoint", "update-source", "vault-addr"},
 		cluster.SettingPath: {
-			"data", "host-locations-file", "meta-dir", "node-tls-ca", "node-tls-cert", "tls-cert", "update-ca", "update-trusted-root", "vault-ca-cert",
+			"backup-dir", "data", "host-locations-file", "meta-dir", "node-tls-ca", "node-tls-cert", "tls-cert", "update-ca", "update-trusted-root", "vault-ca-cert",
 		},
 	}
 	sameEverywhere := []string{

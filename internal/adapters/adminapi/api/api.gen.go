@@ -1005,27 +1005,6 @@ func (e RestoreState) Valid() bool {
 	}
 }
 
-// Defines values for RestoreDryRunChangesAction.
-const (
-	RestoreDryRunChangesActionCreate RestoreDryRunChangesAction = "create"
-	RestoreDryRunChangesActionKeep   RestoreDryRunChangesAction = "keep"
-	RestoreDryRunChangesActionUpdate RestoreDryRunChangesAction = "update"
-)
-
-// Valid indicates whether the value is a known member of the RestoreDryRunChangesAction enum.
-func (e RestoreDryRunChangesAction) Valid() bool {
-	switch e {
-	case RestoreDryRunChangesActionCreate:
-		return true
-	case RestoreDryRunChangesActionKeep:
-		return true
-	case RestoreDryRunChangesActionUpdate:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for RestoreDryRunChangesSection.
 const (
 	RestoreDryRunChangesSectionBuckets  RestoreDryRunChangesSection = "buckets"
@@ -1109,16 +1088,16 @@ func (e RestoreRequestMode) Valid() bool {
 
 // Defines values for RestoreRequestObjectLock.
 const (
-	RestoreRequestObjectLockDrop RestoreRequestObjectLock = "drop"
-	RestoreRequestObjectLockKeep RestoreRequestObjectLock = "keep"
+	Drop RestoreRequestObjectLock = "drop"
+	Keep RestoreRequestObjectLock = "keep"
 )
 
 // Valid indicates whether the value is a known member of the RestoreRequestObjectLock enum.
 func (e RestoreRequestObjectLock) Valid() bool {
 	switch e {
-	case RestoreRequestObjectLockDrop:
+	case Drop:
 		return true
-	case RestoreRequestObjectLockKeep:
+	case Keep:
 		return true
 	default:
 		return false
@@ -1634,8 +1613,11 @@ type Activity struct {
 	// before each object. Of the last, `deleted` counts the objects dealt with. `transform` is the leader's
 	// copying of a bucket's new objects by its name transformations, and `transform-run` a run of them over
 	// the objects there are (`startBucketTransformationRun`); of these, `deleted` counts the objects dealt
-	// with and `refusals` those not copied, by the reasons of `TransformSkip`. More kinds may be added; a
-	// client shows one it does not know as it is.
+	// with and `refusals` those not copied, by the reasons of `TransformSkip`. `backup` and `restore` are a
+	// backup run and a restore this node holds (ADR-0058): `deleted` counts the versions dealt with and
+	// `bytes` what was read; they are stopped, and seen whole, by `cancelBackup` and `cancelRestore` - stopping
+	// one here stops this node's part, and another node goes on from its checkpoint. More kinds may be
+	// added; a client shows one it does not know as it is.
 	Kind   string `json:"kind"`
 	Listed int64  `json:"listed"`
 
@@ -1772,25 +1754,33 @@ type BackupConnectRequest struct {
 // BackupContents defines model for BackupContents.
 type BackupContents struct {
 	// Buckets Without `bucket`, the buckets the backup holds; otherwise empty.
-	Buckets []struct {
-		Bytes    int64  `json:"bytes"`
-		Name     string `json:"name"`
-		Versions int64  `json:"versions"`
-	} `json:"buckets"`
+	Buckets []BackupContentsBucket `json:"buckets"`
 
 	// Next Where the next page begins, as `after`; absent on the last page.
 	Next *string `json:"next,omitempty"`
 
 	// Versions With `bucket`, a page of its versions.
-	Versions []struct {
-		DeleteMarker bool      `json:"delete_marker"`
-		Etag         *string   `json:"etag,omitempty"`
-		Key          string    `json:"key"`
-		Latest       bool      `json:"latest"`
-		ModifiedAt   time.Time `json:"modified_at"`
-		Size         *int64    `json:"size,omitempty"`
-		VersionId    string    `json:"version_id"`
-	} `json:"versions"`
+	Versions []BackupContentsVersion `json:"versions"`
+}
+
+// BackupContentsBucket A bucket a backup holds, with the versions and delete markers it holds of it and their bytes.
+type BackupContentsBucket struct {
+	Bytes    int64  `json:"bytes"`
+	Name     string `json:"name"`
+	Versions int64  `json:"versions"`
+}
+
+// BackupContentsVersion A version a backup holds, as S3 lists it - never its data, its key material or its user metadata.
+type BackupContentsVersion struct {
+	DeleteMarker bool      `json:"delete_marker"`
+	Etag         *string   `json:"etag,omitempty"`
+	Key          string    `json:"key"`
+	Latest       bool      `json:"latest"`
+	ModifiedAt   time.Time `json:"modified_at"`
+
+	// Size Absent for a delete marker.
+	Size      *int64 `json:"size,omitempty"`
+	VersionId string `json:"version_id"`
 }
 
 // BackupDeleteRequest defines model for BackupDeleteRequest.
@@ -3666,17 +3656,37 @@ type RestoreDryRun struct {
 	// Backup The ID of a backup (its run) or of a restore.
 	Backup BackupIDValue `json:"backup"`
 
-	// Changes Kind `config`. Every change the restore would make.
+	// Changes Kind `config`. Every entity of the sections and buckets asked for, and what the restore would do
+	// with it: `create` it; leave it as it is because the deployment has one of that name (`exists` - a
+	// configuration restore only creates, so it never changes or removes anything, the caller's own access
+	// and the default `admin` included); or hold it back (`held_back`), with the reason in `reason`.
 	Changes []struct {
-		Action  RestoreDryRunChangesAction  `json:"action"`
-		Entity  string                      `json:"entity"`
+		// Action More actions may be added; a client shows one it does not know as it is.
+		Action string `json:"action"`
+
+		// Entity The entity, as `user/<name>`, `group/<name>`, `role/<name>`, `policy/<name>`, `key/<access key ID>`, `target/<name>` or `bucket/<name>`.
+		Entity string `json:"entity"`
+
+		// Reason Why an entity is held back, or what was changed in one created: `secret_not_kept` (an API key,
+		// or a target that needs a secret: secrets are not in a backup - issue a new key, set the target
+		// again); `rules_disabled_notifications_held_back` (a bucket comes back with its lifecycle,
+		// transformation and replication rules disabled and without its notification configuration);
+		// `rules_disabled_replication_held_back` (as that, and without its replication configuration too:
+		// its target is neither in the deployment nor restored with it); `default_admin` (the default console user of ADR-0014 is never made again once deleted);
+		// `default_password` (a user whose password is the default one comes back without a password);
+		// `bounded_sign_in` (an API key with a policy of its own restores no user with a password or an
+		// email address); `invalid` (the use case that makes such an entity would refuse it);
+		// `sub_bucket_scope` (a target scoped to a sub-bucket); `no_store`; `unknown_section`. More may be
+		// added; a client shows one it does not know as it is.
+		Reason  *string                     `json:"reason,omitempty"`
 		Section RestoreDryRunChangesSection `json:"section"`
 	} `json:"changes"`
-	Stats RestoreStats `json:"stats"`
-}
 
-// RestoreDryRunChangesAction defines model for RestoreDryRun.Changes.Action.
-type RestoreDryRunChangesAction string
+	// Selections Kind `data`. What each selection holds and would do, as `stats` counts them all; `denied` counts what
+	// the caller may not read where it was or write where it goes, which is not written.
+	Selections *[]RestoreSelectionReport `json:"selections,omitempty"`
+	Stats      RestoreStats              `json:"stats"`
+}
 
 // RestoreDryRunChangesSection defines model for RestoreDryRun.Changes.Section.
 type RestoreDryRunChangesSection string
@@ -3732,16 +3742,37 @@ type RestoreSelection struct {
 	Target *string `json:"target,omitempty"`
 }
 
+// RestoreSelectionReport defines model for RestoreSelectionReport.
+type RestoreSelectionReport struct {
+	Bucket    string `json:"bucket"`
+	Bytes     int64  `json:"bytes"`
+	Conflicts int64  `json:"conflicts"`
+
+	// CreatesTarget The target is not there; the restore creates it, keeping versions, with Object Lock when the bucket backed up had it.
+	CreatesTarget bool   `json:"creates_target"`
+	DeleteMarkers int64  `json:"delete_markers"`
+	Denied        int64  `json:"denied"`
+	Skipped       int64  `json:"skipped"`
+	Target        string `json:"target"`
+	TargetExists  bool   `json:"target_exists"`
+	Versions      int64  `json:"versions"`
+}
+
 // RestoreStats defines model for RestoreStats.
 type RestoreStats struct {
 	Bytes         *int64 `json:"bytes,omitempty"`
 	Conflicts     *int64 `json:"conflicts,omitempty"`
 	Corrupt       *int64 `json:"corrupt,omitempty"`
 	DeleteMarkers *int64 `json:"delete_markers,omitempty"`
-	Entities      *int64 `json:"entities,omitempty"`
-	Failed        *int64 `json:"failed,omitempty"`
-	Skipped       *int64 `json:"skipped,omitempty"`
-	Versions      *int64 `json:"versions,omitempty"`
+
+	// Denied Keys the initiator may not restore, as their rights on each key say - to read it where it was, to write
+	// it where it goes, with its lock and tags when they are kept. They are not written; the restore ends
+	// `partial`.
+	Denied   *int64 `json:"denied,omitempty"`
+	Entities *int64 `json:"entities,omitempty"`
+	Failed   *int64 `json:"failed,omitempty"`
+	Skipped  *int64 `json:"skipped,omitempty"`
+	Versions *int64 `json:"versions,omitempty"`
 }
 
 // Role defines model for Role.
@@ -17517,6 +17548,29 @@ func (response VerifyBackup202JSONResponse) VisitVerifyBackupResponse(w http.Res
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyBackup429ResponseHeaders struct {
+	RetryAfter *int
+}
+
+type VerifyBackup429ApplicationProblemPlusJSONResponse struct {
+	Body    Problem
+	Headers VerifyBackup429ResponseHeaders
+}
+
+func (response VerifyBackup429ApplicationProblemPlusJSONResponse) VisitVerifyBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
 	_, err := buf.WriteTo(w)
 	return err
 }

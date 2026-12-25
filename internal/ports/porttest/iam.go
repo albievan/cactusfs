@@ -710,3 +710,21 @@ func (m *MemIAM) IdempotentIDs() []string {
 	}
 	return ids
 }
+
+// CutConfig returns what a cut of a backup holds of the fake's IAM and
+// trail now (ports.CutConfig, without targets): what MemBackupStore.IAM
+// copies at each cut.
+func (m *MemIAM) CutConfig() ports.CutConfig {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out ports.CutConfig
+	out.Users = sortedValues(m.users, func(u iam.User) string { return u.Name })
+	out.Keys = sortedValues(m.keys, func(k iam.APIKey) string { return k.AccessKeyID })
+	out.Groups = sortedValues(m.groups, func(g iam.Group) string { return g.Name })
+	out.Roles = sortedValues(m.roles, func(r iam.Role) string { return r.Name })
+	out.Policies = sortedValues(m.policies, func(p iam.Policy) string { return p.Name })
+	if n := len(m.trail); n > 0 {
+		out.AuditSequence, out.AuditHash = m.trail[n-1].Sequence, m.trail[n-1].Hash
+	}
+	return out
+}

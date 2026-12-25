@@ -125,6 +125,18 @@ type Destination struct {
 	// RepoID names the repository once it is created or connected: 32 hex
 	// digits. Empty until then.
 	RepoID string
+	// Slot is the fingerprint of the deployment slot this deployment wrote
+	// into the repository when it created or connected it
+	// (repo.Slot.Fingerprint, 64 hex digits). The deployment writes to the
+	// repository - backs up into it, sweeps it - only while the header's
+	// deployment slot still has it: a deployment that connected since with
+	// the recovery key holds the repository, and this one only restores
+	// from it until it connects again (ADR-0058 item 9).
+	Slot string
+	// Sweep is the fence of a sweep of the repository: while it is held,
+	// no backup into the repository starts, and the epoch names the
+	// generation of what nodes remember the repository holds.
+	Sweep Sweep
 	// CreatedAt and UpdatedAt are the leader's times of the entries.
 	CreatedAt, UpdatedAt time.Time
 }
@@ -175,6 +187,8 @@ func (d Destination) Validate() error {
 		return invalid("a destination holds data or config")
 	case d.RepoID != "" && !ValidRepoID(d.RepoID):
 		return invalid("the repository ID is 32 hex digits")
+	case d.Slot != "" && (d.RepoID == "" || !validHex(d.Slot, 32)):
+		return invalid("the slot of a repository is 64 hex digits, of a destination with a repository")
 	}
 	if d.Kind == KindFilesystem {
 		switch {

@@ -128,7 +128,7 @@ func TestConfigDocumentBounds(t *testing.T) {
 func TestLayout(t *testing.T) {
 	t.Parallel()
 	id := repo.ID{0xab, 0xcd}
-	for _, c := range []repo.Class{repo.ClassChunk, repo.ClassPage, repo.ClassList, repo.ClassConfig} {
+	for _, c := range []repo.Class{repo.ClassChunk, repo.ClassPage, repo.ClassList, repo.ClassConfig, repo.ClassProbe} {
 		name, err := repo.ObjectName(c, id)
 		if err != nil || !strings.HasSuffix(name, "/ab/"+id.String()) {
 			t.Fatalf("ObjectName(%s) = %q, %v", c, name, err)
@@ -140,6 +140,9 @@ func TestLayout(t *testing.T) {
 	}
 	if _, err := repo.ObjectName(repo.ClassManifest, id); err == nil {
 		t.Error("a manifest named by an ID")
+	}
+	if _, err := testKeys(t).Seal(repo.ClassProbe, id, []byte("probe"), bytes.NewReader(make([]byte, 64))); err == nil {
+		t.Error("a probe sealed")
 	}
 	name, err := repo.ManifestName(runID(5))
 	if err != nil || name != "manifests/"+runID(5) {

@@ -236,12 +236,32 @@ const reasonBoundedSignIn = "an API key with a policy of its own cannot set a pa
 // removing one is not. It is the reason such a key makes no keys either
 // (CreateAPIKey). The refusal is audited.
 func (s *IAMService) boundedPassword(ctx context.Context, p iam.Principal, in UserInput) error {
-	setsEmail := in.Email != nil && *in.Email != ""
-	if p.Boundary == nil || (in.Password == "" && !setsEmail) {
+	if !narrowsSignIn(p, in.Password != "", in.Email != nil && *in.Email != "") {
 		return nil
 	}
 	s.auditor.Denied(ctx, iam.Request{Principal: p, Action: iam.ActionPutUser, Resource: iam.Resource{Admin: "user/" + in.Name}}, reasonBoundedSignIn)
 	return fmt.Errorf("%w: %s", domain.ErrAccessDenied, reasonBoundedSignIn)
+}
+
+// narrowsSignIn reports whether a principal narrowed by a policy of its own
+// would set what signs a user in - a password, or an email address a link
+// to reset one is mailed to: boundedPassword refuses that, and so does a
+// configuration restore, of a user's password hash or address.
+func narrowsSignIn(p iam.Principal, setsPassword, setsEmail bool) bool {
+	return p.Boundary != nil && (setsPassword || setsEmail)
+}
+
+// checkNewUser refuses what a new user cannot be given: an address, an
+// upload limit or sharing limits out of their bounds. CreateUser and a
+// configuration restore judge a new user by it.
+func checkNewUser(in UserInput) error {
+	if err := checkEmail(in.Email); err != nil {
+		return err
+	}
+	if err := checkUploadLimit(in.MaxUploadBytes, true); err != nil {
+		return err
+	}
+	return checkShareLimits(in, true)
 }
 
 // CreateUser adds a user.
@@ -253,13 +273,7 @@ func (s *IAMService) CreateUser(ctx context.Context, p iam.Principal, in UserInp
 	if err != nil {
 		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
 	}
-	if err := checkEmail(in.Email); err != nil {
-		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
-	}
-	if err := checkUploadLimit(in.MaxUploadBytes, true); err != nil {
-		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
-	}
-	if err := checkShareLimits(in, true); err != nil {
+	if err := checkNewUser(in); err != nil {
 		return iam.User{}, fmt.Errorf("iam.CreateUser: %w", err)
 	}
 	user := iam.User{Name: in.Name, Groups: in.Groups, Roles: in.Roles, Disabled: in.Disabled, CreatedAt: s.clock.Now().UTC()}

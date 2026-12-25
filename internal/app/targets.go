@@ -384,12 +384,21 @@ func presence() iam.SealedSecret {
 	return iam.SealedSecret{Ciphertext: []byte{0}}
 }
 
-func (s *TargetService) put(ctx context.Context, p iam.Principal, in TargetInput, record audit.Record) (TargetPutResult, error) {
-	if err := delivery.ValidateTargetName(in.Name); err != nil {
-		return TargetPutResult{}, err
+// checkTargetName refuses a target's name or kind that cannot be: put and
+// a configuration restore judge a target by it first.
+func checkTargetName(name string, kind delivery.Kind) error {
+	if err := delivery.ValidateTargetName(name); err != nil {
+		return err
 	}
-	if !in.Kind.Valid() {
-		return TargetPutResult{}, fmt.Errorf("%w: a target is of kind webhook, nats or s3", domain.ErrInvalidArgument)
+	if !kind.Valid() {
+		return fmt.Errorf("%w: a target is of kind webhook, nats or s3", domain.ErrInvalidArgument)
+	}
+	return nil
+}
+
+func (s *TargetService) put(ctx context.Context, p iam.Principal, in TargetInput, record audit.Record) (TargetPutResult, error) {
+	if err := checkTargetName(in.Name, in.Kind); err != nil {
+		return TargetPutResult{}, err
 	}
 	existing, err := s.store.GetTarget(ctx, in.Name)
 	exists := err == nil

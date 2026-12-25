@@ -836,8 +836,8 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		// A batch appends a record for each thing it did, in its own
 		// transaction (schema16.go): none when it did nothing.
 		return applyShare(tx, e.Type, *e.EmailShare, now.at)
-	case cmdPutBackupDest, cmdDeleteBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
-		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup,
+	case cmdPutBackupDest, cmdDeleteBackupDest, cmdSweepBackupDest, cmdUnsweepBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
+		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup, cmdClearedTombstones,
 		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion:
 		return applyBackup(tx, e.Type, *e.Backup, now)
 	case cmdClaimTransformNumbers:
@@ -1237,6 +1237,10 @@ func (f *fsm) Restore(source io.ReadCloser) error {
 	if err := f.loadSeen(); err != nil {
 		return stop(err)
 	}
+	// The copies of cuts were of the state the snapshot replaced: none is
+	// kept. A run this node held is re-cut or failed by its runner, which
+	// finds no copy (PLAN BQ.14).
+	f.copies.dropAll(f.root)
 	return nil
 }
 

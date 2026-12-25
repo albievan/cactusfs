@@ -1,6 +1,10 @@
 package backup
 
-import "time"
+import (
+	"cmp"
+	"strings"
+	"time"
+)
 
 // CheckHolder reports whether node holds a run at epoch, as every change by
 // a holder asks: the error wraps ErrEnded when the run has ended and
@@ -35,10 +39,22 @@ func RecordVerification(r Run, mode VerifyMode, class Class, at time.Time) (Run,
 	return r, nil
 }
 
+// CompareChain orders two backups of a repository as their chain does: by
+// their cut's Raft index - two cuts may be at one time, never at one
+// index - and, of one cut, by run ID. Every choice of a predecessor and
+// every check of a chain uses it.
+func CompareChain(a, b Run) int {
+	if c := cmp.Compare(a.Cut, b.Cut); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
 // PreviousManifest returns the hash of the manifest a new backup into a
 // data repository names as the one before it: that of the newest
-// successful backup into the repository - by its cut, by ID when two cuts
-// are at one time - or empty for the first. It is asked when a run takes
+// successful backup into the repository - by its cut's Raft index, which
+// orders cuts even when two are at one time, as a verification chains them
+// - or empty for the first. It is asked when a run takes
 // its cut, so a run that waited in the queue names the backup that ended
 // before it.
 func PreviousManifest(stored []Run, dataRepo string) string {
@@ -48,7 +64,7 @@ func PreviousManifest(stored []Run, dataRepo string) string {
 		if r.State != RunSucceeded || r.DataRepo != dataRepo || dataRepo == "" || r.Manifest == "" {
 			continue
 		}
-		if best == nil || r.CutTime.After(best.CutTime) || (r.CutTime.Equal(best.CutTime) && r.ID > best.ID) {
+		if best == nil || CompareChain(*r, *best) > 0 {
 			best = r
 		}
 	}

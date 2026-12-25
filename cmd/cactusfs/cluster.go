@@ -144,6 +144,7 @@ func (n *node) openCluster(ctx context.Context, cfg serverConfig, logger *slog.L
 	observed := n.telemetry.NodeRPC(noderpc.Methods())
 	n.rpc = noderpc.NewClient(identity.Client, n.resolver(cfg), n.clock).
 		WithInterceptors(observed.UnaryClient(), observed.StreamClient()).WithLogger(logger)
+	n.backupRPC.Store(n.rpc)
 
 	// Raft trusts what its messages say about who sent them, so the
 	// listener admits only the nodes that may send any: the voters. A
@@ -185,10 +186,13 @@ func (n *node) openCluster(ctx context.Context, cfg serverConfig, logger *slog.L
 		Tester: nodeTester{node: n},
 		// This node's activities, for the node that lists or stops them.
 		Activities: nodeActivities{node: n},
-		Meta:       metaRPC{node: n},
-		Drive:      n.localDrive,
-		Clock:      n.clock,
-		Logger:     logger,
+		// The backup destinations this node reaches - the directories it
+		// declares - for a node that does not (ADR-0058).
+		Backups: n.telemetry.InstrumentBackupReach(nodeBackups{node: n}),
+		Meta:    metaRPC{node: n},
+		Drive:   n.localDrive,
+		Clock:   n.clock,
+		Logger:  logger,
 
 		UnaryInterceptor: observed.UnaryServer(), StreamInterceptor: observed.StreamServer(),
 		OnHandshakeRefused: n.telemetry.ObserveHandshakeRefused,

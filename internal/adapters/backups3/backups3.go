@@ -64,6 +64,8 @@ const (
 	headerLockMode       = "X-Amz-Object-Lock-Mode"
 	headerLockUntil      = "X-Amz-Object-Lock-Retain-Until-Date"
 	headerVersionID      = "X-Amz-Version-Id"
+	headerLegalHold      = "X-Amz-Object-Lock-Legal-Hold"
+	headerDeleteMarker   = "X-Amz-Delete-Marker"
 	s3Namespace          = "http://s3.amazonaws.com/doc/2006-03-01/"
 	lockDateFormat       = "2006-01-02T15:04:05.000Z"
 	maxListPage          = 1000
@@ -271,7 +273,19 @@ func (r *Repository) Put(ctx context.Context, name string, body io.Reader, size 
 	if size < 0 || size > MaxObjectBytes {
 		return false, fmt.Errorf("backups3.%s: %w: a size of 0 to %d bytes", op, domain.ErrInvalidArgument, int64(MaxObjectBytes))
 	}
-	if _, err := r.head(ctx, op, key); err == nil {
+	until := time.Time{}
+	if r.lock != backup.LockNone {
+		until = lockUntil(r.clock.Now().Add(time.Duration(r.lockDays) * 24 * time.Hour))
+	}
+	if info, err := r.head(ctx, op, key); err == nil {
+		// Written before: by an earlier Put whose retention, put after a
+		// stream, did not take - which it is given now (retain asks
+		// nothing of a retention already in place).
+		if !until.IsZero() && info.retainUntil.IsZero() {
+			if err := r.retain(ctx, op, key, until); err != nil {
+				return false, err
+			}
+		}
 		return false, nil
 	} else if !errors.Is(err, domain.ErrEntityNotFound) {
 		return false, err
@@ -279,10 +293,6 @@ func (r *Repository) Put(ctx context.Context, name string, body io.Reader, size 
 	header := http.Header{}
 	header.Set("Content-Type", "application/octet-stream")
 	rq := s3client.Request{Op: op, Method: http.MethodPut, Bucket: r.bucket, Key: key, Header: header}
-	until := time.Time{}
-	if r.lock != backup.LockNone {
-		until = lockUntil(r.clock.Now().Add(time.Duration(r.lockDays) * 24 * time.Hour))
-	}
 	whole := size <= r.bufferBytes
 	if whole {
 		data, err := readWhole(ctx, body, size)
@@ -361,23 +371,35 @@ type headInfo struct {
 	retainUntil time.Time
 	lockMode    string
 	versionID   string
+	legalHold   bool
+	// deleteMarker is set when the current version is a delete marker
+	// (HEAD answered 404 and said so); versionID is then the marker's.
+	deleteMarker bool
 }
 
 // head asks for the object at key; one that is not there wraps
-// domain.ErrEntityNotFound.
+// domain.ErrEntityNotFound, with the delete marker that hides it, if HEAD
+// named one.
 func (r *Repository) head(ctx context.Context, op, key string) (headInfo, error) {
 	resp, err := r.session.Do(ctx, s3client.Request{Op: op, Method: http.MethodHead, Bucket: r.bucket, Key: key}, 0)
 	if err != nil {
 		return headInfo{}, failed(op, err)
 	}
 	if resp.Status != http.StatusOK {
-		return headInfo{}, refused(op, resp.Status, resp.Code)
+		var marker headInfo
+		if resp.Status == http.StatusNotFound && resp.Header.Get(headerDeleteMarker) == "true" {
+			marker = headInfo{deleteMarker: true, versionID: resp.Header.Get(headerVersionID)}
+		}
+		return marker, refused(op, resp.Status, resp.Code)
 	}
 	size, err := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
 	if err != nil || size < 0 {
 		return headInfo{}, fmt.Errorf("backups3.%s: %w: an answer without a length", op, domain.ErrUnavailable)
 	}
-	info := headInfo{size: size, versionID: resp.Header.Get(headerVersionID), lockMode: resp.Header.Get(headerLockMode)}
+	info := headInfo{
+		size: size, versionID: resp.Header.Get(headerVersionID), lockMode: resp.Header.Get(headerLockMode),
+		legalHold: strings.EqualFold(resp.Header.Get(headerLegalHold), "ON"),
+	}
 	if t, err := http.ParseTime(resp.Header.Get("Last-Modified")); err == nil {
 		info.modTime = t
 	}
@@ -502,8 +524,10 @@ func (r *Repository) List(ctx context.Context, prefix, after string, limit int) 
 }
 
 // Delete implements ports.BackupRepository: every version of the name, the
-// newest first, each by its version ID where the bucket keeps versions. A
-// version under a retention that has not passed is not asked to go.
+// newest first, each by its version ID where the bucket keeps versions - a
+// delete marker that hides older versions included. A version under a
+// retention that has not passed is not asked to go; one the endpoint
+// refuses under a retention or a legal hold wraps domain.ErrObjectLocked.
 func (r *Repository) Delete(ctx context.Context, name string) error {
 	const op = "Delete"
 	if err := ctx.Err(); err != nil {
@@ -516,6 +540,8 @@ func (r *Repository) Delete(ctx context.Context, name string) error {
 	for range maxVersions {
 		info, err := r.head(ctx, op, key)
 		switch {
+		case errors.Is(err, domain.ErrEntityNotFound) && info.deleteMarker && info.versionID != "":
+			// A marker that hides older versions: it goes, and they after.
 		case errors.Is(err, domain.ErrEntityNotFound):
 			return nil
 		case err != nil:
@@ -532,7 +558,7 @@ func (r *Repository) Delete(ctx context.Context, name string) error {
 			return failed(op, err)
 		}
 		switch {
-		case resp.Status == http.StatusForbidden && !info.retainUntil.IsZero():
+		case resp.Status == http.StatusForbidden && (!info.retainUntil.IsZero() || info.legalHold):
 			return fmt.Errorf("backups3.%s: %w: status %d %s", op, domain.ErrObjectLocked, resp.Status, resp.Code)
 		case resp.Status != http.StatusNoContent && resp.Status != http.StatusOK:
 			return refused(op, resp.Status, resp.Code)
@@ -617,7 +643,8 @@ type objectLockDocument struct {
 
 // Probe asks the destination's bucket what it can do: whether it has
 // Object Lock (GetObjectLockConfiguration). A destination with a lock mode
-// whose bucket has none wraps domain.ErrNotSupported, with what was found.
+// whose bucket has none wraps domain.ErrLockNotConfigured, with what was
+// found.
 func (r *Repository) Probe(ctx context.Context) (ports.BackupCapabilities, error) {
 	const op = "Probe"
 	resp, err := r.session.Do(ctx, s3client.Request{Op: op, Method: http.MethodGet, Bucket: r.bucket, Query: [][2]string{{"object-lock", ""}}}, maxLockDocumentBytes)
@@ -638,9 +665,43 @@ func (r *Repository) Probe(ctx context.Context) (ports.BackupCapabilities, error
 		return ports.BackupCapabilities{}, refused(op, resp.Status, resp.Code)
 	}
 	if r.lock != backup.LockNone && !caps.ObjectLock {
-		return caps, fmt.Errorf("backups3.%s: %w: the destination puts Object Lock on what it writes and its bucket has none", op, domain.ErrNotSupported)
+		return caps, fmt.Errorf("backups3.%s: %w: the destination puts Object Lock on what it writes and its bucket has none", op, domain.ErrLockNotConfigured)
 	}
 	return caps, nil
+}
+
+// ReplaceHeader implements ports.BackupRepository: an unconditional PUT of
+// the header, whole, with its checksum and the destination's retention. In
+// a bucket that keeps versions - every bucket with Object Lock - the header
+// it replaces stays as an older version, under its own retention.
+func (r *Repository) ReplaceHeader(ctx context.Context, data []byte) error {
+	const op = "ReplaceHeader"
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("backups3.%s: %w", op, err)
+	}
+	if len(data) > repo.MaxHeaderBytes {
+		return fmt.Errorf("backups3.%s: %w: a header is at most %d bytes", op, domain.ErrInvalidArgument, repo.MaxHeaderBytes)
+	}
+	key, err := r.key(repo.HeaderName)
+	if err != nil {
+		return fmt.Errorf("backups3.%s: %w", op, err)
+	}
+	header := http.Header{}
+	header.Set("Content-Type", "application/octet-stream")
+	checksumHeader(header, data)
+	if r.lock != backup.LockNone {
+		until := lockUntil(r.clock.Now().Add(time.Duration(r.lockDays) * 24 * time.Hour))
+		header.Set(headerLockMode, string(r.lock))
+		header.Set(headerLockUntil, until.Format(lockDateFormat))
+	}
+	resp, err := r.session.Do(ctx, s3client.Request{Op: op, Method: http.MethodPut, Bucket: r.bucket, Key: key, Header: header, Body: data}, 0)
+	if err != nil {
+		return failed(op, err)
+	}
+	if resp.Status != http.StatusOK {
+		return refused(op, resp.Status, resp.Code)
+	}
+	return nil
 }
 
 // contextReader is r that fails once ctx has ended.

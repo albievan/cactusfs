@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/adapters/adminapi"
+	"github.com/albievan/cactusfs/internal/adapters/backupfs"
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
 	"github.com/albievan/cactusfs/internal/adapters/passwords"
 	"github.com/albievan/cactusfs/internal/adapters/raftmeta"
@@ -35,6 +36,7 @@ const (
 	envData            = "CACTUSFS_DATA"
 	envDriveLabels     = "CACTUSFS_DRIVE_LABELS"
 	envMetaDir         = "CACTUSFS_META_DIR"
+	envBackupDir       = "CACTUSFS_BACKUP_DIR"
 	envHostLocations   = "CACTUSFS_HOST_LOCATIONS_FILE"
 	envKMS             = "CACTUSFS_KMS"
 	envKMSKeyFile      = "CACTUSFS_KMS_KEY_FILE"
@@ -201,6 +203,10 @@ type serverConfig struct {
 	HostLocationsFile string
 	// MetaDir is the metadata directory.
 	MetaDir string
+	// BackupDirs are the directories a filesystem backup destination may
+	// name on this node, each "name=/path" (ADR-0058 item 7), checked by
+	// backupfs.ParseDirs.
+	BackupDirs []string
 	// KMS names the key management service; KMSKeyFile and
 	// KMSPassphraseFile configure the local one.
 	KMS               string
@@ -391,6 +397,10 @@ type serverConfig struct {
 	// its own, over the settings above (metaTiming). It has no flag: tests
 	// shorten the timeouts below what an operator may set.
 	raftTiming raftmeta.Timing
+	// backupInterval overrides how often the backup scheduler passes
+	// (app.BackupSchedulerInterval when zero). It has no flag: tests
+	// shorten it.
+	backupInterval time.Duration
 }
 
 // secrets holds the secret inputs of a node.
@@ -472,8 +482,11 @@ func parseServerSettings(args []string, getenv func(string) string, stderr io.Wr
 			sources[spec.Name] = cluster.SourceEnvironment
 		}
 	}
-	cfg.Data, cfg.DriveLabels = targets.data, targets.driveLabels
+	cfg.Data, cfg.DriveLabels, cfg.BackupDirs = targets.data, targets.driveLabels, targets.backupDirs
 	var err error
+	if _, err = backupfs.ParseDirs(cfg.BackupDirs); err != nil {
+		return cfg, nil, fmt.Errorf("backup-dir: %w", err)
+	}
 	if cfg.Roles, err = cluster.ParseRoles(targets.roles); err != nil {
 		return cfg, nil, err
 	}
@@ -711,7 +724,24 @@ func (c *serverConfig) validate() error {
 	if err := c.validateStorage(); err != nil {
 		return err
 	}
+	if err := c.validateBackupDirs(); err != nil {
+		return err
+	}
 	return c.validateSecrets()
+}
+
+// validateBackupDirs refuses a backup directory that is a drive or the
+// metadata directory, or inside or around one. It runs after
+// validateStorage, which settles both.
+func (c *serverConfig) validateBackupDirs() error {
+	dirs, err := backupfs.ParseDirs(c.BackupDirs)
+	if err != nil {
+		return fmt.Errorf("backup-dir: %w", err)
+	}
+	if err := dirs.Apart(append(slices.Clone(c.Data), c.MetaDir)); err != nil {
+		return fmt.Errorf("backup-dir: %w", err)
+	}
+	return nil
 }
 
 // validateUpdates rejects settings of checking for releases and of

@@ -4,6 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/albievan/cactusfs/internal/domain/activity"
+	"github.com/albievan/cactusfs/internal/domain/backup"
+	"github.com/albievan/cactusfs/internal/domain/backup/repo"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/ports"
@@ -244,4 +247,41 @@ func (s *ActivityService) SweepNow(ctx context.Context) {
 func SearchScopeUnder(whole bool, prefixes []string, prefix string) (bool, []string) {
 	narrowed := searchScope{whole: whole, prefixes: prefixes}.under(prefix)
 	return narrowed.whole, narrowed.prefixes
+}
+
+// Sweep is the sweep a prune or a deletion runs, for a test.
+func (p *BackupPruner) Sweep(ctx context.Context, dest string) (int, error) {
+	return p.sweep(ctx, dest)
+}
+
+// Named returns every object a manifest in a destination's repository
+// names, as a sweep marks them.
+func (p *BackupPruner) Named(ctx context.Context, dest string) (map[string]bool, error) {
+	d, err := p.store.GetBackupDestination(ctx, dest)
+	if err != nil {
+		return nil, err
+	}
+	o, err := openBackupRepository(ctx, p.repos, p.kms, d)
+	if err != nil {
+		return nil, err
+	}
+	return p.mark(ctx, o)
+}
+
+// AfterMark has f called between a sweep's mark and its deletions.
+func (p *BackupPruner) AfterMark(f func()) *BackupPruner {
+	p.afterMark = f
+	return p
+}
+
+// RestoreKeyAsks are the requests a restore makes of its initiator for one
+// entry of a catalogue.
+func RestoreKeyAsks(p iam.Principal, q backup.RestoreRequest, e repo.Entry, target string) []iam.Request {
+	return restoreKeyAsks(p, q, e, target)
+}
+
+// InitiatorNow is how an activity and a transformation find their
+// initiator again.
+func InitiatorNow(ctx context.Context, identities ActivityIdentities, sessions ActivitySessions, now time.Time, initiator activity.Initiator) (iam.Principal, error) {
+	return initiatorNow(ctx, identities, sessions, now, initiator, now, iam.Session{})
 }

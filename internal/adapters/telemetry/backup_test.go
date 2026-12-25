@@ -61,10 +61,10 @@ func TestBackupRepositoryIsCountedAndTraced(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 	c := tel.InstrumentChunkCache(cache)
 	const repoID = "0123456789abcdef0123456789abcdef"
-	if err := c.AddChunks(ctx, repoID, [][32]byte{{1}}); err != nil {
+	if err := c.AddChunks(ctx, repoID, 1, [][32]byte{{1}}); err != nil {
 		t.Fatal(err)
 	}
-	if known, err := c.HasChunks(ctx, repoID, [][32]byte{{1}, {2}, {3}}); err != nil || !known[0] || known[1] {
+	if known, err := c.HasChunks(ctx, repoID, 1, [][32]byte{{1}, {2}, {3}}); err != nil || !known[0] || known[1] {
 		t.Fatalf("HasChunks = %v, %v", known, err)
 	}
 	if err := c.ForgetRepository(ctx, repoID); err != nil {

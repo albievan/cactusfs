@@ -22,6 +22,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
+	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
@@ -73,6 +74,14 @@ func faithfulEntry(n int, target string) entry {
 	return backupEntry(cmdStartRestore, backupCmd{Restore: &r})
 }
 
+// fencedPut is a put of a new version of "photos" under the claim of a
+// restore, held by m1 at its first epoch.
+func fencedPut(restore string) *versionRecord {
+	v := porttest.SampleVersion("photos", "b.jpg", 9)
+	v.Fence = &object.Fence{Restore: restore, Node: "m1", Epoch: 1}
+	return versionToRecord(v)
+}
+
 // restoredVersion is the version of key in "restored" a faithful restore
 // writes, at the sequence seq it had.
 func restoredVersion(key string, fill byte, seq uint64) object.Version {
@@ -116,7 +125,7 @@ func schema19Steps() []schema19Step {
 	cursor := backupCursorRecord{Bucket: "photos", Key: "a.jpg"}
 	counts := runStatsRecord{Buckets: 1, Versions: 1, BytesRead: 1016, BytesUploaded: 1016, ChunksUploaded: 1, PagesUploaded: 1}
 	restored := restoreStatsRecord{Versions: 1, Bytes: 1000}
-	current := restoreToRecord(backup.Restore{ID: restore2, Backup: run1, Initiator: "user/alice", Request: backup.RestoreRequest{
+	current := restoreToRecord(backup.Restore{ID: restore2, Backup: run1, Initiator: "user/alice", InitiatorKey: "AKIAALICE0000000001", Request: backup.RestoreRequest{
 		Kind: backup.RestoreData, Backup: run1, Mode: backup.ModeCurrent, Selections: []backup.Selection{{Bucket: "photos"}},
 	}})
 	return []schema19Step{
@@ -132,14 +141,20 @@ func schema19Steps() []schema19Step {
 		{"backup.start of a second run", startEntry(2)},
 		{"backup.cancel of a live run", backupEntry(cmdCancelBackup, backupCmd{ID: run2, By: "user/alice"})},
 		{"backup.fail of a run asked to stop", backupEntry(cmdFailBackup, backupCmd{ID: run2, Epoch: 1, Class: string(backup.ClassInternal)})},
+		{"backupdest.sweep", backupEntry(cmdSweepBackupDest, backupCmd{Name: "data"})},
+		{"backupdest.unsweep", backupEntry(cmdUnsweepBackupDest, backupCmd{Name: "data", Epoch: 1})},
 		{"restore.start of a faithful restore", faithfulEntry(11, "restored")},
 		{"restore.claim", backupEntry(cmdClaimRestore, backupCmd{ID: restore1})},
 		{"version.restore", backupEntry(cmdRestoreVersion, backupCmd{ID: restore1, Epoch: 1, Version: versionToRecord(restoredVersion("a.jpg", 1, 7))})},
 		{"restore.progress", backupEntry(cmdProgressRestore, backupCmd{ID: restore1, Epoch: 1, Cursor: &cursor, RestoreStats: &restored})},
 		{"restore.end", backupEntry(cmdEndRestore, backupCmd{ID: restore1, Epoch: 1, State: string(backup.RestoreDone), RestoreStats: &restored})},
 		{"restore.start of a restore of the current versions", backupEntry(cmdStartRestore, backupCmd{Restore: &current})},
+		{"restore.claim of the restore of the current versions", backupEntry(cmdClaimRestore, backupCmd{ID: restore2})},
+		{"object.put under the claim of a restore", entry{Type: cmdPutObject, PutObject: fencedPut(restore2)}},
 		{"restore.cancel", backupEntry(cmdCancelRestore, backupCmd{ID: restore2, By: "user/alice"})},
+		{"restore.end of the restore asked to stop", backupEntry(cmdEndRestore, backupCmd{ID: restore2, Epoch: 1, State: string(backup.RestoreDone), RestoreStats: &restoreStatsRecord{Versions: 1, Denied: 1}})},
 		{"backup.pruned by hand", backupEntry(cmdPrunedBackup, backupCmd{IDs: []string{run1}, Manual: true})},
+		{"backup.tombstones_cleared at the data destination", backupEntry(cmdClearedTombstones, backupCmd{Name: "data", IDs: []string{run1}})},
 		{"backupplan.delete", backupEntry(cmdDeleteBackupPlan, backupCmd{Name: "nightly"})},
 		{"backupdest.delete", backupEntry(cmdDeleteBackupDest, backupCmd{Name: "data"})},
 	}
@@ -149,7 +164,7 @@ func schema19Steps() []schema19Step {
 func schema19Buckets() [][]byte {
 	return [][]byte{
 		backupDestBucket(), backupPlansBucket(), backupRunsBucket(), backupHoldsBucket(), backupHeldBucket(),
-		restoresBucket(), restoringBucketsBucket(),
+		restoresBucket(), restoringBucketsBucket(), backupTombstonesBucket(),
 	}
 }
 
@@ -282,8 +297,21 @@ func TestTheGoldenFilesOfSchema18AndBeforeAreUnchanged(t *testing.T) {
 }
 
 // schema19Frozen is the SHA-256 of testdata/schema19.golden.txt as it stood
-// when schema 19 was announced (PLAN BQ.5).
-const schema19Frozen = "d1503883f72aa7ab910ae996d5df3c4a08fd478a4898f733a04478d452d327fe"
+// when schema 19 was announced (PLAN BQ.5), re-pinned once before any
+// release wrote schema 19 (2026-12-25, review of PLAN BQ.16-BQ.19; ADR-0058
+// "Re-pin of the golden file"): the fence of a sweep, the fence of a put
+// under a restore's claim, the API key of a restore's initiator, the keys a
+// restore was denied and a plan's last slot. It was
+// d1503883f72aa7ab910ae996d5df3c4a08fd478a4898f733a04478d452d327fe. It was
+// re-pinned a second time, still before any release wrote schema 19
+// (2026-12-25, review of PLAN BQ.21): the tombstones a backup.pruned
+// leaves and the command backup.tombstones_cleared. It was
+// 5a8bdf8829b246d79f8a5169d3caa5af2559e05f060a65f9b9f87057af3c27e2. It was
+// re-pinned a third time, still before any release wrote schema 19
+// (2026-12-25, second review of PLAN BQ.21): the slot a destination's
+// deployment wrote into its repository (one writer per repository). It was
+// edb637a6066aa01c9f4f7b45c09aac05ff1f5b14d52682a7cd7cd7a422e1a00a.
+const schema19Frozen = "33c8605a33f2d5a98327bacc44820e6df3707dd709d52007fe8784917beb69c1"
 
 // TestTheGoldenFileOfSchema19IsFrozen: the file that pins the entries, the
 // answers and the stored records of schema 19 is the bytes it was when
@@ -519,8 +547,9 @@ func TestAFaithfulRestoreInAnyOrderLeavesTheSameState(t *testing.T) {
 
 // TestTheCopyOfACutIsTheStateAtTheCut: the holder of a run keeps a copy of
 // the state at the run's cut, which the entries applied after it do not
-// change; a node that does not hold the run keeps none; once the run leaves
-// its catalogue phase the copy is gone.
+// change - the parts of a version removed since included; a node that does
+// not hold the run keeps none; the copy stays through the data phase, and
+// is gone once the run is sealing.
 func TestTheCopyOfACutIsTheStateAtTheCut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -544,11 +573,34 @@ func TestTheCopyOfACutIsTheStateAtTheCut(t *testing.T) {
 	if _, err := s.PutBackupPlan(ctx, backup.Plan{Name: "nightly", DataDestination: "data", ConfigDestination: "config"}, audit.Record{}); err != nil {
 		t.Fatal(err)
 	}
+	u := porttest.SampleUpload("photos", "video.mp4", 7)
+	if err := s.CreateUpload(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	part := porttest.SamplePart(u, 1, 10, 1)
+	if _, err := s.PutPart(ctx, u.Bucket, u.Key, u.ID, part); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := s.CompleteUpload(ctx, porttest.CompletionOf(u, 8, part))
+	if err != nil {
+		t.Fatal(err)
+	}
+	video := completed.Stored
+	if err := s.PutUser(ctx, iam.User{Name: "alice", CreatedAt: schema19At}, true, audit.Record{Actor: "root", Action: "admin:CreateUser", Outcome: audit.Succeeded, Time: schema19At}); err != nil {
+		t.Fatal(err)
+	}
 	r, err := s.StartBackup(ctx, porttest.SampleRun(1, "nightly"), "", audit.Record{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.DeleteUser(ctx, "alice", audit.Record{Actor: "root", Action: "admin:DeleteUser", Outcome: audit.Succeeded, Time: schema19At}); err != nil {
+		t.Fatal(err)
+	}
 	// What comes after the cut is not in it.
+	ref := video.Ref()
+	if _, err := s.DeleteObject(ctx, "photos", "video.mp4", ports.DeleteOptions{Version: &ref, At: schema19At}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.PutVersion(ctx, porttest.SampleVersion("photos", "late.jpg", 9)); err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +634,20 @@ func TestTheCopyOfACutIsTheStateAtTheCut(t *testing.T) {
 			break
 		}
 	}
-	if !slices.Equal(keys, []string{"0.jpg", "1.jpg", "2.jpg"}) {
+	conf, err := cut.Config(ctx)
+	if err != nil || len(conf.Users) != 1 || conf.Users[0].Name != "alice" {
+		t.Errorf("the users at the cut of one removed since = %+v, %v", conf.Users, err)
+	}
+	if latest, _ := s.LatestAuditSequence(ctx); conf.AuditSequence == 0 || conf.AuditSequence >= latest || conf.AuditHash == "" {
+		t.Errorf("the audit head at the cut = %d %q, the store's is %d", conf.AuditSequence, conf.AuditHash, latest)
+	}
+	if parts, err := cut.Parts(ctx, "photos", video.DataID, 0, 10); err != nil || len(parts) != 1 || parts[0].DataID != part.DataID {
+		t.Errorf("the parts at the cut of a version removed since = %+v, %v", parts, err)
+	}
+	if parts, err := s.ObjectParts(ctx, "photos", video.DataID, 0, 10); err != nil || len(parts) != 0 {
+		t.Errorf("the parts of a removed version in the store = %+v, %v", parts, err)
+	}
+	if !slices.Equal(keys, []string{"0.jpg", "1.jpg", "2.jpg", "video.mp4"}) {
 		t.Errorf("the versions at the cut, page by page = %v", keys)
 	}
 	if _, err := s.OpenBackupCut(ctx, porttest.SampleBackupID(9)); !errors.Is(err, domain.ErrEntityNotFound) {
@@ -594,7 +659,17 @@ func TestTheCopyOfACutIsTheStateAtTheCut(t *testing.T) {
 	if err := cut.Close(); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the copy to be gone once the run left its catalogue phase", func() bool {
+	data, err := s.OpenBackupCut(ctx, r.ID)
+	if err != nil {
+		t.Fatalf("the copy in the data phase: %v", err)
+	}
+	if err := data.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CheckpointBackup(ctx, r.ID, s.nodeID, r.Epoch, backup.RunProgress{Phase: backup.PhaseSeal}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the copy to be gone once the run is sealing", func() bool {
 		_, err := s.root.Stat(cutFile(r.ID))
 		return errors.Is(err, fs.ErrNotExist)
 	})
@@ -609,6 +684,15 @@ func TestStoreSchema19Contract(t *testing.T) {
 	porttest.Schema19Contract(t, func(t *testing.T) (porttest.Schema19, string) {
 		s := openStore(t, t.TempDir())
 		return s, s.nodeID
+	})
+}
+
+func TestStoreSchema19ClockedContract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema19ClockedContract(t, func(t *testing.T) (porttest.Schema19, string, *porttest.Clock) {
+		clock := porttest.NewClock(time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC))
+		s := openStoreAt(t, clock)
+		return s, s.nodeID, clock
 	})
 }
 
