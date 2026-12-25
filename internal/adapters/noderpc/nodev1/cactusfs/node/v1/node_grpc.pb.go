@@ -39,6 +39,7 @@ const (
 	NodeService_Activities_FullMethodName      = "/cactusfs.node.v1.NodeService/Activities"
 	NodeService_CancelActivity_FullMethodName  = "/cactusfs.node.v1.NodeService/CancelActivity"
 	NodeService_TransformStatus_FullMethodName = "/cactusfs.node.v1.NodeService/TransformStatus"
+	NodeService_TestTarget_FullMethodName      = "/cactusfs.node.v1.NodeService/TestTarget"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -89,6 +90,15 @@ type NodeServiceClient interface {
 	// error. A node of a release without this call answers the RPC with
 	// UNIMPLEMENTED.
 	TransformStatus(ctx context.Context, in *TransformStatusRequest, opts ...grpc.CallOption) (*TransformStatusResponse, error)
+	// TestTarget sends one test message to a target (ADR-0056). Only the node
+	// that leads the metadata group delivers, so only it tests: a node that
+	// does not lead answers with the error "not_leader"; "entity_not_found"
+	// when there is no such target, "invalid_argument" for a target that is
+	// not tested (kind s3), "too_many_requests" past the leader's limits. The
+	// node that asked has authorized its caller. Neither the endpoint nor the
+	// text of an error is ever part of the answer. A node of a release without
+	// this call answers the RPC with UNIMPLEMENTED.
+	TestTarget(ctx context.Context, in *TestTargetRequest, opts ...grpc.CallOption) (*TestTargetResponse, error)
 }
 
 type nodeServiceClient struct {
@@ -169,6 +179,16 @@ func (c *nodeServiceClient) TransformStatus(ctx context.Context, in *TransformSt
 	return out, nil
 }
 
+func (c *nodeServiceClient) TestTarget(ctx context.Context, in *TestTargetRequest, opts ...grpc.CallOption) (*TestTargetResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TestTargetResponse)
+	err := c.cc.Invoke(ctx, NodeService_TestTarget_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -217,6 +237,15 @@ type NodeServiceServer interface {
 	// error. A node of a release without this call answers the RPC with
 	// UNIMPLEMENTED.
 	TransformStatus(context.Context, *TransformStatusRequest) (*TransformStatusResponse, error)
+	// TestTarget sends one test message to a target (ADR-0056). Only the node
+	// that leads the metadata group delivers, so only it tests: a node that
+	// does not lead answers with the error "not_leader"; "entity_not_found"
+	// when there is no such target, "invalid_argument" for a target that is
+	// not tested (kind s3), "too_many_requests" past the leader's limits. The
+	// node that asked has authorized its caller. Neither the endpoint nor the
+	// text of an error is ever part of the answer. A node of a release without
+	// this call answers the RPC with UNIMPLEMENTED.
+	TestTarget(context.Context, *TestTargetRequest) (*TestTargetResponse, error)
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -253,6 +282,10 @@ func (UnimplementedNodeServiceServer) CancelActivity(context.Context, *CancelAct
 
 func (UnimplementedNodeServiceServer) TransformStatus(context.Context, *TransformStatusRequest) (*TransformStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TransformStatus not implemented")
+}
+
+func (UnimplementedNodeServiceServer) TestTarget(context.Context, *TestTargetRequest) (*TestTargetResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TestTarget not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -401,6 +434,24 @@ func _NodeService_TransformStatus_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeService_TestTarget_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TestTargetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).TestTarget(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_TestTarget_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).TestTarget(ctx, req.(*TestTargetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -435,6 +486,10 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TransformStatus",
 			Handler:    _NodeService_TransformStatus_Handler,
+		},
+		{
+			MethodName: "TestTarget",
+			Handler:    _NodeService_TestTarget_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

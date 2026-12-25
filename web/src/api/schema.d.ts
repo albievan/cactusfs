@@ -2704,6 +2704,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/targets/{name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a target
+         * @description Sends one test message to a target that is defined, from the node that leads the metadata group -
+         *     the node that delivers - with a publisher made for the test the way delivery makes one: the same
+         *     checks of where the endpoint leads, the same verification of its certificate, the same credential
+         *     and signature. Any node answers and asks the leader. Delivery is not held up or reordered by it.
+         *
+         *     A webhook is posted a message in the shape of S3's `s3:TestEvent`, of the event type
+         *     `cactusfs.target.test.v1`, carrying the target's name and `test_id` and nothing of any bucket or
+         *     object; a NATS target is published one message on its subject, and the stream's acknowledgement is
+         *     awaited. A target of kind `s3` is not tested (400). An unsaved definition is never tested: define
+         *     the target first.
+         *
+         *     The answer says whether the target took the message, and, when it did not, the class of the
+         *     failure - never the endpoint and none of the words of an error, which are in the leader's log. A
+         *     test takes at most 15 seconds. On the leader one test of a target runs at a time, and at most 6 a
+         *     minute a target, 30 a minute in all and 10 a minute a caller are run: past them 429 with
+         *     `Retry-After`. 404 for a target that is not there, asked once the caller may test targets. 503 when
+         *     there is no leader, or it is of an older release.
+         *
+         *     Every test is written to the audit trail (`admin:TestTarget`), with the origin of the endpoint and
+         *     whether a path is set. `Idempotency-Key` is accepted and changes nothing: a test is never answered
+         *     from a kept answer. The request has no body; like every POST of this API it must still say
+         *     `Content-Type: application/json`.
+         */
+        post: operations["testTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/activities": {
         parameters: {
             query?: never;
@@ -4260,8 +4301,9 @@ export interface components {
              */
             ca_pem?: string;
             /**
-             * @description The buckets whose rules may name the target: names, or patterns with `*`. Empty: none may - a
-             *     target that only exports the audit trail.
+             * @description The buckets whose rules may name the target: names, or patterns with `*` - and, from metadata
+             *     level 18, sub-buckets as `<bucket>/<path>`, of which the target is told of the changes under that
+             *     path only (ADR-0056). Empty: none may - a target that only exports the audit trail.
              */
             buckets: string[];
             /** @description Whether every record of the audit trail is sent to the target as well. */
@@ -4292,8 +4334,17 @@ export interface components {
             subject?: string;
             ca_pem?: string;
             /**
-             * @description The buckets whose rules may name the target: names, or patterns with `*`. It must be said; `["*"]`
-             *     is every bucket, and an empty list none.
+             * @description The buckets whose rules may name the target, and whose changes it is told of: names, or patterns
+             *     with `*`; and sub-buckets as `<bucket>/<path>` - a bucket named in full, without `*`, and the path
+             *     of a sub-bucket of it (segments of lower-case letters, digits and inner hyphens joined by `/`, no
+             *     `/` at the end), at most 1023 bytes. A bucket, or a pattern, takes every change of the buckets it
+             *     names; a sub-bucket only the changes of keys under its path - the rules of its bucket may name the
+             *     target all the same. A new sub-bucket entry must name a sub-bucket that exists (400 naming the
+             *     entry by its place in the list); one already in the list is not checked again, and stays a
+             *     prefix if the sub-bucket is removed. All entries together are at most 64 KiB. Kind `s3` lists no
+             *     sub-bucket. A list with a sub-bucket is answered 503 until every member of the metadata group is
+             *     of a release of metadata level 18. It must be said; `["*"]` is every bucket, and an empty list
+             *     none.
              */
             buckets: string[];
             /** @default false */
@@ -4314,6 +4365,26 @@ export interface components {
              *     a new key was asked for. Shown once. It cannot be had again - only replaced.
              */
             signing_key?: string;
+        };
+        /** @description What came of a test of a target. Neither the endpoint nor the words of an error are part of it. */
+        TargetTestResult: {
+            /**
+             * @description `ok`: the target took the message. `failed`: it did not; `class` says how.
+             * @enum {string}
+             */
+            result: "ok" | "failed";
+            /**
+             * @description With `failed`, the class of the failure: `connect`, `tls`, `timeout`, `auth`, `rejected`, `server`,
+             *     `redirect`, `egress_refused`, `no_stream` or `internal`. Values may be added to.
+             */
+            class?: string;
+            /** @description The ID the message carried, so that the receiver's log can be matched with this answer. */
+            test_id: string;
+            /**
+             * Format: int64
+             * @description How long the test took on the leader, in milliseconds.
+             */
+            took_ms: number;
         };
         /**
          * @description Delivery to one target, as the node that leads the metadata group has it in memory. A node of an
@@ -5542,6 +5613,20 @@ export interface components {
              * @description With `order=desc` - the number of the newest record there is, 0 for an empty trail.
              */
             latest_sequence?: number;
+            filter?: components["schemas"]["AuditFilter"];
+            /**
+             * Format: int64
+             * @description With a filter - the number of the last record looked at, in the order asked for. One read looks at
+             *     no more than 10 000 records, and the chain of those it looked at is verified; when it stopped
+             *     there with fewer records than `limit`, read on with `after` (oldest first) or `before` (newest
+             *     first) set to it. Absent when every record there is was looked at.
+             */
+            scanned_to?: number;
+        };
+        /** @description The filter a read of the audit trail was made with, as the server took it. */
+        AuditFilter: {
+            action?: string[];
+            resource?: string;
         };
         /** @description Exactly one of `keys` and `all`. */
         DeletionRequest: {
@@ -10765,6 +10850,48 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    testTarget: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["TargetName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The test was made; whether the target took the message is in `result`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetTestResult"];
+                };
+            };
+            /**
+             * @description Too many tests: of this target, of the deployment, or of the caller (`code` is `TooManyRequests`).
+             *     Nothing was sent.
+             */
+            429: {
+                headers: {
+                    /** @description After how many seconds a test may be asked again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     listActivities: {
         parameters: {
             query?: {
@@ -10850,6 +10977,13 @@ export interface operations {
                 /** @description With `order=desc` only - return records with a sequence number smaller than this. */
                 before?: number;
                 limit?: number;
+                /**
+                 * @description Only records of these actions: each the action whole (`notification:Delivered`) or a beginning that
+                 *     ends in `*` (`notification:*`). Given more than once, a record of any of them. At most 8.
+                 */
+                action?: string[];
+                /** @description Only records of this resource, whole (`arn:cactusfs:admin:::target/hook`). */
+                resource?: string;
             };
             header?: never;
             path?: never;

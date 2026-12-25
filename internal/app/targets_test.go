@@ -52,6 +52,7 @@ func newTargetFixture(t *testing.T) *targetFixture {
 		iamFixture: f,
 		targets: app.NewTargetService(app.TargetServiceConfig{
 			Store: f.meta, Authz: f.authz, Auditor: f.auditor, KMS: f.kms, Clock: f.clock, Entropy: rand.Reader,
+			SubBuckets: f.meta, Tester: &fakeTester{answer: ports.TargetTest{Result: delivery.TestOK}},
 			Delivery: porttest.ScriptedDeliveryStatusReader(porttest.DeliveryStatusScript{
 				Leader: porttest.DeliveryLeaderAnswering,
 				Statuses: []ports.TargetStatus{
@@ -61,6 +62,16 @@ func newTargetFixture(t *testing.T) *targetFixture {
 			}),
 		}),
 	}
+}
+
+// withTester returns the target use cases of the fixture asking the tester
+// given for tests, and telling sub-buckets by the fixture's store.
+func (f *targetFixture) withTester(tester ports.TargetTester) *app.TargetService {
+	cfg := app.TargetServiceConfig{Store: f.meta, Authz: f.authz, Auditor: f.auditor, KMS: f.kms, Clock: f.clock, Entropy: rand.Reader, SubBuckets: f.meta}
+	if tester != nil {
+		cfg.Tester = tester
+	}
+	return app.NewTargetService(cfg)
 }
 
 // withDelivery returns the target use cases of the fixture asking a
@@ -153,6 +164,10 @@ func TestTargetsAreAuthorized(t *testing.T) {
 			_, err := f.targets.Status(ctx, p, "hook")
 			return err
 		}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
+		{"test", iam.ActionTestTarget, "arn:cactusfs:admin:::target/hook", func(p iam.Principal) error {
+			_, err := f.targets.Test(ctx, p, "hook")
+			return err
+		}, []string{iam.RoleClusterAdmin}},
 	}
 	for _, op := range operations {
 		for role, p := range principals {

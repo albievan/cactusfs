@@ -1764,7 +1764,49 @@ func (o *operations) ListAudit(ctx context.Context, request api.ListAuditRequest
 	}
 	page := api.AuditPage{}
 	var records []audit.Record
-	if desc {
+	filter := audit.Filter{Resource: optional(request.Params.Resource)}
+	if request.Params.Action != nil {
+		filter.Actions = *request.Params.Action
+	}
+	if !filter.Empty() {
+		// Read through the filter, at most audit.MaxScan records looked at
+		// (PLAN BO.9). What the filter is, is the use case's to judge.
+		from := uint64(after)
+		if desc {
+			before := optional(request.Params.Before)
+			if request.Params.Before != nil && before < 1 {
+				return nil, fmt.Errorf("%w: before must be 1 or more", domain.ErrInvalidArgument)
+			}
+			from = sequenceFrom(before)
+		}
+		found, err := o.h.cfg.IAM.AuditSearch(ctx, who(ctx), filter, desc, from, limit)
+		if err != nil {
+			return nil, err
+		}
+		records = found.Records
+		var next *int64
+		switch {
+		case len(records) > limit:
+			records = records[:limit]
+			n := sequenceOf(records[limit-1].Sequence)
+			next = &n
+		case found.ScannedTo != 0:
+			n := sequenceOf(found.ScannedTo)
+			next, page.ScannedTo = &n, &n
+		}
+		if desc {
+			newest := sequenceOf(found.Latest)
+			page.LatestSequence, page.NextBefore = &newest, next
+		} else {
+			page.NextAfter = next
+		}
+		shown := api.AuditFilter{Resource: request.Params.Resource}
+		if len(filter.Actions) > 0 {
+			actions := slices.Clone(filter.Actions)
+			shown.Action = &actions
+		}
+		page.Filter = &shown
+	} else if desc {
 		// Absent is "the newest"; given, it is a sequence, 1 or more, as the
 		// contract says.
 		before := optional(request.Params.Before)
@@ -2509,6 +2551,27 @@ func (o *operations) GetTargetStatus(ctx context.Context, request api.GetTargetS
 		return nil, err
 	}
 	return api.GetTargetStatus200JSONResponse(targetStatusOf(status)), nil
+}
+
+// TestTarget implements api.StrictServerInterface. Who may test, whom this
+// node asks - the node that leads - and what is audited are the use case's;
+// this maps what came of the test to the contract. A test is never answered
+// from a kept answer: Idempotency-Key is accepted and changes nothing
+// (ADR-0056), which the replay of the handler leaves out for this
+// operation.
+func (o *operations) TestTarget(ctx context.Context, request api.TestTargetRequestObject) (api.TestTargetResponseObject, error) {
+	targets, err := o.targets()
+	if err != nil {
+		return nil, err
+	}
+	result, err := targets.Test(ctx, who(ctx), request.Name)
+	if err != nil {
+		return nil, err
+	}
+	return api.TestTarget200JSONResponse{
+		Result: api.TargetTestResultResult(result.Result), Class: stringOrNil(string(result.Class)), TestId: result.TestID,
+		TookMs: result.Took.Milliseconds(),
+	}, nil
 }
 
 // targetStatusOf maps the status of delivery to a target to the contract:

@@ -398,6 +398,7 @@ func adminEntries() []entry {
 		{ActionGetTargetStatus, groupTargets, "Read whether a target is being delivered to.", []string{templateTarget}, true},
 		{ActionPutTarget, groupTargets, "Define or change a target: an address outside the deployment and the credential shown there.", []string{templateTarget}, false},
 		{ActionDeleteTarget, groupTargets, "Delete a target.", []string{templateTarget}, false},
+		{ActionTestTarget, groupTargets, "Send a test message to a target, from the node that leads.", []string{templateTarget}, false},
 
 		{ActionGetReplicationStatus, groupReplication, "Read how far the replication of a bucket has come.", bucket, true},
 		{ActionResyncReplication, groupReplication, "Start sending another deployment what it lacks of a bucket.", bucket, false},

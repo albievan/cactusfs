@@ -97,6 +97,9 @@ endif
 # The upgrade to entry schema 17 (PLAN AY.12, ADR-0053) is from 0.15.0, build
 # 496, whose MetadataVersion is 16:
 #   make test-rolling ROLLING_FROM_COMMIT=3d53fdc ROLLING_TEST=TestRollingUpgradeFromSchema16ToSchema17
+# The upgrade to entry schema 18 (PLAN BN.7, BO.7, ADR-0056, ADR-0057) is from
+# 0.21.4, build 519, the last release whose MetadataVersion is 17:
+#   make test-rolling ROLLING_FROM_COMMIT=97dbea8 ROLLING_TEST=TestRollingUpgradeFromSchema17ToSchema18
 ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 

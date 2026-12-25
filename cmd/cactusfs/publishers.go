@@ -125,8 +125,9 @@ type publishersConfig struct {
 }
 
 var (
-	_ app.PublisherSource = (*publishers)(nil)
-	_ app.SiteSource      = (*publishers)(nil)
+	_ app.PublisherSource     = (*publishers)(nil)
+	_ app.SiteSource          = (*publishers)(nil)
+	_ app.TestPublisherSource = (*publishers)(nil)
 )
 
 func newPublishers(cfg publishersConfig) *publishers {
@@ -167,6 +168,29 @@ func (p *publishers) Publisher(_ context.Context, target delivery.Target) (ports
 		return nil, delivery.Failed(delivery.ClassInternal, fmt.Errorf("publishers.Publisher: %w", errOtherKind))
 	}
 	return m.publisher, nil
+}
+
+// TestPublisher implements app.TestPublisherSource: a publisher made for one
+// test of a target (ADR-0056), the way Publisher makes one - the same
+// egress client and policy, the same certificates, credential and
+// signature - and kept by nobody: it shares nothing with the publisher
+// delivery sends through, and what it holds is let go by the function
+// returned. Once the node closes, none is made.
+func (p *publishers) TestPublisher(_ context.Context, target delivery.Target) (ports.EventPublisher, func(), error) {
+	if !target.Kind.Serves(delivery.ConsumerNotification) {
+		return nil, nil, fmt.Errorf("publishers.TestPublisher: %w: %w: %s is not sent to through a publisher", errOtherKind, domain.ErrInvalidArgument, target)
+	}
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return nil, nil, delivery.Failed(delivery.ClassInternal, fmt.Errorf("publishers.TestPublisher: %w", errPublishersClosed))
+	}
+	m, err := p.build(target)
+	if err != nil {
+		return nil, nil, fmt.Errorf("publishers.TestPublisher: %w", err)
+	}
+	return m.publisher, m.close, nil
 }
 
 // Site implements app.SiteSource: the client of the other deployment a

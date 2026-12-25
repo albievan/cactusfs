@@ -6538,6 +6538,62 @@
         }
       }
     },
+    "/targets/{name}/test": {
+      "post": {
+        "operationId": "testTarget",
+        "tags": [
+          "targets"
+        ],
+        "summary": "Test a target",
+        "description": "Sends one test message to a target that is defined, from the node that leads the metadata group -\nthe node that delivers - with a publisher made for the test the way delivery makes one: the same\nchecks of where the endpoint leads, the same verification of its certificate, the same credential\nand signature. Any node answers and asks the leader. Delivery is not held up or reordered by it.\n\nA webhook is posted a message in the shape of S3's `s3:TestEvent`, of the event type\n`cactusfs.target.test.v1`, carrying the target's name and `test_id` and nothing of any bucket or\nobject; a NATS target is published one message on its subject, and the stream's acknowledgement is\nawaited. A target of kind `s3` is not tested (400). An unsaved definition is never tested: define\nthe target first.\n\nThe answer says whether the target took the message, and, when it did not, the class of the\nfailure - never the endpoint and none of the words of an error, which are in the leader's log. A\ntest takes at most 15 seconds. On the leader one test of a target runs at a time, and at most 6 a\nminute a target, 30 a minute in all and 10 a minute a caller are run: past them 429 with\n`Retry-After`. 404 for a target that is not there, asked once the caller may test targets. 503 when\nthere is no leader, or it is of an older release.\n\nEvery test is written to the audit trail (`admin:TestTarget`), with the origin of the endpoint and\nwhether a path is set. `Idempotency-Key` is accepted and changes nothing: a test is never answered\nfrom a kept answer. The request has no body; like every POST of this API it must still say\n`Content-Type: application/json`.\n",
+        "x-cactusfs-action": "admin:TestTarget",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TargetName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The test was made; whether the target took the message is in `result`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetTestResult"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many tests: of this target, of the deployment, or of the caller (`code` is `TooManyRequests`).\nNothing was sent.\n",
+            "headers": {
+              "Retry-After": {
+                "description": "After how many seconds a test may be asked again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/activities": {
       "get": {
         "operationId": "listActivities",
@@ -6699,6 +6755,32 @@
               "minimum": 1,
               "maximum": 1000,
               "default": 100
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Only records of these actions: each the action whole (`notification:Delivered`) or a beginning that\nends in `*` (`notification:*`). Given more than once, a record of any of them. At most 8.\n",
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "description": "Only records of this resource, whole (`arn:cactusfs:admin:::target/hook`).",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
             }
           }
         ],
@@ -9724,7 +9806,7 @@
           },
           "buckets": {
             "type": "array",
-            "description": "The buckets whose rules may name the target: names, or patterns with `*`. Empty: none may - a\ntarget that only exports the audit trail.\n",
+            "description": "The buckets whose rules may name the target: names, or patterns with `*` - and, from metadata\nlevel 18, sub-buckets as `<bucket>/<path>`, of which the target is told of the changes under that\npath only (ADR-0056). Empty: none may - a target that only exports the audit trail.\n",
             "items": {
               "type": "string"
             }
@@ -9796,11 +9878,11 @@
           "buckets": {
             "type": "array",
             "maxItems": 1000,
-            "description": "The buckets whose rules may name the target: names, or patterns with `*`. It must be said; `[\"*\"]`\nis every bucket, and an empty list none.\n",
+            "description": "The buckets whose rules may name the target, and whose changes it is told of: names, or patterns\nwith `*`; and sub-buckets as `<bucket>/<path>` - a bucket named in full, without `*`, and the path\nof a sub-bucket of it (segments of lower-case letters, digits and inner hyphens joined by `/`, no\n`/` at the end), at most 1023 bytes. A bucket, or a pattern, takes every change of the buckets it\nnames; a sub-bucket only the changes of keys under its path - the rules of its bucket may name the\ntarget all the same. A new sub-bucket entry must name a sub-bucket that exists (400 naming the\nentry by its place in the list); one already in the list is not checked again, and stays a\nprefix if the sub-bucket is removed. All entries together are at most 64 KiB. Kind `s3` lists no\nsub-bucket. A list with a sub-bucket is answered 503 until every member of the metadata group is\nof a release of metadata level 18. It must be said; `[\"*\"]` is every bucket, and an empty list\nnone.\n",
             "items": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 63
+              "maxLength": 1023
             }
           },
           "audit": {
@@ -9830,6 +9912,41 @@
             "type": "string",
             "format": "password",
             "description": "The key requests to a webhook are signed with, when this request made one: the target is new, or\na new key was asked for. Shown once. It cannot be had again - only replaced.\n"
+          }
+        }
+      },
+      "TargetTestResult": {
+        "type": "object",
+        "description": "What came of a test of a target. Neither the endpoint nor the words of an error are part of it.",
+        "required": [
+          "result",
+          "test_id",
+          "took_ms"
+        ],
+        "properties": {
+          "result": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "failed"
+            ],
+            "description": "`ok`: the target took the message. `failed`: it did not; `class` says how."
+          },
+          "class": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "With `failed`, the class of the failure: `connect`, `tls`, `timeout`, `auth`, `rejected`, `server`,\n`redirect`, `egress_refused`, `no_stream` or `internal`. Values may be added to.\n"
+          },
+          "test_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "The ID the message carried, so that the receiver's log can be matched with this answer."
+          },
+          "took_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "How long the test took on the leader, in milliseconds."
           }
         }
       },
@@ -12552,6 +12669,29 @@
             "type": "integer",
             "format": "int64",
             "description": "With `order=desc` - the number of the newest record there is, 0 for an empty trail."
+          },
+          "filter": {
+            "$ref": "#/components/schemas/AuditFilter"
+          },
+          "scanned_to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "With a filter - the number of the last record looked at, in the order asked for. One read looks at\nno more than 10 000 records, and the chain of those it looked at is verified; when it stopped\nthere with fewer records than `limit`, read on with `after` (oldest first) or `before` (newest\nfirst) set to it. Absent when every record there is was looked at.\n"
+          }
+        }
+      },
+      "AuditFilter": {
+        "type": "object",
+        "description": "The filter a read of the audit trail was made with, as the server took it.",
+        "properties": {
+          "action": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resource": {
+            "type": "string"
           }
         }
       },

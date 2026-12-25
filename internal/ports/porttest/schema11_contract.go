@@ -407,13 +407,13 @@ func Schema11Contract(t *testing.T, open func(t *testing.T) Schema11) {
 			}
 		}
 		// Acknowledged as a target is, without results.
-		if _, err := s.AckOutbox(ctx, cursor, items[1].Seq, 0, []delivery.Result{{Seq: items[1].Seq, Status: object.ReplicationCompleted}}); !errors.Is(err, domain.ErrInvalidArgument) {
+		if _, err := s.AckOutbox(ctx, cursor, items[1].Seq, 0, []delivery.Result{{Seq: items[1].Seq, Status: object.ReplicationCompleted}}, nil); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("an acknowledgement with results = %v, want %v", err, domain.ErrInvalidArgument)
 		}
-		if _, err := s.AckOutbox(ctx, "t:items", items[1].Seq, 0, nil); !errors.Is(err, domain.ErrEntityNotFound) {
+		if _, err := s.AckOutbox(ctx, "t:items", items[1].Seq, 0, nil, nil); !errors.Is(err, domain.ErrEntityNotFound) {
 			t.Errorf("an acknowledgement of a bucket without transformations = %v, want %v", err, domain.ErrEntityNotFound)
 		}
-		if _, err := s.AckOutbox(ctx, cursor, delivery.Seq{Index: items[1].Seq.Index + 1000}, 0, nil); err != nil {
+		if _, err := s.AckOutbox(ctx, cursor, delivery.Seq{Index: items[1].Seq.Index + 1000}, 0, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if c, _ := cursorOf(cursor); c.Acked != items[1].Seq {

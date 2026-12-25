@@ -186,6 +186,15 @@ type DeliveryWorkerConfig struct {
 	// (ADR-0044; transform_delivery.go). Nil leaves those cursors where
 	// they are.
 	Transforms *TransformDeliveryConfig
+	// NodeID is this node's ID, which a delivery report names (ADR-0057):
+	// the notifications delivered to webhook and NATS targets are
+	// reported with each acknowledgement, and recorded in the audit trail
+	// from metadata level 18. Empty reports nothing.
+	NodeID string
+	// NotificationAudit is delivery.ReportEach (also when empty) - every
+	// notification is recorded - or delivery.ReportFailures - only those
+	// that were not delivered (CACTUSFS_NOTIFICATION_AUDIT).
+	NotificationAudit string
 }
 
 // DeliveryWorker delivers the rows of the outbox to their targets, on the
@@ -219,6 +228,11 @@ type DeliveryWorker struct {
 	auditor        *Auditor
 	auditExport    *AuditExporter
 	transforms     *TransformDeliveryConfig
+	nodeID         string
+	reportMode     string
+	// failures writes the records of runs of failures and of stalls of
+	// targets, bounded (delivery_audit.go).
+	failures *failureAudit
 
 	entropyMu sync.Mutex
 	entropy   io.Reader
@@ -241,7 +255,12 @@ func NewDeliveryWorker(cfg DeliveryWorkerConfig) *DeliveryWorker {
 		clock: cfg.Clock, logger: cfg.Logger, attemptTimeout: cfg.AttemptTimeout, onAttempt: cfg.OnAttempt, entropy: cfg.Entropy,
 		auditor: cfg.Auditor, auditExport: cfg.AuditExport, resyncs: cfg.Resyncs, transforms: cfg.Transforms,
 		timeouts: map[delivery.ConsumerKind]func(delivery.Item) time.Duration{}, parallel: map[delivery.ConsumerKind]int{},
+		nodeID: cfg.NodeID, reportMode: delivery.ReportEach,
 	}
+	if cfg.NotificationAudit == delivery.ReportFailures {
+		w.reportMode = delivery.ReportFailures
+	}
+	w.failures = newFailureAudit(cfg.Auditor, cfg.Clock, cfg.NodeID)
 	for kind, timeout := range cfg.AttemptTimeouts {
 		if timeout != nil {
 			w.timeouts[kind] = timeout
@@ -848,6 +867,13 @@ func (r *targetRun) failedWith(seq delivery.Seq, class delivery.Class) int {
 	return r.failing[seq]
 }
 
+// healthy reports whether no item of the target is being tried again.
+func (r *targetRun) healthy() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.failing) == 0
+}
+
 // failuresLocked returns the failures in a row of the item that failed
 // most, of those being tried again; r.mu is held.
 func (r *targetRun) failuresLocked() int {
@@ -908,6 +934,15 @@ type targetLoop struct {
 	// results are what became of versions among them.
 	unacked int
 	results []delivery.Result
+	// reportMu guards report: what became of the notifications delivered
+	// and not yet acknowledged, kept until an acknowledgement that passes
+	// them is made (ADR-0057). The items of a wave are added from their
+	// own goroutines.
+	reportMu sync.Mutex
+	report   []delivery.ReportItem
+	// unrecorded says that the metadata took a report without recording
+	// it - a member below level 18 - which was logged once.
+	unrecorded bool
 	// ackedAt is when the last acknowledgement was made, or the loop
 	// began; lookedAt when what waits was last counted.
 	ackedAt  time.Time
@@ -1107,6 +1142,7 @@ func (l *targetLoop) deliverWave(ctx context.Context, wave []delivery.Item) ([]o
 func (l *targetLoop) deliver(ctx context.Context, item delivery.Item) (object.ReplicationStatus, bool) {
 	kind, _ := item.For(l.name)
 	deliverer := l.w.deliverers[kind]
+	attempts := 0
 	for {
 		if ctx.Err() != nil {
 			return "", false
@@ -1118,6 +1154,7 @@ func (l *targetLoop) deliver(ctx context.Context, item delivery.Item) (object.Re
 			continue
 		}
 		target, conn := l.run.connection(ctx)
+		attempts++
 		status, err := l.attempt(conn, deliverer, target, item)
 		if ctx.Err() != nil {
 			// The loop was stopped while the item was out: not a failure
@@ -1139,6 +1176,10 @@ func (l *targetLoop) deliver(ctx context.Context, item delivery.Item) (object.Re
 				status = ""
 			}
 			l.run.succeeded(item.Seq, class, l.w.clock.Now(), status)
+			l.reported(kind, target, item.Seq, attempts, class, err)
+			if l.run.healthy() {
+				l.w.failures.recovered(target.Name)
+			}
 			if err != nil {
 				l.w.logger.InfoContext(ctx, "a target refused one item, which is passed and not sent again",
 					slog.String("target", target.Name), slog.String("kind", string(target.Kind)), slog.String("class", string(class)))
@@ -1146,6 +1187,9 @@ func (l *targetLoop) deliver(ctx context.Context, item delivery.Item) (object.Re
 			return status, true
 		}
 		failures := l.run.failedWith(item.Seq, class)
+		if kind == delivery.ConsumerNotification {
+			l.w.failures.failed(ctx, target, class, deliveryState(failures, class) == ports.DeliveryStalled)
+		}
 		wait := delivery.Backoff(failures, l.w.jitter())
 		l.w.logger.WarnContext(ctx, "delivery to a target failed; the item is tried again",
 			slog.String("target", target.Name), slog.String("kind", string(target.Kind)), slog.String("class", string(class)),
@@ -1237,9 +1281,24 @@ func (l *targetLoop) ack(ctx context.Context) bool {
 	if !l.position.After(l.acked) && len(l.results) == 0 {
 		return true
 	}
+	report := l.reportUpto(l.position)
 	ackCtx, cancel := metaContext(ctx)
-	unrelated, err := l.w.outbox.AckOutbox(ackCtx, l.name, l.position, 0, l.results)
+	acked, err := l.w.outbox.AckOutbox(ackCtx, l.name, l.position, 0, l.results, report)
 	cancel()
+	if report != nil && errors.Is(err, domain.ErrInvalidArgument) {
+		// The report is the audit trail's, the cursor is delivery's, and
+		// delivery does not wait for the trail (ADR-0057): a report the
+		// store or the state machine refuses is dropped, said, and the
+		// acknowledgement made once without it. Neither the report nor
+		// the error is logged: what the trail would have said stays out of
+		// the log too.
+		l.w.logger.WarnContext(ctx, "the delivery report of an acknowledgement was refused; the acknowledgement is made without it, and those notifications are not in the audit trail",
+			slog.String("target", l.name), slog.Int("items", len(report.Items)))
+		report = nil
+		ackCtx, cancel = metaContext(ctx)
+		acked, err = l.w.outbox.AckOutbox(ackCtx, l.name, l.position, 0, l.results, nil)
+		cancel()
+	}
 	switch {
 	case errors.Is(err, domain.ErrEntityNotFound):
 		l.gone.Store(true)
@@ -1251,13 +1310,87 @@ func (l *targetLoop) ack(ctx context.Context) bool {
 		}
 		return false
 	}
-	if unrelated > 0 {
+	if acked.Unrelated > 0 {
 		l.w.logger.WarnContext(ctx, "an acknowledgement carried results that were not the target's to give",
-			slog.String("target", l.name), slog.Int("unrelated", unrelated))
+			slog.String("target", l.name), slog.Int("unrelated", acked.Unrelated))
 	}
+	if report != nil && !acked.Recorded && !l.unrecorded {
+		l.unrecorded = true
+		l.w.logger.InfoContext(ctx, "notifications are not recorded in the audit trail until every member of the metadata group runs a release of metadata level 18",
+			slog.String("target", l.name))
+	}
+	l.clearReport(l.position)
 	l.acked, l.unacked, l.results, l.ackedAt = l.position, 0, nil, l.w.clock.Now()
 	l.run.acked(l.position)
 	return true
+}
+
+// reported keeps what became of a notification the target took or refused
+// for itself, for the next acknowledgement's report (ADR-0057): the item's
+// place, how many times it was sent, the class and the class of the status
+// the target answered - "2xx" for a webhook that took it, "ack" for a NATS
+// stream, and what the failure carries (delivery.StatusOf) otherwise. Only
+// notifications to webhook and NATS targets are reported, on a node that
+// has an ID; in mode delivery.ReportFailures only those not delivered.
+func (l *targetLoop) reported(kind delivery.ConsumerKind, target delivery.Target, seq delivery.Seq, attempts int, class delivery.Class, err error) {
+	if l.w.nodeID == "" || kind != delivery.ConsumerNotification || !target.Kind.Serves(delivery.ConsumerNotification) {
+		return
+	}
+	if l.w.reportMode == delivery.ReportFailures && class == delivery.ClassNone {
+		return
+	}
+	status := delivery.StatusOf(err)
+	switch {
+	case err == nil && target.Kind == delivery.KindNATS:
+		status = delivery.StatusAck
+	case err == nil:
+		status = delivery.Status2xx
+	case class == delivery.ClassSSEC:
+		// Passed unsent: nothing was sent.
+		attempts = 0
+	}
+	l.reportMu.Lock()
+	defer l.reportMu.Unlock()
+	l.report = append(l.report, delivery.ReportItem{Seq: seq, Attempts: attempts, Class: class, Status: status})
+}
+
+// reportUpto returns the report of the notifications kept at or before upto,
+// in the order of their places, or nil when there are none.
+func (l *targetLoop) reportUpto(upto delivery.Seq) *delivery.AckReport {
+	l.reportMu.Lock()
+	defer l.reportMu.Unlock()
+	var items []delivery.ReportItem
+	for _, item := range l.report {
+		if !item.Seq.After(upto) {
+			items = append(items, item)
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	slices.SortFunc(items, func(a, b delivery.ReportItem) int {
+		switch {
+		case a.Seq.After(b.Seq):
+			return 1
+		case b.Seq.After(a.Seq):
+			return -1
+		}
+		return 0
+	})
+	items = slices.CompactFunc(items, func(a, b delivery.ReportItem) bool { return a.Seq == b.Seq })
+	if len(items) > delivery.MaxAckResults {
+		items = items[len(items)-delivery.MaxAckResults:]
+	}
+	return &delivery.AckReport{Node: l.w.nodeID, Mode: l.w.reportMode, Items: items}
+}
+
+// clearReport forgets what was kept at or before upto, once an
+// acknowledgement that passes it was made; what is kept after it waits for
+// the next.
+func (l *targetLoop) clearReport(upto delivery.Seq) {
+	l.reportMu.Lock()
+	defer l.reportMu.Unlock()
+	l.report = slices.DeleteFunc(l.report, func(item delivery.ReportItem) bool { return !item.Seq.After(upto) })
 }
 
 // countAhead counts, at most every pendingLookEvery, what waits for the

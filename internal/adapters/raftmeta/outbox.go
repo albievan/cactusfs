@@ -219,7 +219,9 @@ func writeCounter(tx *bbolt.Tx, key []byte, count uint64) error {
 // replica says that the version arrived as the copy of one of another
 // deployment, and status is the replication status it had before the change.
 //
-// A bucket without a document is answered without reading anything.
+// A bucket without a document is answered without reading anything. In a
+// state of schema 18 a notification target that does not admit the key
+// (delivery.Target.AdmitsKey) is left out (schema18.go).
 func consumersOf(
 	tx *bbolt.Tx, b *bucketRecord, event delivery.Event, key, by string, replica bool, status string,
 ) ([]delivery.Consumer, error) {
@@ -229,7 +231,11 @@ func consumersOf(
 		if err != nil {
 			return nil, damagedDocument(b.Name, bucket.ConfigNotification, err)
 		}
-		to = append(to, config.Match(event, key)...)
+		matched, err := admittedConsumers(tx, b.Name, key, config.Match(event, key))
+		if err != nil {
+			return nil, err
+		}
+		to = append(to, matched...)
 	}
 	if document := delivered(tx, b, bucket.ConfigReplication); document != nil {
 		config, err := bucket.ParseReplicationConfig(document)
@@ -496,6 +502,10 @@ func lastRow(tx *bbolt.Tx) (delivery.Seq, bool, error) {
 //     does not refuse the acknowledgement: the cursor moves and the other
 //     results are taken. Such results are counted in the answer
 //     (applyResult.unrelated), for who acknowledged to log.
+//   - From schema 18, a delivery report records each notification among
+//     the rows the cursor passed now in the audit trail (recordDeliveries);
+//     a report that cannot be read, or that delivery.AckReport.Validate
+//     refuses, refuses the acknowledgement whole.
 //   - Then the rows every target has passed are trimmed.
 //
 // All of it is part of the replicated format.
@@ -534,6 +544,17 @@ func applyAckOutbox(tx *bbolt.Tx, cmd ackOutboxCmd, now applied) (applyResult, e
 			return applyResult{err: err}, nil
 		}
 	}
+	var report *delivery.AckReport
+	if cmd.Report != nil {
+		read, err := cmd.Report.toDomain()
+		if err != nil {
+			return applyResult{err: err}, nil
+		}
+		if err := read.Validate(); err != nil {
+			return applyResult{err: err}, nil
+		}
+		report = &read
+	}
 
 	// No acknowledgement passes what was not written yet.
 	last, rows, err := lastRow(tx)
@@ -550,8 +571,17 @@ func applyAckOutbox(tx *bbolt.Tx, cmd ackOutboxCmd, now applied) (applyResult, e
 	if !target.Audit {
 		auditUpto = 0
 	}
-	if next := cursor.Advanced(upto, auditUpto); next != cursor {
+	next := cursor.Advanced(upto, auditUpto)
+	if next != cursor {
 		if err := writeCursor(tx, next); err != nil {
+			return applyResult{}, err
+		}
+	}
+	var recorded applyResult
+	if report != nil {
+		// Of the rows the cursor passed now, and of no other: an
+		// acknowledgement made again records nothing (schema18.go).
+		if recorded, err = recordDeliveries(tx, target, *report, cursor.Acked, next.Acked, now); err != nil {
 			return applyResult{}, err
 		}
 	}
@@ -565,7 +595,7 @@ func applyAckOutbox(tx *bbolt.Tx, cmd ackOutboxCmd, now applied) (applyResult, e
 			unrelated++
 		}
 	}
-	return applyResult{unrelated: unrelated}, trimOutbox(tx)
+	return applyResult{unrelated: unrelated, events: recorded.events}, trimOutbox(tx)
 }
 
 // sentTo reports whether the versions of a bucket are sent on to a target:

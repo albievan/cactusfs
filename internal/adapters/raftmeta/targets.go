@@ -139,7 +139,8 @@ func namers(tx *bbolt.Tx, target string) ([]string, error) {
 // cursor of a new target begins at this entry: nothing that was written to
 // the outbox before is the target's, whatever name it was written for.
 //
-// What it refuses by, in this order, is part of the replicated format:
+// What it refuses by, in this order, is part of the replicated format: below
+// entry schema 18, an entry of the list with a slash (schema18.go);
 // delivery.Target.Validate; for a new target, that there are
 // delivery.MaxTargets already (domain.ErrInvalidArgument); and for one that
 // documents of buckets name (domain.ErrEntityInUse), that it keeps its kind
@@ -154,6 +155,13 @@ func applyPutTarget(tx *bbolt.Tx, cmd targetCmd, now applied) (applyResult, erro
 	}
 	// The count of the documents that name it is never taken from an entry.
 	record.Refs = 0
+	// A sub-bucket is listed from schema 18 (ADR-0056): below it the entry
+	// is refused as the release of schema 17 refuses it (schema18.go).
+	if now.schema < entrySchema18 {
+		if refused := refusedBelow18(&record); refused != nil {
+			return *refused, nil
+		}
+	}
 	if err := record.toDomain().Validate(); err != nil {
 		return applyResult{err: err}, nil
 	}

@@ -49,8 +49,8 @@ const (
 	// HeaderEventID is the ID of the message, by which a receiver
 	// deduplicates: the same every time the message is sent.
 	HeaderEventID = "X-Cactusfs-Event-Id"
-	// HeaderEventType is ports.MessageNotificationObject or
-	// ports.MessageAuditExported.
+	// HeaderEventType is ports.MessageNotificationObject,
+	// ports.MessageAuditExported or ports.MessageTargetTest.
 	HeaderEventType = "X-Cactusfs-Event-Type"
 	// HeaderTimestamp is when this attempt was made, in seconds since the
 	// Unix epoch.
@@ -181,10 +181,12 @@ func (p *Publisher) LogValue() slog.Value {
 // target and returns when the target has answered, ctx has ended, or the
 // egress client gave up. The message is e.Data as JSON - bytes of JSON
 // (json.RawMessage or []byte) as they are, anything else marshalled - and
-// e.Type must be ports.MessageNotificationObject or ports.MessageAuditExported.
+// e.Type must be ports.MessageNotificationObject, ports.MessageAuditExported
+// or ports.MessageTargetTest.
 //
 // nil is a 2xx. An error is a delivery.Error of the class of the failure
-// (delivery.ClassOf): the class of the status (delivery.WebhookClass), the
+// (delivery.ClassOf): the class of the status (delivery.WebhookClass), with
+// the hundreds digit of the status (delivery.Error.Status, ADR-0057), the
 // egress client's class of a failure to connect, or ClassServer for a
 // connection that ended without an answer after the request was sent. A
 // deadline of ctx that passed is ClassTimeout in every phase; a message
@@ -232,7 +234,7 @@ func (p *Publisher) Publish(ctx context.Context, e ports.Event) error {
 	_ = egress.Discard(resp)
 
 	if class := delivery.WebhookClass(code); class != delivery.ClassNone {
-		return delivery.Failed(class, fmt.Errorf("webhook.Publish: %w: status %d", ErrStatus, code))
+		return &delivery.Error{Class: class, Cause: fmt.Errorf("webhook.Publish: %w: status %d", ErrStatus, code), Status: code / 100}
 	}
 	return nil
 }
@@ -356,7 +358,7 @@ func Verify(key []byte, timestamp string, body []byte, signature string) bool {
 // messageBody returns the body of a message: e.Data as JSON. Its error says
 // what is wrong and repeats nothing of the message.
 func messageBody(e ports.Event) ([]byte, error) {
-	if e.Type != ports.MessageNotificationObject && e.Type != ports.MessageAuditExported {
+	if e.Type != ports.MessageNotificationObject && e.Type != ports.MessageAuditExported && e.Type != ports.MessageTargetTest {
 		return nil, fmt.Errorf("%w: of a type that is not sent to a target", ErrMessage)
 	}
 	if e.ID == "" || len(e.ID) > maxEventID || !headerText([]byte(e.ID)) {

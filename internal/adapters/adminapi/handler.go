@@ -160,6 +160,10 @@ const patternTestTransformations = "POST " + BasePath + "/buckets/{bucket}/trans
 // every version, or a draft rule (ADR-0049).
 const patternTestTransformationRules = "POST " + BasePath + "/buckets/{bucket}/transformation-rules/test"
 
+// patternTestTarget is the test of a target (ADR-0056): it sends a message
+// each time it is asked, and is never answered from a kept answer.
+const patternTestTarget = "POST " + BasePath + "/targets/{name}/test"
+
 // keyIgnored are the operations that take Idempotency-Key and do nothing
 // with it, as signing in does: unlocking a session, starting an upgrade and
 // sending a file by email, whose bodies hold a password (patternUnlock,
@@ -168,13 +172,14 @@ const patternTestTransformationRules = "POST " + BasePath + "/buckets/{bucket}/t
 // keep an answer of (ADR-0032), and the test of a name against the name
 // transformations of a bucket, which changes nothing either (ADR-0044), nor
 // does that of the rules of every version or of a draft (ADR-0049), nor the
-// count of what is under prefixes of a bucket (PLAN BC.2).
-// Each is carried out again whatever key it comes with, and nothing of it is
+// count of what is under prefixes of a bucket (PLAN BC.2), and the test of
+// a target, which is to send its message again whenever it is asked
+// (ADR-0056). Each is carried out again whatever key it comes with, and nothing of it is
 // reserved.
 func keyIgnored(pattern string) bool {
 	switch pattern {
 	case patternUnlock, patternUpgrade, patternSendEmailShare, patternValidatePolicy, patternValidateBucketPolicy, patternValidateSubBucketPolicy,
-		patternTestTransformations, patternTestTransformationRules, patternCountUnderPrefixes:
+		patternTestTransformations, patternTestTransformationRules, patternCountUnderPrefixes, patternTestTarget:
 		return true
 	}
 	return false
@@ -1147,8 +1152,14 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// check for releases says when it may be asked again.
 		retry := "1"
 		var throttled *app.CheckThrottledError
-		if errors.As(err, &throttled) {
+		var limited *ports.ThrottledError
+		switch {
+		case errors.As(err, &throttled):
 			retry = strconv.Itoa(int(math.Ceil(throttled.RetryAfter.Seconds())))
+		case errors.As(err, &limited):
+			// A bound of the rate of the work, such as the tests of a
+			// target (ADR-0056): when there is room again.
+			retry = strconv.Itoa(max(int(math.Ceil(limited.RetryAfter.Seconds())), 1))
 		}
 		w.Header().Set("Retry-After", retry)
 		p.detail = publicDetail(err)

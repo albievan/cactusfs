@@ -110,6 +110,7 @@ func observedTelemetry(t *testing.T) *telemetry.Telemetry {
 	tel.ObserveReadiness(readyWhen(true))
 	tel.ObserveQuotas(fixedQuotas{known: true})
 	tel.ObserveDeliveryAttempt(delivery.KindWebhook, delivery.ClassNone)
+	tel.ObserveTargetTest(delivery.KindWebhook, delivery.TestOK, delivery.ClassNone)
 	tel.ObserveDelivery(fixedDelivery{known: true})
 	tel.ObserveReplicatedVersion(object.ReplicationCompleted)
 	tel.ObserveResyncEvent(app.ResyncEventHeld)

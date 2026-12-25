@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
-import { api, ApiError, unwrap, type Target, type TargetAuthPut, type TargetPut, type TargetStatus } from '../api/client';
+import {
+  api,
+  ApiError,
+  unwrap,
+  type Target,
+  type TargetAuthPut,
+  type TargetPut,
+  type TargetStatus,
+  type TargetTestResult,
+} from '../api/client';
+import { routeHref } from '../router';
 import { ConfirmButton } from '../ui/ConfirmButton';
 import { formatTime, joinNames, parseNames } from '../ui/format';
 import { useAction, useLoad, type Action } from '../ui/hooks';
@@ -8,6 +18,7 @@ import { Loading } from '../ui/Loading';
 import { ProblemNotice } from '../ui/ProblemNotice';
 import { reasonOf } from '../ui/reason';
 import { firstOf, LoadFailure, NO_SUCH_ENDPOINT, olderNode, onCode, refused, Said, type Explain } from '../ui/sections';
+import { TargetScope } from './TargetScope';
 
 const TARGETS_ON_AN_OLDER_NODE = olderNode('Targets are');
 
@@ -99,6 +110,10 @@ export function TargetsScreen() {
   const [shownKey, setShownKey] = useState<ShownKey | null>(null);
   // The target the last removal was of: what its error is said of.
   const [removing, setRemoving] = useState('');
+  const tester = useAction();
+  // The target the last test was of, and what it came to.
+  const [testing, setTesting] = useState('');
+  const [tested, setTested] = useState<string | null>(null);
   // Asked again, the status of every target is asked again too.
   const [round, setRound] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -157,6 +172,18 @@ export function TargetsScreen() {
       (button) => button.dataset.target === name,
     );
     (opener ?? listRef.current)?.focus();
+  };
+
+  const test = (name: string) => {
+    setTesting(name);
+    setTested(null);
+    void tester.run(async () => {
+      // No body, and Content-Type: application/json all the same, as every POST of the API must say.
+      const result = await unwrap(
+        api.POST('/targets/{name}/test', { params: { path: { name } }, headers: { 'Content-Type': 'application/json' } }),
+      );
+      setTested(testWords(name, result));
+    });
   };
 
   const explainRemoval = firstOf(
@@ -252,6 +279,28 @@ export function TargetsScreen() {
                         >
                           <i className="bi bi-pencil" aria-hidden="true" /> <span className="btn-text">Edit</span>
                         </button>
+                        {target.kind === 's3' ? null : (
+                          <button
+                            type="button"
+                            className="btn btn-outline-secondary"
+                            aria-label={`Test target ${target.name}`}
+                            disabled={tester.busy}
+                            title="Send this target a test message now, as it is saved, and say what came of it"
+                            onClick={() => {
+                              test(target.name);
+                            }}
+                          >
+                            <i className="bi bi-send-check" aria-hidden="true" /> <span className="btn-text">Test</span>
+                          </button>
+                        )}
+                        <a
+                          className="btn btn-outline-secondary"
+                          aria-label={`Audit records of target ${target.name}`}
+                          href={routeHref(['audit'], { resource: targetResource(target.name) })}
+                          title="Open the audit log at the records of this target: its changes, its tests and what was sent to it"
+                        >
+                          <i className="bi bi-journal-text" aria-hidden="true" /> <span className="btn-text">Audit records</span>
+                        </a>
                         <ConfirmButton
                           label="Delete"
                           question={`Delete target ${target.name}? What waits to be sent to it is not sent.`}
@@ -272,6 +321,8 @@ export function TargetsScreen() {
           <LoadFailure error={targets.error} explain={TARGETS_ON_AN_OLDER_NODE} onRetry={refresh} what="the targets" />
         )}
         <ProblemNotice error={removal.error} explain={explainRemoval} />
+        <Said text={tested} />
+        <ProblemNotice error={tester.error} explain={explainTest(testing, tester.error)} />
       </section>
 
       {opened === undefined ? null : (
@@ -282,6 +333,14 @@ export function TargetsScreen() {
           onSaved={(signingKey) => {
             saved(opened.name, signingKey, false);
           }}
+          onTest={
+            opened.kind === 's3'
+              ? undefined
+              : () => {
+                  test(opened.name);
+                }
+          }
+          testing={tester.busy}
           onClose={() => {
             close(opened.name);
           }}
@@ -293,6 +352,8 @@ export function TargetsScreen() {
         onDefined={(name, signingKey) => {
           saved(name, signingKey, true);
         }}
+        onTest={test}
+        testing={tester.busy}
       />
     </>
   );
@@ -350,6 +411,40 @@ export const CLASS_HINTS: Record<string, string> = {
   object_lock: 'A version with a retention or a legal hold is sent to a bucket without Object Lock there.',
   internal: 'A failure on this side: the credential could not be opened, or an error without a class.',
 };
+
+/** The resource the audit trail names a target by. */
+export function targetResource(name: string): string {
+  return `arn:cactusfs:admin:::target/${name}`;
+}
+
+/** What a test came to, in words (ADR-0056): the class of a failure with its hint; never more of the target than its name. */
+export function testWords(name: string, result: TargetTestResult): string {
+  const took = `${result.took_ms.toLocaleString('en')} ms`;
+  if (result.result === 'ok') {
+    return `Target ${name} took the test message in ${took} (test ID ${result.test_id}).`;
+  }
+  const failure = result.class ?? 'internal';
+  const hint = CLASS_HINTS[failure];
+  return `The test of target ${name} failed: ${failure}.${hint === undefined ? '' : ` ${hint}`}${
+    result.test_id === '' ? '' : ` (test ID ${result.test_id})`
+  }`;
+}
+
+/** What a refusal of a test is said to be. */
+function explainTest(name: string, error: unknown): Explain {
+  const wait = error instanceof ApiError && error.retryAfter !== undefined ? `${String(error.retryAfter)} s` : 'a minute';
+  return firstOf(
+    olderNode('Tests of targets are'),
+    onCode('AccessDenied', `You may not test target ${name}.`),
+    onCode('NoSuchEntity', `Target ${name} is not there any more.`),
+    onCode('InvalidArgument', `Target ${name} cannot be tested: a deployment that is replicated to is not sent a test message.`),
+    onCode('TooManyRequests', `Too many tests for now: nothing was sent. Try again in ${wait}.`),
+    onCode(
+      'ServiceUnavailable',
+      'The node that leads could not run the test now - there may be no leader for a moment, or it is of an older release. Nothing was sent: try again shortly.',
+    ),
+  );
+}
 
 /** The class of a state, for its look. */
 export function stateClass(state: string): string {
@@ -565,10 +660,16 @@ interface TargetFormProps {
   onSubmit: (body: TargetPut) => Promise<boolean>;
   /** More buttons, after the save button. */
   children?: ReactNode;
+  /**
+   * More buttons yet, made from how the form stands: whether what is typed
+   * differs from what the target has (always, for one not yet defined), and
+   * the kind chosen.
+   */
+  more?: (state: { dirty: boolean; kind: Kind }) => ReactNode;
 }
 
 /** The fields of a target, typed and sent whole. Secret fields are written and never filled from an answer. */
-function TargetForm({ target, action, explain, name, save, onSubmit, children }: TargetFormProps) {
+function TargetForm({ target, action, explain, name, save, onSubmit, children, more }: TargetFormProps) {
   const nameHintId = useId();
   const endpointHintId = useId();
   const bucketsHintId = useId();
@@ -578,6 +679,9 @@ function TargetForm({ target, action, explain, name, save, onSubmit, children }:
     setFields((previous) => ({ ...previous, ...change }));
   };
   const keepsSecret = target !== undefined && target.secret_set && fields.mode === target.auth.mode;
+  const dirty = target === undefined || JSON.stringify(fields) !== JSON.stringify(fieldsOf(target));
+  // What was said of the last entry added from the tree.
+  const [scopeSaid, setScopeSaid] = useState<string | null>(null);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -717,7 +821,25 @@ function TargetForm({ target, action, explain, name, save, onSubmit, children }:
       <p id={bucketsHintId} className="form-hint field-full">
         Names or patterns with *, separated by commas: the buckets whose notification rules may name this target. * is
         every bucket; none, no bucket - a target that is sent the audit trail only.
+        {fields.kind === 's3'
+          ? ' A deployment that is replicated to is given whole buckets and patterns only.'
+          : ' A webhook or a NATS server may be given a sub-bucket instead - bucket/sub-bucket/... - and is then told only of the keys inside it; a sub-bucket newly listed must be there.'}
       </p>
+      {fields.kind === 's3' ? null : (
+        <>
+          <TargetScope
+            entries={parseNames(fields.buckets)}
+            disabled={action.busy}
+            onChange={(entries, said) => {
+              set({ buckets: joinNames(entries) });
+              setScopeSaid(said);
+            }}
+          />
+          <div className="field-full">
+            <Said text={scopeSaid} />
+          </div>
+        </>
+      )}
       {takesAudit(fields.kind) ? (
         <label className="check field-full">
           <input
@@ -830,6 +952,7 @@ function TargetForm({ target, action, explain, name, save, onSubmit, children }:
           <i className="bi bi-check-lg" aria-hidden="true" /> <span className="btn-text">{save.label}</span>
         </button>
         {children}
+        {more?.({ dirty, kind: fields.kind })}
       </div>
     </form>
   );
@@ -852,6 +975,10 @@ interface TargetPanelProps {
   /** Called with the signing key the change made, if it made one. */
   onSaved: (signingKey: string | undefined) => void;
   onClose: () => void;
+  /** Tests the target as it is saved; undefined for a kind that is not tested. */
+  onTest?: () => void;
+  /** Whether a test is on its way. */
+  testing?: boolean;
 }
 
 /**
@@ -860,7 +987,7 @@ interface TargetPanelProps {
  * typed again. Opened, it takes the keyboard to its heading and is scrolled
  * into view.
  */
-function TargetPanel({ target, onSaved, onClose }: TargetPanelProps) {
+function TargetPanel({ target, onSaved, onClose, onTest, testing = false }: TargetPanelProps) {
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const action = useAction();
@@ -910,6 +1037,23 @@ function TargetPanel({ target, onSaved, onClose }: TargetPanelProps) {
         explain={explainPut(target.name, false)}
         save={{ label: 'Save target', title: 'Save this target: a secret left empty is kept' }}
         onSubmit={submit}
+        more={({ dirty }) =>
+          onTest === undefined ? null : (
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              disabled={testing || action.busy || dirty}
+              onClick={onTest}
+              title={
+                dirty
+                  ? 'Save the changes first: only the target as it is saved is tested'
+                  : 'Send a test message to the target as it is saved, and say what came of it'
+              }
+            >
+              <i className="bi bi-send-check" aria-hidden="true" /> <span className="btn-text">Test</span>
+            </button>
+          )
+        }
       >
         <button type="button" className="btn btn-outline-secondary" onClick={onClose} title="Close this target">
           <i className="bi bi-x-lg" aria-hidden="true" /> <span className="btn-text">Close</span>
@@ -941,10 +1085,14 @@ interface DefineTargetProps {
   taken: string[];
   /** Called with the name and the signing key the definition made, if it made one. */
   onDefined: (name: string, signingKey: string | undefined) => void;
+  /** Tests the target named once it is defined ("Define and test"). */
+  onTest: (name: string) => void;
+  /** Whether a test is on its way. */
+  testing: boolean;
 }
 
 /** Defines a target: a name, a kind, an endpoint, who may use it and how the deployment proves who it is. */
-function DefineTarget({ taken, onDefined }: DefineTargetProps) {
+function DefineTarget({ taken, onDefined, onTest, testing }: DefineTargetProps) {
   const headingId = useId();
   const action = useAction();
   const [name, setName] = useState('');
@@ -952,8 +1100,12 @@ function DefineTarget({ taken, onDefined }: DefineTargetProps) {
   const [defining, setDefining] = useState('');
   // A fresh form once a target was defined.
   const [round, setRound] = useState(0);
+  // Whether the definition on its way is to be tested once it is made.
+  const andTest = useRef(false);
 
   const submit = (body: TargetPut) => {
+    const thenTest = andTest.current;
+    andTest.current = false;
     setDefining(name);
     // A PUT of a name that is taken changes that target: it is changed from
     // its own panel, where what it has is shown.
@@ -980,6 +1132,9 @@ function DefineTarget({ taken, onDefined }: DefineTargetProps) {
           setName('');
           setRound((value) => value + 1);
           onDefined(defined, signingKey);
+          if (thenTest) {
+            onTest(defined);
+          }
         }
         return done;
       });
@@ -999,6 +1154,21 @@ function DefineTarget({ taken, onDefined }: DefineTargetProps) {
         name={{ value: name, onChange: setName }}
         save={{ label: 'Define target', title: 'Define this target: a webhook is given a signing key, shown once' }}
         onSubmit={submit}
+        more={({ kind }) =>
+          kind === 's3' ? null : (
+            <button
+              type="submit"
+              className="btn btn-outline-primary"
+              disabled={action.busy || testing}
+              onClick={() => {
+                andTest.current = true;
+              }}
+              title="Define this target, then send it a test message and say what came of it"
+            >
+              <i className="bi bi-send-check" aria-hidden="true" /> <span className="btn-text">Define and test</span>
+            </button>
+          )
+        }
       />
     </section>
   );

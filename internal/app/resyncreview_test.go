@@ -35,7 +35,7 @@ func TestResyncNeverLiftsFailed(t *testing.T) {
 	late := w.before(t, 1, 1)[0]
 	becomes := &interrupting{ResyncSender: w.replicator, during: func() {
 		result := delivery.Result{Bucket: late.Bucket, Key: late.Key, Version: late.Ref(), Status: object.ReplicationFailed}
-		if _, err := w.meta.AckOutbox(ctx, w.target.Name, delivery.Seq{}, 0, []delivery.Result{result}); err != nil {
+		if _, err := w.meta.AckOutbox(ctx, w.target.Name, delivery.Seq{}, 0, []delivery.Result{result}, nil); err != nil {
 			t.Errorf("AckOutbox: %v", err)
 		}
 	}}

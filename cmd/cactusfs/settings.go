@@ -15,6 +15,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/nodetls"
 	"github.com/albievan/cactusfs/internal/app"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
+	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/release"
 )
 
@@ -511,6 +512,19 @@ func serverSettings() []settingSpec {
 				"export of the audit trail included (ADR-0025), and by replication to other sites (ADR-0026), where it bounds " +
 				"each request of a version, not the whole version: a version may take as long as its size and replication-rate-mib need",
 			bind: func(t *settingTargets) any { return &t.cfg.DeliveryTimeout },
+		},
+		{
+			Name: "notification-audit", Env: envNotifyAudit, Flag: true, Default: delivery.ReportEach,
+			Group: groupDelivery, Kind: plain, Scope: all,
+			Usage: "which notifications sent to webhook and NATS targets are written to the audit trail: each, or failures",
+			Doc: "which notifications sent to webhook and NATS targets are written to the audit trail (ADR-0057): `each` writes a " +
+				"record of every notification a target took (`notification:Delivered`) or refused (`notification:Refused`), " +
+				"`failures` only of those not delivered. Each record names the target, the origin of its endpoint and whether a " +
+				"path is set - never the path, the subject, a secret or the body - and the bucket, key and version of the change; " +
+				"it is written in the entry that acknowledges the notification, once. Where a run of failures begins " +
+				"(`notification:Failed`) and a target stalls (`notification:Stalled`) is written either way, at most once a minute " +
+				"a target. It is read by the node that leads, and written into what it acknowledges: set it alike on every node",
+			bind: func(t *settingTargets) any { return &t.cfg.NotificationAudit },
 		},
 		{
 			Name: "replication-workers", Env: envReplWorkers, Flag: true, Default: strconv.Itoa(defaultReplicationWorkers),

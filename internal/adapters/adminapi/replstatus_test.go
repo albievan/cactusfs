@@ -56,7 +56,7 @@ func TestBucketReplicationStatus(t *testing.T) {
 		versions = append(versions, put.Stored)
 	}
 	failed := delivery.Result{Bucket: "photos", Key: "c", Version: versions[2].Ref(), Status: object.ReplicationFailed}
-	if _, err := f.meta.AckOutbox(ctx, "site-b", delivery.Seq{}, 0, []delivery.Result{failed}); err != nil {
+	if _, err := f.meta.AckOutbox(ctx, "site-b", delivery.Seq{}, 0, []delivery.Result{failed}, nil); err != nil {
 		t.Fatal(err)
 	}
 	along := bucket.Resync{Bucket: "photos", Target: "site-b", State: bucket.ResyncRunning, Key: "a", Version: object.NullVersion, Scanned: 1200, Sent: 7}

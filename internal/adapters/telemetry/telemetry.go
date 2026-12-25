@@ -118,6 +118,7 @@ type Telemetry struct {
 	// requests the egress client got no answer to by class, and the gauges
 	// of the node that leads.
 	deliveryAttempts *prometheus.CounterVec
+	targetTests      *prometheus.CounterVec
 	egressRefusals   *prometheus.CounterVec
 	delivery         *deliveryGauges
 	background       *backgroundGauges
@@ -245,6 +246,7 @@ func New(ctx context.Context, cfg Config) (*Telemetry, error) {
 	t.handshakes = newHandshakes(t.handshakesRefused, cfg.StateTimeout)
 
 	t.deliveryAttempts, t.egressRefusals, t.delivery = newDeliveryAttempts(), newEgressRefusals(), newDeliveryGauges(cfg.StateTimeout)
+	t.targetTests = newTargetTests()
 
 	t.replication = newReplicationMetrics(cfg.StateTimeout)
 	t.transform = newTransformMetrics(cfg.StateTimeout)
@@ -256,7 +258,7 @@ func New(ctx context.Context, cfg Config) (*Telemetry, error) {
 	for _, collector := range append([]prometheus.Collector{
 		buildInfo, t.requests, t.requestSeconds, t.requestBytes, t.adminRequests, t.adminSeconds, t.uploadLimitRefusals, t.conversions, t.portCalls, t.portSeconds,
 		t.healObjects, t.healShards, t.scrubPasses, t.scrubObjects, t.scrubBytes, t.gcPasses, t.gcRemoved, t.lifecycle, t.accessDropped, t.events,
-		t.quotaRefusals, t.usageDrift, t.deliveryAttempts, t.egressRefusals, t.delivery, t.rpcRequests, t.rpcSeconds, t.handshakes, t.state, t.background,
+		t.quotaRefusals, t.usageDrift, t.deliveryAttempts, t.targetTests, t.egressRefusals, t.delivery, t.rpcRequests, t.rpcSeconds, t.handshakes, t.state, t.background,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{Namespace: "cactusfs"}),
 	}, collected...) {

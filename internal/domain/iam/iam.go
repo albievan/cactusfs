@@ -286,6 +286,11 @@ const (
 	// ActionGetTargetStatus allows reading whether a target is being
 	// delivered to.
 	ActionGetTargetStatus Action = "admin:GetTargetStatus"
+	// ActionTestTarget allows sending a test message to a target that is
+	// defined, from the node that leads (ADR-0056). It makes the deployment
+	// connect to the target's endpoint on demand, so it is no reading:
+	// neither Get nor List begins it, and the auditor does not hold it.
+	ActionTestTarget Action = "admin:TestTarget"
 	// ActionGetReplicationStatus allows reading how far the replication of
 	// a bucket has come.
 	ActionGetReplicationStatus Action = "admin:GetReplicationStatus"

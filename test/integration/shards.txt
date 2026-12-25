@@ -53,6 +53,10 @@
 # Shard 3, some 9 minutes: share limits, sign-ins, sub-buckets, tag rules,
 # transformations, upload limits (5 minutes, one at a time); then the tests
 # that call t.Parallel, which run together after them (some 4 minutes).
+# TestTargetsAreTestedAndScopedToSubBuckets (PLAN BN.7, some 3 minutes) and
+# TestNotificationsAreAuditedAcrossTheCluster (PLAN BO.12, some 6 minutes: it
+# waits for a target to stall) run with them; both are estimates, not yet
+# timed by CI.
 3 TestShareLimitsAcrossTheCluster
 3 TestLastSignInAcrossTheCluster
 3 TestSubBucketsAcrossTheCluster
@@ -71,6 +75,8 @@
 3 TestCertificateRotation
 3 TestClusterOfContainers
 3 TestPolicyBuilderAcrossTheCluster
+3 TestTargetsAreTestedAndScopedToSubBuckets
+3 TestNotificationsAreAuditedAcrossTheCluster
 3 TestPreviewAcrossTheCluster
 3 TestEveryImageKindPreviewedAcrossTheCluster
 3 TestBucketActivityIsTheSameOnEveryMember

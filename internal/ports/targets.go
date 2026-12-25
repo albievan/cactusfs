@@ -2,8 +2,10 @@ package ports
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"github.com/albievan/cactusfs/internal/domain"
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
 )
@@ -136,3 +138,61 @@ type TargetRead struct {
 	Absent    bool
 	UpdatedAt time.Time
 }
+
+// TargetTest is what came of a test of a target (ADR-0056). Neither the
+// endpoint nor the words of an error are part of it.
+type TargetTest struct {
+	// Result says whether the target took the message.
+	Result delivery.TestResult
+	// Class is the class of the failure when Result is delivery.TestFailed,
+	// and none otherwise.
+	Class delivery.Class
+	// TestID is the ID the message carried.
+	TestID string
+	// Took is how long the test took on the node that leads.
+	Took time.Duration
+}
+
+// TargetTester tests a target on the node that leads the metadata group:
+// the node that delivers, whose egress, names and certificates are what
+// must work. Who asked has been authorized; the node that leads bounds the
+// tests and runs them.
+type TargetTester interface {
+	// TestTarget sends one test message to the target named and says what
+	// came of it. caller names who asked, for the leader's count of each
+	// caller's tests; it is never a credential.
+	//
+	// An error says why there was no test, and wraps
+	//
+	//   - domain.ErrEntityNotFound when there is no such target;
+	//   - domain.ErrInvalidArgument for a target that is not tested (kind
+	//     s3);
+	//   - domain.ErrTooManyRequests, as a *ThrottledError, past the
+	//     leader's limits;
+	//   - domain.ErrNotSupported when the node that leads is of a release
+	//     that cannot test;
+	//   - domain.ErrUnavailable when there is no leader, or it could not be
+	//     reached.
+	//
+	// The call returns when ctx ends, whatever the leader does.
+	TestTarget(ctx context.Context, target, caller string) (TargetTest, error)
+}
+
+// ThrottledError is the refusal of work that a limit of the rate of it
+// holds back: nothing was done, and the same can be asked again after
+// RetryAfter. It wraps domain.ErrTooManyRequests.
+type ThrottledError struct {
+	// What names the work, for logs: "tests of the target".
+	What string
+	// RetryAfter is how long until it may be asked again; at least a
+	// second.
+	RetryAfter time.Duration
+}
+
+// Error implements error.
+func (e *ThrottledError) Error() string {
+	return fmt.Sprintf("%v: %s, again in %s", domain.ErrTooManyRequests, e.What, e.RetryAfter)
+}
+
+// Unwrap returns domain.ErrTooManyRequests.
+func (e *ThrottledError) Unwrap() error { return domain.ErrTooManyRequests }

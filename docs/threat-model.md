@@ -580,7 +580,7 @@ row names the category it answers.
 
 ### Testing a target, and a target scoped to sub-buckets (ADR-0056)
 
-Proposed in PLAN BN.0 (2026-12-24), not built. Entry schema 18, shared with ADR-0057.
+Built in PLAN BN.1 to BN.10 (2026-12-24), not yet released (BN.12). Entry schema 18, shared with ADR-0057. The leak tests of the webhook and NATS publishers, the node RPC (a hostile leader's words are not taken), the use case, the handler and the binary hold that no endpoint path, secret or error word reaches an answer, a record, a metric or the log.
 Each row names the category it answers.
 
 | Threat | Control | Status |
@@ -594,7 +594,7 @@ Each row names the category it answers.
 
 ### Notifications sent, in the audit trail (ADR-0057)
 
-Proposed in PLAN BO.0 (2026-12-24), not built. Entry schema 18, shared with ADR-0056.
+Built in PLAN BO.1 to BO.12 (2026-12-24), not yet released (BO.13). Entry schema 18, shared with ADR-0056. A property test holds that no record holds a sealed path, secret or key; the binary and cluster tests read the records and the exported trail for the path, the bearer secret and the signing keys of their targets.
 Each row names the category it answers.
 
 | Threat | Control | Status |

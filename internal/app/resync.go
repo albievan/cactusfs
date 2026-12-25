@@ -872,13 +872,13 @@ func (w *ResyncWorker) acknowledge(ctx context.Context, record bucket.Resync, ta
 	if len(kept) == 0 {
 		return nil
 	}
-	unrelated, err := w.outbox.AckOutbox(ctx, target.Name, delivery.Seq{}, 0, kept)
+	acked, err := w.outbox.AckOutbox(ctx, target.Name, delivery.Seq{}, 0, kept, nil)
 	if err != nil {
 		return err
 	}
-	if unrelated > 0 {
+	if acked.Unrelated > 0 {
 		w.logger.WarnContext(ctx, "a resync reported statuses the target was not to give; its bucket is sent elsewhere now",
-			slog.String("bucket", record.Bucket), slog.String("target", target.Name), slog.Int("unrelated", unrelated))
+			slog.String("bucket", record.Bucket), slog.String("target", target.Name), slog.Int("unrelated", acked.Unrelated))
 	}
 	return nil
 }

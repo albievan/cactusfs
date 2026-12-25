@@ -180,6 +180,9 @@ func (n *node) openCluster(ctx context.Context, cfg serverConfig, logger *slog.L
 		// How the name transformations of a bucket stand, when this node
 		// leads, for the node that is asked their status (ADR-0044).
 		Transforms: nodeTransforms{node: n},
+		// The tests of targets, when this node leads, for the node that is
+		// asked one (ADR-0056).
+		Tester: nodeTester{node: n},
 		// This node's activities, for the node that lists or stops them.
 		Activities: nodeActivities{node: n},
 		Meta:       metaRPC{node: n},
@@ -357,6 +360,52 @@ func (d leaderDelivery) DeliveryStatus(ctx context.Context, targets []string) ([
 		return nil, fmt.Errorf("%w: the metadata group has no leader to ask how delivery stands", domain.ErrUnavailable)
 	}
 	return d.node.rpc.DeliveryStatus(ctx, leader, targets)
+}
+
+// nodeTester is this node's tests of targets as node RPC asks them: it tests
+// on the node that leads, and on every other - and before the runner exists
+// - says that it does not lead (ADR-0056).
+type nodeTester struct {
+	node *node
+}
+
+// TestTarget implements ports.TargetTester.
+func (d nodeTester) TestTarget(ctx context.Context, target, caller string) (ports.TargetTest, error) {
+	runner := d.node.testing.Load()
+	if runner == nil {
+		return ports.TargetTest{}, fmt.Errorf("%w: this node does not test targets now", domain.ErrNotLeader)
+	}
+	return runner.TestTarget(ctx, target, caller)
+}
+
+// leaderTester asks the node that leads the metadata group to test a target:
+// this node's own runner when it leads, the leader over node RPC when
+// another node does. It is the ports.TargetTester of the use case of
+// targets, so that any node answers POST /targets/{name}/test.
+type leaderTester struct {
+	node *node
+}
+
+// TestTarget implements ports.TargetTester.
+func (d leaderTester) TestTarget(ctx context.Context, target, caller string) (ports.TargetTest, error) {
+	meta := d.node.started.Load()
+	if meta == nil {
+		return ports.TargetTest{}, fmt.Errorf("%w: the node is starting or stopping", domain.ErrUnavailable)
+	}
+	if meta.IsLeader() {
+		result, err := nodeTester(d).TestTarget(ctx, target, caller)
+		if errors.Is(err, domain.ErrNotLeader) {
+			// It stepped down a moment ago: the next leader is asked by
+			// the next request.
+			return ports.TargetTest{}, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
+		}
+		return result, err
+	}
+	leader := meta.Leader()
+	if leader == "" || leader == d.node.id || d.node.rpc == nil {
+		return ports.TargetTest{}, fmt.Errorf("%w: the metadata group has no leader to test the target", domain.ErrUnavailable)
+	}
+	return d.node.rpc.TestTarget(ctx, leader, target, caller)
 }
 
 // nodeTransforms is this node's name transformations as node RPC asks

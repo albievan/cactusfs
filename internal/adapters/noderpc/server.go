@@ -75,6 +75,11 @@ type ServerConfig struct {
 	// domain.ErrNotLeader (ADR-0044). A nil one is a node that cannot be
 	// asked, and answers as a release without the call.
 	Transforms ports.TransformStatusReader
+	// Tester runs the test of a target on the node that leads the metadata
+	// group; on any other it fails with domain.ErrNotLeader (ADR-0056). A
+	// nil one is a node that cannot be asked, and answers as a release
+	// without the call.
+	Tester ports.TargetTester
 	// Activities says what this node runs in the background and stops it
 	// (PLAN Goal AG). A nil one is a node that cannot be asked, and answers
 	// as a release without the calls.

@@ -342,6 +342,7 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		statusCtx, cancel := context.WithTimeout(ctx, time.Second)
 		ignore(services.targets.Status(statusCtx, p, "hook"))
 		cancel()
+		ignore(services.targets.Test(ctx, p, "hook"))
 		ignore(services.notifications.Get(ctx, p, "photos"))
 		ignore(services.notifications.Set(ctx, p, "photos", bucket.NotificationConfig{}))
 		ignore(services.notifications.Delete(ctx, p, "photos"))

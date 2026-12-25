@@ -135,6 +135,8 @@ type fixture struct {
 	// leader is the node that leads, as the use case of targets asks it
 	// how delivery stands; a test says what it does.
 	leader *scriptedLeader
+	// tester is what the node that leads answers to a test of a target.
+	tester *scriptedTester
 	// explainTrail is where the explanation of access appends its
 	// records; a test can make it fail.
 	explainTrail *switchedTrail
@@ -359,8 +361,10 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	// store of a deployment does in the entry that makes them.
 	meta.Audit = f.store
 	f.leader = &scriptedLeader{script: porttest.DeliveryStatusScript{Leader: porttest.DeliveryLeaderAnswering}}
+	f.tester = &scriptedTester{}
 	targets := app.NewTargetService(app.TargetServiceConfig{
 		Store: meta, Authz: authz, Auditor: f.auditor, KMS: kms, Clock: f.clock, Entropy: rand.Reader, Delivery: f.leader,
+		SubBuckets: meta, Tester: f.tester,
 	})
 	// What may be a secret in a repeated request is concealed with
 	// Argon2id itself, at the fixed cost of Conceal; the cost given here is

@@ -162,7 +162,7 @@ func schema5Proposers(t *testing.T, s *Store, bucketName string) map[string]func
 		},
 		"a target deleted": func(ctx context.Context) error { return s.DeleteTarget(ctx, "hook", audit.Record{}) },
 		"an acknowledgement": func(ctx context.Context) error {
-			_, err := s.AckOutbox(ctx, "hook", delivery.Seq{Index: 1}, 0, nil)
+			_, err := s.AckOutbox(ctx, "hook", delivery.Seq{Index: 1}, 0, nil, nil)
 			return err
 		},
 		"replica mode": func(ctx context.Context) error { return s.SetBucketReplica(ctx, bucketName, siteA5, audit.Record{}) },

@@ -1081,7 +1081,7 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 			t.Fatalf("OutboxCursors = %+v, %v", state, err)
 		}
 
-		if _, err := s.AckOutbox(ctx, "fast", rows[3].Seq, 0, nil); err != nil {
+		if _, err := s.AckOutbox(ctx, "fast", rows[3].Seq, 0, nil, nil); err != nil {
 			t.Fatalf("AckOutbox: %v", err)
 		}
 		if got := cursor(t, s, "fast"); got.Acked != rows[3].Seq || got.From != start.From {
@@ -1090,7 +1090,7 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 		// An acknowledgement of a node that led before, arriving late:
 		// nothing goes back, and it is no error.
 		for _, behind := range []delivery.Seq{rows[1].Seq, {}, start.From} {
-			if _, err := s.AckOutbox(ctx, "fast", behind, 0, nil); err != nil {
+			if _, err := s.AckOutbox(ctx, "fast", behind, 0, nil, nil); err != nil {
 				t.Fatalf("an acknowledgement behind the cursor: %v", err)
 			}
 			if got := cursor(t, s, "fast"); got.Acked != rows[3].Seq {
@@ -1105,7 +1105,7 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 			t.Errorf("the slow target is left %d rows", len(waiting))
 		}
 		// What the slow one passes, both have passed.
-		if _, err := s.AckOutbox(ctx, "slow", rows[2].Seq, 0, nil); err != nil {
+		if _, err := s.AckOutbox(ctx, "slow", rows[2].Seq, 0, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if state, _ := s.OutboxCursors(ctx); state.Rows != 3 || state.Dropped != 0 {
@@ -1118,7 +1118,7 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 
 		// An acknowledgement beyond the last row counts as the last row:
 		// what is written afterwards is still the target's.
-		if _, err := s.AckOutbox(ctx, "fast", delivery.Seq{Index: ^uint64(0), Row: 65535}, 0, nil); err != nil {
+		if _, err := s.AckOutbox(ctx, "fast", delivery.Seq{Index: ^uint64(0), Row: 65535}, 0, nil, nil); err != nil {
 			t.Fatalf("an acknowledgement beyond the end: %v", err)
 		}
 		put(t, s, sized("photos", "after", 50, 1))
@@ -1134,26 +1134,26 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 			t.Fatal(err)
 		}
 		for _, upto := range []uint64{7, 3, 7, 9} {
-			if _, err := s.AckOutbox(ctx, "trail", delivery.Seq{}, upto, nil); err != nil {
+			if _, err := s.AckOutbox(ctx, "trail", delivery.Seq{}, upto, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if got := cursor(t, s, "trail"); got.AuditAcked != 9 {
 			t.Errorf("the cursor of the audit trail = %d, want 9", got.AuditAcked)
 		}
-		if _, err := s.AckOutbox(ctx, "slow", delivery.Seq{}, 5, nil); err != nil {
+		if _, err := s.AckOutbox(ctx, "slow", delivery.Seq{}, 5, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := cursor(t, s, "slow"); got.AuditAcked != 0 {
 			t.Errorf("a target that is not sent the trail has passed %d of it", got.AuditAcked)
 		}
 
-		if _, err := s.AckOutbox(ctx, "missing", rows[0].Seq, 0, nil); !errors.Is(err, domain.ErrEntityNotFound) {
+		if _, err := s.AckOutbox(ctx, "missing", rows[0].Seq, 0, nil, nil); !errors.Is(err, domain.ErrEntityNotFound) {
 			t.Errorf("an acknowledgement for a target that is not there = %v", err)
 		}
 		// Results are of replication: a webhook has none to give.
 		result := delivery.Result{Seq: rows[5].Seq, Status: object.ReplicationCompleted}
-		if _, err := s.AckOutbox(ctx, "slow", delivery.Seq{}, 0, []delivery.Result{result}); !errors.Is(err, domain.ErrInvalidArgument) {
+		if _, err := s.AckOutbox(ctx, "slow", delivery.Seq{}, 0, []delivery.Result{result}, nil); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("a result from a webhook = %v", err)
 		}
 	})
@@ -1291,7 +1291,7 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 			{Bucket: "missing", Key: "k", Version: object.VersionRef{Null: true}, Status: object.ReplicationFailed},
 			{Seq: delivery.Seq{Index: ^uint64(0)}, Status: object.ReplicationCompleted},
 		}
-		if _, err := s.AckOutbox(ctx, "site-b", rows[1].Seq, 0, results); err != nil {
+		if _, err := s.AckOutbox(ctx, "site-b", rows[1].Seq, 0, results, nil); err != nil {
 			t.Fatalf("AckOutbox with results: %v", err)
 		}
 		for name, tt := range map[string]struct {
@@ -1317,10 +1317,10 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 		// acknowledgement.
 		acked := cursor(t, s, "site-b").Acked
 		bad := []delivery.Result{{Seq: rows[2].Seq, Status: object.ReplicationCompleted}, {Seq: rows[3].Seq, Status: object.ReplicationPending}}
-		if _, err := s.AckOutbox(ctx, "site-b", rows[4].Seq, 0, bad); !errors.Is(err, domain.ErrInvalidArgument) {
+		if _, err := s.AckOutbox(ctx, "site-b", rows[4].Seq, 0, bad, nil); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("a result that says pending = %v", err)
 		}
-		if _, err := s.AckOutbox(ctx, "site-b", rows[4].Seq, 0, make([]delivery.Result, delivery.MaxAckResults+1)); !errors.Is(err, domain.ErrInvalidArgument) {
+		if _, err := s.AckOutbox(ctx, "site-b", rows[4].Seq, 0, make([]delivery.Result, delivery.MaxAckResults+1), nil); !errors.Is(err, domain.ErrInvalidArgument) {
 			t.Errorf("more results than an acknowledgement carries = %v", err)
 		}
 		if got := cursor(t, s, "site-b"); got.Acked != acked {
@@ -1331,7 +1331,7 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 		}
 		// A row of another target names nothing for this one.
 		target(t, s, "site-c", delivery.KindS3)
-		if _, err := s.AckOutbox(ctx, "site-c", delivery.Seq{}, 0, []delivery.Result{{Seq: rows[2].Seq, Status: object.ReplicationFailed}}); err != nil {
+		if _, err := s.AckOutbox(ctx, "site-c", delivery.Seq{}, 0, []delivery.Result{{Seq: rows[2].Seq, Status: object.ReplicationFailed}}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := version(t, s, "photos", "claimed", object.VersionRef{ID: sampleVersionID(4)}); got.Replication != object.ReplicationPending {
@@ -1563,7 +1563,7 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 		target(t, s, "site-b", delivery.KindS3)
 		newest := object.VersionRef{ID: sampleVersionID(4)}
 		result := delivery.Result{Bucket: "in-order", Key: "k", Version: newest, Status: object.ReplicationCompleted}
-		if _, err := s.AckOutbox(ctx, "site-b", delivery.Seq{}, 0, []delivery.Result{result}); err != nil {
+		if _, err := s.AckOutbox(ctx, "site-b", delivery.Seq{}, 0, []delivery.Result{result}, nil); err != nil {
 			t.Fatalf("AckOutbox: %v", err)
 		}
 		if got := version(t, s, "in-order", "k", newest); got.Replication != object.ReplicationReplica {
@@ -1818,8 +1818,8 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 			"the version of a bucket sent to another target": {"site-b", of("src2", object.ReplicationCompleted)},
 			"a bucket that is not there":                     {"site-b", delivery.Result{Bucket: "missing", Key: "k", Version: object.VersionRef{Null: true}, Status: object.ReplicationFailed}},
 		} {
-			unrelated, err := s.AckOutbox(ctx, tt.target, delivery.Seq{}, 0, []delivery.Result{tt.result})
-			if err != nil || unrelated != 1 {
+			acked, err := s.AckOutbox(ctx, tt.target, delivery.Seq{}, 0, []delivery.Result{tt.result}, nil)
+			if unrelated := acked.Unrelated; err != nil || unrelated != 1 {
 				t.Errorf("%s: AckOutbox = %d not the target's, %v; want 1 and no refusal", name, unrelated, err)
 			}
 		}
@@ -1838,27 +1838,28 @@ func Schema5Contract(t *testing.T, open func(t *testing.T) Schema5) {
 		// Beside results that are the target's, one that is not is passed
 		// over: the acknowledgement is taken, and says how many were.
 		rows := read(t, s, "site-b", 10)
-		unrelated, err := s.AckOutbox(ctx, "site-b", rows[len(rows)-1].Seq, 0, []delivery.Result{
+		acked, err := s.AckOutbox(ctx, "site-b", rows[len(rows)-1].Seq, 0, []delivery.Result{
 			of("other", object.ReplicationFailed), of("src", object.ReplicationFailed), of("src2", object.ReplicationCompleted),
-		})
+		}, nil)
+		unrelated := acked.Unrelated
 		if err != nil || unrelated != 2 || status("src") != object.ReplicationFailed || status("src2") != object.ReplicationPending {
 			t.Errorf("a mixed acknowledgement = %d not the target's, %v; src %q, src2 %q", unrelated, err, status("src"), status("src2"))
 		}
 		if got := cursor(t, s, "site-b").Acked; got != rows[len(rows)-1].Seq {
 			t.Errorf("a mixed acknowledgement left the cursor at %s", got)
 		}
-		if unrelated, err := s.AckOutbox(ctx, "site-c", delivery.Seq{}, 0, []delivery.Result{of("src2", object.ReplicationCompleted)}); err != nil || unrelated != 0 ||
+		if acked, err := s.AckOutbox(ctx, "site-c", delivery.Seq{}, 0, []delivery.Result{of("src2", object.ReplicationCompleted)}, nil); err != nil || acked.Unrelated != 0 ||
 			status("src2") != object.ReplicationCompleted {
-			t.Errorf("the result of the bucket's own target = %d not the target's, %v; %q", unrelated, err, status("src2"))
+			t.Errorf("the result of the bucket's own target = %d not the target's, %v; %q", acked.Unrelated, err, status("src2"))
 		}
 		// The configuration is the one that is stored when the
 		// acknowledgement is applied.
 		if err := s.SetBucketConfig(ctx, "src", bucket.ConfigReplication, nil); err != nil {
 			t.Fatal(err)
 		}
-		if unrelated, err := s.AckOutbox(ctx, "site-b", delivery.Seq{}, 0, []delivery.Result{of("src", object.ReplicationCompleted)}); err != nil || unrelated != 1 ||
+		if acked, err := s.AckOutbox(ctx, "site-b", delivery.Seq{}, 0, []delivery.Result{of("src", object.ReplicationCompleted)}, nil); err != nil || acked.Unrelated != 1 ||
 			status("src") != object.ReplicationFailed {
-			t.Errorf("a result for a bucket whose configuration was removed = %d not the target's, %v; %q", unrelated, err, status("src"))
+			t.Errorf("a result for a bucket whose configuration was removed = %d not the target's, %v; %q", acked.Unrelated, err, status("src"))
 		}
 	})
 
@@ -2161,7 +2162,7 @@ func OutboxBoundContract(t *testing.T, bound int, open func(t *testing.T) Schema
 	if err != nil || len(mine) != 2 {
 		t.Fatalf("ReadOutbox = %d rows, %v", len(mine), err)
 	}
-	if _, err := s.AckOutbox(ctx, "live", mine[0].Seq, 0, nil); err != nil {
+	if _, err := s.AckOutbox(ctx, "live", mine[0].Seq, 0, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 

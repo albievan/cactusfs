@@ -705,6 +705,7 @@ A copy of the files is a backup of the whole deployment, at one moment, or of no
 |---|---|---|---|
 | `--egress-allow` | `CACTUSFS_EGRESS_ALLOW` | none | ranges (CIDRs, separated by commas, such as `127.0.0.1/32`) where the update source (`update-source`, and every address its downloads are redirected to), a notification target or another site may be at an address that is otherwise never connected to: loopback, link-local, and the IPv6 ranges that stand for IPv4 addresses by a gateway's rule (`::/96`, `64:ff9b:1::/48`, `2002::/16`, `::ffff:0:0:0/96`). Private ranges need no entry. A range of every address (`0.0.0.0/0`, `::/0`) and one that could admit nothing (`0.0.0.0/8`, multicast) are refused. The addresses of the metadata services of clouds (169.254.169.254, `fd00:ec2::254`, `fd20:ce::254`, 100.100.100.200) are never connected to, whatever this holds; a range that is allowed is open with everything else in it, so allow the one address a receiver has. The address a name resolves to is judged at every connect. It is read by the update source (ADR-0029), by notification targets, the export of the audit trail included (ADR-0025), and by replication to other sites (ADR-0026). The same on every node |
 | `--delivery-timeout` | `CACTUSFS_DELIVERY_TIMEOUT` | `30s` | how long a notification target or another site has to answer one request, once it is sent, and to make progress reading or writing (`1s` to `5m`); one that does not is tried again later. Connecting and the TLS handshake have 5 seconds each besides. It is read by notification targets, the export of the audit trail included (ADR-0025), and by replication to other sites (ADR-0026), where it bounds each request of a version, not the whole version: a version may take as long as its size and replication-rate-mib need. The same on every node |
+| `--notification-audit` | `CACTUSFS_NOTIFICATION_AUDIT` | `each` | which notifications sent to webhook and NATS targets are written to the audit trail (ADR-0057): `each` writes a record of every notification a target took (`notification:Delivered`) or refused (`notification:Refused`), `failures` only of those not delivered. Each record names the target, the origin of its endpoint and whether a path is set - never the path, the subject, a secret or the body - and the bucket, key and version of the change; it is written in the entry that acknowledges the notification, once. Where a run of failures begins (`notification:Failed`) and a target stalls (`notification:Stalled`) is written either way, at most once a minute a target. It is read by the node that leads, and written into what it acknowledges: set it alike on every node. The same on every node |
 | `--replication-workers` | `CACTUSFS_REPLICATION_WORKERS` | `4` | how many versions are replicated to other sites at once (`1` to `32`), by the node that leads the metadata group; two versions of one object, or a version and a later change of it, are never sent at once (ADR-0026). The same on every node |
 | `--replication-rate-mib` | `CACTUSFS_REPLICATION_RATE_MIB` | `0` | limit on the bytes replication sends to other sites, in MiB per second averaged over 10 seconds (at most `1048576`); `0` is no limit. It is held to over every 10 seconds, with no burst above it: what all the versions being sent read together, by the node that leads (ADR-0026). An attempt at a version is given a day, or the time its size takes at 64 KiB/s when that is longer - or at this rate shared by `replication-workers` to each of the 256 targets a deployment can have, when that is slower still; a transfer that stops moving is ended by `delivery-timeout`. A version that cannot be sent is tried again - one of parts from the parts that arrived, one sent in one request from its start - and holds its target meanwhile. The same on every node |
 
@@ -2595,6 +2596,31 @@ made.
   use no proxy. On Kubernetes the chart's NetworkPolicy must let them reach each target:
   `networkPolicy.egressTo`, an address range and a port for each
   ([the chart](deploy/helm/cactusfs/README.md#who-may-reach-it)).
+- **A target may be scoped to sub-buckets, and tested** ([ADR-0056](docs/adr/0056-target-test-and-sub-bucket-scope.md),
+  metadata level 18). A webhook or NATS target's buckets may name a sub-bucket at any
+  depth, `photos/2026/june`, instead of a whole bucket: it is then told only of the keys
+  inside it. The console's **Choose from the tree of sub-buckets** adds a bucket or one
+  of its sub-buckets to the list; a sub-bucket newly listed must be there. A deployment
+  that is replicated to takes whole buckets and patterns only. **Test** (or
+  `POST /api/v1/targets/{name}/test`) has the node that leads send the target, as it is
+  saved, a signed test message of the type `cactusfs.target.test.v1` -
+  `{"Service":"CactusFS","Event":"s3:TestEvent","Time":...,"Target":...,"TestId":...}`,
+  no bucket, key or object - and answers `ok`, or `failed` with the class of the failure
+  (`auth`, `connect`, `tls`, ...), never the endpoint or the error's words. A test takes
+  at most 15 s; a target is tested at most 6 times a minute, the deployment 30 times, a
+  caller 10 times (429 with `Retry-After` beyond them). Every test is in the audit
+  trail as `admin:TestTarget`.
+- **What was sent, and where, is in the audit trail** ([ADR-0057](docs/adr/0057-notification-deliveries-audited.md)).
+  Every notification a webhook or NATS target took is a record `notification:Delivered`,
+  one it refused `notification:Refused`, written once, in the entry that acknowledges it,
+  with the target, the origin of its endpoint (never its path), the bucket, key, version
+  and event, the attempts and the status class. Where a run of failures begins
+  (`notification:Failed`) and a target stalls (`notification:Stalled`) is written at most
+  once a minute a target. `--notification-audit failures` keeps only the failures. The
+  console's **Audit records** beside each target opens the Audit log filtered by it;
+  `GET /api/v1/audit?action=notification:*&resource=arn:cactusfs:admin:::target/hook`
+  filters on the server, reading at most 10 000 records a call and saying where it
+  stopped (`scanned_to`).
 - **Rules say what is told.** S3's `PutBucketNotificationConfiguration`, with a
   `QueueConfiguration` or `TopicConfiguration` whose ARN is
   `arn:cactusfs:notify:::<target>`; or `PUT /api/v1/buckets/{bucket}/notifications`; or

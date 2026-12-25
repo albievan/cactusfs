@@ -151,6 +151,9 @@ func (s *Store) PutTarget(ctx context.Context, t delivery.Target, record audit.R
 	if err := t.Validate(); err != nil {
 		return fmt.Errorf("raftmeta.PutTarget: %w", err)
 	}
+	if err := s.targetBelowLevel18(t); err != nil {
+		return fmt.Errorf("raftmeta.PutTarget: %w", err)
+	}
 	trail, err := auditOf(record)
 	if err != nil {
 		return fmt.Errorf("raftmeta.PutTarget: %w", err)
@@ -166,6 +169,9 @@ func (s *Store) PutTarget(ctx context.Context, t delivery.Target, record audit.R
 func (s *Store) PutTargetIf(ctx context.Context, t delivery.Target, read ports.TargetRead, record audit.Record) error {
 	t.Refs = 0
 	if err := t.Validate(); err != nil {
+		return fmt.Errorf("raftmeta.PutTargetIf: %w", err)
+	}
+	if err := s.targetBelowLevel18(t); err != nil {
 		return fmt.Errorf("raftmeta.PutTargetIf: %w", err)
 	}
 	trail, err := auditOf(record)
@@ -303,28 +309,46 @@ func (s *Store) ReadOutbox(ctx context.Context, target string, after delivery.Se
 	return items, upto, nil
 }
 
-// AckOutbox implements ports.Outbox.
-func (s *Store) AckOutbox(ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result) (int, error) {
+// AckOutbox implements ports.Outbox. A report is carried from metadata
+// level 18 (schema18.go); below it the acknowledgement is made without.
+func (s *Store) AckOutbox(
+	ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result, report *delivery.AckReport,
+) (ports.AckResult, error) {
 	if err := delivery.ValidateTargetName(target); err != nil && !transformCursor(target) {
 		// A name no target can have, and no transformations of a bucket
 		// (schema 11), is that of no target.
-		return 0, fmt.Errorf("raftmeta.AckOutbox: %w: target %q", domain.ErrEntityNotFound, target)
+		return ports.AckResult{}, fmt.Errorf("raftmeta.AckOutbox: %w: target %q", domain.ErrEntityNotFound, target)
 	}
 	if len(results) > delivery.MaxAckResults {
-		return 0, fmt.Errorf("raftmeta.AckOutbox: %w: %d results, at most %d", domain.ErrInvalidArgument, len(results), delivery.MaxAckResults)
+		return ports.AckResult{}, fmt.Errorf("raftmeta.AckOutbox: %w: %d results, at most %d", domain.ErrInvalidArgument, len(results), delivery.MaxAckResults)
 	}
 	cmd := &ackOutboxCmd{Target: target, Upto: upto.String(), AuditUpto: auditUpto}
 	for _, result := range results {
 		if err := result.Validate(); err != nil {
-			return 0, fmt.Errorf("raftmeta.AckOutbox: %w", err)
+			return ports.AckResult{}, fmt.Errorf("raftmeta.AckOutbox: %w", err)
 		}
 		cmd.Results = append(cmd.Results, resultToRecord(result))
 	}
-	result, err := s.propose(ctx, entry{Type: cmdAckOutbox, AckOutbox: cmd})
-	if err != nil {
-		return 0, fmt.Errorf("raftmeta.AckOutbox: %w", err)
+	if report != nil {
+		if err := report.Validate(); err != nil {
+			return ports.AckResult{}, fmt.Errorf("raftmeta.AckOutbox: %w", err)
+		}
+		level, err := s.level()
+		if err != nil {
+			return ports.AckResult{}, fmt.Errorf("raftmeta.AckOutbox: %w", err)
+		}
+		if level >= entrySchema18 {
+			cmd.Report = reportToRecord(*report)
+		}
 	}
-	return result.unrelated, nil
+	result, sent, err := s.proposeHeld(ctx, entry{Type: cmdAckOutbox, AckOutbox: cmd})
+	if err != nil {
+		return ports.AckResult{}, fmt.Errorf("raftmeta.AckOutbox: %w", err)
+	}
+	// Recorded is what was applied: the leader may have refused the entry
+	// for its schema and this node sent it again without the report.
+	recorded := sent.AckOutbox != nil && sent.AckOutbox.Report != nil
+	return ports.AckResult{Unrelated: result.unrelated, Recorded: recorded}, nil
 }
 
 // OutboxCursors implements ports.Outbox.

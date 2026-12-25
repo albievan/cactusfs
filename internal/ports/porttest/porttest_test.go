@@ -468,3 +468,24 @@ func TestMemBelowLevel15Contract(t *testing.T) {
 		return m
 	})
 }
+
+// memSchema18 is memSchema5 with the level of the metadata.
+type memSchema18 struct{ memSchema5 }
+
+func (m memSchema18) MetadataLevel() (int, error) { return m.MemMetadata.MetadataLevel() }
+
+func openMemSchema18(level int) porttest.Schema18 {
+	store := memSchema18{memSchema5{MemMetadata: porttest.NewMemMetadata(), MemIAM: porttest.NewMemIAM()}}
+	store.Audit, store.Level = store.MemIAM, level
+	return store
+}
+
+func TestMemSchema18Contract(t *testing.T) {
+	t.Parallel()
+	porttest.Schema18Contract(t, func(*testing.T) porttest.Schema18 { return openMemSchema18(0) })
+}
+
+func TestMemBelowLevel18Contract(t *testing.T) {
+	t.Parallel()
+	porttest.BelowLevel18Contract(t, func(*testing.T) porttest.Schema18 { return openMemSchema18(ports.Level17) })
+}

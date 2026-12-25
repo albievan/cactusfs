@@ -307,6 +307,7 @@ func TestBuiltInRoles(t *testing.T) {
 		{iam.ActionPutTarget, target, []string{iam.RoleClusterAdmin}},
 		{iam.ActionDeleteTarget, target, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetTargetStatus, target, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
+		{iam.ActionTestTarget, target, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetReplicationStatus, bucket, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
 		{iam.ActionResyncReplication, bucket, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetBucketReplicaMode, bucket, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},

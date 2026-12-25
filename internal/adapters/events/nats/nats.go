@@ -55,7 +55,8 @@ import (
 )
 
 // EventTypeHeader is the header that names the type of a message: one of
-// ports.MessageNotificationObject and ports.MessageAuditExported.
+// ports.MessageNotificationObject, ports.MessageAuditExported and
+// ports.MessageTargetTest.
 const EventTypeHeader = "Cactusfs-Event-Type"
 
 // ConnectTimeout bounds the making of a connection once the socket is

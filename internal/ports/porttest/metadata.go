@@ -116,8 +116,10 @@ type MemMetadata struct {
 }
 
 // newestLevel is the level of a fake whose Level is not set: that of entry
-// schema 15 (ADR-0049: transformations of version 4 and the numbers of
-// numbered copies, schema15.go). At 14 (ADR-0047) sub-buckets lost their
+// schema 18 (ADR-0056, ADR-0057: targets scoped to sub-buckets and the audit
+// records of notifications, schema18.go). At 15 (ADR-0049) came
+// transformations of version 4 and the numbers of numbered copies
+// (schema15.go). At 14 (ADR-0047) sub-buckets lost their
 // limit of depth (schema14.go; the sign-ins are MemIAM's, as the settings
 // of uploads of 13 are).
 // Below ports.Level12 sub-buckets do not nest and
@@ -125,7 +127,7 @@ type MemMetadata struct {
 // ports.Level11 the fake keeps the rules of the schemas before it: at most
 // bucket.MaxSubBuckets sub-buckets a bucket, and no transformations and no
 // put IfAbsent (domain.ErrUnavailable).
-const newestLevel = ports.Level15
+const newestLevel = ports.Level18
 
 // MetadataLevel returns the metadata level of the fake's cluster, as the
 // real store's MetadataLevel does.

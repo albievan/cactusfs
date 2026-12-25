@@ -694,6 +694,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema18 {
+			// And for the release of schema 17 (ADR-0056, ADR-0057): no
+			// record of an older schema holds what 18 means, so nothing
+			// goes first (schema18.go).
+			if err := raiseStateSchema(tx, stateSchema18); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err

@@ -99,7 +99,7 @@ func TestSettingsClassification(t *testing.T) {
 	}
 	sameEverywhere := []string{
 		"delivery-timeout", "egress-allow",
-		"gc-grace", "kms", "lifecycle-interval", "peers", "preview-max-size", "region", "replication-rate-mib", "replication-workers",
+		"gc-grace", "kms", "lifecycle-interval", "notification-audit", "peers", "preview-max-size", "region", "replication-rate-mib", "replication-workers",
 		"s3-domain", "scrub-interval", "scrub-rate-mib",
 		"session-lifetime", "session-lock-max", "session-upload-grace",
 		"update-channel", "update-check-interval", "update-source",

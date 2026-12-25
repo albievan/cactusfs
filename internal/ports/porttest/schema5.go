@@ -348,6 +348,9 @@ func (m *MemMetadata) putTarget(ctx context.Context, t delivery.Target, read *po
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.scopedBelowLevel18(t); err != nil {
+		return err
+	}
 	return m.audited(ctx, record, func() error {
 		stored := t.Clone()
 		stored.Refs, stored.CreatedAt, stored.UpdatedAt = 0, t.CreatedAt.UTC(), t.UpdatedAt.UTC()
@@ -538,7 +541,7 @@ func (m *MemMetadata) checkDelivered(b bucket.Bucket, kind string, document []by
 func (m *MemMetadata) consumers(event delivery.Event, v object.Version, by string, replica bool, status object.ReplicationStatus) []delivery.Consumer {
 	var to []delivery.Consumer
 	if config, err := bucket.ParseNotificationConfig(m.config[v.Bucket][bucket.ConfigNotification]); err == nil {
-		to = append(to, config.Match(event, v.Key)...)
+		to = append(to, m.admitted(v.Bucket, v.Key, config.Match(event, v.Key))...)
 	}
 	if config, err := bucket.ParseReplicationConfig(m.config[v.Bucket][bucket.ConfigReplication]); err == nil {
 		to = append(to, config.Replicates(event, v.Key, by, replica, status)...)
@@ -676,24 +679,35 @@ func (m *MemMetadata) find(target string, r delivery.Result) (found *object.Vers
 }
 
 // AckOutbox implements ports.Outbox.
-func (m *MemMetadata) AckOutbox(_ context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result) (int, error) {
+func (m *MemMetadata) AckOutbox(
+	ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result, report *delivery.AckReport,
+) (ports.AckResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.FailWrites != nil {
-		return 0, m.FailWrites
+		return ports.AckResult{}, m.FailWrites
 	}
 	cursor, ok := m.cursors[target]
 	switch {
 	case !ok:
-		return 0, fmt.Errorf("%w: target %s", domain.ErrEntityNotFound, target)
+		return ports.AckResult{}, fmt.Errorf("%w: target %s", domain.ErrEntityNotFound, target)
 	case len(results) > delivery.MaxAckResults:
-		return 0, fmt.Errorf("%w: %d results, at most %d", domain.ErrInvalidArgument, len(results), delivery.MaxAckResults)
+		return ports.AckResult{}, fmt.Errorf("%w: %d results, at most %d", domain.ErrInvalidArgument, len(results), delivery.MaxAckResults)
 	case len(results) > 0 && m.targets[target].Kind != delivery.KindS3:
-		return 0, fmt.Errorf("%w: results are of replication, and target %s is not another deployment", domain.ErrInvalidArgument, target)
+		return ports.AckResult{}, fmt.Errorf("%w: results are of replication, and target %s is not another deployment", domain.ErrInvalidArgument, target)
 	}
 	for _, result := range results {
 		if err := result.Validate(); err != nil {
-			return 0, err
+			return ports.AckResult{}, err
+		}
+	}
+	if report != nil {
+		if err := report.Validate(); err != nil {
+			return ports.AckResult{}, err
+		}
+		if m.level() < ports.Level18 {
+			// Below level 18 the acknowledgement is made without it.
+			report = nil
 		}
 	}
 	m.seq++
@@ -708,7 +722,13 @@ func (m *MemMetadata) AckOutbox(_ context.Context, target string, upto delivery.
 	if !m.targets[target].Audit {
 		auditUpto = 0
 	}
-	m.cursors[target] = cursor.Advanced(upto, auditUpto)
+	next := cursor.Advanced(upto, auditUpto)
+	m.cursors[target] = next
+	if report != nil {
+		if err := m.recordDeliveries(ctx, m.targets[target], *report, cursor.Acked, next.Acked); err != nil {
+			return ports.AckResult{}, err
+		}
+	}
 	unrelated := 0
 	for _, result := range results {
 		// Only a version that still exists, and never one that arrived as
@@ -725,7 +745,7 @@ func (m *MemMetadata) AckOutbox(_ context.Context, target string, upto delivery.
 	// Rows that every target has passed go, so many for one
 	// acknowledgement.
 	m.trim()
-	return unrelated, nil
+	return ports.AckResult{Unrelated: unrelated, Recorded: report != nil}, nil
 }
 
 // trim removes the rows every target has passed, oldest first, at most

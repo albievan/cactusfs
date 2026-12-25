@@ -77,6 +77,9 @@ const (
 	MessageNotificationObject = "cactusfs.notification.object.v1"
 	// MessageAuditExported is one record of the audit trail, whole.
 	MessageAuditExported = "cactusfs.audit.exported.v1"
+	// MessageTargetTest is the message a test of a target sends: once, from
+	// the leader, never through the outbox (ADR-0056).
+	MessageTargetTest = "cactusfs.target.test.v1"
 )
 
 // BucketQuotaEvent is the payload of EventBucketQuotaChanged.

@@ -76,6 +76,15 @@ service NodeService {
   // error. A node of a release without this call answers the RPC with
   // UNIMPLEMENTED.
   rpc TransformStatus(TransformStatusRequest) returns (TransformStatusResponse);
+  // TestTarget sends one test message to a target (ADR-0056). Only the node
+  // that leads the metadata group delivers, so only it tests: a node that
+  // does not lead answers with the error "not_leader"; "entity_not_found"
+  // when there is no such target, "invalid_argument" for a target that is
+  // not tested (kind s3), "too_many_requests" past the leader's limits. The
+  // node that asked has authorized its caller. Neither the endpoint nor the
+  // text of an error is ever part of the answer. A node of a release without
+  // this call answers the RPC with UNIMPLEMENTED.
+  rpc TestTarget(TestTargetRequest) returns (TestTargetResponse);
 }
 
 message ActivitiesRequest {}
@@ -398,6 +407,29 @@ message TransformDelivery {
 message TransformSkipped {
   string reason = 1;
   uint64 count = 2;
+}
+
+message TestTargetRequest {
+  // The target to test, by name.
+  string target = 1;
+  // Who asked, as the node that asked authenticated them: the leader counts
+  // the tests of each caller by it. Never a credential.
+  string caller = 2;
+}
+
+message TestTargetResponse {
+  Error error = 1;
+  // "ok" or "failed". A word a release adds is shown as it is.
+  string result = 2;
+  // With "failed", the class of the failure, such as "connect" or "auth".
+  // Never the text of the error.
+  string class = 3;
+  // The ID the test message carried.
+  string test_id = 4;
+  // How long the test took on the leader, in milliseconds.
+  int64 took_ms = 5;
+  // With "too_many_requests", after how many seconds to ask again.
+  int64 retry_after_seconds = 6;
 }
 
 // MetaService is what a node asks of the members of the metadata Raft group.

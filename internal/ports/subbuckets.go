@@ -104,6 +104,14 @@ type SubBucketLister interface {
 	ListSubBucketsPage(ctx context.Context, bucketName, parent, startAfter, namePrefix string, limit int) (subs []bucket.SubBucket, next string, err error)
 }
 
+// SubBucketGetter reads one sub-bucket of a bucket, consistently: what a
+// use case that names a sub-bucket asks to learn that it is there.
+type SubBucketGetter interface {
+	// GetSubBucket returns a sub-bucket, by its name or its path. The error
+	// wraps domain.ErrBucketNotFound or domain.ErrSubBucketNotFound.
+	GetSubBucket(ctx context.Context, bucketName, name string) (bucket.SubBucket, error)
+}
+
 // SubBucketStore is the replicated store of the sub-buckets of buckets
 // (ADR-0017). Every change is committed through Raft before the call
 // returns and carries its audit record in the same entry, as changes to

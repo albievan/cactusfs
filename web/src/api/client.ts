@@ -161,6 +161,8 @@ export type TargetAuthPut = Schemas['TargetAuthPut'];
 export type TargetPutResult = Schemas['TargetPutResult'];
 /** Delivery to one target, as the node that leads has it: a state, counts and the class of the last failure. */
 export type TargetStatus = Schemas['TargetStatus'];
+/** What a test of a target came to (ADR-0056): ok or failed, the class of the failure, the ID the receiver was sent and how long it took. */
+export type TargetTestResult = Schemas['TargetTestResult'];
 /** One rule of a bucket's notifications, as the API keeps it. */
 export type NotificationRule = Schemas['NotificationRule'];
 /** One rule of a bucket's notifications, as it is sent. */

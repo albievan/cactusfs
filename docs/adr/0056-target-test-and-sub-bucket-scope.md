@@ -1,8 +1,9 @@
 # ADR-0056: Testing a target, and a target scoped to sub-buckets (entry schema 18)
 
-- **Status:** proposed (2026-12-24, PLAN BN.0; Goal BN). Nothing of it is built. The
-  choices below are defaults on the stricter reading until Albie answers open questions
-  135 to 142 of the threat model. To be accepted as built at PLAN BN.11.
+- **Status:** accepted as built (2026-12-24, PLAN BN.1 to BN.11; see "As built" for
+  where the build differs). Not yet released: the gates, the version and the deploy are
+  PLAN BN.12. The choices below remain defaults on the stricter reading until Albie
+  answers open questions 135 to 142 of the threat model.
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0023 (entry schema 5: targets, their `buckets`, outbound
   connections), ADR-0025 (bucket notifications: delivery, classes, the error's words in
@@ -172,6 +173,42 @@ structure for the user to select which bucket/subbuckets needs to send notificat
   delivery); `TestTargetsAreTestedAndScopedToSubBuckets` on four nodes with the leader
   killed; the rolling upgrade from schema 17.
 - Console: the multi-select tree, the scope picker, the Test buttons.
+
+## As built (2026-12-24)
+
+- **Domain.** `delivery.ScopeEntry`, `Target.AdmitsKey` and `Validate` as items 9 and 10
+  (`MaxTargetBucketsBytes`, 64 KiB; kind `s3` refuses an entry with `/` in the same
+  commit that accepts it for the others). `delivery.TestMessage` pinned by
+  `internal/domain/delivery/testdata/testmessage.golden.json` (fields `Service`,
+  `Event` = `s3:TestEvent`, `Time`, `Target`, `TestId`, 32 hexadecimal digits);
+  `delivery.StatusOf` walks the chain of errors, so a re-classed failure keeps its
+  status.
+- **raftmeta.** `entrySchema18`/`stateSchema18`; `schema18.go`; golden
+  `testdata/schema18.golden.txt` frozen (SHA-256 `844af0b3...4de1`), 5 to 17
+  unchanged. A scoped `target.put` below level 18 is refused at the proposer with a
+  `ports.BelowLevelError` ("targets list sub-buckets from 18") and, should one reach
+  apply, refused there with the words of the release of 17 - deterministically, not a
+  stop of the state machine.
+- **The test.** `app.TargetTestRunner` (leader: the limits of item 6, a fresh
+  publisher from `TestPublisherSource`, 15 s, the target read before the limits so a
+  404 spends nothing, the limit of the deployment checked first so memory stays
+  bounded); `TargetService.Test` (authorized before the lookup; only a test that ran is
+  audited, `Outcome` succeeded with `result` in the details); `noderpc` `TestTarget`
+  (bounded caller, took and wait; a hostile leader's words are not taken);
+  `cmd/cactusfs` `leaderTester`/`nodeTester`; `cactusfs_target_tests_total{kind,result,class}`
+  and the port `target_tester`.
+- **The console differs from item 14.** `SubBucketTree` gained no `multiple` mode: the
+  scope picker (`web/src/screens/TargetScope.tsx`) uses the tree as it is - choose a
+  bucket, then the bucket itself or a sub-bucket - and an **Add** button that puts the
+  choice in the list beside it, one at a time (`withEntry`: an entry listed once, a
+  sub-bucket covered by its bucket or an outer sub-bucket not added, a bucket added
+  whole taking the place of its sub-buckets). The same lists are made, and the shared,
+  much-tested tree is unchanged. The field of names and patterns stays as it was.
+  "Test" on each webhook and NATS row; "Test" in the panel, disabled while the form
+  differs from the saved target; "Define and test".
+- **Rolling.** `TestRollingUpgradeFromSchema17ToSchema18` starts from 0.21.4
+  (`97dbea8`, build 519), the last release of schema 17 and the one cactusfs-only runs,
+  rather than caed58cd (0.19.0): the same schema, a nearer starting point.
 
 ## Open questions (threat model 135 to 142)
 

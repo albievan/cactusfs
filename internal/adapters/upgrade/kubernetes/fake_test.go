@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,8 +117,21 @@ func (f *fakeAPI) write(name, content string) {
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := os.Rename(tmp, filepath.Join(f.dir, name)); err != nil {
-		f.t.Fatal(err)
+	// On Windows a rename over a file that a reader holds open, for the
+	// moment of one read, is refused (the reader opens without
+	// FILE_SHARE_DELETE); the kubelet's swap is a Linux rename, which never
+	// is. The fake tries again for a bounded time there, so it replaces the
+	// file as the kubelet does (PLAN BJ.12).
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := os.Rename(tmp, filepath.Join(f.dir, name))
+		if err == nil {
+			return
+		}
+		if runtime.GOOS != "windows" || time.Now().After(deadline) {
+			f.t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

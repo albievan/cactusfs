@@ -205,15 +205,15 @@ func TestWhatSchema5RefusesIsRefusedBeforeItIsProposed(t *testing.T) {
 		"the deletion of a name no target can have":           {func() error { return store.DeleteTarget(ctx, "", audit.Record{}) }, domain.ErrEntityNotFound},
 		"a deletion with an audit record that cannot be kept": {func() error { return store.DeleteTarget(ctx, "hook", bad) }, domain.ErrInvalidArgument},
 		"more results than an acknowledgement carries": {func() error {
-			_, err := store.AckOutbox(ctx, "site-b", delivery.Seq{Index: 1}, 0, make([]delivery.Result, delivery.MaxAckResults+1))
+			_, err := store.AckOutbox(ctx, "site-b", delivery.Seq{Index: 1}, 0, make([]delivery.Result, delivery.MaxAckResults+1), nil)
 			return err
 		}, domain.ErrInvalidArgument},
 		"a result that names nothing": {func() error {
-			_, err := store.AckOutbox(ctx, "site-b", delivery.Seq{Index: 1}, 0, []delivery.Result{{Status: object.ReplicationCompleted}})
+			_, err := store.AckOutbox(ctx, "site-b", delivery.Seq{Index: 1}, 0, []delivery.Result{{Status: object.ReplicationCompleted}}, nil)
 			return err
 		}, domain.ErrInvalidArgument},
 		"an acknowledgement of a name no target can have": {func() error {
-			_, err := store.AckOutbox(ctx, "", delivery.Seq{Index: 1}, 0, nil)
+			_, err := store.AckOutbox(ctx, "", delivery.Seq{Index: 1}, 0, nil, nil)
 			return err
 		}, domain.ErrEntityNotFound},
 		"replica mode of a bucket without a name": {func() error { return store.SetBucketReplica(ctx, "", "5d3c1f0a-site-a", audit.Record{}) }, domain.ErrBucketNotFound},
@@ -480,7 +480,7 @@ func TestTheGoldenFilesOfSchema5AreFrozen(t *testing.T) {
 			t.Errorf("testdata/%s was changed (SHA-256 %x): the bytes of schema 5 are frozen since it was announced, and a change of them needs a schema 6", name, sum)
 		}
 	}
-	if MetadataVersion != entrySchema17 {
-		t.Errorf("MetadataVersion = %d: when a schema above 17 is announced, its golden files are frozen beside these", MetadataVersion)
+	if MetadataVersion != entrySchema18 {
+		t.Errorf("MetadataVersion = %d: when a schema above 18 is announced, its golden files are frozen beside these", MetadataVersion)
 	}
 }

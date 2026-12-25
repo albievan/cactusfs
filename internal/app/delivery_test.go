@@ -44,6 +44,7 @@ type ackCall struct {
 	upto    delivery.Seq
 	audit   uint64
 	results []delivery.Result
+	report  *delivery.AckReport
 }
 
 // fakeOutbox is the targets, the outbox and its cursors of a deployment, in
@@ -62,6 +63,12 @@ type fakeOutbox struct {
 	// acknowledgement.
 	readFails error
 	ackFails  error
+	// refuseReports refuses every acknowledgement that carries a report,
+	// as a store or a state machine refuses a report it does not take.
+	refuseReports bool
+	// unrecorded answers every report as a store below metadata level 18
+	// does: taken, and not recorded.
+	unrecorded bool
 	// bound, when not zero, is the most rows the outbox holds: past it the
 	// oldest goes, counted in dropped and lost to the targets that had
 	// not passed it, as the store does (delivery.Cursor.Dropped).
@@ -232,22 +239,32 @@ func (f *fakeOutbox) ReadOutbox(ctx context.Context, target string, after delive
 }
 
 // AckOutbox implements ports.Outbox.
-func (f *fakeOutbox) AckOutbox(ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result) (int, error) {
+func (f *fakeOutbox) AckOutbox(
+	ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result, report *delivery.AckReport,
+) (ports.AckResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deadline(ctx, "AckOutbox")
 	if f.ackFails != nil {
-		return 0, f.ackFails
+		return ports.AckResult{}, f.ackFails
 	}
 	cursor, ok := f.cursors[target]
 	if !ok {
-		return 0, fmt.Errorf("%w: target %s", domain.ErrEntityNotFound, target)
+		return ports.AckResult{}, fmt.Errorf("%w: target %s", domain.ErrEntityNotFound, target)
 	}
 	if len(results) > delivery.MaxAckResults {
-		return 0, fmt.Errorf("%w: %d results in one acknowledgement", domain.ErrInvalidArgument, len(results))
+		return ports.AckResult{}, fmt.Errorf("%w: %d results in one acknowledgement", domain.ErrInvalidArgument, len(results))
 	}
 	if len(results) > 0 && f.targets[target].Kind != delivery.KindS3 {
-		return 0, fmt.Errorf("%w: results for a target of kind %s", domain.ErrInvalidArgument, f.targets[target].Kind)
+		return ports.AckResult{}, fmt.Errorf("%w: results for a target of kind %s", domain.ErrInvalidArgument, f.targets[target].Kind)
+	}
+	if report != nil {
+		if err := report.Validate(); err != nil {
+			return ports.AckResult{}, err
+		}
+		if f.refuseReports {
+			return ports.AckResult{}, fmt.Errorf("%w: a report this store does not take", domain.ErrInvalidArgument)
+		}
 	}
 	if len(f.items) > 0 {
 		if last := f.items[len(f.items)-1].Seq; upto.After(last) {
@@ -260,8 +277,14 @@ func (f *fakeOutbox) AckOutbox(ctx context.Context, target string, upto delivery
 		auditUpto = 0
 	}
 	f.cursors[target] = cursor.Advanced(upto, auditUpto)
-	f.acks = append(f.acks, ackCall{target: target, upto: upto, audit: auditUpto, results: slices.Clone(results)})
-	return 0, nil
+	call := ackCall{target: target, upto: upto, audit: auditUpto, results: slices.Clone(results)}
+	if report != nil {
+		kept := *report
+		kept.Items = slices.Clone(report.Items)
+		call.report = &kept
+	}
+	f.acks = append(f.acks, call)
+	return ports.AckResult{Recorded: report != nil && !f.unrecorded}, nil
 }
 
 // OutboxCursors implements ports.Outbox.

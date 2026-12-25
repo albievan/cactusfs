@@ -2,6 +2,7 @@ package delivery_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -135,17 +136,75 @@ func TestScopeEntryPathIsTheRuleOfSubBuckets(t *testing.T) {
 	}
 }
 
-// TestValidateStillRefusesSubBucketScope: until entry schema 18 (PLAN BN.2)
-// no target that is kept names a sub-bucket, so the extended Admits decides
-// every list that is kept as it did.
-func TestValidateStillRefusesSubBucketScope(t *testing.T) {
+// TestValidateTakesSubBucketScope: from entry schema 18 (ADR-0056 item 9) a
+// webhook or NATS target may list sub-buckets beside names and patterns; a
+// target of kind s3 may not, for the replicator asks Admits alone; an entry
+// with a slash that names no sub-bucket, one there twice, and a list of
+// more than MaxTargetBucketsBytes are refused.
+func TestValidateTakesSubBucketScope(t *testing.T) {
 	t.Parallel()
-	target := webhook()
-	target.Buckets = []string{"photos/2026"}
-	if err := target.Validate(); !errors.Is(err, domain.ErrInvalidArgument) {
-		t.Fatalf("a target scoped to a sub-bucket was taken: %v", err)
+	deep := "photos/" + strings.Repeat(strings.Repeat("a", 63)+"/", 14) + strings.Repeat("b", 63)
+	many := func(n int, entry func(i int) string) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = entry(i)
+		}
+		return out
 	}
-	if !target.HasSubBucketScope() {
+	long := func(i int) string {
+		return fmt.Sprintf("b%02d/%s", i%100, strings.Repeat("x", 59)+fmt.Sprintf("%04d", i))
+	}
+	tests := []struct {
+		name    string
+		target  delivery.Target
+		buckets []string
+		ok      bool
+	}{
+		{"a webhook of a sub-bucket", webhook(), []string{"photos/2026"}, true},
+		{"a NATS target of a sub-bucket", natsTarget(), []string{"photos/2026/june"}, true},
+		{"names, patterns and sub-buckets", webhook(), []string{"logs", "img-*", "photos/2026", "photos/2025"}, true},
+		{"the bucket and a sub-bucket of it", webhook(), []string{"photos", "photos/2026"}, true},
+		{"the deepest path", webhook(), []string{deep}, true},
+		{"a thousand short sub-buckets", webhook(), many(delivery.MaxTargetBuckets, func(i int) string { return fmt.Sprintf("b/s%d", i) }), true},
+		{"another deployment and a sub-bucket", site(), []string{"photos/2026"}, false},
+		{"another deployment and an entry with a slash that names nothing", site(), []string{"photos/"}, false},
+		{"a pattern in the bucket of a sub-bucket", webhook(), []string{"pho*/2026"}, false},
+		{"a pattern in the path", webhook(), []string{"photos/20*"}, false},
+		{"a trailing slash", webhook(), []string{"photos/2026/"}, false},
+		{"an empty segment", webhook(), []string{"photos//2026"}, false},
+		{"no bucket", webhook(), []string{"/2026"}, false},
+		{"a capital in the path", webhook(), []string{"photos/June"}, false},
+		{"a path too deep", webhook(), []string{deep + "/c"}, false},
+		{"a sub-bucket there twice", webhook(), []string{"photos/2026", "photos/2026"}, false},
+		{"a list of more than 64 KiB", webhook(), many(delivery.MaxTargetBuckets, long), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			target := tt.target
+			target.Buckets = tt.buckets
+			err := target.Validate()
+			if tt.ok && err != nil || !tt.ok && !errors.Is(err, domain.ErrInvalidArgument) {
+				t.Fatalf("Validate = %v, want ok %v", err, tt.ok)
+			}
+			if err != nil && strings.Contains(err.Error(), "2026") {
+				t.Errorf("the refusal repeats the entry: %v", err)
+			}
+		})
+	}
+	if total := len(strings.Join(many(delivery.MaxTargetBuckets, long), "")); total <= delivery.MaxTargetBucketsBytes {
+		t.Fatalf("the long list is %d bytes: no test of the bound", total)
+	}
+	// A thousand names or patterns of the longest are within the bound: no
+	// list that was kept before schema 18 is refused by it.
+	whole := webhook()
+	whole.Buckets = many(delivery.MaxTargetBuckets, func(i int) string { return fmt.Sprintf("%04d", i) + strings.Repeat("a", 59) })
+	if err := whole.Validate(); err != nil {
+		t.Errorf("a thousand names of 63 bytes = %v", err)
+	}
+	scoped := webhook()
+	scoped.Buckets = []string{"photos/2026"}
+	if !scoped.HasSubBucketScope() {
 		t.Error("HasSubBucketScope = false")
 	}
 	if webhook().HasSubBucketScope() || (delivery.Target{}).HasSubBucketScope() {

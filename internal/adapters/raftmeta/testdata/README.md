@@ -161,3 +161,21 @@ sharing limits, and settings an administrator puts, are written as before.
 writer `TestWriteSchema17Golden` (`schema17_golden_gen_test.go`) is kept to show how it
 came to be. The files of schemas 7 to 16 are unchanged
 (`TestTheGoldenFilesOfSchema16AndBeforeAreUnchanged`).
+
+## Frozen: the bytes of entry schema 18
+
+`schema18.golden.txt` is **frozen from PLAN BN.2 on**, the step in which this release
+announced entry schema 18 (`MetadataVersion = 18`, ADR-0056 and ADR-0057, one rise): a
+`target.put` of a webhook whose `buckets` list a sub-bucket (`photos/2026`) beside a
+bucket (`logs`); an `outbox.ack` that carries a delivery `report` (`node`, `mode`, and per
+item `seq`, `attempts`, `class` and `status`, the last two left out when empty), and the
+same acknowledgement made again; what each answered; and the stored target and the one
+audit record of `notification:Delivered` the first acknowledgement appended - its
+details hold the origin of the endpoint and whether a path is set, never the path, the
+subject or a secret; the second appended nothing. A put outside the sub-bucket is given
+no row. A target of whole buckets and an acknowledgement without a report are written as
+before. `TestTheEntriesOfSchema18ArePinned` holds the code to it and
+`TestTheGoldenFileOfSchema18IsFrozen` holds it to its SHA-256 (`844af0b3…4de1`); the
+writer `TestWriteSchema18Golden` (`schema18_golden_gen_test.go`) is kept to show how it
+came to be. The files of schemas 7 to 17 are unchanged
+(`TestTheGoldenFilesOfSchema17AndBeforeAreUnchanged`).

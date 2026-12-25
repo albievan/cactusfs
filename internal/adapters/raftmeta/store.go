@@ -633,7 +633,18 @@ func (s *Store) peek(fn func(tx *bbolt.Tx) error) error {
 // go without (heldTo), or not at all - and then the error wraps
 // domain.ErrUnavailable, as it does when this node knew by itself.
 func (s *Store) propose(ctx context.Context, e entry) (applyResult, error) {
-	var result applyResult
+	result, _, err := s.proposeHeld(ctx, e)
+	return result, err
+}
+
+// proposeHeld is propose, and also returns the entry as it was last sent
+// (heldTo): what a write went without is not in it. It is the zero entry
+// when nothing was sent.
+func (s *Store) proposeHeld(ctx context.Context, e entry) (applyResult, entry, error) {
+	var (
+		result applyResult
+		sent   entry
+	)
 	err := s.use(func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -664,6 +675,7 @@ func (s *Store) propose(ctx context.Context, e entry) (applyResult, error) {
 			if err != nil {
 				return err
 			}
+			sent = held
 			err = s.onLeader(ctx,
 				func() (err error) {
 					result, err = s.apply(ctx, data)
@@ -704,7 +716,7 @@ func (s *Store) propose(ctx context.Context, e entry) (applyResult, error) {
 			limit = version - 1
 		}
 	})
-	return result, err
+	return result, sent, err
 }
 
 // heldTo returns an entry as it can be written while the cluster is at
@@ -715,10 +727,19 @@ func (s *Store) propose(ctx context.Context, e entry) (applyResult, error) {
 // deleted, below schema 5 (ADR-0023) - and nothing else of schema 5. So is
 // the time of a sign-in, below schema 14 (ADR-0047): the session is opened
 // and no time is recorded, as below level 14 - also when the leader refused
-// the entry for its schema after this node had seen level 14.
+// the entry for its schema after this node had seen level 14. And so is the
+// delivery report of an acknowledgement, below schema 18 (ADR-0057).
 // Everything else that needs a newer schema is refused instead. The caller's
 // entry is not changed.
 func heldTo(e entry, level byte) entry {
+	// An acknowledgement is made without its delivery report below level
+	// 18 (ADR-0057): the report is the audit trail's, the cursor is
+	// delivery's, and delivery does not wait for the trail.
+	if level < entrySchema18 && e.AckOutbox != nil && e.AckOutbox.Report != nil {
+		a := *e.AckOutbox
+		a.Report = nil
+		e.AckOutbox = &a
+	}
 	if level < entrySchema14 && e.IAM != nil && !e.IAM.SignedInAt.IsZero() {
 		c := *e.IAM
 		c.SignedInAt = time.Time{}
@@ -790,10 +811,11 @@ func (s *Store) stamp(data []byte) ([]byte, error) {
 		// proposer wrote below the schemas before it stays as it was
 		// written (ADR-0019, ADR-0023). And so for schema 12, once the
 		// cluster takes it (ADR-0039), for 13 (ADR-0046), for 14
-		// (ADR-0047), for 15 (ADR-0049), for 16 (ADR-0051) and for 17
-		// (ADR-0053): nothing these do changes there.
+		// (ADR-0047), for 15 (ADR-0049), for 16 (ADR-0051), for 17
+		// (ADR-0053) and for 18 (ADR-0056, ADR-0057): nothing these do
+		// changes there.
 		if level >= entrySchema11 {
-			version = max(version, min(level, entrySchema17))
+			version = max(version, min(level, entrySchema18))
 		}
 	}
 	return encodeEntry(e, version)

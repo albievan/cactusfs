@@ -382,9 +382,13 @@ func (l *auditLoop) send(ctx context.Context, record audit.Record) bool {
 		}
 		if err == nil {
 			l.run.exportSucceeded(l.export, l.w.clock.Now())
+			l.w.failures.recovered(exportKey(target.Name))
 			return true
 		}
 		failures := l.run.exportFailed(l.export, class)
+		// Its Failed and Stalled at most once every ten minutes: they are
+		// records the export sends (ADR-0057 item 5; delivery_audit.go).
+		l.w.failures.exportFailed(ctx, target, class, deliveryState(failures, class) == ports.DeliveryStalled)
 		wait := delivery.Backoff(failures, l.w.jitter())
 		l.w.logger.WarnContext(ctx, "the export of the audit trail to a target failed; the record is tried again",
 			slog.String("target", target.Name), slog.String("kind", string(target.Kind)), slog.String("class", string(class)),
@@ -455,7 +459,7 @@ func (l *auditLoop) ack(ctx context.Context) bool {
 	}
 	if err == nil {
 		ackCtx, cancel := metaContext(ctx)
-		_, err = l.w.outbox.AckOutbox(ackCtx, l.name, delivery.Seq{}, l.position, nil)
+		_, err = l.w.outbox.AckOutbox(ackCtx, l.name, delivery.Seq{}, l.position, nil, nil)
 		cancel()
 	}
 	switch {

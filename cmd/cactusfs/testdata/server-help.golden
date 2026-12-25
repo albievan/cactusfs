@@ -53,6 +53,8 @@ Usage of cactusfs server:
     	path of the node certificate for mutual TLS between nodes ($CACTUSFS_NODE_TLS_CERT)
   -node-tls-key path
     	path of the node certificate's private key ($CACTUSFS_NODE_TLS_KEY)
+  -notification-audit string
+    	which notifications sent to webhook and NATS targets are written to the audit trail: each, or failures ($CACTUSFS_NOTIFICATION_AUDIT) (default "each")
   -otlp-endpoint URL
     	URL of an OTLP/HTTP trace collector; traces are not exported when empty ($CACTUSFS_OTLP_ENDPOINT)
   -peers id=host:port

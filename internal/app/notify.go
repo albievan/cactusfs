@@ -463,8 +463,10 @@ func classed(err error) error {
 // notSent returns why an item is not to be sent to a target, and the class
 // of that failure, or no reason when it is to be sent. An item that is not
 // the target's as a notification is held (delivery.ClassInternal); one the
-// target may not be told of is passed (delivery.ClassRejected). The reason
-// names neither the key nor the endpoint.
+// target may not be told of - its bucket, or, for a target scoped to
+// sub-buckets, its key is no longer admitted (delivery.Target.AdmitsKey) -
+// is passed (delivery.ClassRejected). The reason names neither the key nor
+// the endpoint.
 func notSent(target delivery.Target, item delivery.Item) (delivery.Class, string) {
 	kind, ok := item.For(target.Name)
 	switch {
@@ -476,6 +478,9 @@ func notSent(target delivery.Target, item delivery.Item) (delivery.Class, string
 		return delivery.ClassRejected, "a kind of change that is not told"
 	case !target.Admits(item.Bucket):
 		return delivery.ClassRejected, "the target no longer admits the bucket"
+	case !target.AdmitsKey(item.Bucket, item.Key):
+		// Scoped to sub-buckets since the row was made (ADR-0056).
+		return delivery.ClassRejected, "the target no longer admits the sub-bucket of the key"
 	}
 	return delivery.ClassNone, ""
 }

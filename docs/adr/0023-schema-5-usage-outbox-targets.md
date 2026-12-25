@@ -1083,7 +1083,7 @@ replication - keeps the rules written above: no redirect, 64 KiB. The two values
 fields of `egress.Policy` whose zero values are those rules (PLAN P.5). Nothing else of
 this ADR changes.
 
-## Amended by ADR-0056 and ADR-0057 (proposed 2026-12-24)
+## Amended by ADR-0056 and ADR-0057 (built 2026-12-24)
 
 Both proposed, released together at entry schema 18 (one rise). ADR-0056 (PLAN Goal BN)
 amends "Targets": `buckets` keeps names and `*` patterns and gains `bucket/sub/path`

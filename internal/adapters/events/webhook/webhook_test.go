@@ -264,14 +264,21 @@ func TestPublishSigned(t *testing.T) {
 
 	raw := json.RawMessage(`{"Records":[{"eventName":"ObjectRemoved:Delete"}]}`)
 	audit := ports.Event{ID: "audit-42", Type: ports.MessageAuditExported, Data: raw}
-	for _, e := range []ports.Event{message(), audit} {
+	// The message of a test of the target (ADR-0056) is sent as the others
+	// are, signed and with the credential.
+	testBody, err := delivery.TestMessage("hook", "0123456789abcdef0123456789abcdef", testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	test := ports.Event{ID: delivery.TestEventID("0123456789abcdef0123456789abcdef"), Type: ports.MessageTargetTest, Data: json.RawMessage(testBody)}
+	for _, e := range []ports.Event{message(), audit, test} {
 		if err := p.Publish(t.Context(), e); err != nil {
 			t.Fatalf("Publish(%s): %v", e.Type, err)
 		}
 	}
 	got := rcv.requests()
-	if len(got) != 2 {
-		t.Fatalf("the receiver got %d requests, want 2", len(got))
+	if len(got) != 3 {
+		t.Fatalf("the receiver got %d requests, want 3", len(got))
 	}
 	wantBody, err := json.Marshal(message().Data)
 	if err != nil {
@@ -283,6 +290,7 @@ func TestPublishSigned(t *testing.T) {
 	}{
 		{id: "000000000000000004d2", kind: ports.MessageNotificationObject, body: wantBody},
 		{id: "audit-42", kind: ports.MessageAuditExported, body: raw},
+		{id: "test-0123456789abcdef0123456789abcdef", kind: ports.MessageTargetTest, body: testBody},
 	} {
 		r := got[i]
 		if r.method != http.MethodPost || r.path != markPath {
@@ -355,6 +363,9 @@ func TestPublishWithoutSecretOrPath(t *testing.T) {
 // failure is a test of a failure: what the receiver does, and what the
 // publisher must say of it.
 type failure struct {
+	// status is the word of the status the failure carries (ADR-0057):
+	// "" for none.
+	status  string
 	name    string
 	handler http.HandlerFunc
 	// timeout is the response timeout of the client; zero for the
@@ -412,7 +423,7 @@ func failures() []failure {
 		401: delivery.ClassAuth, 403: delivery.ClassAuth,
 		408: delivery.ClassServer, 429: delivery.ClassServer, 500: delivery.ClassServer, 502: delivery.ClassServer, 503: delivery.ClassServer,
 	} {
-		tests = append(tests, failure{name: "status " + strconv.Itoa(code), handler: status(code), class: class, is: webhook.ErrStatus})
+		tests = append(tests, failure{name: "status " + strconv.Itoa(code), handler: status(code), class: class, is: webhook.ErrStatus, status: delivery.StatusWord(code / 100)})
 	}
 	// A redirect is refused by the egress client, which never follows one.
 	for _, code := range []int{301, 302, 307, 308} {
@@ -475,6 +486,11 @@ func TestPublishClasses(t *testing.T) {
 			}
 			if err.Error() != "delivery failed: "+string(tt.class) {
 				t.Errorf("the text of the error is %q, want its class alone", err)
+			}
+			// The class of the status is told of it (ADR-0057), and no
+			// status where there was none, a redirect among them.
+			if got := delivery.StatusOf(err); got != tt.status {
+				t.Errorf("status %q, want %q", got, tt.status)
 			}
 			errorLeaks(t, err)
 		})

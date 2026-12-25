@@ -157,6 +157,9 @@ type node struct {
 	// delivering is delivery as node RPC sees it: node RPC serves before
 	// the worker exists, and from other goroutines.
 	delivering atomic.Pointer[app.DeliveryWorker]
+	// testing runs the tests of targets on the node that leads, as node RPC
+	// sees it: set once it is made (ADR-0056).
+	testing atomic.Pointer[app.TargetTestRunner]
 	// tagDefinitions holds the deployment's catalogue of tags (ADR-0018).
 	tagDefinitions *app.TagDefinitionService
 	// updates checks for releases and installs one (ADR-0029).
@@ -564,6 +567,9 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 		Targets: targetStore, Outbox: outbox, Active: n.meta.IsLeader, Clock: n.clock,
 		Logger: logger, AttemptTimeout: deliveryAttemptTimeout(cfg.DeliveryTimeout), Entropy: rand.Reader,
 		OnAttempt: n.telemetry.ObserveDeliveryAttempt, Auditor: n.auditor, Resyncs: n.resync,
+		// What it delivers is written to the audit trail from the report
+		// of each acknowledgement, which names this node (ADR-0057).
+		NodeID: n.id, NotificationAudit: cfg.NotificationAudit,
 		AttemptTimeouts: map[delivery.ConsumerKind]func(delivery.Item) time.Duration{
 			delivery.ConsumerReplication: replicationTimeout,
 			// A copy of a large object takes as long as its size does.
@@ -591,9 +597,17 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	// How delivery stands is the leader's to say: the status of a target
 	// and that of a bucket's replication both ask it.
 	deliveryStatus := n.telemetry.InstrumentDeliveryStatus(leaderDelivery{node: n})
+	// The tests of targets (ADR-0056) run where delivery does: on the node
+	// that leads, through a publisher made for each test by the same
+	// factory; any other node asks the leader.
+	n.testing.Store(app.NewTargetTestRunner(app.TargetTestRunnerConfig{
+		Targets: targetStore, Publishers: n.publishers, Active: n.meta.IsLeader, Clock: n.clock, Entropy: rand.Reader,
+		Logger: logger, OnTest: n.telemetry.ObserveTargetTest,
+	}))
 	n.targets = app.NewTargetService(app.TargetServiceConfig{
 		Store: targetStore, Authz: n.authorizer, Auditor: n.auditor, KMS: kms,
 		Clock: n.clock, Entropy: rand.Reader, Delivery: deliveryStatus,
+		SubBuckets: subBucketStore, Tester: n.telemetry.InstrumentTargetTester(leaderTester{node: n}),
 	})
 	n.notifications = app.NewNotificationService(app.NotificationServiceConfig{
 		Buckets: meta, Targets: targetStore, Authz: n.authorizer, Auditor: n.auditor,

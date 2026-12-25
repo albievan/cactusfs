@@ -839,7 +839,8 @@ func (p *sitePair) move(names, keys []string) {
 		// What an acknowledgement moves is counted in the model: the state
 		// machine is held to it, version for version, right after.
 		before := p.statusesOfModel("src", "old", "plain", "dst")
-		unrelated, modelErr := p.model.AckOutbox(ctx, target, uptoModel, cmd.AuditUpto, results)
+		acked, modelErr := p.model.AckOutbox(ctx, target, uptoModel, cmd.AuditUpto, results, nil)
+		unrelated := acked.Unrelated
 		r := p.apply(entrySchema5, entry{Type: cmdAckOutbox, AckOutbox: cmd})
 		if p.agreed("outbox.ack", r, modelErr) {
 			if r.unrelated != unrelated {

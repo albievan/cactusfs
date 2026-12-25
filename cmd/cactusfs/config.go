@@ -66,6 +66,7 @@ const (
 	envTrustedProxies  = "CACTUSFS_TRUSTED_PROXIES"
 	envClientIPHeader  = "CACTUSFS_CLIENT_IP_HEADER"
 	envDeliveryTimeout = "CACTUSFS_DELIVERY_TIMEOUT"
+	envNotifyAudit     = "CACTUSFS_NOTIFICATION_AUDIT"
 	envReplWorkers     = "CACTUSFS_REPLICATION_WORKERS"
 	envReplRate        = "CACTUSFS_REPLICATION_RATE_MIB"
 	envPreviewMaxSize  = "CACTUSFS_PREVIEW_MAX_SIZE"
@@ -274,6 +275,10 @@ type serverConfig struct {
 	// DeliveryTimeout is how long a target has to answer one request of a
 	// delivery, once it is sent (ADR-0023).
 	DeliveryTimeout time.Duration
+	// NotificationAudit is which notifications sent are written to the
+	// audit trail (ADR-0057): delivery.ReportEach, every one, or
+	// delivery.ReportFailures, only those not delivered.
+	NotificationAudit string
 	// ReplicationWorkers is how many versions are replicated at once, and
 	// ReplicationRateMiB bounds the bytes replication sends, in MiB per
 	// second; zero is no limit (ADR-0026).
@@ -581,6 +586,9 @@ func (c *serverConfig) validateDelivery() error {
 	if c.DeliveryTimeout < minDeliveryTimeout || c.DeliveryTimeout > maxDeliveryTimeout {
 		return fmt.Errorf("delivery-timeout %s: must be between %s and %s",
 			durationText(c.DeliveryTimeout), durationText(minDeliveryTimeout), durationText(maxDeliveryTimeout))
+	}
+	if c.NotificationAudit != delivery.ReportEach && c.NotificationAudit != delivery.ReportFailures {
+		return fmt.Errorf("notification-audit %q: must be %s or %s", c.NotificationAudit, delivery.ReportEach, delivery.ReportFailures)
 	}
 	if c.BackgroundWorkers != 0 && (c.BackgroundWorkers < app.MinBackgroundWorkers || c.BackgroundWorkers > app.MaxBackgroundWorkers) {
 		return fmt.Errorf("background-workers %d: must be 0 or between %d and %d",

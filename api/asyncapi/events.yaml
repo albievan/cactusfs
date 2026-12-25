@@ -34,6 +34,10 @@
 # 1 000 000 changes waiting for targets, of which the oldest is then dropped.
 # Neither message is delivered inside the process, and neither carries the
 # envelope: receivers written for S3 read the first as it is.
+#
+# A third message, cactusfs.target.test.v1, is sent to a target only when an
+# administrator tests it (ADR-0056): once, from the node that leads, never
+# through the outbox and never sent again. It too has no envelope.
 asyncapi: 3.0.0
 info:
   title: CactusFS events
@@ -163,6 +167,15 @@ channels:
     messages:
       event:
         $ref: '#/components/messages/AuditExported'
+  targetTest:
+    address: cactusfs.target.test.v1
+    description: >-
+      A test of a target an administrator asked for (POST /targets/{name}/test, ADR-0056). External only;
+      sent once, by the node that leads, on the endpoint and the subject the target was defined with, and
+      signed as every message to a webhook is. It tells of no bucket and no object.
+    messages:
+      event:
+        $ref: '#/components/messages/TargetTest'
 
 operations:
   publishBucketCreated:
@@ -253,6 +266,10 @@ operations:
     action: send
     channel:
       $ref: '#/channels/auditExported'
+  deliverTargetTest:
+    action: send
+    channel:
+      $ref: '#/channels/targetTest'
 
 components:
   messages:
@@ -518,6 +535,14 @@ components:
         $ref: '#/components/schemas/DeliveryHeaders'
       payload:
         $ref: '#/components/schemas/AuditExport'
+    TargetTest:
+      name: cactusfs.target.test.v1
+      title: A test of a target, in the shape of S3's s3:TestEvent
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/DeliveryHeaders'
+      payload:
+        $ref: '#/components/schemas/TargetTestEvent'
 
   schemas:
     Envelope:
@@ -684,8 +709,8 @@ components:
             matters, read the sequencer or the sequence from the body.
         X-Cactusfs-Event-Type:
           type: string
-          enum: [cactusfs.notification.object.v1, cactusfs.audit.exported.v1]
-          description: Which of the two messages the body is. Not signed; the two bodies cannot be taken for each other.
+          enum: [cactusfs.notification.object.v1, cactusfs.audit.exported.v1, cactusfs.target.test.v1]
+          description: Which of the messages the body is. Not signed; the bodies cannot be taken for each other.
         X-Cactusfs-Timestamp:
           type: string
           pattern: '^[0-9]{1,12}$'
@@ -785,6 +810,30 @@ components:
                     Orders the changes of a deployment: of two records the one with the greater sequencer -
                     compared as text - was made later. Records reach a target in ascending order of it,
                     except where one is sent again.
+    TargetTestEvent:
+      type: object
+      required: [Service, Event, Time, Target, TestId]
+      additionalProperties: false
+      description: >-
+        The message of a test, in the shape of the s3:TestEvent S3 sends when notifications are configured:
+        a receiver written for S3 recognises it by Event and passes it by. X-Cactusfs-Event-Id is "test-"
+        and TestId.
+      properties:
+        Service:
+          const: CactusFS
+        Event:
+          const: s3:TestEvent
+        Time:
+          type: string
+          format: date-time
+          description: When the test was made, on the node that leads.
+        Target:
+          type: string
+          description: The name of the target tested.
+        TestId:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+          description: Random, made for the test, and in the answer to whoever asked for it.
     AuditExport:
       type: object
       required: [stream, sequence, time, actor, action, outcome, hash]

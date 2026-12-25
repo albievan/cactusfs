@@ -499,13 +499,17 @@ func TestStoreSchema17Contract(t *testing.T) {
 
 // TestEveryNodeOfAClusterHonoursTheContractOfSchema17: what schema 17
 // added, asked of a node that neither leads nor votes, in a cluster whose
-// members have all said that they apply it.
+// members have all said that they apply it - and nothing newer: they run the
+// release of schema 17.
 func TestEveryNodeOfAClusterHonoursTheContractOfSchema17(t *testing.T) {
 	t.Parallel()
 	porttest.Schema17Contract(t, func(t *testing.T) (porttest.Schema17, *porttest.Clock) {
 		c := newTestCluster(t)
 		clock := porttest.NewClock(schema16At)
 		c.clock = clock
+		for _, id := range []string{"m1", "m2", "m3", "s4"} {
+			c.schema17[id] = true
+		}
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 		c.register("m1", "m2", "m3", "s4")
 		eventually(t, "the node to see every member's version", func() bool {
@@ -646,7 +650,7 @@ func TestRollingUpgradeToSchema17(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema16[id] = false
+		c.schema16[id], c.schema17[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -701,12 +705,16 @@ func TestRollingUpgradeToSchema17(t *testing.T) {
 // TestAMemberThatHasNotRegisteredDoesNotTakeSchema17Back: once the state is
 // of schema 17, a member that has not registered runs this release or a
 // newer one (the release of schema 16 cannot open the state), and the
-// cluster goes on writing schema 17.
+// cluster goes on writing schema 17. Every member runs the release of schema
+// 17; for schema 18 see TestAMemberThatHasNotRegisteredDoesNotTakeSchema18Back.
 func TestAMemberThatHasNotRegisteredDoesNotTakeSchema17Back(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema17[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")

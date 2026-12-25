@@ -810,6 +810,15 @@ func TestNotifierDelivers(t *testing.T) {
 	if len(events) != 4 || len(asked) != 4 || asked[0] != "hook" {
 		t.Fatalf("published %d, asked %v", len(events), asked)
 	}
+	// A target scoped to the sub-bucket the key is under is told of it
+	// (ADR-0056).
+	scoped := delivery.Target{Name: "hook", Kind: delivery.KindWebhook, Buckets: []string{"logs", "photos/2026"}}
+	if status, err := notifier.Deliver(ctx, scoped, notifyItem(t, delivery.EventPut)); err != nil || status != "" {
+		t.Fatalf("Deliver to a target scoped to the key's sub-bucket = %q, %v", status, err)
+	}
+	if n := len(publisher.published()); n != 5 {
+		t.Fatalf("published %d after the scoped target, want 5", n)
+	}
 	for i, event := range []delivery.Event{delivery.EventPut, delivery.EventComplete, delivery.EventMarker, delivery.EventDelete} {
 		item := notifyItem(t, event)
 		e := events[i]
@@ -892,6 +901,14 @@ func TestNotifierFailures(t *testing.T) {
 		},
 		"a target that no longer admits the bucket": {
 			target: delivery.Target{Name: "hook", Kind: delivery.KindWebhook, Buckets: []string{"logs-*"}},
+			item:   func() delivery.Item { return notifyItem(t, delivery.EventPut) }, want: delivery.ClassRejected,
+		},
+		"a target scoped since to another sub-bucket of the bucket": {
+			target: delivery.Target{Name: "hook", Kind: delivery.KindWebhook, Buckets: []string{"photos/2025"}},
+			item:   func() delivery.Item { return notifyItem(t, delivery.EventPut) }, want: delivery.ClassRejected,
+		},
+		"a target scoped to a sub-bucket whose name the key only begins with": {
+			target: delivery.Target{Name: "hook", Kind: delivery.KindWebhook, Buckets: []string{"photos/202"}},
 			item:   func() delivery.Item { return notifyItem(t, delivery.EventPut) }, want: delivery.ClassRejected,
 		},
 		"another deployment": {

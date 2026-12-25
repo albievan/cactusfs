@@ -71,6 +71,13 @@ func newDeliveryAttempts() *prometheus.CounterVec {
 	}, []string{"kind", "result"})
 }
 
+func newTargetTests() *prometheus.CounterVec {
+	return prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cactusfs_target_tests_total",
+		Help: "Tests of targets this node made, while it led the metadata group, by kind of target, result (ok or failed) and the class of the failure (none for ok).",
+	}, []string{"kind", "result", "class"})
+}
+
 func newEgressRefusals() *prometheus.CounterVec {
 	refusals := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "cactusfs_egress_refusals_total",
@@ -93,6 +100,42 @@ func (t *Telemetry) ObserveDeliveryAttempt(kind delivery.Kind, class delivery.Cl
 		result = word(string(class), deliveryClasses())
 	}
 	t.deliveryAttempts.WithLabelValues(word(string(kind), deliveryKinds()), result).Inc()
+}
+
+// ObserveTargetTest counts a test of a target this node made (ADR-0056), by
+// the kind of the target, the result and the class of the failure - "none"
+// for a test that passed. No label names the target or its endpoint: a word
+// that is not one of the kinds or classes is "other".
+func (t *Telemetry) ObserveTargetTest(kind delivery.Kind, result delivery.TestResult, class delivery.Class) {
+	shownResult, shownClass := string(delivery.TestFailed), word(string(class), deliveryClasses())
+	if result == delivery.TestOK {
+		shownResult, shownClass = string(delivery.TestOK), "none"
+	}
+	t.targetTests.WithLabelValues(word(string(kind), deliveryKinds()), shownResult, shownClass).Inc()
+}
+
+// InstrumentTargetTester decorates the tester of targets of a node - its own
+// on the leader, the leader over node RPC elsewhere - as the port
+// "target_tester": a span and the counts of the calls of every port.
+func (t *Telemetry) InstrumentTargetTester(next ports.TargetTester) ports.TargetTester {
+	return &targetTester{t: t, next: next}
+}
+
+type targetTester struct {
+	t    *Telemetry
+	next ports.TargetTester
+}
+
+const portTargetTester = "target_tester"
+
+func (*targetTester) instrumented() {}
+
+// TestTarget implements ports.TargetTester.
+func (d *targetTester) TestTarget(ctx context.Context, target, caller string) (ports.TargetTest, error) {
+	ctx, done := d.t.call(ctx, portTargetTester, "TestTarget")
+	result, err := d.next.TestTarget(ctx, target, caller)
+	done(err)
+	return result, err
 }
 
 // DeliveryState is how delivery stands, as its gauges show it: counts, with
@@ -245,11 +288,13 @@ func (o *outbox) ReadOutbox(ctx context.Context, target string, after delivery.S
 }
 
 // AckOutbox implements ports.Outbox.
-func (o *outbox) AckOutbox(ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result) (int, error) {
+func (o *outbox) AckOutbox(
+	ctx context.Context, target string, upto delivery.Seq, auditUpto uint64, results []delivery.Result, report *delivery.AckReport,
+) (ports.AckResult, error) {
 	ctx, done := o.t.call(ctx, portOutbox, "AckOutbox")
-	unrelated, err := o.next.AckOutbox(ctx, target, upto, auditUpto, results)
+	result, err := o.next.AckOutbox(ctx, target, upto, auditUpto, results, report)
 	done(err)
-	return unrelated, err
+	return result, err
 }
 
 // OutboxCursors implements ports.Outbox.

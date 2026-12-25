@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -49,6 +50,11 @@ type TargetService struct {
 	clock   ports.Clock
 	// delivery asks the node that leads how delivery to a target stands.
 	delivery ports.DeliveryStatusReader
+	// subBuckets tells whether a sub-bucket a target is newly scoped to is
+	// there.
+	subBuckets ports.SubBucketGetter
+	// tester runs a test of a target on the node that leads.
+	tester ports.TargetTester
 	// names orders the changes of one target made through this service.
 	names nameLocks
 
@@ -70,13 +76,20 @@ type TargetServiceConfig struct {
 	// to a target stands. Nil is a node that cannot ask: Status answers
 	// unavailable.
 	Delivery ports.DeliveryStatusReader
+	// SubBuckets tells whether a sub-bucket is there: an entry of a
+	// target's buckets that names one must, when it is new (ADR-0056). Nil
+	// refuses such an entry as unavailable.
+	SubBuckets ports.SubBucketGetter
+	// Tester runs the test of a target on the node that leads the metadata
+	// group (ADR-0056). Nil answers a test unavailable.
+	Tester ports.TargetTester
 }
 
 // NewTargetService returns a TargetService.
 func NewTargetService(cfg TargetServiceConfig) *TargetService {
 	return &TargetService{
 		store: cfg.Store, authz: cfg.Authz, auditor: cfg.Auditor, kms: cfg.KMS, clock: cfg.Clock, entropy: cfg.Entropy,
-		delivery: cfg.Delivery,
+		delivery: cfg.Delivery, subBuckets: cfg.SubBuckets, tester: cfg.Tester,
 	}
 }
 
@@ -125,6 +138,86 @@ func (s *TargetService) Status(ctx context.Context, p iam.Principal, name string
 	// The node that leads knows no such target: it was deleted a moment
 	// ago, after this node read it.
 	return ports.TargetStatus{}, fmt.Errorf("targets.Status: %w: target %s", domain.ErrEntityNotFound, name)
+}
+
+// Test sends a test message to a target that is defined, from the node that
+// leads the metadata group (ADR-0056), and says what came of it: whether the
+// target took it and, when it did not, the class of the failure - never the
+// endpoint or the words of an error, which stay in the leader's log.
+//
+// The caller is authorized (admin:TestTarget on the target) before the
+// target is looked for, so whoever may not test learns nothing of what is
+// defined. Every test that ran is written to the audit trail with the
+// origin of the endpoint and whether a path is set (delivery.EndpointDetails),
+// the result and the class.
+//
+// The error wraps domain.ErrEntityNotFound when there is no such target,
+// domain.ErrInvalidArgument for a target of kind s3, which is not tested,
+// domain.ErrTooManyRequests (a *ports.ThrottledError) past the leader's
+// bounds, and domain.ErrUnavailable when there is no leader to ask, it is of
+// a release that cannot test, or it did not answer in time.
+func (s *TargetService) Test(ctx context.Context, p iam.Principal, name string) (ports.TargetTest, error) {
+	record, err := s.allow(ctx, p, iam.ActionTestTarget, "target/"+name)
+	if err != nil {
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w", err)
+	}
+	t, err := s.store.GetTarget(ctx, name)
+	if err != nil {
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w", err)
+	}
+	if !t.Kind.Serves(delivery.ConsumerNotification) {
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w: only a webhook or a NATS target is tested", domain.ErrInvalidArgument)
+	}
+	if s.tester == nil {
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w: this node cannot ask for a test", domain.ErrUnavailable)
+	}
+	if s.auditor == nil {
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w: no audit trail to record the test in", domain.ErrUnavailable)
+	}
+	askCtx, cancel := context.WithTimeout(ctx, TargetTestTimeout+TargetStatusTimeout)
+	defer cancel()
+	result, err := s.tester.TestTarget(askCtx, name, actorOf(p))
+	switch {
+	case errors.Is(err, domain.ErrNotSupported):
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w: the node that leads is of an older release, which cannot test a target", domain.ErrUnavailable)
+	case err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w: the node that leads did not answer in time: %w", domain.ErrUnavailable, err)
+	case err != nil:
+		return ports.TargetTest{}, fmt.Errorf("targets.Test: %w", err)
+	}
+	result = shownTest(result)
+	details := delivery.EndpointDetails(t)
+	details["change"] = "test"
+	details["result"] = string(result.Result)
+	if result.Class != delivery.ClassNone {
+		details["class"] = string(result.Class)
+	}
+	if result.TestID != "" {
+		details["test_id"] = result.TestID
+	}
+	record.Details = boundAll(details)
+	s.auditor.Succeeded(ctx, record)
+	return result, nil
+}
+
+// shownTest returns what came of a test with what stands where a word
+// belongs shown only if it is one: an outcome that is neither ok nor failed
+// is failed, a class that is no class is internal, and an ID that is no
+// test's is none.
+func shownTest(result ports.TargetTest) ports.TargetTest {
+	if result.Result != delivery.TestOK {
+		result.Result = delivery.TestFailed
+		if result.Class = delivery.ShownClass(string(result.Class)); result.Class == delivery.ClassNone {
+			result.Class = delivery.ClassInternal
+		}
+	} else {
+		result.Class = delivery.ClassNone
+	}
+	if !delivery.ValidTestID(result.TestID) {
+		result.TestID = ""
+	}
+	result.Took = max(result.Took, 0)
+	return result
 }
 
 // shownStatus returns a status with what stands where a word belongs shown
@@ -405,6 +498,13 @@ func (s *TargetService) put(ctx context.Context, p iam.Principal, in TargetInput
 	if err := draft.Validate(); err != nil {
 		return TargetPutResult{}, err
 	}
+	var kept []string
+	if exists {
+		kept = existing.Buckets
+	}
+	if err := s.subBucketsThere(ctx, t.Buckets, kept); err != nil {
+		return TargetPutResult{}, err
+	}
 
 	// Then what is to be sealed is sealed.
 	if path != "" {
@@ -446,6 +546,35 @@ func (s *TargetService) put(ctx context.Context, p iam.Principal, in TargetInput
 	// reading that failed now would lose the signing key, which cannot be
 	// had again. The count of references is the one that was read.
 	return TargetPutResult{Target: shownOf(t), SigningKey: signingKey}, nil
+}
+
+// subBucketsThere reports, with an error that wraps
+// domain.ErrInvalidArgument and names the entry by its place in the list, an
+// entry of buckets that names a sub-bucket that is not there. An entry the
+// target already has is not judged again: from its put on it is a prefix,
+// which stays when its sub-bucket is removed (ADR-0056, items 12 and 13).
+// Only entries that are valid are judged: Validate came first.
+func (s *TargetService) subBucketsThere(ctx context.Context, buckets, kept []string) error {
+	for i, entry := range buckets {
+		e, err := delivery.ParseScopeEntry(entry)
+		if err != nil {
+			return fmt.Errorf("bucket %d of the list: %w", i, err)
+		}
+		if !e.Sub || slices.Contains(kept, entry) {
+			continue
+		}
+		if s.subBuckets == nil {
+			return fmt.Errorf("%w: this node cannot tell whether a sub-bucket is there", domain.ErrUnavailable)
+		}
+		_, err = s.subBuckets.GetSubBucket(ctx, e.Bucket, e.Path)
+		switch {
+		case errors.Is(err, domain.ErrSubBucketNotFound), errors.Is(err, domain.ErrBucketNotFound):
+			return fmt.Errorf("%w: bucket %d of the list names a sub-bucket that is not there", domain.ErrInvalidArgument, i)
+		case err != nil:
+			return err
+		}
+	}
+	return nil
 }
 
 // nameLocks orders the changes of one name: a holder of a name's lock reads

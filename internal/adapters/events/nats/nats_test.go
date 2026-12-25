@@ -140,6 +140,20 @@ func TestPublishSendsTheMessage(t *testing.T) {
 			t.Errorf("%d publish options, want WithMsgID alone", len(s.opts[i]))
 		}
 	}
+	// The message of a test of the target (ADR-0056) goes on the same
+	// subject, with its own ID and type.
+	testID := "0123456789abcdef0123456789abcdef"
+	body, err := delivery.TestMessage("bus", testID, time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Publish(context.Background(), ports.Event{ID: delivery.TestEventID(testID), Type: ports.MessageTargetTest, Data: json.RawMessage(body)}); err != nil {
+		t.Fatalf("Publish of a test = %v", err)
+	}
+	if msg := s.msgs[2]; msg.Subject != "cactusfs.notifications" || msg.Header.Get(jetstream.MsgIDHeader) != "test-"+testID ||
+		msg.Header.Get("Cactusfs-Event-Type") != ports.MessageTargetTest || string(msg.Data) != string(body) {
+		t.Errorf("the test is published as %+v", msg)
+	}
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}

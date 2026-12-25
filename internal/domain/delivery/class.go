@@ -163,12 +163,20 @@ func StatusWord(hundreds int) string {
 }
 
 // StatusOf returns the word for the HTTP status a failure carries
-// (Error.Status): "" for no error, for an error that is no Error, and for an
-// Error without a status that can be told.
+// (Error.Status): of the first Error in its chain that has one that can be
+// told - a failure classed again on its way up keeps the status of the one
+// it wraps - and "" for no error, an error that is no Error, and Errors
+// without a status that can be told.
 func StatusOf(err error) string {
-	var failure *Error
-	if errors.As(err, &failure) {
-		return StatusWord(failure.Status)
+	for err != nil {
+		var failure *Error
+		if !errors.As(err, &failure) {
+			return ""
+		}
+		if word := StatusWord(failure.Status); word != "" {
+			return word
+		}
+		err = failure.Cause
 	}
 	return ""
 }

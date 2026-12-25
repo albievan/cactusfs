@@ -438,7 +438,7 @@ Defaults are applied until answered.
 Ruled on 2026-10-12 and now in the text above: a webhook's 401 and 403 are the class
 `auth`, tried again with the target stalled, and not `rejected`.
 
-## Amended by ADR-0056 and ADR-0057 (proposed 2026-12-24)
+## Amended by ADR-0056 and ADR-0057 (built 2026-12-24)
 
 Both proposed, released together at entry schema 18. ADR-0056 (PLAN Goal BN) adds the test
 of a defined webhook or NATS target (`POST /targets/{name}/test`, `admin:TestTarget`, run

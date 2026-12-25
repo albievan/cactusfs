@@ -103,6 +103,10 @@ function newestHref(before?: number): string {
 }
 
 interface AuditScreenProps {
+  /** Only the records of this action: whole, or a beginning that ends in `*`; "" for every action. */
+  action?: string;
+  /** Only the records of this resource, whole; "" for every resource. */
+  resource?: string;
   /** Oldest first: show the records whose sequence number is greater than this. */
   after: number;
   /** Newest first: show the records below this number; undefined for the newest. */
@@ -117,7 +121,10 @@ interface AuditScreenProps {
  * written as it is. Oldest first on asking (`?order=asc`), forward from a
  * number - and always on a node of a release that cannot read newest first.
  */
-export function AuditScreen({ after, before, ascending = false }: AuditScreenProps) {
+export function AuditScreen({ action = '', resource = '', after, before, ascending = false }: AuditScreenProps) {
+  if (action !== '' || resource !== '') {
+    return <Filtered key={`${action} ${resource} ${String(before)}`} action={action} resource={resource} before={before} />;
+  }
   if (ascending || after > 0) {
     return <OldestFirst after={after} />;
   }
@@ -237,6 +244,7 @@ function NewestFirst({ before }: { before?: number }) {
   return (
     <>
       <h1>Audit log</h1>
+      <FilterForm action="" resource="" />
       <ProblemNotice error={page.error} />
 
       <section className="card card-body panel" aria-labelledby="audit-records">
@@ -513,6 +521,209 @@ function OldestFirst({ after, olderNode = false }: { after: number; olderNode?: 
   );
 }
 
+/** The choices of the filter of actions: their words, and what is asked; "typed" asks what is typed. */
+export const ACTION_CHOICES: { value: string; label: string }[] = [
+  { value: '', label: 'All' },
+  { value: 'notification:*', label: 'Notifications sent' },
+  { value: 'auth:SignIn', label: 'Sign-ins' },
+  { value: 'admin:*', label: 'Changes' },
+  { value: 'typed', label: 'An action typed' },
+];
+
+/** The place of the records of an action and a resource, newest first; `before` for those below a number. */
+export function filteredHref(action: string, resource: string, before?: number): string {
+  const query: Record<string, string> = {};
+  if (action !== '') {
+    query.action = action;
+  }
+  if (resource !== '') {
+    query.resource = resource;
+  }
+  if (before !== undefined) {
+    query.before = String(before);
+  }
+  return Object.keys(query).length === 0 ? newestHref() : routeHref(['audit'], query);
+}
+
+/**
+ * The filter of the trail (ADR-0057 item 7): an action - all, the
+ * notifications sent, the sign-ins, the changes, or one typed, whole or a
+ * beginning that ends in `*` - and a resource, whole. What is asked is in
+ * the address, so a filtered reading can be shared and gone back to. What a
+ * filter may hold is the API's to say.
+ */
+function FilterForm({ action, resource }: { action: string; resource: string }) {
+  const known = ACTION_CHOICES.some((one) => one.value === action && one.value !== 'typed');
+  const [choice, setChoice] = useState(known ? action : 'typed');
+  const [typed, setTyped] = useState(known ? '' : action);
+  const [place, setPlace] = useState(resource);
+  const asked = choice === 'typed' ? typed.trim() : choice;
+  return (
+    <form
+      className="card card-body panel form-grid"
+      aria-label="Filter the records"
+      onSubmit={(event) => {
+        event.preventDefault();
+        navigate(filteredHref(asked, place.trim()));
+      }}
+    >
+      <label className="field">
+        <span>Action</span>
+        <select
+          className="form-select"
+          name="action"
+          value={choice}
+          onChange={(event) => {
+            setChoice(event.target.value);
+          }}
+        >
+          {ACTION_CHOICES.map((one) => (
+            <option key={one.value} value={one.value}>
+              {one.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {choice === 'typed' ? (
+        <label className="field">
+          <span>Action typed</span>
+          <input
+            className="form-control"
+            name="action_typed"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="notification:Delivered, or admin:*"
+            value={typed}
+            onChange={(event) => {
+              setTyped(event.target.value);
+            }}
+          />
+        </label>
+      ) : null}
+      <label className="field field-full">
+        <span>Resource</span>
+        <input
+          className="form-control"
+          name="resource"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder="arn:cactusfs:admin:::target/hook - whole; empty for every resource"
+          value={place}
+          onChange={(event) => {
+            setPlace(event.target.value);
+          }}
+        />
+      </label>
+      <div className="form-actions d-flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-primary" title="Show the records of this action and resource, newest first">
+          <i className="bi bi-funnel" aria-hidden="true" /> <span className="btn-text">Filter</span>
+        </button>
+        {action === '' && resource === '' ? null : (
+          <a className="btn btn-outline-secondary" href={newestHref()} title="Show every record, newest first">
+            <i className="bi bi-x-lg" aria-hidden="true" /> <span className="btn-text">Clear the filter</span>
+          </a>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function fetchFiltered(action: string, resource: string, before: number | undefined, signal: AbortSignal): Promise<AuditPage> {
+  return unwrap(
+    api.GET('/audit', {
+      params: {
+        query: {
+          order: 'desc',
+          limit: PAGE_SIZE,
+          before,
+          ...(action === '' ? {} : { action: [action] }),
+          ...(resource === '' ? {} : { resource }),
+        },
+      },
+      signal,
+    }),
+  );
+}
+
+/**
+ * The records of an action and a resource, newest first, a page below a
+ * number at a time. A filtered reading reads at most 10 000 records a page
+ * (ADR-0057 item 7): when it stopped short, where it stopped is said, and
+ * reading on from there is asked for, not done unasked. A node of an older
+ * release that does not filter says so, and its records are not shown as
+ * though they were filtered.
+ */
+function Filtered({ action, resource, before }: { action: string; resource: string; before?: number }) {
+  const load = useCallback((signal: AbortSignal) => fetchFiltered(action, resource, before, signal), [action, resource, before]);
+  const page = useLoad(load);
+  const data = page.data;
+  const filters = data?.filter !== undefined;
+  const records = data?.records ?? [];
+  const nextBefore = data?.next_before;
+  // Where a reading that stopped short stopped: what is older is read on from there, when asked.
+  const scannedTo = filters && nextBefore === undefined ? data?.scanned_to : undefined;
+  const what = [action === '' ? '' : `action ${action}`, resource === '' ? '' : `resource ${resource}`]
+    .filter((one) => one !== '')
+    .join(', ');
+  return (
+    <>
+      <h1>Audit log</h1>
+      <FilterForm action={action} resource={resource} />
+      <ProblemNotice error={page.error} />
+      <section className="card card-body panel" aria-labelledby="audit-records">
+        <h2 id="audit-records">
+          Records of {what}
+          {before === undefined ? '' : `, before number ${String(before)}`}
+        </h2>
+        <div className="d-flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            disabled={before === undefined}
+            onClick={() => {
+              navigate(filteredHref(action, resource));
+            }}
+            title="Go to the newest records of this filter"
+          >
+            <i className="bi bi-chevron-double-left" aria-hidden="true" /> <span className="btn-text">Newest</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            disabled={nextBefore === undefined}
+            onClick={() => {
+              if (nextBefore !== undefined) {
+                navigate(filteredHref(action, resource, nextBefore));
+              }
+            }}
+            title="Go to older records of this filter"
+          >
+            <span className="btn-text">Older</span> <i className="bi bi-chevron-right" aria-hidden="true" />
+          </button>
+          <button type="button" className="btn btn-outline-secondary" onClick={page.reload} title="Load this again">
+            <i className="bi bi-arrow-clockwise" aria-hidden="true" /> <span className="btn-text">Refresh</span>
+          </button>
+        </div>
+        {page.loading ? <Loading /> : null}
+        {data !== undefined && !filters ? (
+          <p className="form-hint">
+            The node that answered cannot filter the trail (an older release): nothing is shown as though it were filtered.
+            Try again in a moment, or <a href={newestHref()}>read every record</a>.
+          </p>
+        ) : null}
+        {filters && records.length === 0 ? <p>No record of this filter is here.</p> : null}
+        {filters && records.length > 0 ? <RecordTable records={records} /> : null}
+        {scannedTo !== undefined && scannedTo > 1 ? (
+          <p className="form-hint" role="status">
+            Scanned to record {scannedTo.toLocaleString('en')}: a reading looks at 10,000 records at most.{' '}
+            <a href={filteredHref(action, resource, scannedTo)}>Go on searching older records</a>
+          </p>
+        ) : null}
+      </section>
+    </>
+  );
+}
+
 function RecordTable({ records, marked }: { records: AuditRecord[]; marked?: ReadonlySet<number> }) {
   return (
     <table className="table table-hover align-middle grid">
@@ -546,6 +757,40 @@ function RecordTable({ records, marked }: { records: AuditRecord[]; marked?: Rea
   );
 }
 
+/** The order the details of a record of a notification or a test of a target are read in (ADR-0057): what, where, then how it went. */
+const NOTIFICATION_ORDER = [
+  'target',
+  'kind',
+  'endpoint',
+  'endpoint_path_set',
+  'bucket',
+  'key',
+  'version',
+  'event',
+  'event_id',
+  'change',
+  'result',
+  'attempts',
+  'class',
+  'status',
+  'test_id',
+  'suppressed',
+  'node',
+];
+
+/** The details of a record: those of a notification or a target's test in a readable order, the others as they came. */
+export function orderedDetails(record: AuditRecord): [string, string][] {
+  const details = Object.entries(record.details ?? {});
+  if (!record.action.startsWith('notification:') && record.action !== 'admin:TestTarget') {
+    return details;
+  }
+  const rank = (name: string) => {
+    const at = NOTIFICATION_ORDER.indexOf(name);
+    return at === -1 ? NOTIFICATION_ORDER.length : at;
+  };
+  return [...details].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
 function RecordDetails({ record }: { record: AuditRecord }) {
   return (
     <details>
@@ -573,7 +818,7 @@ function RecordDetails({ record }: { record: AuditRecord }) {
             </dd>
           </>
         )}
-        {Object.entries(record.details ?? {}).map(([name, value]) => (
+        {orderedDetails(record).map(([name, value]) => (
           <div key={name} className="facts-pair">
             <dt>{name}</dt>
             <dd>{value}</dd>

@@ -444,6 +444,7 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"putTarget":            {path: "/targets/hook", body: map[string]any{"kind": "webhook", "endpoint": "https://hook.example", "buckets": []string{"*"}}},
 		"deleteTarget":         {path: "/targets/hook"},
 		"getTargetStatus":      {path: "/targets/hook/status"},
+		"testTarget":           {path: "/targets/hook/test", headers: media},
 		"listAudit":            {path: "/audit"},
 		"getUpdates":           {path: "/updates"},
 		"checkForUpdates":      {path: "/updates/check", headers: media},
@@ -566,7 +567,7 @@ func TestALockedSessionOnlyUploads(t *testing.T) {
 	// of a name against the name transformations of a bucket (ADR-0044).
 	keyIgnored := []string{
 		"startUpgrade", "sendEmailShare", "validatePolicy", "validateBucketPolicy", "validateSubBucketPolicy", "testBucketTransformations",
-		"testBucketTransformationRules", "countUnderPrefixes",
+		"testBucketTransformationRules", "countUnderPrefixes", "testTarget",
 	}
 	// The calls that are refused for another action than the contract
 	// names for their operation: the first question the use case asks. A

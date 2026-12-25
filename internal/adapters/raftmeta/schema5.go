@@ -218,6 +218,10 @@ type ackOutboxCmd struct {
 	Upto      string      `json:"upto"`
 	AuditUpto uint64      `json:"audit_upto,omitempty"`
 	Results   []ackResult `json:"results,omitempty"`
+	// Report, of schema 18 (ADR-0057), is what became of the
+	// notifications acknowledged: an audit record is made of each
+	// (schema18.go).
+	Report *ackReportRecord `json:"report,omitempty"`
 }
 
 // bucketReplicaCmd makes a bucket the replica of a deployment; Source empty

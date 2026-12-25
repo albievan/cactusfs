@@ -834,6 +834,24 @@ func (e TargetPutKind) Valid() bool {
 	}
 }
 
+// Defines values for TargetTestResultResult.
+const (
+	TargetTestResultResultFailed TargetTestResultResult = "failed"
+	TargetTestResultResultOk     TargetTestResultResult = "ok"
+)
+
+// Valid indicates whether the value is a known member of the TargetTestResultResult enum.
+func (e TargetTestResultResult) Valid() bool {
+	switch e {
+	case TargetTestResultResultFailed:
+		return true
+	case TargetTestResultResultOk:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for UpdateChannel.
 const (
 	Prerelease UpdateChannel = "prerelease"
@@ -1227,8 +1245,17 @@ type ActivityRefusal struct {
 	Reason string `json:"reason"`
 }
 
+// AuditFilter The filter a read of the audit trail was made with, as the server took it.
+type AuditFilter struct {
+	Action   *[]string `json:"action,omitempty"`
+	Resource *string   `json:"resource,omitempty"`
+}
+
 // AuditPage defines model for AuditPage.
 type AuditPage struct {
+	// Filter The filter a read of the audit trail was made with, as the server took it.
+	Filter *AuditFilter `json:"filter,omitempty"`
+
 	// LatestSequence With `order=desc` - the number of the newest record there is, 0 for an empty trail.
 	LatestSequence *int64 `json:"latest_sequence,omitempty"`
 
@@ -1238,6 +1265,12 @@ type AuditPage struct {
 	// NextBefore With `order=desc` - pass it as `before` for the older records that follow. Absent on the last page.
 	NextBefore *int64        `json:"next_before,omitempty"`
 	Records    []AuditRecord `json:"records"`
+
+	// ScannedTo With a filter - the number of the last record looked at, in the order asked for. One read looks at
+	// no more than 10 000 records, and the chain of those it looked at is verified; when it stopped
+	// there with fewer records than `limit`, read on with `after` (oldest first) or `before` (newest
+	// first) set to it. Absent when every record there is was looked at.
+	ScannedTo *int64 `json:"scanned_to,omitempty"`
 }
 
 // AuditRecord defines model for AuditRecord.
@@ -3422,8 +3455,9 @@ type Target struct {
 	// Auth How the deployment proves who it is to a target. Never the secret itself.
 	Auth TargetAuth `json:"auth"`
 
-	// Buckets The buckets whose rules may name the target: names, or patterns with `*`. Empty: none may - a
-	// target that only exports the audit trail.
+	// Buckets The buckets whose rules may name the target: names, or patterns with `*` - and, from metadata
+	// level 18, sub-buckets as `<bucket>/<path>`, of which the target is told of the changes under that
+	// path only (ADR-0056). Empty: none may - a target that only exports the audit trail.
 	Buckets []string `json:"buckets"`
 
 	// CaPem The certificates the target's own must chain to, in PEM. Absent when the system's roots are used.
@@ -3506,8 +3540,17 @@ type TargetPut struct {
 	Audit *bool          `json:"audit,omitempty"`
 	Auth  *TargetAuthPut `json:"auth,omitempty"`
 
-	// Buckets The buckets whose rules may name the target: names, or patterns with `*`. It must be said; `["*"]`
-	// is every bucket, and an empty list none.
+	// Buckets The buckets whose rules may name the target, and whose changes it is told of: names, or patterns
+	// with `*`; and sub-buckets as `<bucket>/<path>` - a bucket named in full, without `*`, and the path
+	// of a sub-bucket of it (segments of lower-case letters, digits and inner hyphens joined by `/`, no
+	// `/` at the end), at most 1023 bytes. A bucket, or a pattern, takes every change of the buckets it
+	// names; a sub-bucket only the changes of keys under its path - the rules of its bucket may name the
+	// target all the same. A new sub-bucket entry must name a sub-bucket that exists (400 naming the
+	// entry by its place in the list); one already in the list is not checked again, and stays a
+	// prefix if the sub-bucket is removed. All entries together are at most 64 KiB. Kind `s3` lists no
+	// sub-bucket. A list with a sub-bucket is answered 503 until every member of the metadata group is
+	// of a release of metadata level 18. It must be said; `["*"]` is every bucket, and an empty list
+	// none.
 	Buckets []string `json:"buckets"`
 	CaPem   *string  `json:"ca_pem,omitempty"`
 
@@ -3582,6 +3625,25 @@ type TargetStatus struct {
 	// succeeds. A newer release may add to the list.
 	State string `json:"state"`
 }
+
+// TargetTestResult What came of a test of a target. Neither the endpoint nor the words of an error are part of it.
+type TargetTestResult struct {
+	// Class With `failed`, the class of the failure: `connect`, `tls`, `timeout`, `auth`, `rejected`, `server`,
+	// `redirect`, `egress_refused`, `no_stream` or `internal`. Values may be added to.
+	Class *string `json:"class,omitempty"`
+
+	// Result `ok`: the target took the message. `failed`: it did not; `class` says how.
+	Result TargetTestResultResult `json:"result"`
+
+	// TestId The ID the message carried, so that the receiver's log can be matched with this answer.
+	TestId string `json:"test_id"`
+
+	// TookMs How long the test took on the leader, in milliseconds.
+	TookMs int64 `json:"took_ms"`
+}
+
+// TargetTestResultResult `ok`: the target took the message. `failed`: it did not; `class` says how.
+type TargetTestResultResult string
 
 // TestMail defines model for TestMail.
 type TestMail struct {
@@ -4320,6 +4382,13 @@ type ListAuditParams struct {
 	// Before With `order=desc` only - return records with a sequence number smaller than this.
 	Before *int64 `form:"before,omitempty" json:"before,omitempty"`
 	Limit  *int   `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Action Only records of these actions: each the action whole (`notification:Delivered`) or a beginning that
+	// ends in `*` (`notification:*`). Given more than once, a record of any of them. At most 8.
+	Action *[]string `form:"action,omitempty" json:"action,omitempty"`
+
+	// Resource Only records of this resource, whole (`arn:cactusfs:admin:::target/hook`).
+	Resource *string `form:"resource,omitempty" json:"resource,omitempty"`
 }
 
 // ListAuditParamsOrder defines parameters for ListAudit.
@@ -5118,6 +5187,15 @@ type PutTargetParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// TestTargetParams defines parameters for TestTarget.
+type TestTargetParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // CheckForUpdatesParams defines parameters for CheckForUpdates.
 type CheckForUpdatesParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -5715,6 +5793,9 @@ type ServerInterface interface {
 	// GetTargetStatus Whether a target is being delivered to
 	// (GET /targets/{name}/status)
 	GetTargetStatus(w http.ResponseWriter, r *http.Request, name TargetName)
+	// TestTarget Test a target
+	// (POST /targets/{name}/test)
+	TestTarget(w http.ResponseWriter, r *http.Request, name TargetName, params TestTargetParams)
 	// GetUpdates Which releases there are, and which of them may be installed
 	// (GET /updates)
 	GetUpdates(w http.ResponseWriter, r *http.Request)
@@ -6132,6 +6213,32 @@ func (siw *ServerInterfaceWrapper) ListAudit(w http.ResponseWriter, r *http.Requ
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "action" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "action", r.URL.Query(), &params.Action, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "action"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "action", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "resource" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "resource", r.URL.Query(), &params.Resource, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "resource"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "resource", Err: err})
 		}
 		return
 	}
@@ -13197,6 +13304,82 @@ func (siw *ServerInterfaceWrapper) GetTargetStatus(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// TestTarget operation middleware
+func (siw *ServerInterfaceWrapper) TestTarget(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name TargetName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params TestTargetParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestTarget(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetUpdates operation middleware
 func (siw *ServerInterfaceWrapper) GetUpdates(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -14104,6 +14287,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/targets/{name}", wrapper.GetTarget)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/targets/{name}", wrapper.PutTarget)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/targets/{name}/status", wrapper.GetTargetStatus)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/targets/{name}/test", wrapper.TestTarget)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activities", wrapper.ListActivities)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activities/{id}", wrapper.GetActivity)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/activities/{id}/cancel", wrapper.CancelActivity)
@@ -20207,6 +20391,67 @@ func (response GetTargetStatusdefaultApplicationProblemPlusJSONResponse) VisitGe
 	return err
 }
 
+type TestTargetRequestObject struct {
+	Name   TargetName `json:"name"`
+	Params TestTargetParams
+}
+
+type TestTargetResponseObject interface {
+	VisitTestTargetResponse(w http.ResponseWriter) error
+}
+
+type TestTarget200JSONResponse TargetTestResult
+
+func (response TestTarget200JSONResponse) VisitTestTargetResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTarget429ResponseHeaders struct {
+	RetryAfter *int
+}
+
+type TestTarget429ApplicationProblemPlusJSONResponse struct {
+	Body    Problem
+	Headers TestTarget429ResponseHeaders
+}
+
+func (response TestTarget429ApplicationProblemPlusJSONResponse) VisitTestTargetResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTargetdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response TestTargetdefaultApplicationProblemPlusJSONResponse) VisitTestTargetResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetUpdatesRequestObject struct{}
 
 type GetUpdatesResponseObject interface {
@@ -21274,6 +21519,9 @@ type StrictServerInterface interface {
 	// GetTargetStatus Whether a target is being delivered to
 	// (GET /targets/{name}/status)
 	GetTargetStatus(ctx context.Context, request GetTargetStatusRequestObject) (GetTargetStatusResponseObject, error)
+	// TestTarget Test a target
+	// (POST /targets/{name}/test)
+	TestTarget(ctx context.Context, request TestTargetRequestObject) (TestTargetResponseObject, error)
 	// GetUpdates Which releases there are, and which of them may be installed
 	// (GET /updates)
 	GetUpdates(ctx context.Context, request GetUpdatesRequestObject) (GetUpdatesResponseObject, error)
@@ -24969,6 +25217,33 @@ func (sh *strictHandler) GetTargetStatus(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetTargetStatusResponseObject); ok {
 		if err := validResponse.VisitGetTargetStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestTarget operation middleware
+func (sh *strictHandler) TestTarget(w http.ResponseWriter, r *http.Request, name TargetName, params TestTargetParams) {
+	var request TestTargetRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.TestTarget(ctx, request.(TestTargetRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestTarget")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestTargetResponseObject); ok {
+		if err := validResponse.VisitTestTargetResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

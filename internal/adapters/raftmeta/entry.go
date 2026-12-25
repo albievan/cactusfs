@@ -120,6 +120,11 @@ const (
 	// limits, and the settings of sharing kept only while none are stored
 	// (schema17.go).
 	entrySchema17 = 17
+	// entrySchema18 is the schema of ADR-0056 and ADR-0057 together:
+	// targets scoped to sub-buckets, and the delivery report an
+	// acknowledgement of the outbox carries, from which the audit records
+	// of notifications are made (schema18.go).
+	entrySchema18 = 18
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -139,8 +144,9 @@ const (
 // testdata/schema14.golden.txt), then 15 (ADR-0049; pinned by
 // testdata/schema15.golden.txt), then 16 (ADR-0051; pinned by
 // testdata/schema16.golden.txt), then 17 (ADR-0053; pinned by
-// testdata/schema17.golden.txt).
-const MetadataVersion = entrySchema17
+// testdata/schema17.golden.txt), then 18 (ADR-0056, ADR-0057; pinned by
+// testdata/schema18.golden.txt).
+const MetadataVersion = entrySchema18
 
 // Command types.
 const (
@@ -564,6 +570,12 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the eighteenth schema says (ADR-0056, ADR-0057): a binary
+	// of the seventeenth would refuse a target scoped to sub-buckets, and
+	// drop the delivery report of an acknowledgement.
+	if ofSchema18(e) {
+		return entrySchema18
+	}
 	// What only the seventeenth schema says (ADR-0053): a binary of the
 	// sixteenth would drop a user's sharing limits, and replace settings
 	// it should have kept.
@@ -715,8 +727,8 @@ func versionOf(e entry) byte {
 // three are written as 13, and the first of them makes the state schema 13,
 // which the release of schema 12 does not open. And for 14 (ADR-0047) and
 // the release of 13, for 15 (ADR-0049) and the release of 14, for 16
-// (ADR-0051) and the release of 15, and for 17 (ADR-0053) and the release of
-// 16.
+// (ADR-0051) and the release of 15, for 17 (ADR-0053) and the release of
+// 16, and for 18 (ADR-0056, ADR-0057) and the release of 17.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -724,7 +736,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, min(level, entrySchema17))
+			return max(needs, min(level, entrySchema18))
 		}
 	}
 	switch e.Type {
@@ -873,7 +885,10 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 	case cmdDeleteTarget:
 		ok = ok && e.DeleteTarget != nil && data[0] >= entrySchema5
 	case cmdAckOutbox:
-		ok = ok && e.AckOutbox != nil && data[0] >= entrySchema5
+		// A delivery report is of schema 18 (ADR-0057): a binary of the
+		// seventeenth would drop it, and its trail would part from the
+		// others.
+		ok = ok && e.AckOutbox != nil && data[0] >= entrySchema5 && (e.AckOutbox.Report == nil || data[0] >= entrySchema18)
 	case cmdSetBucketReplica:
 		ok = ok && e.SetBucketReplica != nil && data[0] >= entrySchema5
 	case cmdPutResync:

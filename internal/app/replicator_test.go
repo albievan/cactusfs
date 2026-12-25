@@ -162,7 +162,7 @@ func (w *replicatorWorld) settle(t *testing.T, item delivery.Item, status object
 	if status != "" {
 		results = []delivery.Result{{Seq: item.Seq, Status: status}}
 	}
-	if _, err := w.meta.AckOutbox(ctx, w.target.Name, item.Seq, 0, results); err != nil {
+	if _, err := w.meta.AckOutbox(ctx, w.target.Name, item.Seq, 0, results, nil); err != nil {
 		t.Fatalf("AckOutbox: %v", err)
 	}
 	v, err := w.meta.GetVersion(ctx, item.Bucket, item.Key, item.Version)

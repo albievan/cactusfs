@@ -76,9 +76,13 @@ const (
 	// number is bounded; the state machine refuses a new target beyond it,
 	// and the bound is part of the replicated format.
 	MaxTargets = 256
-	// MaxTargetBuckets is how many names and patterns of buckets a target
-	// can list.
+	// MaxTargetBuckets is how many names and patterns of buckets, and
+	// sub-buckets, a target can list.
 	MaxTargetBuckets = 1000
+	// MaxTargetBucketsBytes bounds the entries of that list together
+	// (ADR-0056): a thousand names or patterns fit far within it, a
+	// thousand sub-buckets of the longest paths do not.
+	MaxTargetBucketsBytes = 64 << 10
 	// MaxCAPEMBytes bounds the certificates a target is verified against.
 	MaxCAPEMBytes = 64 << 10
 	// MaxSealedBytes bounds the ciphertext of a sealed field of a target -
@@ -137,10 +141,10 @@ type Target struct {
 	// target.
 	CAPEM []byte
 	// Buckets are the buckets whose rules may name the target: names, or
-	// patterns with "*" - and, read by Admits and AdmitsKey though not yet
-	// kept (Validate refuses a slash until entry schema 18, PLAN BN.2),
-	// sub-buckets as "<bucket>/<path>" (ScopeEntry). An empty list admits
-	// none.
+	// patterns with "*" - and, from entry schema 18 (ADR-0056), sub-buckets
+	// as "<bucket>/<path>" (ScopeEntry), which a target of kind s3 never
+	// lists. Admits says which buckets may name the target, AdmitsKey which
+	// changes it is told of. An empty list admits none.
 	Buckets []string
 	// Audit says that every record of the audit trail is sent to the
 	// target as well (ADR-0025).
@@ -453,10 +457,24 @@ func (t Target) Validate() error {
 	if len(t.Buckets) > MaxTargetBuckets {
 		return invalidTarget("more than %d buckets", MaxTargetBuckets)
 	}
-	for i, pattern := range t.Buckets {
-		if !validPattern(pattern) || slices.Contains(t.Buckets[:i], pattern) {
+	listed := 0
+	for i, entry := range t.Buckets {
+		listed += len(entry)
+		sub := strings.IndexByte(entry, '/') >= 0
+		switch {
+		case sub && t.Kind == KindS3:
+			// The replicator asks Admits alone, which takes an entry of a
+			// sub-bucket for its whole bucket; and a resync walks whole
+			// buckets (ADR-0056 item 9).
+			return invalidTarget("bucket %d of the list names a sub-bucket, and another deployment is sent whole buckets", i)
+		case sub && !validScopeEntry(entry):
+			return invalidTarget("bucket %d of the list is no sub-bucket: <bucket>/<path>, at most %d bytes", i, MaxScopeEntryBytes)
+		case !sub && !validPattern(entry), slices.Contains(t.Buckets[:i], entry):
 			return invalidTarget("bucket %d of the list is no name or pattern of a bucket, or is there twice", i)
 		}
+	}
+	if listed > MaxTargetBucketsBytes {
+		return invalidTarget("the list of buckets is more than %d bytes", MaxTargetBucketsBytes)
 	}
 	if _, err := checkCAFraming(t.CAPEM); err != nil {
 		return err
@@ -643,8 +661,7 @@ func CheckCA(data []byte) error {
 // for a pattern, and one that names no sub-bucket admits nothing. The
 // replicator calls Admits alone, so a sub-bucket entry on a target of kind
 // s3 would replicate its whole bucket: Validate refuses entries with a
-// slash for kind s3, with a test, in the same commit that accepts them for
-// other kinds (ADR-0056, PLAN BN.2).
+// slash for kind s3 (ADR-0056 item 9).
 func (t Target) Admits(bucketName string) bool {
 	for _, entry := range t.Buckets {
 		e := cutScopeEntry(entry)

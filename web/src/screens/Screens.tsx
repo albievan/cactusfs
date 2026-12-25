@@ -185,6 +185,8 @@ export function Screens({ passwordSession = false }: ScreensProps) {
     case 'audit':
       return (
         <AuditScreen
+          action={route.query.get('action') ?? ''}
+          resource={route.query.get('resource') ?? ''}
           after={parseAfter(route.query.get('after'))}
           before={parseAfter(route.query.get('before')) || undefined}
           ascending={route.query.get('order') === 'asc'}

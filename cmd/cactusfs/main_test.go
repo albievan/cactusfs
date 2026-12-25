@@ -176,7 +176,7 @@ func TestParseServerConfig(t *testing.T) {
 			ScrubInterval: 24 * time.Hour, ScrubRateMiB: 64, GCInterval: time.Hour, GCGrace: 24 * time.Hour,
 			LifecycleInterval: time.Hour, AccessFlushInterval: 30 * time.Second, TLSReloadInterval: time.Minute,
 			SessionLifetime: 30 * time.Minute, SessionUploadGrace: 90 * time.Second, SessionLockMax: 12 * time.Hour,
-			DeliveryTimeout: 30 * time.Second, ReplicationWorkers: 4, PreviewMaxSizeMiB: 32,
+			DeliveryTimeout: 30 * time.Second, NotificationAudit: "each", ReplicationWorkers: 4, PreviewMaxSizeMiB: 32,
 			Roles: cluster.AllRoles(), RPCAddr: ":9002", RaftAddr: ":9003",
 			UpdateCheckInterval: 24 * time.Hour, UpdateChannel: "stable", UpgradeMode: "off",
 			ClientIPHeader: "x-forwarded-for",
@@ -366,6 +366,12 @@ func TestParseServerConfig(t *testing.T) {
 				c.DeliveryTimeout, c.ReplicationWorkers, c.ReplicationRateMiB = 5*time.Minute, 32, 1<<20
 			}),
 		},
+		{
+			name: "notifications audited when they fail, by variable", args: dev(),
+			env:  withPassphrase(map[string]string{envNotifyAudit: "failures"}),
+			want: base(func(c *serverConfig) { c.NotificationAudit = "failures" }),
+		},
+		{name: "notifications audited some other way", args: dev("--notification-audit", "some"), env: passphrase, wantErr: `notification-audit "some": must be each or failures`},
 		{name: "a range that is none", args: dev("--egress-allow", "localhost"), env: passphrase, wantErr: `egress-allow "localhost": want ranges`},
 		{name: "a range from inside it", args: dev("--egress-allow", "10.1.2.3/8"), env: passphrase, wantErr: "write the range from its first address, 10.0.0.0/8"},
 		{name: "an IPv4 range as IPv6", args: dev("--egress-allow", "::ffff:127.0.0.0/104"), env: passphrase, wantErr: "write a range of IPv4 addresses as IPv4"},

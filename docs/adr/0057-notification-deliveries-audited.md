@@ -1,8 +1,9 @@
 # ADR-0057: Notifications sent, and where, in the audit trail (entry schema 18)
 
-- **Status:** proposed (2026-12-24, PLAN BO.0; Goal BO). Nothing of it is built. The
-  choices below are defaults until Albie answers open questions 143 to 148 of the threat
-  model. To be accepted as built at PLAN BO.13.
+- **Status:** accepted as built (2026-12-24, PLAN BO.1 to BO.12; see "As built" for
+  where the build differs). Not yet released: the gates, the version and the deploy are
+  PLAN BO.13. The choices below remain defaults until Albie answers open questions 143
+  to 148 of the threat model.
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (the audit trail: append-only, hash-chained), ADR-0023 (the
   outbox, its acknowledgement, targets), ADR-0025 (delivery, classes, the export of the
@@ -135,6 +136,38 @@ etc. in the audit log"
   path, token or key in the exported trail; the leader killed - still exactly one, equal
   hashes; a 401 gives `Failed` then `Stalled`, fixed gives `Delivered` with
   `attempts > 1`; an `audit: true` target - no loop for 30 s; the upgrade from 17.
+
+## As built (2026-12-24)
+
+- **The report.** `ports.Outbox.AckOutbox(..., report *delivery.AckReport)` returns
+  `ports.AckResult{Unrelated, Recorded}`. The worker (`DeliveryWorkerConfig.NodeID`,
+  `.NotificationAudit`) keeps per target what it reported and clears it only on an
+  acknowledgement that succeeded; at level 17 the report is left out. Apply records the
+  items in `(acked, upto]` of the target's notification consumer, a row already trimmed
+  recorded with `row: dropped`.
+- **`event` is the change as the outbox row names it** (`put`, `delete`,
+  `delete-marker`, ...), not S3's event name of item 2: the row holds that word, and
+  the record is made in apply from the row.
+- **Failures.** `app.failureAudit`: `notification:Failed` at the start of a run,
+  `notification:Stalled` once shown stalled (`app.DeliveryStallAfter` failures, or a
+  class that stalls at once, such as `auth`), one a minute a target
+  (`app.FailureAuditEvery`), one in 10 minutes for a target sent the trail and for the
+  export (`app.AuditTargetFailureAuditEvery`); `suppressed` counts what was held back.
+- **The setting** `notification-audit` / `CACTUSFS_NOTIFICATION_AUDIT` (`each` or
+  `failures`), of scope "every node alike", in the help, README, ARCHITECTURE and
+  `deploy/cactusfs.env.example`.
+- **Filters.** The filter is `audit.Filter` in `internal/domain/audit` (the plan named
+  `ports.AuditFilter`): it is a value with rules (`Validate`, `Matches`), so it is a
+  domain type, as `delivery.AckReport` is. `IAMService.AuditSearch` scans at most
+  `audit.MaxScan` (10 000) records a call in chunks of 1000, through `ReadAudit`, which
+  verifies the chain of what it reads. The console's Audit log reads one action at a
+  time from the address (the API takes up to 8); "Go on searching older records" is a
+  link, never followed unasked; a node that does not echo `filter` is said to be of an
+  older release and its records are not shown as filtered.
+- **Tests.** The failures mode across a cluster is tested in the binary
+  (`TestNotificationsAuditedWhenTheyFail`) and in the use case, not in a second
+  four-node cluster; `TestNotificationsAreAuditedAcrossTheCluster` covers the rest of
+  item "Tests" on four nodes.
 
 ## Open questions (threat model 143 to 148)
 

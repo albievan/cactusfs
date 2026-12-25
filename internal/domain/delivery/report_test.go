@@ -101,6 +101,10 @@ func TestStatusWords(t *testing.T) {
 		{&delivery.Error{Class: delivery.ClassRejected, Status: 4}, "4xx"},
 		{fmt.Errorf("wrapped: %w", &delivery.Error{Class: delivery.ClassServer, Status: 5}), "5xx"},
 		{&delivery.Error{Class: delivery.ClassRedirect, Status: 3}, ""},
+		// Classed again on the way up, as the notifier does: the status of
+		// the failure it wraps.
+		{delivery.Failed(delivery.ClassRejected, fmt.Errorf("notify: %w", &delivery.Error{Class: delivery.ClassRejected, Status: 4})), "4xx"},
+		{delivery.Failed(delivery.ClassTimeout, fmt.Errorf("notify: %w", delivery.Failed(delivery.ClassConnect, errors.New("refused")))), ""},
 	}
 	for _, tt := range tests {
 		if got := delivery.StatusOf(tt.err); got != tt.want {

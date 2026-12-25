@@ -328,6 +328,7 @@ test. The binary reads no file of variables: what starts it hands it its environ
 |---|---|---|---|
 | `--egress-allow` | `CACTUSFS_EGRESS_ALLOW` | none | ranges (CIDRs, separated by commas, such as `127.0.0.1/32`) where the update source (`update-source`, and every address its downloads are redirected to), a notification target or another site may be at an address that is otherwise never connected to: loopback, link-local, and the IPv6 ranges that stand for IPv4 addresses by a gateway's rule (`::/96`, `64:ff9b:1::/48`, `2002::/16`, `::ffff:0:0:0/96`). Private ranges need no entry. A range of every address (`0.0.0.0/0`, `::/0`) and one that could admit nothing (`0.0.0.0/8`, multicast) are refused. The addresses of the metadata services of clouds (169.254.169.254, `fd00:ec2::254`, `fd20:ce::254`, 100.100.100.200) are never connected to, whatever this holds; a range that is allowed is open with everything else in it, so allow the one address a receiver has. The address a name resolves to is judged at every connect. It is read by the update source (ADR-0029), by notification targets, the export of the audit trail included (ADR-0025), and by replication to other sites (ADR-0026). The same on every node |
 | `--delivery-timeout` | `CACTUSFS_DELIVERY_TIMEOUT` | `30s` | how long a notification target or another site has to answer one request, once it is sent, and to make progress reading or writing (`1s` to `5m`); one that does not is tried again later. Connecting and the TLS handshake have 5 seconds each besides. It is read by notification targets, the export of the audit trail included (ADR-0025), and by replication to other sites (ADR-0026), where it bounds each request of a version, not the whole version: a version may take as long as its size and replication-rate-mib need. The same on every node |
+| `--notification-audit` | `CACTUSFS_NOTIFICATION_AUDIT` | `each` | which notifications sent to webhook and NATS targets are written to the audit trail (ADR-0057): `each` writes a record of every notification a target took (`notification:Delivered`) or refused (`notification:Refused`), `failures` only of those not delivered. Each record names the target, the origin of its endpoint and whether a path is set - never the path, the subject, a secret or the body - and the bucket, key and version of the change; it is written in the entry that acknowledges the notification, once. Where a run of failures begins (`notification:Failed`) and a target stalls (`notification:Stalled`) is written either way, at most once a minute a target. It is read by the node that leads, and written into what it acknowledges: set it alike on every node. The same on every node |
 | `--replication-workers` | `CACTUSFS_REPLICATION_WORKERS` | `4` | how many versions are replicated to other sites at once (`1` to `32`), by the node that leads the metadata group; two versions of one object, or a version and a later change of it, are never sent at once (ADR-0026). The same on every node |
 | `--replication-rate-mib` | `CACTUSFS_REPLICATION_RATE_MIB` | `0` | limit on the bytes replication sends to other sites, in MiB per second averaged over 10 seconds (at most `1048576`); `0` is no limit. It is held to over every 10 seconds, with no burst above it: what all the versions being sent read together, by the node that leads (ADR-0026). An attempt at a version is given a day, or the time its size takes at 64 KiB/s when that is longer - or at this rate shared by `replication-workers` to each of the 256 targets a deployment can have, when that is slower still; a transfer that stops moving is ended by `delivery-timeout`. A version that cannot be sent is tried again - one of parts from the parts that arrived, one sent in one request from its start - and holds its target meanwhile. The same on every node |
 
@@ -591,6 +592,7 @@ Prometheus client and are not listed.
 | `cactusfs_bucket_usage_counting` | gauge | - | buckets whose usage is being counted, for the first time or by a recount (ADR-0023); like `cactusfs_buckets_quota`, the same on every node |
 | `cactusfs_bucket_usage_drift_total` | counter | - | recounts of a bucket's usage that found other totals than were kept, counted by the node that proposed the entry that ended them, so a sum over the nodes is the number of drifts (a fault of whoever kept the record; ADR-0024); a clamp of a count at its bound shows here when its recount ends, and has no metric of its own; alert `CactusFSBucketUsageDrift` |
 | `cactusfs_delivery_attempts_total` | counter | `kind`, `result` | attempts at handing an item of the outbox to a target, made by this node while it led the metadata group (ADR-0023): `kind` is `webhook`, `nats` or `s3`, `result` is `ok` or the class of the failure (`rejected`, `timeout`, `connect`, `tls`, `server`, `redirect`, `egress_refused`, `auth`, `no_stream`, ...; a word this release does not know is `other`); no target is named; each attempt is counted once, on the node that made it, so a sum over the nodes is the number of attempts |
+| `cactusfs_target_tests_total` | counter | `kind`, `result`, `class` | tests of targets made by this node while it led the metadata group (ADR-0056, `POST /api/v1/targets/{name}/test`): `kind` is `webhook` or `nats`, `result` is `ok` or `failed`, `class` the class of the failure (`none` for `ok`; a word this release does not know is `other`); no target, endpoint or caller is named |
 | `cactusfs_delivery_targets` | gauge | `kind`, `state` | targets by kind and state of delivery: `ok`, `retrying`, `stalled`; every kind and state is a series, 0 where none is; exposed by the node that leads the metadata group and absent on every other, so aggregate with `max` (during a change of leader two nodes may expose it for one scrape); the state of one target is `GET /api/v1/targets/{name}/status` |
 | `cactusfs_delivery_oldest_pending_seconds` | gauge | `kind` | how long the oldest item of the outbox that waits for a target of the kind has waited, 0 when none waits; the leader's, absent elsewhere (aggregate with `max`) |
 | `cactusfs_outbox_rows` | gauge | - | rows the outbox holds, as the leader read them last (at most every 5 s); absent on every other node (aggregate with `max`) |
@@ -714,7 +716,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 16 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 18 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -735,6 +737,7 @@ The entry schema is at 16 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 15 | name builders, target templates and nested sub-buckets left out: a `transformations` document of version 4; numbered copies: `transform.numbers.claim` and `transform.numbers.sweep`, the buckets `transformcounters` and `transformnumbers` | 0049 |
 | 16 | files sent by email: the commands `share.*` (settings, codes, shares, claims, expiry, purge) in one entry field `email_share`, the buckets `emailsharesettings`, `emailsharecodes`, `emailshares`, `emailsharetokens`, `emailsharesbysender`, `emailsharesbytime` and `emailsharedata` | 0051 |
 | 17 | per-user limits of sending by email: `max_share_bytes` and `max_shares_per_day` of a user record (only when set), and `if_none` of `share.settings.put` (the defaults stored once, 120 days) | 0053 |
+| 18 | targets scoped to sub-buckets: a `target.put` whose `buckets` holds a `bucket/sub/path` entry (not for kind `s3`); a delivery report on `outbox.ack` (`report`: the node, the mode and per item its place, attempts, class and status), from which apply appends `notification:Delivered` and `notification:Refused` records | 0056, 0057 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -1425,6 +1428,32 @@ four at a time.
   auditor runs until its other background tasks have returned, so that last record is
   written before the node closes. What was dropped before a node came to lead was the
   former leader's to tell, and the count is in every record.
+
+### Targets scoped to sub-buckets, their tests, and deliveries in the audit trail **(implemented, ADR-0056 and ADR-0057; PLAN BN, BO; entry schema 18)**
+
+- **Scope.** `delivery.Target.Buckets` holds names, patterns and `bucket/sub/path`
+  entries (`delivery.ScopeEntry`; not for kind `s3`). `Admits(bucket)` says whether a
+  bucket's rules may name the target; `AdmitsKey(bucket, key)` whether a change is
+  delivered. Apply (`consumersOf`) makes no outbox row for a notification consumer whose
+  target does not `AdmitsKey` the key, and the notifier passes `rejected` an item its
+  target no longer admits. `TargetService.put` refuses a new sub entry that names no
+  sub-bucket (`ports.SubBucketGetter`). A scoped `target.put` is entry schema 18, refused
+  503 below metadata level 18.
+- **The test.** `POST /targets/{name}/test` -> `TargetService.Test` (authorizes
+  `admin:TestTarget` first, audits what ran) -> `ports.TargetTester`: in
+  `cmd/cactusfs`, `leaderTester` runs `app.TargetTestRunner` on the leader or asks it
+  over node RPC (`NodeService.TestTarget`, mutual TLS 1.3). The runner builds a fresh
+  publisher from the factory delivery uses (`TestPublisherSource`, the same egress guard
+  and credentials), sends `delivery.TestMessage` as `cactusfs.target.test.v1`, and
+  answers a class, never words; bounded in time and count (ADR-0056 item 6).
+- **Deliveries in the trail.** The delivery worker keeps, per target, a
+  `delivery.AckReport` of what it delivered or passed, and sends it with the
+  acknowledgement (`ports.Outbox.AckOutbox`, `outbox.ack` of schema 18). Apply appends a
+  `notification:Delivered` or `notification:Refused` record per item the cursor passes,
+  in the transaction that moves it: once per notification, the same hash on every
+  member. `notification:Failed` and `notification:Stalled` come from the leader through
+  the Auditor, rate-limited. `GET /audit` filters by `action` and `resource`
+  (`audit.Filter`, `IAMService.AuditSearch`, a bounded scan of 10 000 records).
 
 ### Name transformations **(implemented, ADR-0044; PLAN AJ.3 to AJ.12)**
 

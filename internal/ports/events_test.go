@@ -110,6 +110,7 @@ func TestEventsMatchTheContract(t *testing.T) {
 	external := map[string]string{
 		ports.MessageNotificationObject: "NotificationRecords",
 		ports.MessageAuditExported:      "AuditExport",
+		ports.MessageTargetTest:         "TargetTestEvent",
 	}
 
 	var addresses []string

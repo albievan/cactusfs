@@ -112,6 +112,42 @@ func TestDeliveryAttemptsAreCounted(t *testing.T) {
 	}
 }
 
+// TestTargetTestsAreCounted: a test of a target is counted by the kind of
+// the target, its result and the class of its failure - none for one that
+// passed - and a word this release does not know is "other". The tester of
+// a node keeps its answer through its decorator and is counted as a port.
+func TestTargetTestsAreCounted(t *testing.T) {
+	t.Parallel()
+	tel := newTelemetry(t, nil)
+	tel.ObserveTargetTest(delivery.KindWebhook, delivery.TestOK, delivery.ClassNone)
+	tel.ObserveTargetTest(delivery.KindWebhook, delivery.TestOK, delivery.ClassAuth)
+	tel.ObserveTargetTest(delivery.KindNATS, delivery.TestFailed, delivery.ClassNoStream)
+	tel.ObserveTargetTest(delivery.Kind("pigeon"), delivery.TestResult("maybe"), delivery.Class("hooks.example.com"))
+	answer := ports.TargetTest{Result: delivery.TestOK, TestID: "0123456789abcdef0123456789abcdef"}
+	tester := tel.InstrumentTargetTester(testerFunc(func(context.Context, string, string) (ports.TargetTest, error) { return answer, nil }))
+	if got, err := tester.TestTarget(context.Background(), "hook", "user/alice"); err != nil || got != answer {
+		t.Errorf("TestTarget through the decorator = %+v, %v", got, err)
+	}
+	got := gauges(t, tel)
+	for name, want := range map[string]float64{
+		"cactusfs_target_tests_total{class=none,kind=webhook,result=ok}":            2,
+		"cactusfs_target_tests_total{class=no_stream,kind=nats,result=failed}":      1,
+		"cactusfs_target_tests_total{class=other,kind=other,result=failed}":         1,
+		"cactusfs_port_calls_total{method=TestTarget,port=target_tester,result=ok}": 1,
+	} {
+		if got[name] != want {
+			t.Errorf("%s = %v, want %v", name, got[name], want)
+		}
+	}
+}
+
+// testerFunc is a function that is a ports.TargetTester.
+type testerFunc func(ctx context.Context, target, caller string) (ports.TargetTest, error)
+
+func (f testerFunc) TestTarget(ctx context.Context, target, caller string) (ports.TargetTest, error) {
+	return f(ctx, target, caller)
+}
+
 // TestOutboxAndDeliveryStatusAreCountedAndTraced: the outbox and the reader
 // of the status of delivery keep their contracts through their decorators,
 // every method is counted under its own name - and nothing of a target, an
@@ -143,7 +179,7 @@ func TestOutboxAndDeliveryStatusAreCountedAndTraced(t *testing.T) {
 	if _, _, err := outbox.ReadOutbox(ctx, "missing-secret-name", delivery.Seq{}, 10); !errors.Is(err, domain.ErrEntityNotFound) {
 		t.Fatalf("ReadOutbox of no target: %v", err)
 	}
-	if _, err := outbox.AckOutbox(ctx, "hook-secret-name", delivery.Seq{}, 0, nil); err != nil {
+	if _, err := outbox.AckOutbox(ctx, "hook-secret-name", delivery.Seq{}, 0, nil, nil); err != nil {
 		t.Fatalf("AckOutbox: %v", err)
 	}
 	if _, err := outbox.OutboxCursors(ctx); err != nil {

@@ -92,8 +92,8 @@ func ParseScopeEntry(entry string) (ScopeEntry, error) {
 // letters, digits and hyphens, a hyphen neither first nor last, joined by
 // '/', at most bucket.MaxSubBucketPathBytes in all.
 //
-// It will be part of the replicated format from entry schema 18 (PLAN BN.2):
-// it looks at bytes only, so that every build decides alike.
+// It is part of the replicated format from entry schema 18 (ADR-0056): it
+// looks at bytes only, so that every build decides alike.
 func validScopeEntry(entry string) bool {
 	if len(entry) > MaxScopeEntryBytes {
 		return false
@@ -133,7 +133,7 @@ func validScopeSegment(s string) bool {
 
 // HasSubBucketScope reports whether any entry of Buckets has a slash: whether
 // the target is scoped to sub-buckets, which a member below entry schema 18
-// cannot keep (PLAN BN.2). An entry with a slash that names no sub-bucket
+// cannot keep (ADR-0056). An entry with a slash that names no sub-bucket
 // counts too, so that whoever asks fails closed.
 func (t Target) HasSubBucketScope() bool {
 	for _, entry := range t.Buckets {
