@@ -64,6 +64,9 @@ type RaftState struct {
 	// left out.
 	SchemaLevel, SchemaSupported int
 	StateSchema                  uint64
+	// CutRemovalFailures is how many copies of backups' cuts the node
+	// could not remove since it started.
+	CutRemovalFailures uint64
 }
 
 // RaftSource says how this node's part of the metadata group is. It reports
@@ -206,6 +209,7 @@ type state struct {
 
 	isLeader, term, applied, commit, peers *prometheus.Desc
 	schemaLevel, schemaSupported, schema   *prometheus.Desc
+	cutRemovalFailures                     *prometheus.Desc
 	driveOnline, driveFree, driveTotal     *prometheus.Desc
 	certificateNotAfter, ready             *prometheus.Desc
 	tlsNotAfter, tlsPending, tlsRefused    *prometheus.Desc
@@ -268,9 +272,11 @@ func newState(timeout time.Duration) *state {
 			"Newest metadata entry schema the cluster writes now: the oldest of what its members understand."),
 		schemaSupported: desc("cactusfs_metadata_schema_supported", "Newest metadata entry schema this binary applies."),
 		schema:          desc("cactusfs_metadata_state_schema", "Schema of this node's metadata state."),
-		driveOnline:     desc("cactusfs_drive_online", "Whether a drive of this node can be reached: 1 or 0.", "drive"),
-		driveFree:       desc("cactusfs_drive_free_bytes", "Bytes this node may still write to the file system of a drive.", "drive"),
-		driveTotal:      desc("cactusfs_drive_total_bytes", "Size in bytes of the file system of a drive.", "drive"),
+		cutRemovalFailures: desc("cactusfs_backup_cut_removal_failures_total",
+			"Copies of backups' cuts this node could not remove since it started; the sweep at its next start removes them."),
+		driveOnline: desc("cactusfs_drive_online", "Whether a drive of this node can be reached: 1 or 0.", "drive"),
+		driveFree:   desc("cactusfs_drive_free_bytes", "Bytes this node may still write to the file system of a drive.", "drive"),
+		driveTotal:  desc("cactusfs_drive_total_bytes", "Size in bytes of the file system of a drive.", "drive"),
 		certificateNotAfter: desc("cactusfs_node_certificate_not_after_seconds",
 			"When the certificate this node shows the other nodes ends, in seconds since 1970."),
 		ready: desc("cactusfs_ready", "Whether this node is ready to serve, as /readyz says: 1 or 0."),
@@ -294,7 +300,7 @@ func newState(timeout time.Duration) *state {
 // Describe implements prometheus.Collector.
 func (s *state) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
-		s.isLeader, s.term, s.applied, s.commit, s.peers, s.schemaLevel, s.schemaSupported, s.schema,
+		s.isLeader, s.term, s.applied, s.commit, s.peers, s.schemaLevel, s.schemaSupported, s.schema, s.cutRemovalFailures,
 		s.driveOnline, s.driveFree, s.driveTotal, s.certificateNotAfter, s.ready,
 		s.tlsNotAfter, s.tlsPending, s.tlsRefused, s.bucketsQuota, s.usageCounting,
 	} {
@@ -388,6 +394,7 @@ func (s *state) Collect(ch chan<- prometheus.Metric) {
 		gauge(s.applied, float64(r.AppliedIndex))
 		gauge(s.commit, float64(r.CommitIndex))
 		gauge(s.peers, float64(r.Voters))
+		ch <- prometheus.MustNewConstMetric(s.cutRemovalFailures, prometheus.CounterValue, float64(r.CutRemovalFailures))
 		for d, level := range map[*prometheus.Desc]float64{
 			s.schemaLevel: float64(r.SchemaLevel), s.schemaSupported: float64(r.SchemaSupported), s.schema: float64(r.StateSchema),
 		} {

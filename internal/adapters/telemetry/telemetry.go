@@ -131,6 +131,8 @@ type Telemetry struct {
 	// Files sent by email (ADR-0051): shares, downloads, attempts and the
 	// bytes of packages.
 	share *shareMetrics
+	// Backups (ADR-0058): bytes and objects moved, chunk cache lookups.
+	backup *backupMetrics
 	// Node RPC, on the calling and on the answering side.
 	rpcRequests       *prometheus.CounterVec
 	rpcSeconds        *prometheus.HistogramVec
@@ -251,10 +253,12 @@ func New(ctx context.Context, cfg Config) (*Telemetry, error) {
 	t.replication = newReplicationMetrics(cfg.StateTimeout)
 	t.transform = newTransformMetrics(cfg.StateTimeout)
 	t.share = newShareMetrics()
+	t.backup = newBackupMetrics()
 	t.background = newBackgroundGauges()
 
 	t.updates = newUpdateMetrics()
 	collected := append(append(append(t.updates.collectors(), t.replication.collectors()...), t.transform.collectors()...), t.share.collectors()...)
+	collected = append(collected, t.backup.collectors()...)
 	for _, collector := range append([]prometheus.Collector{
 		buildInfo, t.requests, t.requestSeconds, t.requestBytes, t.adminRequests, t.adminSeconds, t.uploadLimitRefusals, t.conversions, t.portCalls, t.portSeconds,
 		t.healObjects, t.healShards, t.scrubPasses, t.scrubObjects, t.scrubBytes, t.gcPasses, t.gcRemoved, t.lifecycle, t.accessDropped, t.events,

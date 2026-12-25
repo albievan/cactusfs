@@ -607,6 +607,10 @@ Prometheus client and are not listed.
 | `cactusfs_outbox_dropped_total` | counter | - | rows pushed out of the outbox at its bound since the deployment began, a count the metadata keeps (`outboxdropped`) and the leader exposes: it does not begin again with a new leader, so aggregate with `max`, never `sum` |
 | `cactusfs_egress_refusals_total` | counter | `class` | requests to a place outside the deployment that got no answer, and connections to one (a NATS server) that could not be made, by class: `egress_refused` (an address the policy refuses), `redirect`, `tls`, `timeout`, `connect`, `internal`; every class a series from the start; no target and no URL is named; counted by the node that sent the request (sum over the nodes) |
 | `cactusfs_replication_bytes_total` | counter | - | bytes of versions and parts this node read into requests to other deployments (ADR-0026), whatever became of the request - the traffic `--replication-rate-mib` bounds; no bucket, key or target is named (sum over the nodes) |
+| `cactusfs_backup_bytes_total` | counter | `direction` | sealed bytes this node wrote to backup destinations (`written`: objects it created) and read from them (`read`: as bodies were read) (ADR-0058); both directions a series from the start; no destination, plan, repository or object is named (sum over the nodes) |
+| `cactusfs_backup_cut_removal_failures_total` | counter | - | copies of backups' cuts (`<meta>/backup-cut-<run>.db`) this node could not remove since it started; the sweep at its next start removes them, and each is logged at warn with its run ID (ADR-0058 item 3) |
+| `cactusfs_backup_objects_total` | counter | `result` | objects this node put to backup destinations: `created`, or `present` (there already, left as it was); both a series from the start (sum over the nodes) |
+| `cactusfs_backup_chunk_cache_lookups_total` | counter | `result` | chunk IDs looked up in this node's chunk cache (PLAN BQ.12): `hit` (known to be at the destination) or `miss`; both a series from the start (sum over the nodes) |
 | `cactusfs_replication_versions_total` | counter | `result` | versions this node, while it led, found at or sent to another deployment (`completed`) or gave up on (`failed`: SSE-C, or refused there for itself), from the outbox and from resyncs; both results a series from the start (sum over the nodes) |
 | `cactusfs_replication_lag_entries` | gauge | - | rows of the outbox that wait for a target of kind `s3` (another deployment), all such targets together; the leader's, absent elsewhere (aggregate with `max`); one bucket's is `GET /api/v1/buckets/{bucket}/replication/status` |
 | `cactusfs_replication_lag_seconds` | gauge | - | how long the oldest of those rows has waited, 0 when none waits; the leader's, absent elsewhere (aggregate with `max`); `CactusFSReplicationLag` fires above 15 min |
@@ -719,7 +723,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 18 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 19 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -741,6 +745,7 @@ The entry schema is at 18 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 16 | files sent by email: the commands `share.*` (settings, codes, shares, claims, expiry, purge) in one entry field `email_share`, the buckets `emailsharesettings`, `emailsharecodes`, `emailshares`, `emailsharetokens`, `emailsharesbysender`, `emailsharesbytime` and `emailsharedata` | 0051 |
 | 17 | per-user limits of sending by email: `max_share_bytes` and `max_shares_per_day` of a user record (only when set), and `if_none` of `share.settings.put` (the defaults stored once, 120 days) | 0053 |
 | 18 | targets scoped to sub-buckets: a `target.put` whose `buckets` holds a `bucket/sub/path` entry (not for kind `s3`); a delivery report on `outbox.ack` (`report`: the node, the mode and per item its place, attempts, class and status), from which apply appends `notification:Delivered` and `notification:Refused` records | 0056, 0057 |
+| 19 | backups and restores: the commands `backupdest.*`, `backupplan.*`, `backup.start/claim/progress/complete/fail/cancel/verified/pruned`, `restore.start/claim/progress/end/cancel` and `version.restore` in one entry field `backup`, each naming the node that proposed it; the buckets `backupdest`, `backupplans`, `backupruns`, `backupholds`, `backupheld`, `restores` and `restoringbuckets`. A running run's data hold keeps the data its cut names (`IsDataReferenced`); its holder keeps a copy of the state at the cut (`backup-cut-<id>.db`); a bucket a faithful restore writes into refuses every other change. No other entry changes; a put at level 19 is written as 19, as at every rise | 0058 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a

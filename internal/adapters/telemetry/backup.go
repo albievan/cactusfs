@@ -1,0 +1,212 @@
+package telemetry
+
+import (
+	"context"
+	"io"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/albievan/cactusfs/internal/ports"
+)
+
+// The telemetry of backups (ADR-0058, PLAN BQ.12): calls across the
+// repository and chunk cache ports, under cactusfs_port_calls_total, and
+// what moved. No label names a destination, a plan, a repository, a bucket,
+// a key or an object's name: what is known of one destination is read from
+// the admin API. The words of a label are a set this file fixes.
+
+// The ports of backups, as cactusfs_port_calls_total names them.
+const (
+	portBackupRepository = "backup_repository"
+	portChunkCache       = "chunk_cache"
+)
+
+// The values of the labels of the backup metrics.
+const (
+	backupWritten = "written"
+	backupRead    = "read"
+	backupCreated = "created"
+	backupPresent = "present"
+	cacheHit      = "hit"
+	cacheMiss     = "miss"
+)
+
+// backupMetrics are the counters of backups, every series there from the
+// start.
+type backupMetrics struct {
+	bytes   *prometheus.CounterVec
+	objects *prometheus.CounterVec
+	lookups *prometheus.CounterVec
+}
+
+func newBackupMetrics() *backupMetrics {
+	m := &backupMetrics{
+		bytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cactusfs_backup_bytes_total",
+			Help: "Sealed bytes this node wrote to backup destinations (written: objects it created) and read from them (read: as bodies were read), by direction.",
+		}, []string{"direction"}),
+		objects: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cactusfs_backup_objects_total",
+			Help: "Objects this node put to backup destinations, by result: created, or present (there already, left as it was).",
+		}, []string{"result"}),
+		lookups: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cactusfs_backup_chunk_cache_lookups_total",
+			Help: "Chunk IDs looked up in this node's chunk cache, by result: hit (known to be at the destination) or miss.",
+		}, []string{"result"}),
+	}
+	for _, direction := range []string{backupWritten, backupRead} {
+		m.bytes.WithLabelValues(direction)
+	}
+	for _, result := range []string{backupCreated, backupPresent} {
+		m.objects.WithLabelValues(result)
+	}
+	for _, result := range []string{cacheHit, cacheMiss} {
+		m.lookups.WithLabelValues(result)
+	}
+	return m
+}
+
+func (m *backupMetrics) collectors() []prometheus.Collector {
+	return []prometheus.Collector{m.bytes, m.objects, m.lookups}
+}
+
+// InstrumentBackupRepository returns next wrapped so that every call is
+// traced and counted under the port "backup_repository", and the bytes it
+// moves are counted.
+func (t *Telemetry) InstrumentBackupRepository(next ports.BackupRepository) ports.BackupRepository {
+	return &backupRepository{t: t, next: next}
+}
+
+type backupRepository struct {
+	t    *Telemetry
+	next ports.BackupRepository
+}
+
+func (*backupRepository) instrumented() {}
+
+// Put implements ports.BackupRepository.
+func (r *backupRepository) Put(ctx context.Context, name string, body io.Reader, size int64) (bool, error) {
+	ctx, done := r.t.call(ctx, portBackupRepository, "Put")
+	created, err := r.next.Put(ctx, name, body, size)
+	done(err)
+	if err == nil {
+		if created {
+			r.t.backup.objects.WithLabelValues(backupCreated).Inc()
+			r.t.backup.bytes.WithLabelValues(backupWritten).Add(float64(size))
+		} else {
+			r.t.backup.objects.WithLabelValues(backupPresent).Inc()
+		}
+	}
+	return created, err
+}
+
+// Get implements ports.BackupRepository. The call ends when the body is
+// opened; its bytes are counted as they are read.
+func (r *backupRepository) Get(ctx context.Context, name string) (io.ReadCloser, int64, error) {
+	ctx, done := r.t.call(ctx, portBackupRepository, "Get")
+	body, size, err := r.next.Get(ctx, name)
+	done(err)
+	if err != nil {
+		return nil, 0, err
+	}
+	return &countedBody{ReadCloser: body, counter: r.t.backup.bytes.WithLabelValues(backupRead)}, size, nil
+}
+
+// countedBody counts the bytes read of a body.
+type countedBody struct {
+	io.ReadCloser
+	counter prometheus.Counter
+}
+
+// Read implements io.Reader.
+func (b *countedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.counter.Add(float64(n))
+	return n, err
+}
+
+// Stat implements ports.BackupRepository.
+func (r *backupRepository) Stat(ctx context.Context, name string) (ports.BackupObject, error) {
+	ctx, done := r.t.call(ctx, portBackupRepository, "Stat")
+	o, err := r.next.Stat(ctx, name)
+	done(err)
+	return o, err
+}
+
+// List implements ports.BackupRepository.
+func (r *backupRepository) List(ctx context.Context, prefix, after string, limit int) ([]ports.BackupObject, bool, error) {
+	ctx, done := r.t.call(ctx, portBackupRepository, "List")
+	page, more, err := r.next.List(ctx, prefix, after, limit)
+	done(err)
+	return page, more, err
+}
+
+// Delete implements ports.BackupRepository.
+func (r *backupRepository) Delete(ctx context.Context, name string) error {
+	ctx, done := r.t.call(ctx, portBackupRepository, "Delete")
+	err := r.next.Delete(ctx, name)
+	done(err)
+	return err
+}
+
+// Retain implements ports.BackupRepository.
+func (r *backupRepository) Retain(ctx context.Context, name string, until time.Time) error {
+	ctx, done := r.t.call(ctx, portBackupRepository, "Retain")
+	err := r.next.Retain(ctx, name, until)
+	done(err)
+	return err
+}
+
+// Capabilities implements ports.BackupRepository; it does no I/O and is not
+// counted.
+func (r *backupRepository) Capabilities() ports.BackupCapabilities {
+	return r.next.Capabilities()
+}
+
+// InstrumentChunkCache returns next wrapped so that every call is traced
+// and counted under the port "chunk_cache", and its lookups by result.
+func (t *Telemetry) InstrumentChunkCache(next ports.ChunkCache) ports.ChunkCache {
+	return &chunkCache{t: t, next: next}
+}
+
+type chunkCache struct {
+	t    *Telemetry
+	next ports.ChunkCache
+}
+
+func (*chunkCache) instrumented() {}
+
+// HasChunks implements ports.ChunkCache.
+func (c *chunkCache) HasChunks(ctx context.Context, repoID string, ids [][32]byte) ([]bool, error) {
+	ctx, done := c.t.call(ctx, portChunkCache, "HasChunks")
+	known, err := c.next.HasChunks(ctx, repoID, ids)
+	done(err)
+	if err == nil {
+		hits := 0
+		for _, k := range known {
+			if k {
+				hits++
+			}
+		}
+		c.t.backup.lookups.WithLabelValues(cacheHit).Add(float64(hits))
+		c.t.backup.lookups.WithLabelValues(cacheMiss).Add(float64(len(known) - hits))
+	}
+	return known, err
+}
+
+// AddChunks implements ports.ChunkCache.
+func (c *chunkCache) AddChunks(ctx context.Context, repoID string, ids [][32]byte) error {
+	ctx, done := c.t.call(ctx, portChunkCache, "AddChunks")
+	err := c.next.AddChunks(ctx, repoID, ids)
+	done(err)
+	return err
+}
+
+// ForgetRepository implements ports.ChunkCache.
+func (c *chunkCache) ForgetRepository(ctx context.Context, repoID string) error {
+	ctx, done := c.t.call(ctx, portChunkCache, "ForgetRepository")
+	err := c.next.ForgetRepository(ctx, repoID)
+	done(err)
+	return err
+}

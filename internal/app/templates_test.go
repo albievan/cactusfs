@@ -433,7 +433,31 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 // domain's, written first (PLAN AC.1, AM.1), and the walk must not reach
 // them until the step that asks them takes them off this list.
 func askedLater() map[iam.Action]string {
-	return map[iam.Action]string{}
+	// Backups and restores (ADR-0058): the catalogue has their actions with
+	// the contract (PLAN BQ.1); their use cases are written later.
+	return map[iam.Action]string{
+		iam.ActionListBackupDestinations:  "PLAN BQ.13",
+		iam.ActionGetBackupDestination:    "PLAN BQ.13",
+		iam.ActionPutBackupDestination:    "PLAN BQ.13",
+		iam.ActionDeleteBackupDestination: "PLAN BQ.13",
+		iam.ActionTestBackupDestination:   "PLAN BQ.13",
+		iam.ActionConnectBackupRepository: "PLAN BQ.13",
+		iam.ActionListBackupPlans:         "PLAN BQ.13",
+		iam.ActionGetBackupPlan:           "PLAN BQ.13",
+		iam.ActionPutBackupPlan:           "PLAN BQ.13",
+		iam.ActionDeleteBackupPlan:        "PLAN BQ.13",
+		iam.ActionStartBackup:             "PLAN BQ.16",
+		iam.ActionCancelBackup:            "PLAN BQ.16",
+		iam.ActionListBackups:             "PLAN BQ.16",
+		iam.ActionGetBackup:               "PLAN BQ.16",
+		iam.ActionBrowseBackup:            "PLAN BQ.18",
+		iam.ActionVerifyBackup:            "PLAN BQ.17",
+		iam.ActionDeleteBackup:            "PLAN BQ.17",
+		iam.ActionStartRestore:            "PLAN BQ.18",
+		iam.ActionCancelRestore:           "PLAN BQ.19",
+		iam.ActionListRestores:            "PLAN BQ.19",
+		iam.ActionGetRestore:              "PLAN BQ.19",
+	}
 }
 
 // askedByAdapters are the actions of the catalogue that no use case asks -

@@ -35,7 +35,9 @@ type Metadata interface {
 // MemMetadata is an in-memory Metadata. The zero value is not usable; call
 // NewMemMetadata.
 type MemMetadata struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// held is the data a backup's data hold keeps (HoldData).
+	held    map[object.ID]bool
 	buckets map[string]bucket.Bucket
 	// objects holds every version of every key, newest first.
 	objects map[string]map[string][]object.Version
@@ -667,7 +669,25 @@ func (m *MemMetadata) GetVersion(_ context.Context, bucketName, key string, ref 
 func (m *MemMetadata) IsDataReferenced(_ context.Context, dataID object.ID) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.inUse(dataID), nil
+	return m.inUse(dataID) || m.held[dataID], nil
+}
+
+// HoldData keeps data referenced as a backup's data hold does (ADR-0058
+// item 3), until ReleaseData, whatever names it.
+func (m *MemMetadata) HoldData(id object.ID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.held == nil {
+		m.held = map[object.ID]bool{}
+	}
+	m.held[id] = true
+}
+
+// ReleaseData ends what HoldData began.
+func (m *MemMetadata) ReleaseData(id object.ID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.held, id)
 }
 
 // inUse reports whether anything owns an ID: a version, a part of an upload

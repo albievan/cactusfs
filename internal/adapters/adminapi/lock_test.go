@@ -301,9 +301,18 @@ func prepareOperations(t *testing.T, f *fixture) (document map[string]any, someb
 // included, and TestEveryOperationIsWritten and TestALockedSessionOnlyUploads
 // hold them to it, so that the list does not outlive its reason.
 func notYetWritten() map[string]string {
-	// None today: every API key of the deployment (ADR-0047) was the
-	// last, written with PLAN AP.6.
-	return map[string]string{}
+	// Backups and restores (ADR-0058): in the contract with PLAN BQ.1,
+	// written with BQ.20 once the services of BQ.13 to BQ.19 are.
+	notYet := map[string]string{}
+	for _, id := range []string{
+		"listBackupDestinations", "getBackupDestination", "putBackupDestination", "deleteBackupDestination",
+		"testBackupDestination", "connectBackupRepository", "listBackupPlans", "getBackupPlan", "putBackupPlan",
+		"deleteBackupPlan", "startBackup", "listBackups", "getBackup", "deleteBackup", "cancelBackup", "verifyBackup",
+		"browseBackup", "listRestores", "startRestore", "getRestore", "cancelRestore",
+	} {
+		notYet[id] = "backups and restores: their use cases are PLAN BQ.13 to BQ.19, the handlers BQ.20"
+	}
+	return notYet
 }
 
 func wellFormedCalls(keyID string, document map[string]any) map[string]call {
@@ -445,11 +454,35 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"deleteTarget":         {path: "/targets/hook"},
 		"getTargetStatus":      {path: "/targets/hook/status"},
 		"testTarget":           {path: "/targets/hook/test", headers: media},
-		"listAudit":            {path: "/audit"},
-		"getUpdates":           {path: "/updates"},
-		"checkForUpdates":      {path: "/updates/check", headers: media},
-		"getUpgrade":           {path: "/upgrade"},
-		"startUpgrade":         {path: "/upgrade", body: map[string]any{"version": "0.7.1", "password": "not-a-password-that-is-kept"}},
+		// Backups and restores (ADR-0058).
+		"listBackupDestinations":  {path: "/backup/destinations"},
+		"getBackupDestination":    {path: "/backup/destinations/vault"},
+		"putBackupDestination":    {path: "/backup/destinations/vault", body: map[string]any{"kind": "filesystem", "purpose": "data", "dir": "vault"}},
+		"deleteBackupDestination": {path: "/backup/destinations/vault"},
+		"testBackupDestination":   {path: "/backup/destinations/vault/test", headers: media},
+		"connectBackupRepository": {path: "/backup/destinations/vault/connect", body: map[string]any{"recovery_key": "not-a-key-that-is-kept"}},
+		"listBackupPlans":         {path: "/backup/plans"},
+		"getBackupPlan":           {path: "/backup/plans/nightly"},
+		"putBackupPlan":           {path: "/backup/plans/nightly", body: map[string]any{"data_destination": "vault"}},
+		"deleteBackupPlan":        {path: "/backup/plans/nightly"},
+		"startBackup":             {path: "/backup/plans/nightly/run", headers: media},
+		"listBackups":             {path: "/backups"},
+		"getBackup":               {path: "/backups/0123456789abcdef0123456789abcdef"},
+		"deleteBackup":            {path: "/backups/0123456789abcdef0123456789abcdef", body: map[string]any{"password": "not-a-password-that-is-kept"}},
+		"cancelBackup":            {path: "/backups/0123456789abcdef0123456789abcdef/cancel", headers: media},
+		"verifyBackup":            {path: "/backups/0123456789abcdef0123456789abcdef/verify", body: map[string]any{"mode": "quick"}},
+		"browseBackup":            {path: "/backups/0123456789abcdef0123456789abcdef/contents"},
+		"listRestores":            {path: "/restores"},
+		"startRestore": {path: "/restores", body: map[string]any{
+			"kind": "data", "backup": "0123456789abcdef0123456789abcdef", "mode": "current", "selections": []any{map[string]any{"bucket": "some-bucket"}},
+		}},
+		"getRestore":      {path: "/restores/fedcba9876543210fedcba9876543210"},
+		"cancelRestore":   {path: "/restores/fedcba9876543210fedcba9876543210/cancel", headers: media},
+		"listAudit":       {path: "/audit"},
+		"getUpdates":      {path: "/updates"},
+		"checkForUpdates": {path: "/updates/check", headers: media},
+		"getUpgrade":      {path: "/upgrade"},
+		"startUpgrade":    {path: "/upgrade", body: map[string]any{"version": "0.7.1", "password": "not-a-password-that-is-kept"}},
 		// Name transformations and pages of sub-buckets (PLAN AJ.9).
 		"putBucketTransformations": {path: "/buckets/some-bucket/transformations", body: map[string]any{"rules": []any{map[string]any{
 			"enabled": true, "target_bucket": "some-bucket",

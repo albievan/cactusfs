@@ -248,7 +248,7 @@ func allowJSON(t testing.TB, effect, principal string, actions []string, resourc
 // one more read the auditor is not given; one that reads and begins with Get
 // or List is the auditor's at once.
 func readNotByName() []iam.Action {
-	return []iam.Action{iam.ActionPreviewObject, iam.ActionExplainAccess}
+	return []iam.Action{iam.ActionPreviewObject, iam.ActionExplainAccess, iam.ActionBrowseBackup}
 }
 
 // TestCatalogueAgreesWithDecide: each flag of each action is what Decide and

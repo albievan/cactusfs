@@ -293,8 +293,21 @@ func TestRestoreLifecycle(t *testing.T) {
 		t.Errorf("a cancel of an unheld restore = %+v", got)
 	}
 	asked := backup.CancelRestore(start(), "user/bob", now)
-	if again := backup.CancelRestore(asked, "user/eve", now); again.CancelledBy != "user/bob" {
-		t.Error("a second cancel")
+	for _, tc := range []struct {
+		name  string
+		at    time.Time
+		state backup.RestoreState
+	}{
+		{"holder alive, cancel again waits", now, backup.RestoreRunning},
+		{"cancel asked, lease lapsed, cancel again ends it", now.Add(backup.Lease), backup.RestoreCancelled},
+	} {
+		got := backup.CancelRestore(asked, "user/eve", tc.at)
+		if got.State != tc.state || got.CancelledBy != "user/bob" {
+			t.Errorf("%s: %+v", tc.name, got)
+		}
+		if tc.state == backup.RestoreCancelled && (got.Class != backup.ClassCancelled || !got.EndedAt.Equal(tc.at)) {
+			t.Errorf("%s: not ended: %+v", tc.name, got)
+		}
 	}
 }
 
@@ -322,6 +335,29 @@ func TestPruneRestores(t *testing.T) {
 	for _, s := range []backup.ConfigSection{backup.SectionBuckets, backup.SectionIAM, backup.SectionTargets, backup.SectionSettings} {
 		if !s.Valid() {
 			t.Errorf("%s not valid", s)
+		}
+	}
+}
+
+func TestRestoreRequestSelects(t *testing.T) {
+	t.Parallel()
+	q := backup.RestoreRequest{Selections: []backup.Selection{
+		{Bucket: "photos", Prefixes: []string{"2026/", "raw/"}, Target: "photos-restored"},
+		{Bucket: "docs"},
+	}}
+	for _, tc := range []struct {
+		target, key string
+		want        bool
+	}{
+		{"photos-restored", "2026/cat.jpg", true},
+		{"photos-restored", "raw/x", true},
+		{"photos-restored", "2025/cat.jpg", false},
+		{"photos", "2026/cat.jpg", false},
+		{"docs", "anything", true},
+		{"other", "anything", false},
+	} {
+		if got := q.Selects(tc.target, tc.key); got != tc.want {
+			t.Errorf("Selects(%s, %s) = %v, want %v", tc.target, tc.key, got, tc.want)
 		}
 	}
 }

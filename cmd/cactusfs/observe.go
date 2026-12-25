@@ -34,6 +34,7 @@ func (g raftGauges) RaftState() (telemetry.RaftState, bool) {
 	return telemetry.RaftState{
 		Leader: o.Leader, Term: o.Term, AppliedIndex: o.AppliedIndex, CommitIndex: o.CommitIndex, Voters: o.Voters,
 		SchemaLevel: o.Level, SchemaSupported: o.Supported, StateSchema: o.StateSchema,
+		CutRemovalFailures: o.CutRemovalFailures,
 	}, true
 }
 

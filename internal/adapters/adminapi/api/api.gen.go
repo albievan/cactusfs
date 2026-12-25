@@ -120,6 +120,285 @@ func (e ActivityState) Valid() bool {
 	}
 }
 
+// Defines values for BackupDestinationKind.
+const (
+	BackupDestinationKindFilesystem BackupDestinationKind = "filesystem"
+	BackupDestinationKindS3         BackupDestinationKind = "s3"
+)
+
+// Valid indicates whether the value is a known member of the BackupDestinationKind enum.
+func (e BackupDestinationKind) Valid() bool {
+	switch e {
+	case BackupDestinationKindFilesystem:
+		return true
+	case BackupDestinationKindS3:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupDestinationPurpose.
+const (
+	BackupDestinationPurposeConfig BackupDestinationPurpose = "config"
+	BackupDestinationPurposeData   BackupDestinationPurpose = "data"
+)
+
+// Valid indicates whether the value is a known member of the BackupDestinationPurpose enum.
+func (e BackupDestinationPurpose) Valid() bool {
+	switch e {
+	case BackupDestinationPurposeConfig:
+		return true
+	case BackupDestinationPurposeData:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupDestinationPutKind.
+const (
+	BackupDestinationPutKindFilesystem BackupDestinationPutKind = "filesystem"
+	BackupDestinationPutKindS3         BackupDestinationPutKind = "s3"
+)
+
+// Valid indicates whether the value is a known member of the BackupDestinationPutKind enum.
+func (e BackupDestinationPutKind) Valid() bool {
+	switch e {
+	case BackupDestinationPutKindFilesystem:
+		return true
+	case BackupDestinationPutKindS3:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupDestinationPutPurpose.
+const (
+	BackupDestinationPutPurposeConfig BackupDestinationPutPurpose = "config"
+	BackupDestinationPutPurposeData   BackupDestinationPutPurpose = "data"
+)
+
+// Valid indicates whether the value is a known member of the BackupDestinationPutPurpose enum.
+func (e BackupDestinationPutPurpose) Valid() bool {
+	switch e {
+	case BackupDestinationPutPurposeConfig:
+		return true
+	case BackupDestinationPutPurposeData:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupFailureClass.
+const (
+	BackupFailureClassAuth                   BackupFailureClass = "auth"
+	BackupFailureClassCancelled              BackupFailureClass = "cancelled"
+	BackupFailureClassCorrupt                BackupFailureClass = "corrupt"
+	BackupFailureClassDestinationUnreachable BackupFailureClass = "destination_unreachable"
+	BackupFailureClassForbidden              BackupFailureClass = "forbidden"
+	BackupFailureClassHoldExpired            BackupFailureClass = "hold_expired"
+	BackupFailureClassInternal               BackupFailureClass = "internal"
+	BackupFailureClassKms                    BackupFailureClass = "kms"
+	BackupFailureClassLocked                 BackupFailureClass = "locked"
+	BackupFailureClassQuota                  BackupFailureClass = "quota"
+	BackupFailureClassRepository             BackupFailureClass = "repository"
+	BackupFailureClassSseC                   BackupFailureClass = "sse_c"
+	BackupFailureClassTls                    BackupFailureClass = "tls"
+)
+
+// Valid indicates whether the value is a known member of the BackupFailureClass enum.
+func (e BackupFailureClass) Valid() bool {
+	switch e {
+	case BackupFailureClassAuth:
+		return true
+	case BackupFailureClassCancelled:
+		return true
+	case BackupFailureClassCorrupt:
+		return true
+	case BackupFailureClassDestinationUnreachable:
+		return true
+	case BackupFailureClassForbidden:
+		return true
+	case BackupFailureClassHoldExpired:
+		return true
+	case BackupFailureClassInternal:
+		return true
+	case BackupFailureClassKms:
+		return true
+	case BackupFailureClassLocked:
+		return true
+	case BackupFailureClassQuota:
+		return true
+	case BackupFailureClassRepository:
+		return true
+	case BackupFailureClassSseC:
+		return true
+	case BackupFailureClassTls:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupObjectLockMode.
+const (
+	COMPLIANCE BackupObjectLockMode = "COMPLIANCE"
+	GOVERNANCE BackupObjectLockMode = "GOVERNANCE"
+)
+
+// Valid indicates whether the value is a known member of the BackupObjectLockMode enum.
+func (e BackupObjectLockMode) Valid() bool {
+	switch e {
+	case COMPLIANCE:
+		return true
+	case GOVERNANCE:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupPlanVerify.
+const (
+	BackupPlanVerifyFull  BackupPlanVerify = "full"
+	BackupPlanVerifyQuick BackupPlanVerify = "quick"
+)
+
+// Valid indicates whether the value is a known member of the BackupPlanVerify enum.
+func (e BackupPlanVerify) Valid() bool {
+	switch e {
+	case BackupPlanVerifyFull:
+		return true
+	case BackupPlanVerifyQuick:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupPlanPutVerify.
+const (
+	BackupPlanPutVerifyFull  BackupPlanPutVerify = "full"
+	BackupPlanPutVerifyQuick BackupPlanPutVerify = "quick"
+)
+
+// Valid indicates whether the value is a known member of the BackupPlanPutVerify enum.
+func (e BackupPlanPutVerify) Valid() bool {
+	switch e {
+	case BackupPlanPutVerifyFull:
+		return true
+	case BackupPlanPutVerifyQuick:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupRunPhase.
+const (
+	BackupRunPhaseCatalogue BackupRunPhase = "catalogue"
+	BackupRunPhaseData      BackupRunPhase = "data"
+	BackupRunPhaseSeal      BackupRunPhase = "seal"
+)
+
+// Valid indicates whether the value is a known member of the BackupRunPhase enum.
+func (e BackupRunPhase) Valid() bool {
+	switch e {
+	case BackupRunPhaseCatalogue:
+		return true
+	case BackupRunPhaseData:
+		return true
+	case BackupRunPhaseSeal:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupRunTrigger.
+const (
+	Manual   BackupRunTrigger = "manual"
+	Schedule BackupRunTrigger = "schedule"
+)
+
+// Valid indicates whether the value is a known member of the BackupRunTrigger enum.
+func (e BackupRunTrigger) Valid() bool {
+	switch e {
+	case Manual:
+		return true
+	case Schedule:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupRunVerifiedMode.
+const (
+	BackupRunVerifiedModeFull  BackupRunVerifiedMode = "full"
+	BackupRunVerifiedModeQuick BackupRunVerifiedMode = "quick"
+)
+
+// Valid indicates whether the value is a known member of the BackupRunVerifiedMode enum.
+func (e BackupRunVerifiedMode) Valid() bool {
+	switch e {
+	case BackupRunVerifiedModeFull:
+		return true
+	case BackupRunVerifiedModeQuick:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupRunState.
+const (
+	BackupRunStateCancelled BackupRunState = "cancelled"
+	BackupRunStateFailed    BackupRunState = "failed"
+	BackupRunStateQueued    BackupRunState = "queued"
+	BackupRunStateRunning   BackupRunState = "running"
+	BackupRunStateSucceeded BackupRunState = "succeeded"
+)
+
+// Valid indicates whether the value is a known member of the BackupRunState enum.
+func (e BackupRunState) Valid() bool {
+	switch e {
+	case BackupRunStateCancelled:
+		return true
+	case BackupRunStateFailed:
+		return true
+	case BackupRunStateQueued:
+		return true
+	case BackupRunStateRunning:
+		return true
+	case BackupRunStateSucceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackupVerifyRequestMode.
+const (
+	BackupVerifyRequestModeFull  BackupVerifyRequestMode = "full"
+	BackupVerifyRequestModeQuick BackupVerifyRequestMode = "quick"
+)
+
+// Valid indicates whether the value is a known member of the BackupVerifyRequestMode enum.
+func (e BackupVerifyRequestMode) Valid() bool {
+	switch e {
+	case BackupVerifyRequestModeFull:
+		return true
+	case BackupVerifyRequestModeQuick:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CatalogueConditionKeyValueKind.
 const (
 	Bool     CatalogueConditionKeyValueKind = "bool"
@@ -693,6 +972,177 @@ func (e PreviewKind) Valid() bool {
 	case Webp:
 		return true
 	case Xlsx:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreState.
+const (
+	RestoreStateCancelled RestoreState = "cancelled"
+	RestoreStateDone      RestoreState = "done"
+	RestoreStateFailed    RestoreState = "failed"
+	RestoreStatePartial   RestoreState = "partial"
+	RestoreStateRunning   RestoreState = "running"
+)
+
+// Valid indicates whether the value is a known member of the RestoreState enum.
+func (e RestoreState) Valid() bool {
+	switch e {
+	case RestoreStateCancelled:
+		return true
+	case RestoreStateDone:
+		return true
+	case RestoreStateFailed:
+		return true
+	case RestoreStatePartial:
+		return true
+	case RestoreStateRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreDryRunChangesAction.
+const (
+	RestoreDryRunChangesActionCreate RestoreDryRunChangesAction = "create"
+	RestoreDryRunChangesActionKeep   RestoreDryRunChangesAction = "keep"
+	RestoreDryRunChangesActionUpdate RestoreDryRunChangesAction = "update"
+)
+
+// Valid indicates whether the value is a known member of the RestoreDryRunChangesAction enum.
+func (e RestoreDryRunChangesAction) Valid() bool {
+	switch e {
+	case RestoreDryRunChangesActionCreate:
+		return true
+	case RestoreDryRunChangesActionKeep:
+		return true
+	case RestoreDryRunChangesActionUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreDryRunChangesSection.
+const (
+	RestoreDryRunChangesSectionBuckets  RestoreDryRunChangesSection = "buckets"
+	RestoreDryRunChangesSectionIam      RestoreDryRunChangesSection = "iam"
+	RestoreDryRunChangesSectionSettings RestoreDryRunChangesSection = "settings"
+	RestoreDryRunChangesSectionTargets  RestoreDryRunChangesSection = "targets"
+)
+
+// Valid indicates whether the value is a known member of the RestoreDryRunChangesSection enum.
+func (e RestoreDryRunChangesSection) Valid() bool {
+	switch e {
+	case RestoreDryRunChangesSectionBuckets:
+		return true
+	case RestoreDryRunChangesSectionIam:
+		return true
+	case RestoreDryRunChangesSectionSettings:
+		return true
+	case RestoreDryRunChangesSectionTargets:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreRequestConflict.
+const (
+	Fail       RestoreRequestConflict = "fail"
+	NewVersion RestoreRequestConflict = "new-version"
+	Skip       RestoreRequestConflict = "skip"
+)
+
+// Valid indicates whether the value is a known member of the RestoreRequestConflict enum.
+func (e RestoreRequestConflict) Valid() bool {
+	switch e {
+	case Fail:
+		return true
+	case NewVersion:
+		return true
+	case Skip:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreRequestKind.
+const (
+	RestoreRequestKindConfig RestoreRequestKind = "config"
+	RestoreRequestKindData   RestoreRequestKind = "data"
+)
+
+// Valid indicates whether the value is a known member of the RestoreRequestKind enum.
+func (e RestoreRequestKind) Valid() bool {
+	switch e {
+	case RestoreRequestKindConfig:
+		return true
+	case RestoreRequestKindData:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreRequestMode.
+const (
+	Current  RestoreRequestMode = "current"
+	Faithful RestoreRequestMode = "faithful"
+)
+
+// Valid indicates whether the value is a known member of the RestoreRequestMode enum.
+func (e RestoreRequestMode) Valid() bool {
+	switch e {
+	case Current:
+		return true
+	case Faithful:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreRequestObjectLock.
+const (
+	RestoreRequestObjectLockDrop RestoreRequestObjectLock = "drop"
+	RestoreRequestObjectLockKeep RestoreRequestObjectLock = "keep"
+)
+
+// Valid indicates whether the value is a known member of the RestoreRequestObjectLock enum.
+func (e RestoreRequestObjectLock) Valid() bool {
+	switch e {
+	case RestoreRequestObjectLockDrop:
+		return true
+	case RestoreRequestObjectLockKeep:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RestoreRequestSections.
+const (
+	RestoreRequestSectionsBuckets  RestoreRequestSections = "buckets"
+	RestoreRequestSectionsIam      RestoreRequestSections = "iam"
+	RestoreRequestSectionsSettings RestoreRequestSections = "settings"
+	RestoreRequestSectionsTargets  RestoreRequestSections = "targets"
+)
+
+// Valid indicates whether the value is a known member of the RestoreRequestSections enum.
+func (e RestoreRequestSections) Valid() bool {
+	switch e {
+	case RestoreRequestSectionsBuckets:
+		return true
+	case RestoreRequestSectionsIam:
+		return true
+	case RestoreRequestSectionsSettings:
+		return true
+	case RestoreRequestSectionsTargets:
 		return true
 	default:
 		return false
@@ -1313,6 +1763,334 @@ type AvailableRelease struct {
 	// Version The release, a semantic version without a leading "v".
 	Version string `json:"version"`
 }
+
+// BackupConnectRequest defines model for BackupConnectRequest.
+type BackupConnectRequest struct {
+	RecoveryKey *string `json:"recovery_key,omitempty"`
+}
+
+// BackupContents defines model for BackupContents.
+type BackupContents struct {
+	// Buckets Without `bucket`, the buckets the backup holds; otherwise empty.
+	Buckets []struct {
+		Bytes    int64  `json:"bytes"`
+		Name     string `json:"name"`
+		Versions int64  `json:"versions"`
+	} `json:"buckets"`
+
+	// Next Where the next page begins, as `after`; absent on the last page.
+	Next *string `json:"next,omitempty"`
+
+	// Versions With `bucket`, a page of its versions.
+	Versions []struct {
+		DeleteMarker bool      `json:"delete_marker"`
+		Etag         *string   `json:"etag,omitempty"`
+		Key          string    `json:"key"`
+		Latest       bool      `json:"latest"`
+		ModifiedAt   time.Time `json:"modified_at"`
+		Size         *int64    `json:"size,omitempty"`
+		VersionId    string    `json:"version_id"`
+	} `json:"versions"`
+}
+
+// BackupDeleteRequest defines model for BackupDeleteRequest.
+type BackupDeleteRequest struct {
+	Password *string `json:"password,omitempty"`
+}
+
+// BackupDestination A place backups are written to, as it may be shown - with no credential.
+type BackupDestination struct {
+	// AccessKeyId Kind `s3`. The access key ID requests are signed with. Not secret; the secret key is never shown.
+	AccessKeyId *string `json:"access_key_id,omitempty"`
+
+	// Bucket Kind `s3`. The bucket at the endpoint.
+	Bucket *string `json:"bucket,omitempty"`
+
+	// Connected Whether the destination is connected to a repository.
+	Connected bool      `json:"connected"`
+	CreatedAt time.Time `json:"created_at"`
+
+	// Dir Kind `filesystem`. The name of a directory nodes declare with `--backup-dir`; never a path.
+	Dir *string `json:"dir,omitempty"`
+
+	// Endpoint Kind `s3`. The origin of the endpoint, `https://` only.
+	Endpoint *string               `json:"endpoint,omitempty"`
+	Kind     BackupDestinationKind `json:"kind"`
+
+	// Name The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+	Name BackupNameValue `json:"name"`
+
+	// ObjectLock Kind `s3`. Retention put on everything the destination writes, when its bucket has Object Lock.
+	ObjectLock *BackupObjectLock `json:"object_lock,omitempty"`
+
+	// Prefix Kind `s3`. The prefix under which the repository is, within the bucket.
+	Prefix *string `json:"prefix,omitempty"`
+
+	// Purpose `data` takes the objects of buckets; `config` the deployment's configuration.
+	Purpose BackupDestinationPurpose `json:"purpose"`
+
+	// References How many plans name the destination. It cannot be deleted while there are any.
+	References int `json:"references"`
+
+	// Region Kind `s3`. The region requests are signed for.
+	Region *string `json:"region,omitempty"`
+
+	// SecretSet Whether a secret key is set. It is all that is told of it.
+	SecretSet bool      `json:"secret_set"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// BackupDestinationKind defines model for BackupDestination.Kind.
+type BackupDestinationKind string
+
+// BackupDestinationPurpose `data` takes the objects of buckets; `config` the deployment's configuration.
+type BackupDestinationPurpose string
+
+// BackupDestinationPut A destination as it is defined. Fields of the other kind are refused.
+type BackupDestinationPut struct {
+	AccessKeyId *string                  `json:"access_key_id,omitempty"`
+	Bucket      *string                  `json:"bucket,omitempty"`
+	Dir         *string                  `json:"dir,omitempty"`
+	Endpoint    *string                  `json:"endpoint,omitempty"`
+	Kind        BackupDestinationPutKind `json:"kind"`
+
+	// ObjectLock Kind `s3`. Retention put on everything the destination writes, when its bucket has Object Lock.
+	ObjectLock *BackupObjectLock           `json:"object_lock,omitempty"`
+	Prefix     *string                     `json:"prefix,omitempty"`
+	Purpose    BackupDestinationPutPurpose `json:"purpose"`
+	Region     *string                     `json:"region,omitempty"`
+
+	// SecretKey Kind `s3`. Sealed through the key service; in no answer, log line, audit record or event.
+	SecretKey *string `json:"secret_key,omitempty"`
+}
+
+// BackupDestinationPutKind defines model for BackupDestinationPut.Kind.
+type BackupDestinationPutKind string
+
+// BackupDestinationPutPurpose defines model for BackupDestinationPut.Purpose.
+type BackupDestinationPutPurpose string
+
+// BackupDestinationPutResult defines model for BackupDestinationPutResult.
+type BackupDestinationPutResult struct {
+	// Destination A place backups are written to, as it may be shown - with no credential.
+	Destination BackupDestination `json:"destination"`
+
+	// RecoveryKey The recovery key of the repository this request made, once: it opens the repository's backups
+	// without this deployment's key service. Absent when no repository was made. Never shown again.
+	RecoveryKey *string `json:"recovery_key,omitempty"`
+}
+
+// BackupDestinationTestResult defines model for BackupDestinationTestResult.
+type BackupDestinationTestResult struct {
+	Capabilities struct {
+		// ObjectLock The destination keeps what it writes under Object Lock retention.
+		ObjectLock bool `json:"object_lock"`
+
+		// ReadOnlyFiles The destination makes what it writes read-only (kind `filesystem`); not ransomware-proof.
+		ReadOnlyFiles bool `json:"read_only_files"`
+	} `json:"capabilities"`
+
+	// Class Why a backup, a restore or a verification failed, a fixed word - never the words of an error, which are
+	// in the log of the node. Values are only ever added to.
+	Class *BackupFailureClass `json:"class,omitempty"`
+
+	// Node The node that made the test.
+	Node *string `json:"node,omitempty"`
+
+	// Ok Whether the probe was written, read, listed and deleted.
+	Ok bool `json:"ok"`
+}
+
+// BackupFailureClass Why a backup, a restore or a verification failed, a fixed word - never the words of an error, which are
+// in the log of the node. Values are only ever added to.
+type BackupFailureClass string
+
+// BackupIDValue The ID of a backup (its run) or of a restore.
+type BackupIDValue = string
+
+// BackupNameValue The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+type BackupNameValue = string
+
+// BackupObjectLock Kind `s3`. Retention put on everything the destination writes, when its bucket has Object Lock.
+type BackupObjectLock struct {
+	Days int                  `json:"days"`
+	Mode BackupObjectLockMode `json:"mode"`
+}
+
+// BackupObjectLockMode defines model for BackupObjectLock.Mode.
+type BackupObjectLockMode string
+
+// BackupPlan defines model for BackupPlan.
+type BackupPlan struct {
+	// Buckets The buckets backed up, by name or pattern with `*`. Empty or absent backs up every bucket.
+	Buckets     *[]string `json:"buckets,omitempty"`
+	Concurrency int       `json:"concurrency"`
+
+	// ConfigDestination The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+	ConfigDestination *BackupNameValue `json:"config_destination,omitempty"`
+	CreatedAt         time.Time        `json:"created_at"`
+
+	// DataDestination The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+	DataDestination *BackupNameValue `json:"data_destination,omitempty"`
+
+	// Enabled Whether the schedule starts backups.
+	Enabled bool `json:"enabled"`
+
+	// Name The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+	Name BackupNameValue `json:"name"`
+
+	// NextRuns When the schedule starts the next five backups; empty without a schedule or while disabled.
+	NextRuns []time.Time `json:"next_runs"`
+
+	// RateMib The most MiB a second a backup of the plan reads; 0 is no limit.
+	RateMib *int `json:"rate_mib,omitempty"`
+
+	// Retention Which backups of a plan are kept: the last `keep_last`, and the newest of each of the last
+	// `keep_daily` days, `keep_weekly` weeks and `keep_monthly` months in the plan's zone; none younger than
+	// `min_age_seconds` is deleted. All counts 0 keeps every backup. The newest backup that succeeded is
+	// never deleted.
+	Retention *BackupRetention `json:"retention,omitempty"`
+
+	// Schedule A 5-field cron expression. Absent runs only when started by hand.
+	Schedule  *string   `json:"schedule,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// Verify A verification made after each backup of the plan; absent makes none.
+	Verify *BackupPlanVerify `json:"verify,omitempty"`
+
+	// Zone The IANA zone the schedule and the retention are read in. Default `UTC`; `Local` is refused.
+	Zone string `json:"zone"`
+}
+
+// BackupPlanVerify A verification made after each backup of the plan; absent makes none.
+type BackupPlanVerify string
+
+// BackupPlanPut A plan as it is defined.
+type BackupPlanPut struct {
+	// Buckets The buckets backed up, by name or pattern with `*`. Empty or absent backs up every bucket.
+	Buckets     *[]string `json:"buckets,omitempty"`
+	Concurrency *int      `json:"concurrency,omitempty"`
+
+	// ConfigDestination The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+	ConfigDestination *BackupNameValue `json:"config_destination,omitempty"`
+
+	// DataDestination The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+	DataDestination *BackupNameValue `json:"data_destination,omitempty"`
+
+	// Enabled Whether the schedule starts backups.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// RateMib The most MiB a second a backup of the plan reads; 0 is no limit.
+	RateMib *int `json:"rate_mib,omitempty"`
+
+	// Retention Which backups of a plan are kept: the last `keep_last`, and the newest of each of the last
+	// `keep_daily` days, `keep_weekly` weeks and `keep_monthly` months in the plan's zone; none younger than
+	// `min_age_seconds` is deleted. All counts 0 keeps every backup. The newest backup that succeeded is
+	// never deleted.
+	Retention *BackupRetention `json:"retention,omitempty"`
+
+	// Schedule A 5-field cron expression. Absent runs only when started by hand.
+	Schedule *string `json:"schedule,omitempty"`
+
+	// Verify A verification made after each backup of the plan; absent makes none.
+	Verify *BackupPlanPutVerify `json:"verify,omitempty"`
+
+	// Zone The IANA zone the schedule and the retention are read in. Default `UTC`; `Local` is refused.
+	Zone *string `json:"zone,omitempty"`
+}
+
+// BackupPlanPutVerify A verification made after each backup of the plan; absent makes none.
+type BackupPlanPutVerify string
+
+// BackupRetention Which backups of a plan are kept: the last `keep_last`, and the newest of each of the last
+// `keep_daily` days, `keep_weekly` weeks and `keep_monthly` months in the plan's zone; none younger than
+// `min_age_seconds` is deleted. All counts 0 keeps every backup. The newest backup that succeeded is
+// never deleted.
+type BackupRetention struct {
+	KeepDaily     *int   `json:"keep_daily,omitempty"`
+	KeepLast      *int   `json:"keep_last,omitempty"`
+	KeepMonthly   *int   `json:"keep_monthly,omitempty"`
+	KeepWeekly    *int   `json:"keep_weekly,omitempty"`
+	MinAgeSeconds *int64 `json:"min_age_seconds,omitempty"`
+}
+
+// BackupRun A backup and its run: where it stands, what it did, and why it failed - never the names of what it
+// holds.
+type BackupRun struct {
+	CancelRequested bool    `json:"cancel_requested"`
+	CancelledBy     *string `json:"cancelled_by,omitempty"`
+
+	// Class Why a backup, a restore or a verification failed, a fixed word - never the words of an error, which are
+	// in the log of the node. Values are only ever added to.
+	Class             *BackupFailureClass `json:"class,omitempty"`
+	ConfigDestination *string             `json:"config_destination,omitempty"`
+	CreatedAt         time.Time           `json:"created_at"`
+
+	// CutTime Its point in time.
+	CutTime         *time.Time `json:"cut_time,omitempty"`
+	DataDestination *string    `json:"data_destination,omitempty"`
+	EndedAt         *time.Time `json:"ended_at,omitempty"`
+
+	// Holder The node that carries it out.
+	Holder *string `json:"holder,omitempty"`
+
+	// Id The ID of a backup (its run) or of a restore.
+	Id        BackupIDValue   `json:"id"`
+	Initiator string          `json:"initiator"`
+	Phase     *BackupRunPhase `json:"phase,omitempty"`
+	Plan      *string         `json:"plan,omitempty"`
+
+	// Slot The time of the schedule a scheduled backup is for.
+	Slot         *time.Time             `json:"slot,omitempty"`
+	StartedAt    *time.Time             `json:"started_at,omitempty"`
+	State        BackupRunState         `json:"state"`
+	Stats        BackupRunStats         `json:"stats"`
+	Trigger      BackupRunTrigger       `json:"trigger"`
+	VerifiedAt   *time.Time             `json:"verified_at,omitempty"`
+	VerifiedMode *BackupRunVerifiedMode `json:"verified_mode,omitempty"`
+
+	// VerifyClass Why a backup, a restore or a verification failed, a fixed word - never the words of an error, which are
+	// in the log of the node. Values are only ever added to.
+	VerifyClass *BackupFailureClass `json:"verify_class,omitempty"`
+}
+
+// BackupRunPhase defines model for BackupRun.Phase.
+type BackupRunPhase string
+
+// BackupRunTrigger defines model for BackupRun.Trigger.
+type BackupRunTrigger string
+
+// BackupRunVerifiedMode defines model for BackupRun.VerifiedMode.
+type BackupRunVerifiedMode string
+
+// BackupRunState defines model for BackupRunState.
+type BackupRunState string
+
+// BackupRunStats defines model for BackupRunStats.
+type BackupRunStats struct {
+	Buckets         *int64 `json:"buckets,omitempty"`
+	BytesRead       *int64 `json:"bytes_read,omitempty"`
+	BytesReused     *int64 `json:"bytes_reused,omitempty"`
+	BytesUploaded   *int64 `json:"bytes_uploaded,omitempty"`
+	ChunksReused    *int64 `json:"chunks_reused,omitempty"`
+	ChunksUploaded  *int64 `json:"chunks_uploaded,omitempty"`
+	ConfigDocuments *int64 `json:"config_documents,omitempty"`
+	DeleteMarkers   *int64 `json:"delete_markers,omitempty"`
+	PagesReused     *int64 `json:"pages_reused,omitempty"`
+	PagesUploaded   *int64 `json:"pages_uploaded,omitempty"`
+
+	// Skipped Versions not backed up - encrypted with a customer's key (SSE-C), which the deployment does not hold.
+	Skipped  *int64 `json:"skipped,omitempty"`
+	Versions *int64 `json:"versions,omitempty"`
+}
+
+// BackupVerifyRequest defines model for BackupVerifyRequest.
+type BackupVerifyRequest struct {
+	Mode BackupVerifyRequestMode `json:"mode"`
+}
+
+// BackupVerifyRequestMode defines model for BackupVerifyRequest.Mode.
+type BackupVerifyRequestMode string
 
 // Bucket defines model for Bucket.
 type Bucket struct {
@@ -2856,6 +3634,116 @@ type RequiredTag struct {
 	Values *[]TagValue `json:"values,omitempty"`
 }
 
+// Restore defines model for Restore.
+type Restore struct {
+	// Backup The ID of a backup (its run) or of a restore.
+	Backup          BackupIDValue `json:"backup"`
+	CancelRequested bool          `json:"cancel_requested"`
+	CancelledBy     *string       `json:"cancelled_by,omitempty"`
+
+	// Class Why a backup, a restore or a verification failed, a fixed word - never the words of an error, which are
+	// in the log of the node. Values are only ever added to.
+	Class     *BackupFailureClass `json:"class,omitempty"`
+	CreatedAt time.Time           `json:"created_at"`
+	EndedAt   *time.Time          `json:"ended_at,omitempty"`
+	Holder    *string             `json:"holder,omitempty"`
+
+	// Id The ID of a backup (its run) or of a restore.
+	Id        BackupIDValue  `json:"id"`
+	Initiator string         `json:"initiator"`
+	Request   RestoreRequest `json:"request"`
+
+	// State `partial`: it ended, and some versions were not restored - `stats` says how many and why.
+	State RestoreState `json:"state"`
+	Stats RestoreStats `json:"stats"`
+}
+
+// RestoreState `partial`: it ended, and some versions were not restored - `stats` says how many and why.
+type RestoreState string
+
+// RestoreDryRun defines model for RestoreDryRun.
+type RestoreDryRun struct {
+	// Backup The ID of a backup (its run) or of a restore.
+	Backup BackupIDValue `json:"backup"`
+
+	// Changes Kind `config`. Every change the restore would make.
+	Changes []struct {
+		Action  RestoreDryRunChangesAction  `json:"action"`
+		Entity  string                      `json:"entity"`
+		Section RestoreDryRunChangesSection `json:"section"`
+	} `json:"changes"`
+	Stats RestoreStats `json:"stats"`
+}
+
+// RestoreDryRunChangesAction defines model for RestoreDryRun.Changes.Action.
+type RestoreDryRunChangesAction string
+
+// RestoreDryRunChangesSection defines model for RestoreDryRun.Changes.Section.
+type RestoreDryRunChangesSection string
+
+// RestoreRequest defines model for RestoreRequest.
+type RestoreRequest struct {
+	// At Instead of `backup`, the newest backup that succeeded with its point in time at or before this.
+	At *time.Time `json:"at,omitempty"`
+
+	// Backup The ID of a backup (its run) or of a restore.
+	Backup *BackupIDValue `json:"backup,omitempty"`
+
+	// Conflict Mode `current`. What becomes of a key that is there. Default `skip`.
+	Conflict *RestoreRequestConflict `json:"conflict,omitempty"`
+
+	// DryRun Change nothing, and say what would be done.
+	DryRun *bool               `json:"dry_run,omitempty"`
+	Kind   RestoreRequestKind  `json:"kind"`
+	Mode   *RestoreRequestMode `json:"mode,omitempty"`
+
+	// ObjectLock Kind `data`. Default `keep`; `drop` restores without retention and legal holds, audited.
+	ObjectLock *RestoreRequestObjectLock `json:"object_lock,omitempty"`
+
+	// Sections Kind `config`. The sections restored.
+	Sections   *[]RestoreRequestSections `json:"sections,omitempty"`
+	Selections *[]RestoreSelection       `json:"selections,omitempty"`
+}
+
+// RestoreRequestConflict Mode `current`. What becomes of a key that is there. Default `skip`.
+type RestoreRequestConflict string
+
+// RestoreRequestKind defines model for RestoreRequest.Kind.
+type RestoreRequestKind string
+
+// RestoreRequestMode defines model for RestoreRequest.Mode.
+type RestoreRequestMode string
+
+// RestoreRequestObjectLock Kind `data`. Default `keep`; `drop` restores without retention and legal holds, audited.
+type RestoreRequestObjectLock string
+
+// RestoreRequestSections defines model for RestoreRequest.Sections.
+type RestoreRequestSections string
+
+// RestoreSelection defines model for RestoreSelection.
+type RestoreSelection struct {
+	// Bucket A bucket the backup holds.
+	Bucket string `json:"bucket"`
+
+	// Prefixes Only the keys under these prefixes; absent restores the whole bucket.
+	Prefixes *[]string `json:"prefixes,omitempty"`
+
+	// Target The bucket restored into; absent restores into the bucket of the same name.
+	Target *string `json:"target,omitempty"`
+}
+
+// RestoreStats defines model for RestoreStats.
+type RestoreStats struct {
+	Bytes         *int64 `json:"bytes,omitempty"`
+	Conflicts     *int64 `json:"conflicts,omitempty"`
+	Corrupt       *int64 `json:"corrupt,omitempty"`
+	DeleteMarkers *int64 `json:"delete_markers,omitempty"`
+	Entities      *int64 `json:"entities,omitempty"`
+	Failed        *int64 `json:"failed,omitempty"`
+	Skipped       *int64 `json:"skipped,omitempty"`
+	Versions      *int64 `json:"versions,omitempty"`
+}
+
 // Role defines model for Role.
 type Role struct {
 	BuiltIn   bool      `json:"built_in"`
@@ -4276,6 +5164,15 @@ type UserUpdate struct {
 // ActivityID defines model for ActivityID.
 type ActivityID = string
 
+// BackupDestinationName The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+type BackupDestinationName = BackupNameValue
+
+// BackupID The ID of a backup (its run) or of a restore.
+type BackupID = BackupIDValue
+
+// BackupPlanName The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
+type BackupPlanName = BackupNameValue
+
 // BucketName defines model for BucketName.
 type BucketName = string
 
@@ -4296,6 +5193,9 @@ type IfMatchVersion = string
 
 // ObjectKey defines model for ObjectKey.
 type ObjectKey = string
+
+// RestoreID The ID of a backup (its run) or of a restore.
+type RestoreID = BackupIDValue
 
 // SubBucketName The path of a sub-bucket (ADR-0039, ADR-0047): segments joined by `/`, each 1 to 63 lower-case letters,
 // digits and hyphens, beginning and ending with a letter or digit, at most 959 bytes in all. A sub-bucket
@@ -4393,6 +5293,115 @@ type ListAuditParams struct {
 
 // ListAuditParamsOrder defines parameters for ListAudit.
 type ListAuditParamsOrder string
+
+// DeleteBackupDestinationParams defines parameters for DeleteBackupDestination.
+type DeleteBackupDestinationParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// PutBackupDestinationParams defines parameters for PutBackupDestination.
+type PutBackupDestinationParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// ConnectBackupRepositoryParams defines parameters for ConnectBackupRepository.
+type ConnectBackupRepositoryParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// TestBackupDestinationParams defines parameters for TestBackupDestination.
+type TestBackupDestinationParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// DeleteBackupPlanParams defines parameters for DeleteBackupPlan.
+type DeleteBackupPlanParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// PutBackupPlanParams defines parameters for PutBackupPlan.
+type PutBackupPlanParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// StartBackupParams defines parameters for StartBackup.
+type StartBackupParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// ListBackupsParams defines parameters for ListBackups.
+type ListBackupsParams struct {
+	// Plan Only those of this plan.
+	Plan *BackupNameValue `form:"plan,omitempty" json:"plan,omitempty"`
+
+	// State Only those in this state.
+	State *BackupRunState `form:"state,omitempty" json:"state,omitempty"`
+}
+
+// DeleteBackupParams defines parameters for DeleteBackup.
+type DeleteBackupParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// CancelBackupParams defines parameters for CancelBackup.
+type CancelBackupParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// BrowseBackupParams defines parameters for BrowseBackup.
+type BrowseBackupParams struct {
+	Bucket *string `form:"bucket,omitempty" json:"bucket,omitempty"`
+	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
+
+	// After The `next` of the page before.
+	After *string `form:"after,omitempty" json:"after,omitempty"`
+	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// VerifyBackupParams defines parameters for VerifyBackup.
+type VerifyBackupParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
 
 // ListBucketsParams defines parameters for ListBuckets.
 type ListBucketsParams struct {
@@ -5041,6 +6050,24 @@ type ValidatePolicyParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// StartRestoreParams defines parameters for StartRestore.
+type StartRestoreParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
+// CancelRestoreParams defines parameters for CancelRestore.
+type CancelRestoreParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // CreateRoleParams defines parameters for CreateRole.
 type CreateRoleParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -5264,6 +6291,21 @@ type RevokeUserParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// PutBackupDestinationJSONRequestBody defines body for PutBackupDestination for application/json ContentType.
+type PutBackupDestinationJSONRequestBody = BackupDestinationPut
+
+// ConnectBackupRepositoryJSONRequestBody defines body for ConnectBackupRepository for application/json ContentType.
+type ConnectBackupRepositoryJSONRequestBody = BackupConnectRequest
+
+// PutBackupPlanJSONRequestBody defines body for PutBackupPlan for application/json ContentType.
+type PutBackupPlanJSONRequestBody = BackupPlanPut
+
+// DeleteBackupJSONRequestBody defines body for DeleteBackup for application/json ContentType.
+type DeleteBackupJSONRequestBody = BackupDeleteRequest
+
+// VerifyBackupJSONRequestBody defines body for VerifyBackup for application/json ContentType.
+type VerifyBackupJSONRequestBody = BackupVerifyRequest
+
 // CreateBucketJSONRequestBody defines body for CreateBucket for application/json ContentType.
 type CreateBucketJSONRequestBody = BucketCreate
 
@@ -5369,6 +6411,9 @@ type UpdatePolicyJSONRequestBody = PolicyUpdate
 // ValidatePolicyJSONRequestBody defines body for ValidatePolicy for application/json ContentType.
 type ValidatePolicyJSONRequestBody = PolicyValidationRequest
 
+// StartRestoreJSONRequestBody defines body for StartRestore for application/json ContentType.
+type StartRestoreJSONRequestBody = RestoreRequest
+
 // CreateRoleJSONRequestBody defines body for CreateRole for application/json ContentType.
 type CreateRoleJSONRequestBody = RoleCreate
 
@@ -5428,6 +6473,57 @@ type ServerInterface interface {
 	// ListAudit Read the audit trail
 	// (GET /audit)
 	ListAudit(w http.ResponseWriter, r *http.Request, params ListAuditParams)
+	// ListBackupDestinations List the backup destinations
+	// (GET /backup/destinations)
+	ListBackupDestinations(w http.ResponseWriter, r *http.Request)
+	// DeleteBackupDestination Delete a backup destination
+	// (DELETE /backup/destinations/{name})
+	DeleteBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params DeleteBackupDestinationParams)
+	// GetBackupDestination Get a backup destination
+	// (GET /backup/destinations/{name})
+	GetBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName)
+	// PutBackupDestination Define a backup destination, or change it
+	// (PUT /backup/destinations/{name})
+	PutBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params PutBackupDestinationParams)
+	// ConnectBackupRepository Connect a destination to the repository at its place
+	// (POST /backup/destinations/{name}/connect)
+	ConnectBackupRepository(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params ConnectBackupRepositoryParams)
+	// TestBackupDestination Test a backup destination
+	// (POST /backup/destinations/{name}/test)
+	TestBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params TestBackupDestinationParams)
+	// ListBackupPlans List the backup plans
+	// (GET /backup/plans)
+	ListBackupPlans(w http.ResponseWriter, r *http.Request)
+	// DeleteBackupPlan Delete a backup plan
+	// (DELETE /backup/plans/{name})
+	DeleteBackupPlan(w http.ResponseWriter, r *http.Request, name BackupPlanName, params DeleteBackupPlanParams)
+	// GetBackupPlan Get a backup plan
+	// (GET /backup/plans/{name})
+	GetBackupPlan(w http.ResponseWriter, r *http.Request, name BackupPlanName)
+	// PutBackupPlan Define a backup plan, or change it
+	// (PUT /backup/plans/{name})
+	PutBackupPlan(w http.ResponseWriter, r *http.Request, name BackupPlanName, params PutBackupPlanParams)
+	// StartBackup Start a backup of a plan now
+	// (POST /backup/plans/{name}/run)
+	StartBackup(w http.ResponseWriter, r *http.Request, name BackupPlanName, params StartBackupParams)
+	// ListBackups List the backups
+	// (GET /backups)
+	ListBackups(w http.ResponseWriter, r *http.Request, params ListBackupsParams)
+	// DeleteBackup Delete a backup
+	// (DELETE /backups/{id})
+	DeleteBackup(w http.ResponseWriter, r *http.Request, id BackupID, params DeleteBackupParams)
+	// GetBackup Get a backup
+	// (GET /backups/{id})
+	GetBackup(w http.ResponseWriter, r *http.Request, id BackupID)
+	// CancelBackup Stop a backup
+	// (POST /backups/{id}/cancel)
+	CancelBackup(w http.ResponseWriter, r *http.Request, id BackupID, params CancelBackupParams)
+	// BrowseBackup List what a backup holds
+	// (GET /backups/{id}/contents)
+	BrowseBackup(w http.ResponseWriter, r *http.Request, id BackupID, params BrowseBackupParams)
+	// VerifyBackup Verify a backup
+	// (POST /backups/{id}/verify)
+	VerifyBackup(w http.ResponseWriter, r *http.Request, id BackupID, params VerifyBackupParams)
 	// ListBuckets List buckets
 	// (GET /buckets)
 	ListBuckets(w http.ResponseWriter, r *http.Request, params ListBucketsParams)
@@ -5712,6 +6808,18 @@ type ServerInterface interface {
 	// ValidatePolicy Check a named policy, or the inline policy of a new API key, without storing it
 	// (POST /policy-validation)
 	ValidatePolicy(w http.ResponseWriter, r *http.Request, params ValidatePolicyParams)
+	// ListRestores List the restores
+	// (GET /restores)
+	ListRestores(w http.ResponseWriter, r *http.Request)
+	// StartRestore Start a restore
+	// (POST /restores)
+	StartRestore(w http.ResponseWriter, r *http.Request, params StartRestoreParams)
+	// GetRestore Get a restore
+	// (GET /restores/{id})
+	GetRestore(w http.ResponseWriter, r *http.Request, id RestoreID)
+	// CancelRestore Stop a restore
+	// (POST /restores/{id}/cancel)
+	CancelRestore(w http.ResponseWriter, r *http.Request, id RestoreID, params CancelRestoreParams)
 	// ListRoles List roles
 	// (GET /roles)
 	ListRoles(w http.ResponseWriter, r *http.Request)
@@ -6245,6 +7353,1048 @@ func (siw *ServerInterfaceWrapper) ListAudit(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListAudit(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListBackupDestinations operation middleware
+func (siw *ServerInterfaceWrapper) ListBackupDestinations(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListBackupDestinations(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteBackupDestination operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBackupDestination(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupDestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteBackupDestinationParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBackupDestination(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBackupDestination operation middleware
+func (siw *ServerInterfaceWrapper) GetBackupDestination(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupDestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBackupDestination(w, r, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutBackupDestination operation middleware
+func (siw *ServerInterfaceWrapper) PutBackupDestination(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupDestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutBackupDestinationParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutBackupDestination(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConnectBackupRepository operation middleware
+func (siw *ServerInterfaceWrapper) ConnectBackupRepository(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupDestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ConnectBackupRepositoryParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConnectBackupRepository(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestBackupDestination operation middleware
+func (siw *ServerInterfaceWrapper) TestBackupDestination(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupDestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params TestBackupDestinationParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestBackupDestination(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListBackupPlans operation middleware
+func (siw *ServerInterfaceWrapper) ListBackupPlans(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListBackupPlans(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteBackupPlan operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBackupPlan(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupPlanName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteBackupPlanParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBackupPlan(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBackupPlan operation middleware
+func (siw *ServerInterfaceWrapper) GetBackupPlan(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupPlanName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBackupPlan(w, r, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutBackupPlan operation middleware
+func (siw *ServerInterfaceWrapper) PutBackupPlan(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupPlanName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutBackupPlanParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutBackupPlan(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartBackup operation middleware
+func (siw *ServerInterfaceWrapper) StartBackup(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupPlanName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartBackupParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartBackup(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListBackups operation middleware
+func (siw *ServerInterfaceWrapper) ListBackups(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListBackupsParams
+
+	// ------------- Optional query parameter "plan" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "plan", r.URL.Query(), &params.Plan, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "plan"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "plan", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListBackups(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteBackup operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBackup(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id BackupID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteBackupParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBackup(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBackup operation middleware
+func (siw *ServerInterfaceWrapper) GetBackup(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id BackupID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBackup(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelBackup operation middleware
+func (siw *ServerInterfaceWrapper) CancelBackup(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id BackupID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelBackupParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelBackup(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// BrowseBackup operation middleware
+func (siw *ServerInterfaceWrapper) BrowseBackup(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id BackupID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params BrowseBackupParams
+
+	// ------------- Optional query parameter "bucket" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bucket", r.URL.Query(), &params.Bucket, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bucket"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bucket", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "prefix" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "prefix", r.URL.Query(), &params.Prefix, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "prefix"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "prefix", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "after" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "after", r.URL.Query(), &params.After, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "after"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "after", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.BrowseBackup(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// VerifyBackup operation middleware
+func (siw *ServerInterfaceWrapper) VerifyBackup(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id BackupID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params VerifyBackupParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.VerifyBackup(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11949,6 +14099,203 @@ func (siw *ServerInterfaceWrapper) ValidatePolicy(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListRestores operation middleware
+func (siw *ServerInterfaceWrapper) ListRestores(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListRestores(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartRestore operation middleware
+func (siw *ServerInterfaceWrapper) StartRestore(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartRestoreParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartRestore(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetRestore operation middleware
+func (siw *ServerInterfaceWrapper) GetRestore(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id RestoreID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetRestore(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelRestore operation middleware
+func (siw *ServerInterfaceWrapper) CancelRestore(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id RestoreID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelRestoreParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelRestore(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListRoles operation middleware
 func (siw *ServerInterfaceWrapper) ListRoles(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -14292,6 +16639,27 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/activities/{id}", wrapper.GetActivity)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/activities/{id}/cancel", wrapper.CancelActivity)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit", wrapper.ListAudit)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backup/destinations", wrapper.ListBackupDestinations)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/backup/destinations/{name}", wrapper.DeleteBackupDestination)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backup/destinations/{name}", wrapper.GetBackupDestination)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/backup/destinations/{name}", wrapper.PutBackupDestination)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backup/destinations/{name}/test", wrapper.TestBackupDestination)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backup/destinations/{name}/connect", wrapper.ConnectBackupRepository)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backup/plans", wrapper.ListBackupPlans)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/backup/plans/{name}", wrapper.DeleteBackupPlan)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backup/plans/{name}", wrapper.GetBackupPlan)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/backup/plans/{name}", wrapper.PutBackupPlan)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backup/plans/{name}/run", wrapper.StartBackup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backups", wrapper.ListBackups)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/backups/{id}", wrapper.DeleteBackup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backups/{id}", wrapper.GetBackup)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backups/{id}/cancel", wrapper.CancelBackup)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backups/{id}/verify", wrapper.VerifyBackup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backups/{id}/contents", wrapper.BrowseBackup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/restores", wrapper.ListRestores)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/restores", wrapper.StartRestore)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/restores/{id}", wrapper.GetRestore)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/restores/{id}/cancel", wrapper.CancelRestore)
 
 	return m
 }
@@ -14536,6 +16904,629 @@ type ListAuditdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListAuditdefaultApplicationProblemPlusJSONResponse) VisitListAuditResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupDestinationsRequestObject struct{}
+
+type ListBackupDestinationsResponseObject interface {
+	VisitListBackupDestinationsResponse(w http.ResponseWriter) error
+}
+
+type ListBackupDestinations200JSONResponse []BackupDestination
+
+func (response ListBackupDestinations200JSONResponse) VisitListBackupDestinationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupDestinationsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListBackupDestinationsdefaultApplicationProblemPlusJSONResponse) VisitListBackupDestinationsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackupDestinationRequestObject struct {
+	Name   BackupDestinationName `json:"name"`
+	Params DeleteBackupDestinationParams
+}
+
+type DeleteBackupDestinationResponseObject interface {
+	VisitDeleteBackupDestinationResponse(w http.ResponseWriter) error
+}
+
+type DeleteBackupDestination204Response struct{}
+
+func (response DeleteBackupDestination204Response) VisitDeleteBackupDestinationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBackupDestinationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteBackupDestinationdefaultApplicationProblemPlusJSONResponse) VisitDeleteBackupDestinationResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBackupDestinationRequestObject struct {
+	Name BackupDestinationName `json:"name"`
+}
+
+type GetBackupDestinationResponseObject interface {
+	VisitGetBackupDestinationResponse(w http.ResponseWriter) error
+}
+
+type GetBackupDestination200JSONResponse BackupDestination
+
+func (response GetBackupDestination200JSONResponse) VisitGetBackupDestinationResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBackupDestinationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetBackupDestinationdefaultApplicationProblemPlusJSONResponse) VisitGetBackupDestinationResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBackupDestinationRequestObject struct {
+	Name   BackupDestinationName `json:"name"`
+	Params PutBackupDestinationParams
+	Body   *PutBackupDestinationJSONRequestBody
+}
+
+type PutBackupDestinationResponseObject interface {
+	VisitPutBackupDestinationResponse(w http.ResponseWriter) error
+}
+
+type PutBackupDestination200JSONResponse BackupDestinationPutResult
+
+func (response PutBackupDestination200JSONResponse) VisitPutBackupDestinationResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBackupDestinationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutBackupDestinationdefaultApplicationProblemPlusJSONResponse) VisitPutBackupDestinationResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectBackupRepositoryRequestObject struct {
+	Name   BackupDestinationName `json:"name"`
+	Params ConnectBackupRepositoryParams
+	Body   *ConnectBackupRepositoryJSONRequestBody
+}
+
+type ConnectBackupRepositoryResponseObject interface {
+	VisitConnectBackupRepositoryResponse(w http.ResponseWriter) error
+}
+
+type ConnectBackupRepository200JSONResponse BackupDestination
+
+func (response ConnectBackupRepository200JSONResponse) VisitConnectBackupRepositoryResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ConnectBackupRepositorydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ConnectBackupRepositorydefaultApplicationProblemPlusJSONResponse) VisitConnectBackupRepositoryResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBackupDestinationRequestObject struct {
+	Name   BackupDestinationName `json:"name"`
+	Params TestBackupDestinationParams
+}
+
+type TestBackupDestinationResponseObject interface {
+	VisitTestBackupDestinationResponse(w http.ResponseWriter) error
+}
+
+type TestBackupDestination200JSONResponse BackupDestinationTestResult
+
+func (response TestBackupDestination200JSONResponse) VisitTestBackupDestinationResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBackupDestinationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response TestBackupDestinationdefaultApplicationProblemPlusJSONResponse) VisitTestBackupDestinationResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupPlansRequestObject struct{}
+
+type ListBackupPlansResponseObject interface {
+	VisitListBackupPlansResponse(w http.ResponseWriter) error
+}
+
+type ListBackupPlans200JSONResponse []BackupPlan
+
+func (response ListBackupPlans200JSONResponse) VisitListBackupPlansResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupPlansdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListBackupPlansdefaultApplicationProblemPlusJSONResponse) VisitListBackupPlansResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackupPlanRequestObject struct {
+	Name   BackupPlanName `json:"name"`
+	Params DeleteBackupPlanParams
+}
+
+type DeleteBackupPlanResponseObject interface {
+	VisitDeleteBackupPlanResponse(w http.ResponseWriter) error
+}
+
+type DeleteBackupPlan204Response struct{}
+
+func (response DeleteBackupPlan204Response) VisitDeleteBackupPlanResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBackupPlandefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteBackupPlandefaultApplicationProblemPlusJSONResponse) VisitDeleteBackupPlanResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBackupPlanRequestObject struct {
+	Name BackupPlanName `json:"name"`
+}
+
+type GetBackupPlanResponseObject interface {
+	VisitGetBackupPlanResponse(w http.ResponseWriter) error
+}
+
+type GetBackupPlan200JSONResponse BackupPlan
+
+func (response GetBackupPlan200JSONResponse) VisitGetBackupPlanResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBackupPlandefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetBackupPlandefaultApplicationProblemPlusJSONResponse) VisitGetBackupPlanResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBackupPlanRequestObject struct {
+	Name   BackupPlanName `json:"name"`
+	Params PutBackupPlanParams
+	Body   *PutBackupPlanJSONRequestBody
+}
+
+type PutBackupPlanResponseObject interface {
+	VisitPutBackupPlanResponse(w http.ResponseWriter) error
+}
+
+type PutBackupPlan200JSONResponse BackupPlan
+
+func (response PutBackupPlan200JSONResponse) VisitPutBackupPlanResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBackupPlandefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutBackupPlandefaultApplicationProblemPlusJSONResponse) VisitPutBackupPlanResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartBackupRequestObject struct {
+	Name   BackupPlanName `json:"name"`
+	Params StartBackupParams
+}
+
+type StartBackupResponseObject interface {
+	VisitStartBackupResponse(w http.ResponseWriter) error
+}
+
+type StartBackup202JSONResponse BackupRun
+
+func (response StartBackup202JSONResponse) VisitStartBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartBackupdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response StartBackupdefaultApplicationProblemPlusJSONResponse) VisitStartBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupsRequestObject struct {
+	Params ListBackupsParams
+}
+
+type ListBackupsResponseObject interface {
+	VisitListBackupsResponse(w http.ResponseWriter) error
+}
+
+type ListBackups200JSONResponse []BackupRun
+
+func (response ListBackups200JSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBackupsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListBackupsdefaultApplicationProblemPlusJSONResponse) VisitListBackupsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBackupRequestObject struct {
+	Id     BackupID `json:"id"`
+	Params DeleteBackupParams
+	Body   *DeleteBackupJSONRequestBody
+}
+
+type DeleteBackupResponseObject interface {
+	VisitDeleteBackupResponse(w http.ResponseWriter) error
+}
+
+type DeleteBackup204Response struct{}
+
+func (response DeleteBackup204Response) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBackupdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteBackupdefaultApplicationProblemPlusJSONResponse) VisitDeleteBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBackupRequestObject struct {
+	Id BackupID `json:"id"`
+}
+
+type GetBackupResponseObject interface {
+	VisitGetBackupResponse(w http.ResponseWriter) error
+}
+
+type GetBackup200JSONResponse BackupRun
+
+func (response GetBackup200JSONResponse) VisitGetBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBackupdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetBackupdefaultApplicationProblemPlusJSONResponse) VisitGetBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelBackupRequestObject struct {
+	Id     BackupID `json:"id"`
+	Params CancelBackupParams
+}
+
+type CancelBackupResponseObject interface {
+	VisitCancelBackupResponse(w http.ResponseWriter) error
+}
+
+type CancelBackup200JSONResponse BackupRun
+
+func (response CancelBackup200JSONResponse) VisitCancelBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelBackupdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CancelBackupdefaultApplicationProblemPlusJSONResponse) VisitCancelBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type BrowseBackupRequestObject struct {
+	Id     BackupID `json:"id"`
+	Params BrowseBackupParams
+}
+
+type BrowseBackupResponseObject interface {
+	VisitBrowseBackupResponse(w http.ResponseWriter) error
+}
+
+type BrowseBackup200JSONResponse BackupContents
+
+func (response BrowseBackup200JSONResponse) VisitBrowseBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type BrowseBackupdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response BrowseBackupdefaultApplicationProblemPlusJSONResponse) VisitBrowseBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyBackupRequestObject struct {
+	Id     BackupID `json:"id"`
+	Params VerifyBackupParams
+	Body   *VerifyBackupJSONRequestBody
+}
+
+type VerifyBackupResponseObject interface {
+	VisitVerifyBackupResponse(w http.ResponseWriter) error
+}
+
+type VerifyBackup202JSONResponse BackupRun
+
+func (response VerifyBackup202JSONResponse) VisitVerifyBackupResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyBackupdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response VerifyBackupdefaultApplicationProblemPlusJSONResponse) VisitVerifyBackupResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -19055,6 +22046,167 @@ func (response ValidatePolicydefaultApplicationProblemPlusJSONResponse) VisitVal
 	return err
 }
 
+type ListRestoresRequestObject struct{}
+
+type ListRestoresResponseObject interface {
+	VisitListRestoresResponse(w http.ResponseWriter) error
+}
+
+type ListRestores200JSONResponse []Restore
+
+func (response ListRestores200JSONResponse) VisitListRestoresResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRestoresdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListRestoresdefaultApplicationProblemPlusJSONResponse) VisitListRestoresResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartRestoreRequestObject struct {
+	Params StartRestoreParams
+	Body   *StartRestoreJSONRequestBody
+}
+
+type StartRestoreResponseObject interface {
+	VisitStartRestoreResponse(w http.ResponseWriter) error
+}
+
+type StartRestore200JSONResponse RestoreDryRun
+
+func (response StartRestore200JSONResponse) VisitStartRestoreResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartRestore202JSONResponse Restore
+
+func (response StartRestore202JSONResponse) VisitStartRestoreResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartRestoredefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response StartRestoredefaultApplicationProblemPlusJSONResponse) VisitStartRestoreResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRestoreRequestObject struct {
+	Id RestoreID `json:"id"`
+}
+
+type GetRestoreResponseObject interface {
+	VisitGetRestoreResponse(w http.ResponseWriter) error
+}
+
+type GetRestore200JSONResponse Restore
+
+func (response GetRestore200JSONResponse) VisitGetRestoreResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRestoredefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetRestoredefaultApplicationProblemPlusJSONResponse) VisitGetRestoreResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelRestoreRequestObject struct {
+	Id     RestoreID `json:"id"`
+	Params CancelRestoreParams
+}
+
+type CancelRestoreResponseObject interface {
+	VisitCancelRestoreResponse(w http.ResponseWriter) error
+}
+
+type CancelRestore200JSONResponse Restore
+
+func (response CancelRestore200JSONResponse) VisitCancelRestoreResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelRestoredefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CancelRestoredefaultApplicationProblemPlusJSONResponse) VisitCancelRestoreResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListRolesRequestObject struct{}
 
 type ListRolesResponseObject interface {
@@ -21154,6 +24306,57 @@ type StrictServerInterface interface {
 	// ListAudit Read the audit trail
 	// (GET /audit)
 	ListAudit(ctx context.Context, request ListAuditRequestObject) (ListAuditResponseObject, error)
+	// ListBackupDestinations List the backup destinations
+	// (GET /backup/destinations)
+	ListBackupDestinations(ctx context.Context, request ListBackupDestinationsRequestObject) (ListBackupDestinationsResponseObject, error)
+	// DeleteBackupDestination Delete a backup destination
+	// (DELETE /backup/destinations/{name})
+	DeleteBackupDestination(ctx context.Context, request DeleteBackupDestinationRequestObject) (DeleteBackupDestinationResponseObject, error)
+	// GetBackupDestination Get a backup destination
+	// (GET /backup/destinations/{name})
+	GetBackupDestination(ctx context.Context, request GetBackupDestinationRequestObject) (GetBackupDestinationResponseObject, error)
+	// PutBackupDestination Define a backup destination, or change it
+	// (PUT /backup/destinations/{name})
+	PutBackupDestination(ctx context.Context, request PutBackupDestinationRequestObject) (PutBackupDestinationResponseObject, error)
+	// ConnectBackupRepository Connect a destination to the repository at its place
+	// (POST /backup/destinations/{name}/connect)
+	ConnectBackupRepository(ctx context.Context, request ConnectBackupRepositoryRequestObject) (ConnectBackupRepositoryResponseObject, error)
+	// TestBackupDestination Test a backup destination
+	// (POST /backup/destinations/{name}/test)
+	TestBackupDestination(ctx context.Context, request TestBackupDestinationRequestObject) (TestBackupDestinationResponseObject, error)
+	// ListBackupPlans List the backup plans
+	// (GET /backup/plans)
+	ListBackupPlans(ctx context.Context, request ListBackupPlansRequestObject) (ListBackupPlansResponseObject, error)
+	// DeleteBackupPlan Delete a backup plan
+	// (DELETE /backup/plans/{name})
+	DeleteBackupPlan(ctx context.Context, request DeleteBackupPlanRequestObject) (DeleteBackupPlanResponseObject, error)
+	// GetBackupPlan Get a backup plan
+	// (GET /backup/plans/{name})
+	GetBackupPlan(ctx context.Context, request GetBackupPlanRequestObject) (GetBackupPlanResponseObject, error)
+	// PutBackupPlan Define a backup plan, or change it
+	// (PUT /backup/plans/{name})
+	PutBackupPlan(ctx context.Context, request PutBackupPlanRequestObject) (PutBackupPlanResponseObject, error)
+	// StartBackup Start a backup of a plan now
+	// (POST /backup/plans/{name}/run)
+	StartBackup(ctx context.Context, request StartBackupRequestObject) (StartBackupResponseObject, error)
+	// ListBackups List the backups
+	// (GET /backups)
+	ListBackups(ctx context.Context, request ListBackupsRequestObject) (ListBackupsResponseObject, error)
+	// DeleteBackup Delete a backup
+	// (DELETE /backups/{id})
+	DeleteBackup(ctx context.Context, request DeleteBackupRequestObject) (DeleteBackupResponseObject, error)
+	// GetBackup Get a backup
+	// (GET /backups/{id})
+	GetBackup(ctx context.Context, request GetBackupRequestObject) (GetBackupResponseObject, error)
+	// CancelBackup Stop a backup
+	// (POST /backups/{id}/cancel)
+	CancelBackup(ctx context.Context, request CancelBackupRequestObject) (CancelBackupResponseObject, error)
+	// BrowseBackup List what a backup holds
+	// (GET /backups/{id}/contents)
+	BrowseBackup(ctx context.Context, request BrowseBackupRequestObject) (BrowseBackupResponseObject, error)
+	// VerifyBackup Verify a backup
+	// (POST /backups/{id}/verify)
+	VerifyBackup(ctx context.Context, request VerifyBackupRequestObject) (VerifyBackupResponseObject, error)
 	// ListBuckets List buckets
 	// (GET /buckets)
 	ListBuckets(ctx context.Context, request ListBucketsRequestObject) (ListBucketsResponseObject, error)
@@ -21438,6 +24641,18 @@ type StrictServerInterface interface {
 	// ValidatePolicy Check a named policy, or the inline policy of a new API key, without storing it
 	// (POST /policy-validation)
 	ValidatePolicy(ctx context.Context, request ValidatePolicyRequestObject) (ValidatePolicyResponseObject, error)
+	// ListRestores List the restores
+	// (GET /restores)
+	ListRestores(ctx context.Context, request ListRestoresRequestObject) (ListRestoresResponseObject, error)
+	// StartRestore Start a restore
+	// (POST /restores)
+	StartRestore(ctx context.Context, request StartRestoreRequestObject) (StartRestoreResponseObject, error)
+	// GetRestore Get a restore
+	// (GET /restores/{id})
+	GetRestore(ctx context.Context, request GetRestoreRequestObject) (GetRestoreResponseObject, error)
+	// CancelRestore Stop a restore
+	// (POST /restores/{id}/cancel)
+	CancelRestore(ctx context.Context, request CancelRestoreRequestObject) (CancelRestoreResponseObject, error)
 	// ListRoles List roles
 	// (GET /roles)
 	ListRoles(ctx context.Context, request ListRolesRequestObject) (ListRolesResponseObject, error)
@@ -21725,6 +24940,490 @@ func (sh *strictHandler) ListAudit(w http.ResponseWriter, r *http.Request, param
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListAuditResponseObject); ok {
 		if err := validResponse.VisitListAuditResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListBackupDestinations operation middleware
+func (sh *strictHandler) ListBackupDestinations(w http.ResponseWriter, r *http.Request) {
+	var request ListBackupDestinationsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListBackupDestinations(ctx, request.(ListBackupDestinationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListBackupDestinations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListBackupDestinationsResponseObject); ok {
+		if err := validResponse.VisitListBackupDestinationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteBackupDestination operation middleware
+func (sh *strictHandler) DeleteBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params DeleteBackupDestinationParams) {
+	var request DeleteBackupDestinationRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteBackupDestination(ctx, request.(DeleteBackupDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBackupDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBackupDestinationResponseObject); ok {
+		if err := validResponse.VisitDeleteBackupDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBackupDestination operation middleware
+func (sh *strictHandler) GetBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName) {
+	var request GetBackupDestinationRequestObject
+
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetBackupDestination(ctx, request.(GetBackupDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBackupDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBackupDestinationResponseObject); ok {
+		if err := validResponse.VisitGetBackupDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutBackupDestination operation middleware
+func (sh *strictHandler) PutBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params PutBackupDestinationParams) {
+	var request PutBackupDestinationRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	var body PutBackupDestinationJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutBackupDestination(ctx, request.(PutBackupDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutBackupDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutBackupDestinationResponseObject); ok {
+		if err := validResponse.VisitPutBackupDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ConnectBackupRepository operation middleware
+func (sh *strictHandler) ConnectBackupRepository(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params ConnectBackupRepositoryParams) {
+	var request ConnectBackupRepositoryRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	var body ConnectBackupRepositoryJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ConnectBackupRepository(ctx, request.(ConnectBackupRepositoryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ConnectBackupRepository")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ConnectBackupRepositoryResponseObject); ok {
+		if err := validResponse.VisitConnectBackupRepositoryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestBackupDestination operation middleware
+func (sh *strictHandler) TestBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params TestBackupDestinationParams) {
+	var request TestBackupDestinationRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.TestBackupDestination(ctx, request.(TestBackupDestinationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestBackupDestination")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestBackupDestinationResponseObject); ok {
+		if err := validResponse.VisitTestBackupDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListBackupPlans operation middleware
+func (sh *strictHandler) ListBackupPlans(w http.ResponseWriter, r *http.Request) {
+	var request ListBackupPlansRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListBackupPlans(ctx, request.(ListBackupPlansRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListBackupPlans")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListBackupPlansResponseObject); ok {
+		if err := validResponse.VisitListBackupPlansResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteBackupPlan operation middleware
+func (sh *strictHandler) DeleteBackupPlan(w http.ResponseWriter, r *http.Request, name BackupPlanName, params DeleteBackupPlanParams) {
+	var request DeleteBackupPlanRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteBackupPlan(ctx, request.(DeleteBackupPlanRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBackupPlan")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBackupPlanResponseObject); ok {
+		if err := validResponse.VisitDeleteBackupPlanResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBackupPlan operation middleware
+func (sh *strictHandler) GetBackupPlan(w http.ResponseWriter, r *http.Request, name BackupPlanName) {
+	var request GetBackupPlanRequestObject
+
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetBackupPlan(ctx, request.(GetBackupPlanRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBackupPlan")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBackupPlanResponseObject); ok {
+		if err := validResponse.VisitGetBackupPlanResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutBackupPlan operation middleware
+func (sh *strictHandler) PutBackupPlan(w http.ResponseWriter, r *http.Request, name BackupPlanName, params PutBackupPlanParams) {
+	var request PutBackupPlanRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	var body PutBackupPlanJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PutBackupPlan(ctx, request.(PutBackupPlanRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutBackupPlan")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutBackupPlanResponseObject); ok {
+		if err := validResponse.VisitPutBackupPlanResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartBackup operation middleware
+func (sh *strictHandler) StartBackup(w http.ResponseWriter, r *http.Request, name BackupPlanName, params StartBackupParams) {
+	var request StartBackupRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.StartBackup(ctx, request.(StartBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartBackupResponseObject); ok {
+		if err := validResponse.VisitStartBackupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListBackups operation middleware
+func (sh *strictHandler) ListBackups(w http.ResponseWriter, r *http.Request, params ListBackupsParams) {
+	var request ListBackupsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListBackups(ctx, request.(ListBackupsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListBackups")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListBackupsResponseObject); ok {
+		if err := validResponse.VisitListBackupsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteBackup operation middleware
+func (sh *strictHandler) DeleteBackup(w http.ResponseWriter, r *http.Request, id BackupID, params DeleteBackupParams) {
+	var request DeleteBackupRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	var body DeleteBackupJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteBackup(ctx, request.(DeleteBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBackupResponseObject); ok {
+		if err := validResponse.VisitDeleteBackupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBackup operation middleware
+func (sh *strictHandler) GetBackup(w http.ResponseWriter, r *http.Request, id BackupID) {
+	var request GetBackupRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetBackup(ctx, request.(GetBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBackupResponseObject); ok {
+		if err := validResponse.VisitGetBackupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelBackup operation middleware
+func (sh *strictHandler) CancelBackup(w http.ResponseWriter, r *http.Request, id BackupID, params CancelBackupParams) {
+	var request CancelBackupRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CancelBackup(ctx, request.(CancelBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelBackupResponseObject); ok {
+		if err := validResponse.VisitCancelBackupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// BrowseBackup operation middleware
+func (sh *strictHandler) BrowseBackup(w http.ResponseWriter, r *http.Request, id BackupID, params BrowseBackupParams) {
+	var request BrowseBackupRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.BrowseBackup(ctx, request.(BrowseBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "BrowseBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(BrowseBackupResponseObject); ok {
+		if err := validResponse.VisitBrowseBackupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// VerifyBackup operation middleware
+func (sh *strictHandler) VerifyBackup(w http.ResponseWriter, r *http.Request, id BackupID, params VerifyBackupParams) {
+	var request VerifyBackupRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	var body VerifyBackupJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.VerifyBackup(ctx, request.(VerifyBackupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "VerifyBackup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(VerifyBackupResponseObject); ok {
+		if err := validResponse.VisitVerifyBackupResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -24455,6 +28154,116 @@ func (sh *strictHandler) ValidatePolicy(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ValidatePolicyResponseObject); ok {
 		if err := validResponse.VisitValidatePolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListRestores operation middleware
+func (sh *strictHandler) ListRestores(w http.ResponseWriter, r *http.Request) {
+	var request ListRestoresRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListRestores(ctx, request.(ListRestoresRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListRestores")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListRestoresResponseObject); ok {
+		if err := validResponse.VisitListRestoresResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartRestore operation middleware
+func (sh *strictHandler) StartRestore(w http.ResponseWriter, r *http.Request, params StartRestoreParams) {
+	var request StartRestoreRequestObject
+
+	request.Params = params
+
+	var body StartRestoreJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.StartRestore(ctx, request.(StartRestoreRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartRestore")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartRestoreResponseObject); ok {
+		if err := validResponse.VisitStartRestoreResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetRestore operation middleware
+func (sh *strictHandler) GetRestore(w http.ResponseWriter, r *http.Request, id RestoreID) {
+	var request GetRestoreRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetRestore(ctx, request.(GetRestoreRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetRestore")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetRestoreResponseObject); ok {
+		if err := validResponse.VisitGetRestoreResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelRestore operation middleware
+func (sh *strictHandler) CancelRestore(w http.ResponseWriter, r *http.Request, id RestoreID, params CancelRestoreParams) {
+	var request CancelRestoreRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CancelRestore(ctx, request.(CancelRestoreRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelRestore")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelRestoreResponseObject); ok {
+		if err := validResponse.VisitCancelRestoreResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

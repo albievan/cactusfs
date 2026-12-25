@@ -106,6 +106,26 @@ func (s Selection) TargetOf() string {
 	return s.Target
 }
 
+// Selects reports whether a key, restored into target, is among what the
+// selections of a request choose: a selection into target with no prefix,
+// or with one the key begins with.
+func (q RestoreRequest) Selects(target, key string) bool {
+	for _, s := range q.Selections {
+		if s.TargetOf() != target {
+			continue
+		}
+		if len(s.Prefixes) == 0 {
+			return true
+		}
+		for _, p := range s.Prefixes {
+			if strings.HasPrefix(key, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RestoreRequest is what a caller asks to restore.
 type RestoreRequest struct {
 	// Kind is data or config.
@@ -476,12 +496,16 @@ func EndRestore(r Restore, node string, epoch uint64, final RestoreState, class 
 	return r, nil
 }
 
-// CancelRestore asks a restore to stop, as CancelRun does.
+// CancelRestore asks a restore to stop, as CancelRun does: asked again
+// once its holder's lease has lapsed, it ends then, so that its target
+// buckets are not kept restoring with no one to restore them.
 func CancelRestore(r Restore, by string, at time.Time) Restore {
-	if r.State.Final() || r.CancelRequested {
+	if r.State.Final() || (r.CancelRequested && r.live(at)) {
 		return r
 	}
-	r.CancelRequested, r.CancelledBy = true, by
+	if !r.CancelRequested {
+		r.CancelRequested, r.CancelledBy = true, by
+	}
 	if !r.live(at) {
 		r.State, r.Class, r.EndedAt = RestoreCancelled, ClassCancelled, at
 	}

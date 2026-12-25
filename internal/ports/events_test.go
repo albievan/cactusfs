@@ -101,6 +101,14 @@ func TestEventsMatchTheContract(t *testing.T) {
 		ports.EventBucketReplicaModeChanged:  {ports.BucketReplicaModeEvent{}, "BucketReplicaMode"},
 		ports.EventTargetChanged:             {ports.TargetEvent{}, "Target"},
 		ports.EventTargetDeleted:             {ports.TargetEvent{}, "Target"},
+		ports.EventBackupStarted:             {ports.BackupEvent{}, "Backup"},
+		ports.EventBackupCompleted:           {ports.BackupEvent{}, "Backup"},
+		ports.EventBackupFailed:              {ports.BackupEvent{}, "Backup"},
+		ports.EventBackupVerified:            {ports.BackupEvent{}, "Backup"},
+		ports.EventBackupPruned:              {ports.BackupEvent{}, "Backup"},
+		ports.EventRestoreStarted:            {ports.RestoreEvent{}, "Restore"},
+		ports.EventRestoreCompleted:          {ports.RestoreEvent{}, "Restore"},
+		ports.EventRestoreFailed:             {ports.RestoreEvent{}, "Restore"},
 	}
 	// The messages that go to targets outside the deployment and are no
 	// events of the bus: they have a channel and a message of their name,

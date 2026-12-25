@@ -85,6 +85,23 @@ service NodeService {
   // text of an error is ever part of the answer. A node of a release without
   // this call answers the RPC with UNIMPLEMENTED.
   rpc TestTarget(TestTargetRequest) returns (TestTargetResponse);
+  // TestBackupDestination writes, reads, lists and deletes a probe at a
+  // backup destination from this node (ADR-0058): a destination of kind
+  // filesystem is reached only by the nodes that declare its directory, so
+  // the node that is asked through the API asks one that does.
+  // "entity_not_found" when there is no such destination, "unavailable" when
+  // this node cannot reach it (it does not declare the directory). The node
+  // that asked has authorized its caller. Neither an address, a path nor the
+  // text of an error is ever part of the answer. A node of a release without
+  // this call answers the RPC with UNIMPLEMENTED.
+  rpc TestBackupDestination(TestBackupDestinationRequest) returns (TestBackupDestinationResponse);
+  // BrowseBackup lists a page of what a backup holds, read from its manifest
+  // at the destination by this node (ADR-0058): the buckets, or the versions
+  // of one bucket under a prefix. "entity_not_found" when there is no such
+  // backup, "unavailable" when this node cannot reach its destination. The
+  // node that asked has authorized its caller (admin:BrowseBackup). A node
+  // of a release without this call answers the RPC with UNIMPLEMENTED.
+  rpc BrowseBackup(BrowseBackupRequest) returns (BrowseBackupResponse);
 }
 
 message ActivitiesRequest {}
@@ -430,6 +447,67 @@ message TestTargetResponse {
   int64 took_ms = 5;
   // With "too_many_requests", after how many seconds to ask again.
   int64 retry_after_seconds = 6;
+}
+
+message TestBackupDestinationRequest {
+  // The destination to test, by name.
+  string destination = 1;
+  // Who asked, as the node that asked authenticated them, for the audit
+  // trail. Never a credential.
+  string caller = 2;
+}
+
+message TestBackupDestinationResponse {
+  Error error = 1;
+  // Whether every step of the probe succeeded.
+  bool ok = 2;
+  // When one did not, the class of the failure, such as
+  // "destination_unreachable" or "auth". Never the text of the error.
+  string class = 3;
+  // What the destination can do: keep what it writes under Object Lock
+  // retention, or make it read-only.
+  bool object_lock = 4;
+  bool read_only_files = 5;
+  // The node that made the test.
+  string node = 6;
+}
+
+message BrowseBackupRequest {
+  // The backup, by the ID of its run (32 hexadecimal characters).
+  string backup = 1;
+  // Empty lists the buckets; otherwise the versions of this bucket under
+  // prefix, from after on, at most limit of them.
+  string bucket = 2;
+  string prefix = 3;
+  string after = 4;
+  uint32 limit = 5;
+}
+
+message BrowseBackupResponse {
+  Error error = 1;
+  repeated BackupBucket buckets = 2;
+  repeated BackupVersionEntry versions = 3;
+  // Where the next page begins; empty on the last.
+  string next = 4;
+}
+
+// BackupBucket is a bucket a backup holds.
+message BackupBucket {
+  string name = 1;
+  int64 versions = 2;
+  int64 bytes = 3;
+}
+
+// BackupVersionEntry is a version a backup holds, as it may be listed: never
+// its data, its key material or its user metadata.
+message BackupVersionEntry {
+  string key = 1;
+  string version_id = 2;
+  bool latest = 3;
+  bool delete_marker = 4;
+  int64 size = 5;
+  string etag = 6;
+  int64 modified_unix_nano = 7;
 }
 
 // MetaService is what a node asks of the members of the metadata Raft group.

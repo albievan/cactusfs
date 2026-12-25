@@ -257,6 +257,12 @@ type Run struct {
 	// CreatedAt, StartedAt and EndedAt are when it was asked for, when its
 	// first cut was taken (its data hold opened) and when it ended.
 	CreatedAt, StartedAt, EndedAt time.Time
+	// VerifiedAt, VerifiedMode and VerifyClass are the last verification
+	// of a successful backup: when it ended, how it was made, and why it
+	// failed (empty when it passed). Zero until one is recorded.
+	VerifiedAt   time.Time
+	VerifiedMode VerifyMode
+	VerifyClass  Class
 }
 
 // RunResource is the admin resource of a backup, as policies name it.
@@ -468,12 +474,16 @@ func FailRun(r Run, node string, epoch uint64, class Class, at time.Time) (Run, 
 
 // CancelRun asks a run to stop. A queued run, or a running one that no live
 // holder holds, ends now; the holder of another ends it at its next
-// checkpoint. Asking a run that has ended changes nothing.
+// checkpoint. Asking a run that has ended changes nothing, nor does asking
+// again while its holder lives; asked again once the holder's lease has
+// lapsed, the run ends then (its data hold must not outlive every holder).
 func CancelRun(r Run, by string, at time.Time) Run {
-	if r.State.Final() || r.CancelRequested {
+	if r.State.Final() || (r.CancelRequested && r.live(at)) {
 		return r
 	}
-	r.CancelRequested, r.CancelledBy = true, by
+	if !r.CancelRequested {
+		r.CancelRequested, r.CancelledBy = true, by
+	}
 	if r.State == RunQueued || !r.live(at) {
 		r.State, r.Class, r.EndedAt = RunCancelled, ClassCancelled, at
 	}

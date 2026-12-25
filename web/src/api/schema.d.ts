@@ -2873,6 +2873,390 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/backup/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the backup destinations
+         * @description Every place backups are written to (ADR-0058): S3-compatible buckets and directories the nodes declare.
+         *     In name order, without any credential. An empty list until every member of the metadata group is of a
+         *     release that knows backups (metadata level 19).
+         */
+        get: operations["listBackupDestinations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/destinations/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a backup destination */
+        get: operations["getBackupDestination"];
+        /**
+         * Define a backup destination, or change it
+         * @description A destination is the only way a place backups go to is named: a plan names destinations, never an
+         *     address or a path.
+         *
+         *     **Kind `s3`.** Any S3-compatible endpoint, `https://` only, with no userinfo, path, query or fragment;
+         *     requests are path-style and signed with SigV4. Where the endpoint leads is checked each time a
+         *     connection is made, as for targets: no redirect is followed, no proxy is used, the certificate is
+         *     verified, and a private address is refused unless the nodes were started with a range that admits it
+         *     (`--egress-allow`). `object_lock` puts retention of `days` on everything written, when the bucket has
+         *     Object Lock. **Kind `filesystem`.** `dir` names a directory declared on nodes with
+         *     `--backup-dir <name>=<path>`: never a path. A filesystem destination is not ransomware-proof.
+         *
+         *     **The secret key is write-only.** It is sealed through the key service and is in no answer of this API,
+         *     in no log line, audit record or event. Changing a destination without `secret_key` keeps the one it has.
+         *
+         *     **The repository.** A destination that is new is given a new repository at the place it names, unless
+         *     one is there (409 `EntityAlreadyExists`: connect to it with its recovery key). The answer that makes
+         *     a repository carries its **recovery key, once**: the key that opens its backups without this
+         *     deployment's key service. Keep it apart from the deployment; it is never shown again, and a repeated
+         *     request answered from its `Idempotency-Key` does not show it. A destination and a repository of
+         *     another destination may not be the same place or one within the other (400). The kind, the purpose
+         *     and the place of a destination cannot be changed (409); delete it and define it again.
+         *
+         *     Answers 503 until every member of the metadata group is of a release that knows backups.
+         */
+        put: operations["putBackupDestination"];
+        post?: never;
+        /**
+         * Delete a backup destination
+         * @description Refused with 409 (`code` `EntityInUse`) while a plan names it. The repository and the backups in it are
+         *     left where they are: a destination defined again at the same place connects to them with the recovery
+         *     key.
+         */
+        delete: operations["deleteBackupDestination"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/destinations/{name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a backup destination
+         * @description Writes, reads, lists and deletes a probe at the destination, from a node that can reach it (any node,
+         *     for kind `s3`; one that declares the directory, for kind `filesystem`), and reports what the
+         *     destination can do. The answer says whether every step succeeded and, when one did not, the class of
+         *     the failure - never an address and none of the words of an error. A test takes at most 30 seconds.
+         *     Every test is written to the audit trail (`admin:TestBackupDestination`). `Idempotency-Key` is accepted
+         *     and changes nothing: a test is never answered from a kept answer. The request has no body.
+         */
+        post: operations["testBackupDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/destinations/{name}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect a destination to the repository at its place
+         * @description For a destination whose place holds a repository already - a deployment rebuilt after a disaster, or
+         *     a destination defined again: the recovery key opens the repository's key slot, and the repository's
+         *     key is sealed again through this deployment's key service. 400 `InvalidArgument` when the key does not
+         *     open it, without saying more; 404 when there is no repository there. The recovery key is in no log
+         *     line, audit record or event, and is not kept. Audited as `admin:ConnectBackupRepository`.
+         */
+        post: operations["connectBackupRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the backup plans
+         * @description In name order, each with its next runs. An empty list below metadata level 19.
+         */
+        get: operations["listBackupPlans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/plans/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a backup plan */
+        get: operations["getBackupPlan"];
+        /**
+         * Define a backup plan, or change it
+         * @description What is backed up, where to and when. `data_destination` (purpose `data`) takes the objects of the
+         *     plan's buckets; `config_destination` (purpose `config`) the deployment's configuration; a plan names
+         *     one or both, never one repository for both. `schedule` is a 5-field cron expression read in `zone`
+         *     (an IANA zone, default `UTC`); two backups are at least 5 minutes apart. At most 16 plans. 404 when a
+         *     destination is not there; 400 when one has the wrong purpose. Answers 503 until every member of the
+         *     metadata group is of a release that knows backups.
+         */
+        put: operations["putBackupPlan"];
+        post?: never;
+        /**
+         * Delete a backup plan
+         * @description Its backups stay, and are deleted only by hand. Refused with 409 while one of its backups runs.
+         */
+        delete: operations["deleteBackupPlan"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/plans/{name}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a backup of a plan now
+         * @description Admits a run of the plan, which takes its point in time - its cut - when it begins: at once, or after
+         *     the run before it, which it waits for (`state` `queued`). It goes on in the background, on the node
+         *     that took the cut and, should that node stop, on another; its progress is in `GET /backups/{id}`. The
+         *     request has no body. Answers 503 until every member of the metadata group is of a release that knows
+         *     backups.
+         */
+        post: operations["startBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the backups
+         * @description Every backup and every run kept of a backup that did not succeed, oldest first: its state, phase,
+         *     counts and the class of a failure - never the names of what it holds (`admin:BrowseBackup`). An empty
+         *     list below metadata level 19.
+         */
+        get: operations["listBackups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a backup */
+        get: operations["getBackup"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a backup
+         * @description Deletes a backup that succeeded: its record first, then its manifest at the destination; what no
+         *     other backup names is swept later. Needs the password of the caller's console session, sent in the
+         *     body. Refused with 409 while a restore or a verification reads it, and while the destination's Object
+         *     Lock keeps it. Audited as `admin:DeleteBackup`.
+         */
+        delete: operations["deleteBackup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a backup
+         * @description A queued backup ends at once; one that runs is asked to stop, and its holder ends it at the next
+         *     checkpoint (`cancel_requested`). 409 when it has ended. The request has no body.
+         */
+        post: operations["cancelBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify a backup
+         * @description Reads the backup back in the background and checks it: `quick` reads its manifest and checks that every
+         *     chunk it names is there; `full` reads and decrypts every chunk too. The outcome is recorded on the
+         *     backup (`verified_at`, `verified_mode`, `verify_class`) and published as `cactusfs.backup.verified.v1`.
+         *     409 when the backup did not succeed.
+         */
+        post: operations["verifyBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups/{id}/contents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List what a backup holds
+         * @description Without `bucket`, the buckets the backup holds; with it, the versions of that bucket under `prefix`, in
+         *     key order and newest first within a key, a page at a time. Read from the backup's manifest at the
+         *     destination by a node that can reach it. Contents are never in `GET /backups`: this needs
+         *     `admin:BrowseBackup`, which the auditor does not hold.
+         */
+        get: operations["browseBackup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/restores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the restores
+         * @description Oldest first. An empty list below metadata level 19.
+         */
+        get: operations["listRestores"];
+        put?: never;
+        /**
+         * Start a restore
+         * @description Restores from a backup - named, or the newest that succeeded with its point in time at or before `at`.
+         *
+         *     **Kind `data`, mode `faithful`** (recovery from a disaster): into new or empty buckets that keep
+         *     versions, every version and delete marker as it was - IDs, times, ETags, order and locks. While it
+         *     runs the target bucket refuses every other change. **Mode `current`**: into existing buckets, the
+         *     newest version of each key at the backup's point in time, written as a new version; a key that is
+         *     there is skipped (`conflict` `skip`, the default), given a new version (`new-version`) or ends the
+         *     restore (`fail`). A restore never deletes, never writes a delete marker and never touches a locked
+         *     version. Object Lock is restored as it was unless `object_lock` is `drop`. **Kind `config`**: the
+         *     `sections` of the deployment's configuration; lifecycle, transformations, notifications and
+         *     replication come back disabled, and restored API keys come back disabled until reissued.
+         *
+         *     Besides `admin:StartRestore`, the caller needs the s3 rights to write each target bucket, checked again
+         *     while it runs. Every object is written through the normal write path, encrypted under this
+         *     deployment's key service. A `dry_run` changes nothing and answers 200 with what would be done.
+         *     Answers 503 until every member of the metadata group is of a release that knows backups.
+         */
+        post: operations["startRestore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/restores/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a restore */
+        get: operations["getRestore"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/restores/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a restore
+         * @description A restore no node holds ends at once; one that runs is asked to stop, and ends at its next checkpoint.
+         *     What it restored stays. 409 when it has ended. The request has no body.
+         */
+        post: operations["cancelRestore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4241,6 +4625,338 @@ export interface components {
              *     bucket.
              */
             source: string;
+        };
+        /** @description The name of a backup destination or plan. Lower-case letters, digits and inner hyphens. */
+        BackupNameValue: string;
+        /** @description The ID of a backup (its run) or of a restore. */
+        BackupIDValue: string;
+        /**
+         * @description Why a backup, a restore or a verification failed, a fixed word - never the words of an error, which are
+         *     in the log of the node. Values are only ever added to.
+         * @enum {string}
+         */
+        BackupFailureClass: "destination_unreachable" | "auth" | "tls" | "quota" | "locked" | "hold_expired" | "kms" | "corrupt" | "sse_c" | "cancelled" | "repository" | "forbidden" | "internal";
+        /** @description Kind `s3`. Retention put on everything the destination writes, when its bucket has Object Lock. */
+        BackupObjectLock: {
+            /** @enum {string} */
+            mode: "GOVERNANCE" | "COMPLIANCE";
+            days: number;
+        };
+        /** @description A place backups are written to, as it may be shown - with no credential. */
+        BackupDestination: {
+            name: components["schemas"]["BackupNameValue"];
+            /** @enum {string} */
+            kind: "s3" | "filesystem";
+            /**
+             * @description `data` takes the objects of buckets; `config` the deployment's configuration.
+             * @enum {string}
+             */
+            purpose: "data" | "config";
+            /** @description Kind `s3`. The origin of the endpoint, `https://` only. */
+            endpoint?: string;
+            /** @description Kind `s3`. The region requests are signed for. */
+            region?: string;
+            /** @description Kind `s3`. The bucket at the endpoint. */
+            bucket?: string;
+            /** @description Kind `s3`. The prefix under which the repository is, within the bucket. */
+            prefix?: string;
+            /** @description Kind `s3`. The access key ID requests are signed with. Not secret; the secret key is never shown. */
+            access_key_id?: string;
+            /** @description Whether a secret key is set. It is all that is told of it. */
+            secret_set: boolean;
+            object_lock?: components["schemas"]["BackupObjectLock"];
+            /** @description Kind `filesystem`. The name of a directory nodes declare with `--backup-dir`; never a path. */
+            dir?: string;
+            /** @description Whether the destination is connected to a repository. */
+            connected: boolean;
+            /** @description How many plans name the destination. It cannot be deleted while there are any. */
+            references: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description A destination as it is defined. Fields of the other kind are refused. */
+        BackupDestinationPut: {
+            /** @enum {string} */
+            kind: "s3" | "filesystem";
+            /** @enum {string} */
+            purpose: "data" | "config";
+            endpoint?: string;
+            region?: string;
+            bucket?: string;
+            prefix?: string;
+            access_key_id?: string;
+            /**
+             * Format: password
+             * @description Kind `s3`. Sealed through the key service; in no answer, log line, audit record or event.
+             */
+            secret_key?: string;
+            object_lock?: components["schemas"]["BackupObjectLock"];
+            dir?: string;
+        };
+        BackupDestinationPutResult: {
+            destination: components["schemas"]["BackupDestination"];
+            /**
+             * Format: password
+             * @description The recovery key of the repository this request made, once: it opens the repository's backups
+             *     without this deployment's key service. Absent when no repository was made. Never shown again.
+             */
+            recovery_key?: string;
+        };
+        BackupConnectRequest: {
+            /** Format: password */
+            recovery_key: string;
+        };
+        BackupDestinationTestResult: {
+            /** @description Whether the probe was written, read, listed and deleted. */
+            ok: boolean;
+            class?: components["schemas"]["BackupFailureClass"];
+            capabilities: {
+                /** @description The destination keeps what it writes under Object Lock retention. */
+                object_lock: boolean;
+                /** @description The destination makes what it writes read-only (kind `filesystem`); not ransomware-proof. */
+                read_only_files: boolean;
+            };
+            /** @description The node that made the test. */
+            node?: string;
+        };
+        /**
+         * @description Which backups of a plan are kept: the last `keep_last`, and the newest of each of the last
+         *     `keep_daily` days, `keep_weekly` weeks and `keep_monthly` months in the plan's zone; none younger than
+         *     `min_age_seconds` is deleted. All counts 0 keeps every backup. The newest backup that succeeded is
+         *     never deleted.
+         */
+        BackupRetention: {
+            keep_last?: number;
+            keep_daily?: number;
+            keep_weekly?: number;
+            keep_monthly?: number;
+            /** Format: int64 */
+            min_age_seconds?: number;
+        };
+        /** @description A plan as it is defined. */
+        BackupPlanPut: {
+            data_destination?: components["schemas"]["BackupNameValue"];
+            config_destination?: components["schemas"]["BackupNameValue"];
+            /** @description The buckets backed up, by name or pattern with `*`. Empty or absent backs up every bucket. */
+            buckets?: string[];
+            /** @description A 5-field cron expression. Absent runs only when started by hand. */
+            schedule?: string;
+            /** @description The IANA zone the schedule and the retention are read in. Default `UTC`; `Local` is refused. */
+            zone?: string;
+            /** @description Whether the schedule starts backups. */
+            enabled?: boolean;
+            retention?: components["schemas"]["BackupRetention"];
+            /** @description The most MiB a second a backup of the plan reads; 0 is no limit. */
+            rate_mib?: number;
+            /** @default 4 */
+            concurrency: number;
+            /**
+             * @description A verification made after each backup of the plan; absent makes none.
+             * @enum {string}
+             */
+            verify?: "quick" | "full";
+        };
+        BackupPlan: components["schemas"]["BackupPlanPut"] & {
+            name: components["schemas"]["BackupNameValue"];
+            /** @description When the schedule starts the next five backups; empty without a schedule or while disabled. */
+            next_runs: string[];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @enum {string} */
+        BackupRunState: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        BackupRunStats: {
+            /** Format: int64 */
+            buckets?: number;
+            /** Format: int64 */
+            versions?: number;
+            /** Format: int64 */
+            delete_markers?: number;
+            /**
+             * Format: int64
+             * @description Versions not backed up - encrypted with a customer's key (SSE-C), which the deployment does not hold.
+             */
+            skipped?: number;
+            /** Format: int64 */
+            config_documents?: number;
+            /** Format: int64 */
+            bytes_read?: number;
+            /** Format: int64 */
+            bytes_uploaded?: number;
+            /** Format: int64 */
+            bytes_reused?: number;
+            /** Format: int64 */
+            chunks_uploaded?: number;
+            /** Format: int64 */
+            chunks_reused?: number;
+            /** Format: int64 */
+            pages_uploaded?: number;
+            /** Format: int64 */
+            pages_reused?: number;
+        };
+        /**
+         * @description A backup and its run: where it stands, what it did, and why it failed - never the names of what it
+         *     holds.
+         */
+        BackupRun: {
+            id: components["schemas"]["BackupIDValue"];
+            plan?: string;
+            data_destination?: string;
+            config_destination?: string;
+            /** @enum {string} */
+            trigger: "schedule" | "manual";
+            /**
+             * Format: date-time
+             * @description The time of the schedule a scheduled backup is for.
+             */
+            slot?: string;
+            initiator: string;
+            state: components["schemas"]["BackupRunState"];
+            /** @enum {string} */
+            phase?: "catalogue" | "data" | "seal";
+            /**
+             * Format: date-time
+             * @description Its point in time.
+             */
+            cut_time?: string;
+            /** @description The node that carries it out. */
+            holder?: string;
+            stats: components["schemas"]["BackupRunStats"];
+            cancel_requested: boolean;
+            cancelled_by?: string;
+            class?: components["schemas"]["BackupFailureClass"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            ended_at?: string;
+            /** Format: date-time */
+            verified_at?: string;
+            /** @enum {string} */
+            verified_mode?: "quick" | "full";
+            verify_class?: components["schemas"]["BackupFailureClass"];
+        };
+        BackupDeleteRequest: {
+            /** Format: password */
+            password: string;
+        };
+        BackupVerifyRequest: {
+            /** @enum {string} */
+            mode: "quick" | "full";
+        };
+        BackupContents: {
+            /** @description Without `bucket`, the buckets the backup holds; otherwise empty. */
+            buckets: {
+                name: string;
+                /** Format: int64 */
+                versions: number;
+                /** Format: int64 */
+                bytes: number;
+            }[];
+            /** @description With `bucket`, a page of its versions. */
+            versions: {
+                key: string;
+                version_id: string;
+                latest: boolean;
+                delete_marker: boolean;
+                /** Format: int64 */
+                size?: number;
+                etag?: string;
+                /** Format: date-time */
+                modified_at: string;
+            }[];
+            /** @description Where the next page begins, as `after`; absent on the last page. */
+            next?: string;
+        };
+        RestoreSelection: {
+            /** @description A bucket the backup holds. */
+            bucket: string;
+            /** @description Only the keys under these prefixes; absent restores the whole bucket. */
+            prefixes?: string[];
+            /** @description The bucket restored into; absent restores into the bucket of the same name. */
+            target?: string;
+        };
+        RestoreRequest: {
+            /** @enum {string} */
+            kind: "data" | "config";
+            backup?: components["schemas"]["BackupIDValue"];
+            /**
+             * Format: date-time
+             * @description Instead of `backup`, the newest backup that succeeded with its point in time at or before this.
+             */
+            at?: string;
+            selections?: components["schemas"]["RestoreSelection"][];
+            /** @enum {string} */
+            mode?: "faithful" | "current";
+            /**
+             * @description Mode `current`. What becomes of a key that is there. Default `skip`.
+             * @enum {string}
+             */
+            conflict?: "skip" | "new-version" | "fail";
+            /**
+             * @description Kind `data`. Default `keep`; `drop` restores without retention and legal holds, audited.
+             * @enum {string}
+             */
+            object_lock?: "keep" | "drop";
+            /** @description Kind `config`. The sections restored. */
+            sections?: ("buckets" | "iam" | "targets" | "settings")[];
+            /** @description Change nothing, and say what would be done. */
+            dry_run?: boolean;
+        };
+        RestoreStats: {
+            /** Format: int64 */
+            versions?: number;
+            /** Format: int64 */
+            delete_markers?: number;
+            /** Format: int64 */
+            bytes?: number;
+            /** Format: int64 */
+            skipped?: number;
+            /** Format: int64 */
+            conflicts?: number;
+            /** Format: int64 */
+            corrupt?: number;
+            /** Format: int64 */
+            failed?: number;
+            /** Format: int64 */
+            entities?: number;
+        };
+        Restore: {
+            id: components["schemas"]["BackupIDValue"];
+            backup: components["schemas"]["BackupIDValue"];
+            request: components["schemas"]["RestoreRequest"];
+            initiator: string;
+            /**
+             * @description `partial`: it ended, and some versions were not restored - `stats` says how many and why.
+             * @enum {string}
+             */
+            state: "running" | "done" | "partial" | "failed" | "cancelled";
+            holder?: string;
+            stats: components["schemas"]["RestoreStats"];
+            cancel_requested: boolean;
+            cancelled_by?: string;
+            class?: components["schemas"]["BackupFailureClass"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            ended_at?: string;
+        };
+        RestoreDryRun: {
+            backup: components["schemas"]["BackupIDValue"];
+            stats: components["schemas"]["RestoreStats"];
+            /** @description Kind `config`. Every change the restore would make. */
+            changes: {
+                /** @enum {string} */
+                section: "buckets" | "iam" | "targets" | "settings";
+                entity: string;
+                /** @enum {string} */
+                action: "create" | "update" | "keep";
+            }[];
         };
         /** @description The name of a target. Lower-case letters, digits and hyphens; it is part of the ARNs the S3 API uses. */
         TargetNameValue: string;
@@ -5830,6 +6546,10 @@ export interface components {
         /** @description The key the definition is of, in lower case. */
         TagDefinitionKeyParam: components["schemas"]["TagDefinitionKey"];
         TargetName: components["schemas"]["TargetNameValue"];
+        BackupDestinationName: components["schemas"]["BackupNameValue"];
+        BackupPlanName: components["schemas"]["BackupNameValue"];
+        BackupID: components["schemas"]["BackupIDValue"];
+        RestoreID: components["schemas"]["BackupIDValue"];
     };
     requestBodies: never;
     headers: never;
@@ -11040,6 +11760,577 @@ export interface operations {
                 };
                 content: {
                     "application/yaml": string;
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listBackupDestinations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destinations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestination"][];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: components["parameters"]["BackupDestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destination, without any credential. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestination"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupDestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupDestinationPut"];
+            };
+        };
+        responses: {
+            /** @description Defined or changed. A recovery key that was made is in this response and nowhere else, ever. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestinationPutResult"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupDestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    testBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupDestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The test was made; whether it succeeded is in `ok`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestinationTestResult"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    connectBackupRepository: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupDestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupConnectRequest"];
+            };
+        };
+        responses: {
+            /** @description Connected. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestination"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listBackupPlans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plans. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupPlan"][];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBackupPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: components["parameters"]["BackupPlanName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupPlan"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putBackupPlan: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupPlanName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupPlanPut"];
+            };
+        };
+        responses: {
+            /** @description Defined or changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupPlan"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteBackupPlan: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupPlanName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    startBackup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupPlanName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Admitted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listBackups: {
+        parameters: {
+            query?: {
+                /** @description Only those of this plan. */
+                plan?: components["schemas"]["BackupNameValue"];
+                /** @description Only those in this state. */
+                state?: components["schemas"]["BackupRunState"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backups. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"][];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["BackupID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup's run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteBackup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                id: components["parameters"]["BackupID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    cancelBackup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                id: components["parameters"]["BackupID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    verifyBackup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                id: components["parameters"]["BackupID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description The verification was started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    browseBackup: {
+        parameters: {
+            query?: {
+                bucket?: string;
+                prefix?: string;
+                /** @description The `next` of the page before. */
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["BackupID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of what the backup holds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupContents"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listRestores: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The restores. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Restore"][];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    startRestore: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description A dry run, and what the restore would do. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreDryRun"];
+                };
+            };
+            /** @description Admitted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Restore"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getRestore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["RestoreID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The restore. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Restore"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    cancelRestore: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                id: components["parameters"]["RestoreID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The restore as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Restore"];
                 };
             };
             default: components["responses"]["Problem"];

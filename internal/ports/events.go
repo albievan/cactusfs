@@ -82,6 +82,69 @@ const (
 	MessageTargetTest = "cactusfs.target.test.v1"
 )
 
+// Events of backups and restores (ADR-0058 item 14), derived from applied
+// entries of schema 19. Their payloads name the run or the restore, never a
+// destination's endpoint, a bucket, a key or the text of an error.
+const (
+	// EventBackupStarted tells that a backup took its cut and runs. The
+	// payload is a BackupEvent.
+	EventBackupStarted = "cactusfs.backup.started.v1"
+	// EventBackupCompleted tells that a backup was sealed. The payload is
+	// a BackupEvent.
+	EventBackupCompleted = "cactusfs.backup.completed.v1"
+	// EventBackupFailed tells that a backup ended failed or cancelled; its
+	// class says why. The payload is a BackupEvent.
+	EventBackupFailed = "cactusfs.backup.failed.v1"
+	// EventBackupVerified tells that a verification of a backup ended;
+	// its verify class is empty when it passed. The payload is a
+	// BackupEvent.
+	EventBackupVerified = "cactusfs.backup.verified.v1"
+	// EventBackupPruned tells that a backup was forgotten, by its plan's
+	// retention or by hand; what it wrote is removed from its destination
+	// after. The payload is a BackupEvent.
+	EventBackupPruned = "cactusfs.backup.pruned.v1"
+	// EventRestoreStarted tells that a restore was admitted. The payload
+	// is a RestoreEvent.
+	EventRestoreStarted = "cactusfs.restore.started.v1"
+	// EventRestoreCompleted tells that a restore ended done or partial.
+	// The payload is a RestoreEvent.
+	EventRestoreCompleted = "cactusfs.restore.completed.v1"
+	// EventRestoreFailed tells that a restore ended failed or cancelled.
+	// The payload is a RestoreEvent.
+	EventRestoreFailed = "cactusfs.restore.failed.v1"
+)
+
+// BackupEvent is the payload of the events of backups.
+type BackupEvent struct {
+	// ID names the backup (its run); Plan its plan.
+	ID   string `json:"id"`
+	Plan string `json:"plan"`
+	// State, Phase and Trigger are where it stands and what started it.
+	State   string `json:"state"`
+	Phase   string `json:"phase,omitempty"`
+	Trigger string `json:"trigger"`
+	// Class is why it failed, a fixed word.
+	Class string `json:"class,omitempty"`
+	// Cut is the applied index its point in time is.
+	Cut uint64 `json:"cut,omitempty"`
+	// VerifiedMode and VerifyClass are those of its last verification.
+	VerifiedMode string `json:"verified_mode,omitempty"`
+	VerifyClass  string `json:"verify_class,omitempty"`
+}
+
+// RestoreEvent is the payload of the events of restores.
+type RestoreEvent struct {
+	// ID names the restore; Backup the backup it restores from.
+	ID     string `json:"id"`
+	Backup string `json:"backup"`
+	// Kind is data or config; Mode faithful or current, of a data restore.
+	Kind string `json:"kind"`
+	Mode string `json:"mode,omitempty"`
+	// State is where it stands, and Class why it failed.
+	State string `json:"state"`
+	Class string `json:"class,omitempty"`
+}
+
 // BucketQuotaEvent is the payload of EventBucketQuotaChanged.
 type BucketQuotaEvent struct {
 	Bucket string `json:"bucket"`

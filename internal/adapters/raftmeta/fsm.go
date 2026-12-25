@@ -206,6 +206,11 @@ type applyResult struct {
 	more    bool
 	// emailShare is what a command of schema 16 answered (schema16.go).
 	emailShare *shareAnswer
+	// backup is the record a command of schema 19 left, and cuts what it
+	// did to the cuts of runs, for this node's copies of them
+	// (schema19.go, backupcut.go). cuts never leaves this node.
+	backup *backupAnswer
+	cuts   []cutChange
 	// events describe what the entry changed; none when it was refused.
 	events []ports.Event
 	// fatal marks err as a failure to apply, as opposed to a refusal: the
@@ -253,6 +258,12 @@ type fsm struct {
 	// outbox in place of delivery.MaxOutboxRows. The bound is part of the
 	// replicated format: members that cut by different bounds part.
 	outboxRows uint64
+
+	// node is the ID of the node this state machine runs on, and copies
+	// the copies of the cuts of the backups it holds (backupcut.go). A
+	// state machine without a node keeps none.
+	node   string
+	copies cutCopies
 
 	mu     sync.RWMutex
 	db     *bbolt.DB
@@ -427,6 +438,10 @@ func addDataReference(index *bbolt.Bucket, dataID string, delta int) error {
 		count--
 	}
 	if count == 0 {
+		// A run's data hold keeps what its cut names (schema19.go).
+		if err := holdData(index.Tx(), id); err != nil {
+			return err
+		}
 		return index.Delete(id[:])
 	}
 	return index.Put(id[:], binary.BigEndian.AppendUint64(nil, count))
@@ -702,6 +717,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema19 {
+			// And for the release of schema 18 (ADR-0058): no record of
+			// an older schema holds what 19 means, so nothing goes first
+			// (schema19.go).
+			if err := raiseStateSchema(tx, stateSchema19); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -718,6 +741,10 @@ func (f *fsm) Apply(log *raft.Log) any {
 		return applyResult{err: f.failed, fatal: true}
 	}
 	f.advance(log.Index)
+	// The copies of the cuts of runs this node holds: taken from the state
+	// as this entry left it, before the next entry is applied
+	// (backupcut.go).
+	f.keepCuts(result.cuts)
 	if clamped > 0 {
 		f.usageClamped.Add(clamped)
 	}
@@ -740,6 +767,11 @@ func (f *fsm) Apply(log *raft.Log) any {
 // applyEntry performs one command inside tx. A returned error is fatal and
 // rolls the transaction back; a refusal is reported in the result.
 func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
+	// A bucket a faithful restore writes into takes no other write
+	// (schema19.go); in a state that has none, nothing is looked at.
+	if refused := refusedWhileRestoring(tx, e); refused != nil {
+		return *refused, nil
+	}
 	switch e.Type {
 	case cmdCreateBucket:
 		return applyCreateBucket(tx, *e.CreateBucket, now)
@@ -804,6 +836,10 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		// A batch appends a record for each thing it did, in its own
 		// transaction (schema16.go): none when it did nothing.
 		return applyShare(tx, e.Type, *e.EmailShare, now.at)
+	case cmdPutBackupDest, cmdDeleteBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
+		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup,
+		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion:
+		return applyBackup(tx, e.Type, *e.Backup, now)
 	case cmdClaimTransformNumbers:
 		return applyTransformClaims(tx, *e.ClaimTransformNumbers)
 	case cmdSweepTransformNumbers:

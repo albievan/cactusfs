@@ -84,6 +84,8 @@ type testCluster struct {
 	schema16 map[string]bool
 	// schema17 those that run the binary of the release of entry schema 17.
 	schema17 map[string]bool
+	// schema18 those that run the binary of the release of entry schema 18.
+	schema18 map[string]bool
 	// clock, when set, is the clock every node's leader stamps entries
 	// with; nil is the system clock.
 	clock ports.Clock
@@ -114,7 +116,7 @@ func newTestCluster(t *testing.T) *testCluster {
 		events: map[string]*recorder{}, down: map[string]bool{}, newer: map[string]bool{}, older: map[string]bool{}, schema3: map[string]bool{},
 		schema4: map[string]bool{}, schema5: map[string]bool{}, schema6: map[string]bool{}, schema7: map[string]bool{}, schema8: map[string]bool{}, schema10: map[string]bool{},
 		schema11: map[string]bool{}, schema12: map[string]bool{}, schema13: map[string]bool{}, schema14: map[string]bool{}, schema15: map[string]bool{}, schema16: map[string]bool{},
-		schema17: map[string]bool{}, deaf: map[string]bool{},
+		schema17: map[string]bool{}, schema18: map[string]bool{}, deaf: map[string]bool{},
 	}
 }
 
@@ -218,8 +220,11 @@ func (c *testCluster) start(id string, voter bool) *Store {
 	if c.schema3[id] {
 		asSchema3Release(store)
 	}
-	// The binary of schema 17 first, then 16, 15, 14, 13, 12, 11, 10, 8, 7,
-	// 6, 5: a node of one that is taken back further runs the older one.
+	// The binary of schema 18 first, then 17, 16, 15, 14, 13, 12, 11, 10, 8,
+	// 7, 6, 5: a node of one that is taken back further runs the older one.
+	if c.schema18[id] {
+		asSchema18Release(store)
+	}
 	if c.schema17[id] {
 		asSchema17Release(store)
 	}
@@ -419,6 +424,18 @@ func asSchema3Release(s *Store) {
 	s.supported = entrySchema3
 	s.fsm.supported = entrySchema3
 	s.versionOf = func(e entry) byte { return min(versionOf(e), entrySchema3) }
+}
+
+// asSchema18Release makes a store behave like the binary of the release of
+// schema 18 (0.22.0), which applies entry schema 18 and nothing newer: it
+// announces 18, writes nothing above it - every change of backups is
+// refused as unavailable - stops at an entry of schema 19 and does not open
+// a state of schema 19. It is an imitation by its supported schema only:
+// the real binary has no command of backups at all, which is why an entry
+// below 19 that carries one stops the state machine.
+func asSchema18Release(s *Store) {
+	s.supported = entrySchema18
+	s.fsm.supported = entrySchema18
 }
 
 // asSchema17Release makes a store behave like the binary of the release of

@@ -62,6 +62,10 @@
       "description": "The places outside the deployment that it sends to - webhooks, NATS servers, other deployments."
     },
     {
+      "name": "backups",
+      "description": "Backups of the deployment's objects and configuration to destinations outside it, and restores from them."
+    },
+    {
       "name": "activities",
       "description": "Background work - bulk deletions - that goes on after the request that started it, and its kill switch."
     },
@@ -6850,6 +6854,811 @@
           }
         }
       }
+    },
+    "/backup/destinations": {
+      "get": {
+        "operationId": "listBackupDestinations",
+        "tags": [
+          "backups"
+        ],
+        "summary": "List the backup destinations",
+        "description": "Every place backups are written to (ADR-0058): S3-compatible buckets and directories the nodes declare.\nIn name order, without any credential. An empty list until every member of the metadata group is of a\nrelease that knows backups (metadata level 19).\n",
+        "x-cactusfs-action": "admin:ListBackupDestinations",
+        "responses": {
+          "200": {
+            "description": "The destinations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BackupDestination"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backup/destinations/{name}": {
+      "get": {
+        "operationId": "getBackupDestination",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Get a backup destination",
+        "x-cactusfs-action": "admin:GetBackupDestination",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupDestinationName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The destination, without any credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDestination"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putBackupDestination",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Define a backup destination, or change it",
+        "description": "A destination is the only way a place backups go to is named: a plan names destinations, never an\naddress or a path.\n\n**Kind `s3`.** Any S3-compatible endpoint, `https://` only, with no userinfo, path, query or fragment;\nrequests are path-style and signed with SigV4. Where the endpoint leads is checked each time a\nconnection is made, as for targets: no redirect is followed, no proxy is used, the certificate is\nverified, and a private address is refused unless the nodes were started with a range that admits it\n(`--egress-allow`). `object_lock` puts retention of `days` on everything written, when the bucket has\nObject Lock. **Kind `filesystem`.** `dir` names a directory declared on nodes with\n`--backup-dir <name>=<path>`: never a path. A filesystem destination is not ransomware-proof.\n\n**The secret key is write-only.** It is sealed through the key service and is in no answer of this API,\nin no log line, audit record or event. Changing a destination without `secret_key` keeps the one it has.\n\n**The repository.** A destination that is new is given a new repository at the place it names, unless\none is there (409 `EntityAlreadyExists`: connect to it with its recovery key). The answer that makes\na repository carries its **recovery key, once**: the key that opens its backups without this\ndeployment's key service. Keep it apart from the deployment; it is never shown again, and a repeated\nrequest answered from its `Idempotency-Key` does not show it. A destination and a repository of\nanother destination may not be the same place or one within the other (400). The kind, the purpose\nand the place of a destination cannot be changed (409); delete it and define it again.\n\nAnswers 503 until every member of the metadata group is of a release that knows backups.\n",
+        "x-cactusfs-action": "admin:PutBackupDestination",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupDestinationName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupDestinationPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Defined or changed. A recovery key that was made is in this response and nowhere else, ever.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDestinationPutResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteBackupDestination",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Delete a backup destination",
+        "description": "Refused with 409 (`code` `EntityInUse`) while a plan names it. The repository and the backups in it are\nleft where they are: a destination defined again at the same place connects to them with the recovery\nkey.\n",
+        "x-cactusfs-action": "admin:DeleteBackupDestination",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupDestinationName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backup/destinations/{name}/test": {
+      "post": {
+        "operationId": "testBackupDestination",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Test a backup destination",
+        "description": "Writes, reads, lists and deletes a probe at the destination, from a node that can reach it (any node,\nfor kind `s3`; one that declares the directory, for kind `filesystem`), and reports what the\ndestination can do. The answer says whether every step succeeded and, when one did not, the class of\nthe failure - never an address and none of the words of an error. A test takes at most 30 seconds.\nEvery test is written to the audit trail (`admin:TestBackupDestination`). `Idempotency-Key` is accepted\nand changes nothing: a test is never answered from a kept answer. The request has no body.\n",
+        "x-cactusfs-action": "admin:TestBackupDestination",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupDestinationName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The test was made; whether it succeeded is in `ok`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDestinationTestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backup/destinations/{name}/connect": {
+      "post": {
+        "operationId": "connectBackupRepository",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Connect a destination to the repository at its place",
+        "description": "For a destination whose place holds a repository already - a deployment rebuilt after a disaster, or\na destination defined again: the recovery key opens the repository's key slot, and the repository's\nkey is sealed again through this deployment's key service. 400 `InvalidArgument` when the key does not\nopen it, without saying more; 404 when there is no repository there. The recovery key is in no log\nline, audit record or event, and is not kept. Audited as `admin:ConnectBackupRepository`.\n",
+        "x-cactusfs-action": "admin:ConnectBackupRepository",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupDestinationName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupConnectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Connected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDestination"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backup/plans": {
+      "get": {
+        "operationId": "listBackupPlans",
+        "tags": [
+          "backups"
+        ],
+        "summary": "List the backup plans",
+        "description": "In name order, each with its next runs. An empty list below metadata level 19.",
+        "x-cactusfs-action": "admin:ListBackupPlans",
+        "responses": {
+          "200": {
+            "description": "The plans.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BackupPlan"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backup/plans/{name}": {
+      "get": {
+        "operationId": "getBackupPlan",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Get a backup plan",
+        "x-cactusfs-action": "admin:GetBackupPlan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupPlanName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The plan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putBackupPlan",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Define a backup plan, or change it",
+        "description": "What is backed up, where to and when. `data_destination` (purpose `data`) takes the objects of the\nplan's buckets; `config_destination` (purpose `config`) the deployment's configuration; a plan names\none or both, never one repository for both. `schedule` is a 5-field cron expression read in `zone`\n(an IANA zone, default `UTC`); two backups are at least 5 minutes apart. At most 16 plans. 404 when a\ndestination is not there; 400 when one has the wrong purpose. Answers 503 until every member of the\nmetadata group is of a release that knows backups.\n",
+        "x-cactusfs-action": "admin:PutBackupPlan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupPlanName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupPlanPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Defined or changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteBackupPlan",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Delete a backup plan",
+        "description": "Its backups stay, and are deleted only by hand. Refused with 409 while one of its backups runs.",
+        "x-cactusfs-action": "admin:DeleteBackupPlan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupPlanName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backup/plans/{name}/run": {
+      "post": {
+        "operationId": "startBackup",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Start a backup of a plan now",
+        "description": "Admits a run of the plan, which takes its point in time - its cut - when it begins: at once, or after\nthe run before it, which it waits for (`state` `queued`). It goes on in the background, on the node\nthat took the cut and, should that node stop, on another; its progress is in `GET /backups/{id}`. The\nrequest has no body. Answers 503 until every member of the metadata group is of a release that knows\nbackups.\n",
+        "x-cactusfs-action": "admin:StartBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupPlanName"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Admitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backups": {
+      "get": {
+        "operationId": "listBackups",
+        "tags": [
+          "backups"
+        ],
+        "summary": "List the backups",
+        "description": "Every backup and every run kept of a backup that did not succeed, oldest first: its state, phase,\ncounts and the class of a failure - never the names of what it holds (`admin:BrowseBackup`). An empty\nlist below metadata level 19.\n",
+        "x-cactusfs-action": "admin:ListBackups",
+        "parameters": [
+          {
+            "name": "plan",
+            "in": "query",
+            "required": false,
+            "description": "Only those of this plan.",
+            "schema": {
+              "$ref": "#/components/schemas/BackupNameValue"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Only those in this state.",
+            "schema": {
+              "$ref": "#/components/schemas/BackupRunState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The backups.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BackupRun"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backups/{id}": {
+      "get": {
+        "operationId": "getBackup",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Get a backup",
+        "x-cactusfs-action": "admin:GetBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The backup's run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteBackup",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Delete a backup",
+        "description": "Deletes a backup that succeeded: its record first, then its manifest at the destination; what no\nother backup names is swept later. Needs the password of the caller's console session, sent in the\nbody. Refused with 409 while a restore or a verification reads it, and while the destination's Object\nLock keeps it. Audited as `admin:DeleteBackup`.\n",
+        "x-cactusfs-action": "admin:DeleteBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backups/{id}/cancel": {
+      "post": {
+        "operationId": "cancelBackup",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Stop a backup",
+        "description": "A queued backup ends at once; one that runs is asked to stop, and its holder ends it at the next\ncheckpoint (`cancel_requested`). 409 when it has ended. The request has no body.\n",
+        "x-cactusfs-action": "admin:CancelBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backups/{id}/verify": {
+      "post": {
+        "operationId": "verifyBackup",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Verify a backup",
+        "description": "Reads the backup back in the background and checks it: `quick` reads its manifest and checks that every\nchunk it names is there; `full` reads and decrypts every chunk too. The outcome is recorded on the\nbackup (`verified_at`, `verified_mode`, `verify_class`) and published as `cactusfs.backup.verified.v1`.\n409 when the backup did not succeed.\n",
+        "x-cactusfs-action": "admin:VerifyBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupVerifyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The verification was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/backups/{id}/contents": {
+      "get": {
+        "operationId": "browseBackup",
+        "tags": [
+          "backups"
+        ],
+        "summary": "List what a backup holds",
+        "description": "Without `bucket`, the buckets the backup holds; with it, the versions of that bucket under `prefix`, in\nkey order and newest first within a key, a page at a time. Read from the backup's manifest at the\ndestination by a node that can reach it. Contents are never in `GET /backups`: this needs\n`admin:BrowseBackup`, which the auditor does not hold.\n",
+        "x-cactusfs-action": "admin:BrowseBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BackupID"
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 63
+            }
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "The `next` of the page before.",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of what the backup holds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupContents"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/restores": {
+      "get": {
+        "operationId": "listRestores",
+        "tags": [
+          "backups"
+        ],
+        "summary": "List the restores",
+        "description": "Oldest first. An empty list below metadata level 19.",
+        "x-cactusfs-action": "admin:ListRestores",
+        "responses": {
+          "200": {
+            "description": "The restores.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Restore"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "startRestore",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Start a restore",
+        "description": "Restores from a backup - named, or the newest that succeeded with its point in time at or before `at`.\n\n**Kind `data`, mode `faithful`** (recovery from a disaster): into new or empty buckets that keep\nversions, every version and delete marker as it was - IDs, times, ETags, order and locks. While it\nruns the target bucket refuses every other change. **Mode `current`**: into existing buckets, the\nnewest version of each key at the backup's point in time, written as a new version; a key that is\nthere is skipped (`conflict` `skip`, the default), given a new version (`new-version`) or ends the\nrestore (`fail`). A restore never deletes, never writes a delete marker and never touches a locked\nversion. Object Lock is restored as it was unless `object_lock` is `drop`. **Kind `config`**: the\n`sections` of the deployment's configuration; lifecycle, transformations, notifications and\nreplication come back disabled, and restored API keys come back disabled until reissued.\n\nBesides `admin:StartRestore`, the caller needs the s3 rights to write each target bucket, checked again\nwhile it runs. Every object is written through the normal write path, encrypted under this\ndeployment's key service. A `dry_run` changes nothing and answers 200 with what would be done.\nAnswers 503 until every member of the metadata group is of a release that knows backups.\n",
+        "x-cactusfs-action": "admin:StartRestore",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A dry run, and what the restore would do.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreDryRun"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Admitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Restore"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/restores/{id}": {
+      "get": {
+        "operationId": "getRestore",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Get a restore",
+        "x-cactusfs-action": "admin:GetRestore",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RestoreID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The restore.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Restore"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/restores/{id}/cancel": {
+      "post": {
+        "operationId": "cancelRestore",
+        "tags": [
+          "backups"
+        ],
+        "summary": "Stop a restore",
+        "description": "A restore no node holds ends at once; one that runs is asked to stop, and ends at its next checkpoint.\nWhat it restored stays. 409 when it has ended. The request has no body.\n",
+        "x-cactusfs-action": "admin:CancelRestore",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RestoreID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CSRFToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The restore as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Restore"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6978,6 +7787,38 @@
         "required": true,
         "schema": {
           "$ref": "#/components/schemas/TargetNameValue"
+        }
+      },
+      "BackupDestinationName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/BackupNameValue"
+        }
+      },
+      "BackupPlanName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/BackupNameValue"
+        }
+      },
+      "BackupID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/BackupIDValue"
+        }
+      },
+      "RestoreID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/BackupIDValue"
         }
       }
     },
@@ -9689,6 +10530,927 @@
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9-]*$",
             "description": "The deployment ID of the source, as `GET /cluster` of the source gives it. Empty to promote the\nbucket.\n"
+          }
+        }
+      },
+      "BackupNameValue": {
+        "type": "string",
+        "description": "The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.",
+        "minLength": 1,
+        "maxLength": 63,
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+      },
+      "BackupIDValue": {
+        "type": "string",
+        "description": "The ID of a backup (its run) or of a restore.",
+        "pattern": "^[0-9a-f]{32}$"
+      },
+      "BackupFailureClass": {
+        "type": "string",
+        "description": "Why a backup, a restore or a verification failed, a fixed word - never the words of an error, which are\nin the log of the node. Values are only ever added to.\n",
+        "enum": [
+          "destination_unreachable",
+          "auth",
+          "tls",
+          "quota",
+          "locked",
+          "hold_expired",
+          "kms",
+          "corrupt",
+          "sse_c",
+          "cancelled",
+          "repository",
+          "forbidden",
+          "internal"
+        ]
+      },
+      "BackupObjectLock": {
+        "type": "object",
+        "description": "Kind `s3`. Retention put on everything the destination writes, when its bucket has Object Lock.",
+        "required": [
+          "mode",
+          "days"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "GOVERNANCE",
+              "COMPLIANCE"
+            ]
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 36500
+          }
+        }
+      },
+      "BackupDestination": {
+        "type": "object",
+        "description": "A place backups are written to, as it may be shown - with no credential.",
+        "required": [
+          "name",
+          "kind",
+          "purpose",
+          "secret_set",
+          "connected",
+          "references",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/BackupNameValue"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "s3",
+              "filesystem"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "data",
+              "config"
+            ],
+            "description": "`data` takes the objects of buckets; `config` the deployment's configuration."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Kind `s3`. The origin of the endpoint, `https://` only."
+          },
+          "region": {
+            "type": "string",
+            "description": "Kind `s3`. The region requests are signed for."
+          },
+          "bucket": {
+            "type": "string",
+            "description": "Kind `s3`. The bucket at the endpoint."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Kind `s3`. The prefix under which the repository is, within the bucket."
+          },
+          "access_key_id": {
+            "type": "string",
+            "description": "Kind `s3`. The access key ID requests are signed with. Not secret; the secret key is never shown."
+          },
+          "secret_set": {
+            "type": "boolean",
+            "description": "Whether a secret key is set. It is all that is told of it."
+          },
+          "object_lock": {
+            "$ref": "#/components/schemas/BackupObjectLock"
+          },
+          "dir": {
+            "type": "string",
+            "description": "Kind `filesystem`. The name of a directory nodes declare with `--backup-dir`; never a path."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "Whether the destination is connected to a repository."
+          },
+          "references": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many plans name the destination. It cannot be deleted while there are any."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BackupDestinationPut": {
+        "type": "object",
+        "description": "A destination as it is defined. Fields of the other kind are refused.",
+        "required": [
+          "kind",
+          "purpose"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "s3",
+              "filesystem"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "data",
+              "config"
+            ]
+          },
+          "endpoint": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "region": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "bucket": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63
+          },
+          "prefix": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "access_key_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "secret_key": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "maxLength": 1024,
+            "description": "Kind `s3`. Sealed through the key service; in no answer, log line, audit record or event."
+          },
+          "object_lock": {
+            "$ref": "#/components/schemas/BackupObjectLock"
+          },
+          "dir": {
+            "type": "string",
+            "maxLength": 63
+          }
+        }
+      },
+      "BackupDestinationPutResult": {
+        "type": "object",
+        "required": [
+          "destination"
+        ],
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/BackupDestination"
+          },
+          "recovery_key": {
+            "type": "string",
+            "format": "password",
+            "description": "The recovery key of the repository this request made, once: it opens the repository's backups\nwithout this deployment's key service. Absent when no repository was made. Never shown again.\n"
+          }
+        }
+      },
+      "BackupConnectRequest": {
+        "type": "object",
+        "required": [
+          "recovery_key"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "recovery_key": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      },
+      "BackupDestinationTestResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "capabilities"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the probe was written, read, listed and deleted."
+          },
+          "class": {
+            "$ref": "#/components/schemas/BackupFailureClass"
+          },
+          "capabilities": {
+            "type": "object",
+            "required": [
+              "object_lock",
+              "read_only_files"
+            ],
+            "properties": {
+              "object_lock": {
+                "type": "boolean",
+                "description": "The destination keeps what it writes under Object Lock retention."
+              },
+              "read_only_files": {
+                "type": "boolean",
+                "description": "The destination makes what it writes read-only (kind `filesystem`); not ransomware-proof."
+              }
+            }
+          },
+          "node": {
+            "type": "string",
+            "description": "The node that made the test."
+          }
+        }
+      },
+      "BackupRetention": {
+        "type": "object",
+        "description": "Which backups of a plan are kept: the last `keep_last`, and the newest of each of the last\n`keep_daily` days, `keep_weekly` weeks and `keep_monthly` months in the plan's zone; none younger than\n`min_age_seconds` is deleted. All counts 0 keeps every backup. The newest backup that succeeded is\nnever deleted.\n",
+        "properties": {
+          "keep_last": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "keep_daily": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "keep_weekly": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "keep_monthly": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "min_age_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 316224000
+          }
+        }
+      },
+      "BackupPlanPut": {
+        "type": "object",
+        "description": "A plan as it is defined.",
+        "additionalProperties": false,
+        "properties": {
+          "data_destination": {
+            "$ref": "#/components/schemas/BackupNameValue"
+          },
+          "config_destination": {
+            "$ref": "#/components/schemas/BackupNameValue"
+          },
+          "buckets": {
+            "type": "array",
+            "description": "The buckets backed up, by name or pattern with `*`. Empty or absent backs up every bucket.",
+            "maxItems": 1000,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            }
+          },
+          "schedule": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "A 5-field cron expression. Absent runs only when started by hand."
+          },
+          "zone": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "The IANA zone the schedule and the retention are read in. Default `UTC`; `Local` is refused."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the schedule starts backups."
+          },
+          "retention": {
+            "$ref": "#/components/schemas/BackupRetention"
+          },
+          "rate_mib": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10240,
+            "description": "The most MiB a second a backup of the plan reads; 0 is no limit."
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "default": 4
+          },
+          "verify": {
+            "type": "string",
+            "enum": [
+              "quick",
+              "full"
+            ],
+            "description": "A verification made after each backup of the plan; absent makes none."
+          }
+        }
+      },
+      "BackupPlan": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BackupPlanPut"
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "zone",
+              "enabled",
+              "concurrency",
+              "next_runs",
+              "created_at",
+              "updated_at"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/components/schemas/BackupNameValue"
+              },
+              "next_runs": {
+                "type": "array",
+                "description": "When the schedule starts the next five backups; empty without a schedule or while disabled.",
+                "maxItems": 5,
+                "items": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "updated_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        ]
+      },
+      "BackupRunState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "BackupRunStats": {
+        "type": "object",
+        "properties": {
+          "buckets": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "versions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "delete_markers": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Versions not backed up - encrypted with a customer's key (SSE-C), which the deployment does not hold."
+          },
+          "config_documents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes_read": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes_uploaded": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes_reused": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "chunks_uploaded": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "chunks_reused": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pages_uploaded": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pages_reused": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "BackupRun": {
+        "type": "object",
+        "description": "A backup and its run: where it stands, what it did, and why it failed - never the names of what it\nholds.\n",
+        "required": [
+          "id",
+          "trigger",
+          "initiator",
+          "state",
+          "stats",
+          "cancel_requested",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/BackupIDValue"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "data_destination": {
+            "type": "string"
+          },
+          "config_destination": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "schedule",
+              "manual"
+            ]
+          },
+          "slot": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The time of the schedule a scheduled backup is for."
+          },
+          "initiator": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BackupRunState"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "catalogue",
+              "data",
+              "seal"
+            ]
+          },
+          "cut_time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Its point in time."
+          },
+          "holder": {
+            "type": "string",
+            "description": "The node that carries it out."
+          },
+          "stats": {
+            "$ref": "#/components/schemas/BackupRunStats"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "cancelled_by": {
+            "type": "string"
+          },
+          "class": {
+            "$ref": "#/components/schemas/BackupFailureClass"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "verified_mode": {
+            "type": "string",
+            "enum": [
+              "quick",
+              "full"
+            ]
+          },
+          "verify_class": {
+            "$ref": "#/components/schemas/BackupFailureClass"
+          }
+        }
+      },
+      "BackupDeleteRequest": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        }
+      },
+      "BackupVerifyRequest": {
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "quick",
+              "full"
+            ]
+          }
+        }
+      },
+      "BackupContents": {
+        "type": "object",
+        "required": [
+          "buckets",
+          "versions"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "description": "Without `bucket`, the buckets the backup holds; otherwise empty.",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "versions",
+                "bytes"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "versions": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "versions": {
+            "type": "array",
+            "description": "With `bucket`, a page of its versions.",
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "version_id",
+                "latest",
+                "delete_marker",
+                "modified_at"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "version_id": {
+                  "type": "string"
+                },
+                "latest": {
+                  "type": "boolean"
+                },
+                "delete_marker": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "etag": {
+                  "type": "string"
+                },
+                "modified_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          "next": {
+            "type": "string",
+            "description": "Where the next page begins, as `after`; absent on the last page."
+          }
+        }
+      },
+      "RestoreSelection": {
+        "type": "object",
+        "required": [
+          "bucket"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63,
+            "description": "A bucket the backup holds."
+          },
+          "prefixes": {
+            "type": "array",
+            "maxItems": 100,
+            "description": "Only the keys under these prefixes; absent restores the whole bucket.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "target": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63,
+            "description": "The bucket restored into; absent restores into the bucket of the same name."
+          }
+        }
+      },
+      "RestoreRequest": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "data",
+              "config"
+            ]
+          },
+          "backup": {
+            "$ref": "#/components/schemas/BackupIDValue"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Instead of `backup`, the newest backup that succeeded with its point in time at or before this."
+          },
+          "selections": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/RestoreSelection"
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "faithful",
+              "current"
+            ]
+          },
+          "conflict": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "new-version",
+              "fail"
+            ],
+            "description": "Mode `current`. What becomes of a key that is there. Default `skip`."
+          },
+          "object_lock": {
+            "type": "string",
+            "enum": [
+              "keep",
+              "drop"
+            ],
+            "description": "Kind `data`. Default `keep`; `drop` restores without retention and legal holds, audited."
+          },
+          "sections": {
+            "type": "array",
+            "description": "Kind `config`. The sections restored.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "buckets",
+                "iam",
+                "targets",
+                "settings"
+              ]
+            }
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Change nothing, and say what would be done."
+          }
+        }
+      },
+      "RestoreStats": {
+        "type": "object",
+        "properties": {
+          "versions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "delete_markers": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "conflicts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "corrupt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "entities": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Restore": {
+        "type": "object",
+        "required": [
+          "id",
+          "backup",
+          "request",
+          "initiator",
+          "state",
+          "stats",
+          "cancel_requested",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/BackupIDValue"
+          },
+          "backup": {
+            "$ref": "#/components/schemas/BackupIDValue"
+          },
+          "request": {
+            "$ref": "#/components/schemas/RestoreRequest"
+          },
+          "initiator": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "partial",
+              "failed",
+              "cancelled"
+            ],
+            "description": "`partial`: it ended, and some versions were not restored - `stats` says how many and why."
+          },
+          "holder": {
+            "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/RestoreStats"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "cancelled_by": {
+            "type": "string"
+          },
+          "class": {
+            "$ref": "#/components/schemas/BackupFailureClass"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RestoreDryRun": {
+        "type": "object",
+        "required": [
+          "backup",
+          "stats",
+          "changes"
+        ],
+        "properties": {
+          "backup": {
+            "$ref": "#/components/schemas/BackupIDValue"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/RestoreStats"
+          },
+          "changes": {
+            "type": "array",
+            "description": "Kind `config`. Every change the restore would make.",
+            "items": {
+              "type": "object",
+              "required": [
+                "section",
+                "entity",
+                "action"
+              ],
+              "properties": {
+                "section": {
+                  "type": "string",
+                  "enum": [
+                    "buckets",
+                    "iam",
+                    "targets",
+                    "settings"
+                  ]
+                },
+                "entity": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "create",
+                    "update",
+                    "keep"
+                  ]
+                }
+              }
+            }
           }
         }
       },

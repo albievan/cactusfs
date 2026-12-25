@@ -223,8 +223,24 @@ func TestRunEnds(t *testing.T) {
 	if err != nil || stopped.State != backup.RunCancelled || stopped.Class != backup.ClassCancelled {
 		t.Errorf("a failure after a cancel = %+v, %v", stopped, err)
 	}
-	if got := backup.CancelRun(asked, "user/carol", now); got.CancelledBy != "user/bob" {
-		t.Errorf("a second cancel = %+v", got)
+	// A second cancel: nothing while the holder lives; the end once its
+	// lease has lapsed (PLAN BQ review, MAJOR 1).
+	for _, tc := range []struct {
+		name  string
+		at    time.Time
+		state backup.RunState
+	}{
+		{"holder alive, cancel again waits", now.Add(backup.Lease / 2), backup.RunRunning},
+		{"cancel asked, lease lapsed, cancel again ends it", now.Add(backup.Lease), backup.RunCancelled},
+		{"long after, cancel again ends it", now.Add(10 * backup.Lease), backup.RunCancelled},
+	} {
+		got := backup.CancelRun(asked, "user/carol", tc.at)
+		if got.State != tc.state || got.CancelledBy != "user/bob" || !got.CancelRequested {
+			t.Errorf("%s: %+v", tc.name, got)
+		}
+		if tc.state == backup.RunCancelled && (got.Class != backup.ClassCancelled || !got.EndedAt.Equal(tc.at) || got.HoldsData()) {
+			t.Errorf("%s: not ended: %+v", tc.name, got)
+		}
 	}
 	// A run no live holder holds ends at once.
 	unheld, _ := backup.StartRun(nil, run(1), 1, now)

@@ -147,6 +147,46 @@ channels:
     messages:
       event:
         $ref: '#/components/messages/TargetDeleted'
+  backupStarted:
+    address: cactusfs.backup.started.v1
+    messages:
+      event:
+        $ref: '#/components/messages/BackupStarted'
+  backupCompleted:
+    address: cactusfs.backup.completed.v1
+    messages:
+      event:
+        $ref: '#/components/messages/BackupCompleted'
+  backupFailed:
+    address: cactusfs.backup.failed.v1
+    messages:
+      event:
+        $ref: '#/components/messages/BackupFailed'
+  backupVerified:
+    address: cactusfs.backup.verified.v1
+    messages:
+      event:
+        $ref: '#/components/messages/BackupVerified'
+  backupPruned:
+    address: cactusfs.backup.pruned.v1
+    messages:
+      event:
+        $ref: '#/components/messages/BackupPruned'
+  restoreStarted:
+    address: cactusfs.restore.started.v1
+    messages:
+      event:
+        $ref: '#/components/messages/RestoreStarted'
+  restoreCompleted:
+    address: cactusfs.restore.completed.v1
+    messages:
+      event:
+        $ref: '#/components/messages/RestoreCompleted'
+  restoreFailed:
+    address: cactusfs.restore.failed.v1
+    messages:
+      event:
+        $ref: '#/components/messages/RestoreFailed'
   notificationObject:
     address: cactusfs.notification.object.v1
     description: >-
@@ -258,6 +298,38 @@ operations:
     action: send
     channel:
       $ref: '#/channels/targetDeleted'
+  publishBackupStarted:
+    action: send
+    channel:
+      $ref: '#/channels/backupStarted'
+  publishBackupCompleted:
+    action: send
+    channel:
+      $ref: '#/channels/backupCompleted'
+  publishBackupFailed:
+    action: send
+    channel:
+      $ref: '#/channels/backupFailed'
+  publishBackupVerified:
+    action: send
+    channel:
+      $ref: '#/channels/backupVerified'
+  publishBackupPruned:
+    action: send
+    channel:
+      $ref: '#/channels/backupPruned'
+  publishRestoreStarted:
+    action: send
+    channel:
+      $ref: '#/channels/restoreStarted'
+  publishRestoreCompleted:
+    action: send
+    channel:
+      $ref: '#/channels/restoreCompleted'
+  publishRestoreFailed:
+    action: send
+    channel:
+      $ref: '#/channels/restoreFailed'
   deliverNotificationObject:
     action: send
     channel:
@@ -519,6 +591,102 @@ components:
                 const: cactusfs.cluster.target-deleted.v1
               data:
                 $ref: '#/components/schemas/Target'
+    BackupStarted:
+      name: cactusfs.backup.started.v1
+      title: A backup took its cut and runs
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.backup.started.v1
+              data:
+                $ref: '#/components/schemas/Backup'
+    BackupCompleted:
+      name: cactusfs.backup.completed.v1
+      title: A backup was sealed, and can be restored
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.backup.completed.v1
+              data:
+                $ref: '#/components/schemas/Backup'
+    BackupFailed:
+      name: cactusfs.backup.failed.v1
+      title: A backup ended failed or cancelled, its class says why
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.backup.failed.v1
+              data:
+                $ref: '#/components/schemas/Backup'
+    BackupVerified:
+      name: cactusfs.backup.verified.v1
+      title: A verification of a backup ended; it found nothing wrong unless it carries a class
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.backup.verified.v1
+              data:
+                $ref: '#/components/schemas/Backup'
+    BackupPruned:
+      name: cactusfs.backup.pruned.v1
+      title: A backup was forgotten, by its plan's retention or by hand
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.backup.pruned.v1
+              data:
+                $ref: '#/components/schemas/Backup'
+    RestoreStarted:
+      name: cactusfs.restore.started.v1
+      title: A restore was admitted
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.restore.started.v1
+              data:
+                $ref: '#/components/schemas/Restore'
+    RestoreCompleted:
+      name: cactusfs.restore.completed.v1
+      title: A restore ended done or partial
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.restore.completed.v1
+              data:
+                $ref: '#/components/schemas/Restore'
+    RestoreFailed:
+      name: cactusfs.restore.failed.v1
+      title: A restore ended failed or cancelled, its class says why
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/Envelope'
+          - type: object
+            properties:
+              type:
+                const: cactusfs.restore.failed.v1
+              data:
+                $ref: '#/components/schemas/Restore'
     NotificationObject:
       name: cactusfs.notification.object.v1
       title: An object of a bucket was created or removed, told to a target in the form of an S3 event notification
@@ -679,6 +847,66 @@ components:
         source:
           type: string
           description: The ID of the deployment the bucket now takes its versions from; empty when it was promoted.
+    Backup:
+      type: object
+      required: [id, plan, state, trigger]
+      additionalProperties: false
+      description: >-
+        Which backup (its run) and where it stands. Neither a destination's credentials nor anything of the
+        data backed up is ever part of an event.
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        plan:
+          type: string
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed, cancelled]
+        phase:
+          type: string
+          enum: [catalogue, data, seal]
+        trigger:
+          type: string
+          enum: [schedule, manual]
+        class:
+          type: string
+          description: Why it failed, a fixed word; never an error's text.
+        cut:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The applied index of the metadata its point in time is.
+        verified_mode:
+          type: string
+          enum: [quick, full]
+        verify_class:
+          type: string
+          description: What its last verification found wrong, a fixed word; absent when nothing.
+    Restore:
+      type: object
+      required: [id, backup, kind, state]
+      additionalProperties: false
+      description: Which restore, from which backup, and where it stands.
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        backup:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        kind:
+          type: string
+          enum: [data, config]
+        mode:
+          type: string
+          enum: [faithful, current]
+        state:
+          type: string
+          enum: [running, done, partial, failed, cancelled]
+        class:
+          type: string
+          description: Why it failed, a fixed word; never an error's text.
     Target:
       type: object
       required: [name]

@@ -452,10 +452,13 @@ func (s *Store) entryVersion() (byte, error) {
 	// state of schema 15 and the release of schema 14 (ADR-0049); and for a
 	// state of schema 16 and the release of schema 15 (ADR-0051); and for a
 	// state of schema 17 and the release of schema 16 (ADR-0053); and for a
-	// state of schema 18 and the release of schema 17 (ADR-0056, ADR-0057).
+	// state of schema 18 and the release of schema 17 (ADR-0056, ADR-0057);
+	// and for a state of schema 19 and the release of schema 18 (ADR-0058).
 	floor := byte(entrySchemaVersion)
 	if err := s.fsm.view(func(tx *bbolt.Tx) error {
 		switch schema := readStateSchema(tx); {
+		case schema >= stateSchema19:
+			floor = entrySchema19
 		case schema >= stateSchema18:
 			floor = entrySchema18
 		case schema >= stateSchema17:

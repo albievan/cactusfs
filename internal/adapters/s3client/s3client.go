@@ -164,17 +164,12 @@ func (systemClock) Now() time.Time { return time.Now() }
 // Every printed form of a Client - with any verb of fmt, and in a log - is
 // the name and the kind of its target.
 type Client struct {
-	target    delivery.Target
-	secrets   sealed.Opener
-	client    *egress.Client
-	clock     ports.Clock
-	source    string
-	userAgent string
-	// host is the host and port of the endpoint.
-	host string
-	// chunkSize is the payload of a chunk (DefaultChunkSize), and
-	// uploadsPage the uploads a page of a listing asks for.
-	chunkSize   int
+	// session signs and sends the requests, with the target's secret.
+	*session
+	target delivery.Target
+	clock  ports.Clock
+	source string
+	// uploadsPage is how many uploads a page of a listing asks for.
 	uploadsPage int
 	// partsPage is how many parts a page of a listing of parts asks for
 	// (maxPartsPage).
@@ -223,9 +218,15 @@ func New(target delivery.Target, secrets sealed.Opener, client *egress.Client, o
 	if versionText(opts.Version) {
 		userAgent += "/" + opts.Version
 	}
+	target = target.Clone()
+	sealedSecret, aad := target.Secret, delivery.SecretAAD(target.Name)
 	return &Client{
-		target: target.Clone(), secrets: secrets, client: client, clock: clock, source: opts.Source,
-		userAgent: userAgent, host: origin.Host, chunkSize: DefaultChunkSize, uploadsPage: maxUploadsPage, partsPage: maxPartsPage,
+		session: &session{
+			endpoint: target.Endpoint, host: origin.Host, region: target.Region, keyID: target.Auth.ID,
+			open:   func(ctx context.Context) ([]byte, error) { return secrets.Open(ctx, sealedSecret, aad) },
+			client: client, clock: clock, userAgent: userAgent, chunkSize: DefaultChunkSize,
+		},
+		target: target, clock: clock, source: opts.Source, uploadsPage: maxUploadsPage, partsPage: maxPartsPage,
 	}, nil
 }
 

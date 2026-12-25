@@ -67,6 +67,7 @@ const (
 	groupCluster      = "Cluster"
 	groupQuotas       = "Quotas"
 	groupTargets      = "Targets"
+	groupBackups      = "Backups"
 	groupTagCatalogue = "Tag catalogue"
 	groupUpdates      = "Releases"
 	groupSharing      = "Sharing by email"
@@ -103,6 +104,14 @@ const (
 	templateActivities     = adminARNPrefix + "activities"
 	templateTargets        = adminARNPrefix + "targets"
 	templateTarget         = adminARNPrefix + "target/{name}"
+	templateBackupDests    = adminARNPrefix + "backup-destinations"
+	templateBackupDest     = adminARNPrefix + "backup-destination/{name}"
+	templateBackupPlans    = adminARNPrefix + "backup-plans"
+	templateBackupPlan     = adminARNPrefix + "backup-plan/{name}"
+	templateBackups        = adminARNPrefix + "backups"
+	templateBackup         = adminARNPrefix + "backup/{name}"
+	templateRestores       = adminARNPrefix + "restores"
+	templateRestore        = adminARNPrefix + "restore/{name}"
 	templateTagDefinitions = adminARNPrefix + "tag-definitions"
 	templateTagDefinition  = adminARNPrefix + "tag-definition/{tag_key}"
 	templateUpdates        = adminARNPrefix + "updates"
@@ -152,6 +161,14 @@ func ResourceKinds() []ResourceKind {
 		{"activities", templateActivities, "the activities as a whole: what listing them is asked on"},
 		{"targets", templateTargets, "the targets as a whole: what listing them is asked on"},
 		{"target", templateTarget, "a target the deployment sends to, by name"},
+		{"backup-destinations", templateBackupDests, "the backup destinations as a whole: what listing them is asked on"},
+		{"backup-destination", templateBackupDest, "a place backups are written to, by name"},
+		{"backup-plans", templateBackupPlans, "the backup plans as a whole: what listing them is asked on"},
+		{"backup-plan", templateBackupPlan, "a backup plan, by name"},
+		{"backups", templateBackups, "the backups as a whole: what listing them is asked on"},
+		{"backup", templateBackup, "a backup, by the ID of its run"},
+		{"restores", templateRestores, "the restores as a whole: what listing and starting them is asked on"},
+		{"restore", templateRestore, "a restore, by its ID"},
 		{"tag-definitions", templateTagDefinitions, "the catalogue of tags as a whole: what listing it is asked on"},
 		{"tag-definition", templateTagDefinition, "a definition of the catalogue of tags, by its tag key"},
 		{"updates", templateUpdates, "the releases of the product and the upgrade of the deployment"},
@@ -399,6 +416,28 @@ func adminEntries() []entry {
 		{ActionPutTarget, groupTargets, "Define or change a target: an address outside the deployment and the credential shown there.", []string{templateTarget}, false},
 		{ActionDeleteTarget, groupTargets, "Delete a target.", []string{templateTarget}, false},
 		{ActionTestTarget, groupTargets, "Send a test message to a target, from the node that leads.", []string{templateTarget}, false},
+
+		{ActionListBackupDestinations, groupBackups, "List the places backups are written to, without their credentials.", []string{templateBackupDests}, true},
+		{ActionGetBackupDestination, groupBackups, "Read a backup destination, without its credentials.", []string{templateBackupDest}, true},
+		{ActionPutBackupDestination, groupBackups, "Define or change a backup destination: a place outside the deployment and the credential shown there.", []string{templateBackupDest}, false},
+		{ActionDeleteBackupDestination, groupBackups, "Delete a backup destination no plan names; the backups in it stay.", []string{templateBackupDest}, false},
+		{ActionTestBackupDestination, groupBackups, "Write, read, list and delete a probe at a backup destination.", []string{templateBackupDest}, false},
+		{ActionConnectBackupRepository, groupBackups, "Connect a destination to a repository that is there, with its recovery key.", []string{templateBackupDest}, false},
+		{ActionListBackupPlans, groupBackups, "List the backup plans.", []string{templateBackupPlans}, true},
+		{ActionGetBackupPlan, groupBackups, "Read a backup plan.", []string{templateBackupPlan}, true},
+		{ActionPutBackupPlan, groupBackups, "Define or change a backup plan: what is backed up, where to and when.", []string{templateBackupPlan}, false},
+		{ActionDeleteBackupPlan, groupBackups, "Delete a backup plan; its backups stay.", []string{templateBackupPlan}, false},
+		{ActionStartBackup, groupBackups, "Start a backup of a plan now.", []string{templateBackupPlan}, false},
+		{ActionListBackups, groupBackups, "List the backups and their runs.", []string{templateBackups}, true},
+		{ActionGetBackup, groupBackups, "Read a backup's run: its state, counts and failure class, not what it holds.", []string{templateBackup}, true},
+		{ActionBrowseBackup, groupBackups, "List what a backup holds: buckets, keys and versions.", []string{templateBackup}, true},
+		{ActionCancelBackup, groupBackups, "Stop a backup that is queued or runs.", []string{templateBackup}, false},
+		{ActionVerifyBackup, groupBackups, "Have a backup read back and checked.", []string{templateBackup}, false},
+		{ActionDeleteBackup, groupBackups, "Delete a backup that is not locked; needs the password of a console session.", []string{templateBackup}, false},
+		{ActionListRestores, groupBackups, "List the restores.", []string{templateRestores}, true},
+		{ActionGetRestore, groupBackups, "Read a restore: its state and counts.", []string{templateRestore}, true},
+		{ActionStartRestore, groupBackups, "Start a restore; the s3 rights on each target bucket are needed as well.", []string{templateRestores}, false},
+		{ActionCancelRestore, groupBackups, "Stop a restore.", []string{templateRestore}, false},
 
 		{ActionGetReplicationStatus, groupReplication, "Read how far the replication of a bucket has come.", bucket, true},
 		{ActionResyncReplication, groupReplication, "Start sending another deployment what it lacks of a bucket.", bucket, false},

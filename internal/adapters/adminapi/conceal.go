@@ -10,6 +10,11 @@ func concealedOperations() map[string]bool {
 		"PUT " + BasePath + "/users/{name}":   true,
 		"PUT " + BasePath + "/targets/{name}": true,
 		"PUT " + BasePath + "/mail/settings":  true,
+		// Backups (ADR-0058): the secret key of a destination, the recovery
+		// key of a repository, and the password a deletion asks for.
+		"PUT " + BasePath + "/backup/destinations/{name}":          true,
+		"POST " + BasePath + "/backup/destinations/{name}/connect": true,
+		"DELETE " + BasePath + "/backups/{id}":                     true,
 	}
 }
 

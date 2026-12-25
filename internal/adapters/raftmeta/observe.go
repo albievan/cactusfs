@@ -37,6 +37,10 @@ type Observation struct {
 	// counted by no metric (PLAN 8.3.6, ADR-0023 "Bucket usage"): the recount
 	// it begins reports it as drift whenever it left a figure that was wrong.
 	UsageClamped, UsageDrift uint64
+	// CutRemovalFailures is how many copies of backups' cuts this node
+	// could not remove since it started (backupcut.go); the sweep at the
+	// next start removes them.
+	CutRemovalFailures uint64
 }
 
 // Observe returns the state of this node's part of the metadata group, for
@@ -65,6 +69,7 @@ func (s *Store) Observe() (Observation, bool) {
 		CommitIndex:  s.raft.CommitIndex(),
 		Supported:    int(s.supported),
 		UsageClamped: s.fsm.usageClamped.Load(), UsageDrift: s.fsm.usageDrift.Load(),
+		CutRemovalFailures: s.fsm.copies.removalFailures.Load(),
 	}
 	if future := s.raft.GetConfiguration(); future.Error() == nil {
 		for _, server := range future.Configuration().Servers {

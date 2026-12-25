@@ -291,6 +291,64 @@ const (
 	// connect to the target's endpoint on demand, so it is no reading:
 	// neither Get nor List begins it, and the auditor does not hold it.
 	ActionTestTarget Action = "admin:TestTarget"
+	// ActionListBackupDestinations allows listing the places backups are
+	// written to (ADR-0058), without their credentials.
+	ActionListBackupDestinations Action = "admin:ListBackupDestinations"
+	// ActionGetBackupDestination allows reading a backup destination,
+	// without its credentials: nothing allows reading those.
+	ActionGetBackupDestination Action = "admin:GetBackupDestination"
+	// ActionPutBackupDestination allows defining and changing a backup
+	// destination: a place outside the deployment that it will write to,
+	// and the credential it shows there.
+	ActionPutBackupDestination Action = "admin:PutBackupDestination"
+	// ActionDeleteBackupDestination allows deleting a backup destination
+	// no plan names. The backups in it stay where they are.
+	ActionDeleteBackupDestination Action = "admin:DeleteBackupDestination"
+	// ActionTestBackupDestination allows writing, reading, listing and
+	// deleting a probe at a backup destination. It makes the deployment
+	// connect to the destination on demand, so it is no reading.
+	ActionTestBackupDestination Action = "admin:TestBackupDestination"
+	// ActionConnectBackupRepository allows connecting a destination to a
+	// repository that is there already, with its recovery key.
+	ActionConnectBackupRepository Action = "admin:ConnectBackupRepository"
+	// ActionListBackupPlans allows listing the backup plans.
+	ActionListBackupPlans Action = "admin:ListBackupPlans"
+	// ActionGetBackupPlan allows reading a backup plan.
+	ActionGetBackupPlan Action = "admin:GetBackupPlan"
+	// ActionPutBackupPlan allows defining and changing a backup plan: what
+	// is backed up, where to and when.
+	ActionPutBackupPlan Action = "admin:PutBackupPlan"
+	// ActionDeleteBackupPlan allows deleting a backup plan. Its backups
+	// stay.
+	ActionDeleteBackupPlan Action = "admin:DeleteBackupPlan"
+	// ActionStartBackup allows starting a backup of a plan now.
+	ActionStartBackup Action = "admin:StartBackup"
+	// ActionCancelBackup allows stopping a backup that is queued or runs.
+	ActionCancelBackup Action = "admin:CancelBackup"
+	// ActionListBackups allows listing the backups and their runs.
+	ActionListBackups Action = "admin:ListBackups"
+	// ActionGetBackup allows reading a backup's run: its state, counts and
+	// failure class, not what it holds.
+	ActionGetBackup Action = "admin:GetBackup"
+	// ActionBrowseBackup allows listing what a backup holds: the names of
+	// buckets, keys and versions. It reads, but neither Get nor List
+	// begins it, so the auditor - which sees plans and runs - does not
+	// see the contents of a backup (ADR-0058, question 164).
+	ActionBrowseBackup Action = "admin:BrowseBackup"
+	// ActionVerifyBackup allows having a backup read back and checked.
+	ActionVerifyBackup Action = "admin:VerifyBackup"
+	// ActionDeleteBackup allows deleting a backup that is not locked; it
+	// needs the password of a console session as well.
+	ActionDeleteBackup Action = "admin:DeleteBackup"
+	// ActionStartRestore allows starting a restore. The initiator's own s3
+	// rights on each target bucket are needed as well.
+	ActionStartRestore Action = "admin:StartRestore"
+	// ActionCancelRestore allows stopping a restore.
+	ActionCancelRestore Action = "admin:CancelRestore"
+	// ActionListRestores allows listing the restores.
+	ActionListRestores Action = "admin:ListRestores"
+	// ActionGetRestore allows reading a restore: its state and counts.
+	ActionGetRestore Action = "admin:GetRestore"
 	// ActionGetReplicationStatus allows reading how far the replication of
 	// a bucket has come.
 	ActionGetReplicationStatus Action = "admin:GetReplicationStatus"

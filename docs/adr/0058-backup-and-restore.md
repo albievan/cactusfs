@@ -286,6 +286,20 @@ one catalogue entry and no read (question 152).
     and the bucket state `restoring`. Every decision is made in apply by the rules of
     `internal/domain/backup` on the leader's time; nothing in apply reads a clock, a key
     or the destination.
+    - **What apply holds a `version.restore` to** (review of 2026-12-25): the restore
+      holds the bucket restoring and the proposer holds the restore; the bucket keeps
+      versions (`Enabled`) and is no replica, at `restore.start` and at every version;
+      the key is among what the restore selects (`RestoreRequest.Selects`); the sequence
+      is 1 to `object.MaxReplicaSeq`, as a replica's; a version that carries Object Lock
+      is refused when the restore drops it (`LockDrop`), and into a bucket without Object
+      Lock; and the bucket's quota is held to, as for the copy of a replica (ADR-0024):
+      a restore that would take the bucket past it is refused version by version, and
+      the restore ends `partial`.
+    - A cancel of a run or a restore that ended is refused (`ErrEnded`, 409) and audits
+      nothing; a second cancel once the holder's lease has lapsed ends it. A plan is not
+      removed while a run of it has not ended, nor a destination while a run writes to it
+      or a restore reads from it (`ErrInUse`, 409). A copy of a cut is never waited for in
+      apply: a dropped copy removes itself when it ends.
 
 16. **CLI.** `cactusfs backup ...` - API-client commands for destinations, plans, runs
     and restores - and offline `inspect` and `verify --offline` that read a repository
@@ -316,10 +330,14 @@ one catalogue entry and no read (question 152).
 
 ## Rolling upgrade 18 -> 19
 
-- Nothing of backups is proposed below metadata level 19: the API answers 409 until
-  every member applies 19 (the level rule of ADR-0041). A member of 18 cannot apply a
-  schema-19 entry; the first stored destination makes the state schema 19, which the
-  release of 18 refuses - one-way, hence a copy of the metadata first and Albie's word.
+- Nothing of backups is proposed below metadata level 19: every change of backups is
+  refused with 503 (`ports.BelowLevelError`, which wraps `domain.ErrUnavailable` - a
+  definite refusal, nothing changed) until every member applies 19, as for schemas 10 to
+  18 (the level rule of ADR-0041); the reads answer as a deployment without backups. A
+  member of 18 cannot apply a schema-19 entry; the first entry of schema 19 - a stored
+  destination, or any put once the cluster is at level 19, which is written in the
+  cluster's schema - makes the state schema 19, which the release of 18 refuses -
+  one-way, hence a copy of the metadata first and Albie's word.
 - The hold changes `IsDataReferenced` only while a hold is open, so garbage collection
   of a member of 18 is never asked to keep what it cannot see.
 - `TestRollingUpgradeFromSchema18ToSchema19` with the binaries of the release before.

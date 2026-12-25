@@ -68,6 +68,13 @@ func requiredFields() map[string][]string {
 
 		// Counts under prefixes (PLAN BC.2).
 		patternCountUnderPrefixes: {"prefixes"},
+
+		// Backups and restores (ADR-0058).
+		"PUT " + BasePath + "/backup/destinations/{name}":          {"kind", "purpose"},
+		"POST " + BasePath + "/backup/destinations/{name}/connect": {"recovery_key"},
+		"DELETE " + BasePath + "/backups/{id}":                     {"password"},
+		"POST " + BasePath + "/backups/{id}/verify":                {"mode"},
+		"POST " + BasePath + "/restores":                           {"kind"},
 	}
 }
 

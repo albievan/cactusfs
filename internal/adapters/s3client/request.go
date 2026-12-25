@@ -19,6 +19,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/egress"
 	"github.com/albievan/cactusfs/internal/adapters/sigv4"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
+	"github.com/albievan/cactusfs/internal/ports"
 )
 
 // The bounds the other deployment holds a signature to (the S3 API of this
@@ -63,48 +64,31 @@ type response struct {
 	code string
 }
 
+// session is the request layer of package s3client: one endpoint, region
+// and access key, a way to open the secret for one signature, and the egress
+// client that is its only way to the network. Client is one over a target's
+// fields; Session exports it.
+type session struct {
+	// endpoint is the https origin; host its host and port.
+	endpoint, host string
+	region         string
+	keyID          string
+	// open opens the secret for one signature; what it returns is
+	// cleared once the signing key of the day is derived.
+	open      func(ctx context.Context) ([]byte, error)
+	client    *egress.Client
+	clock     ports.Clock
+	userAgent string
+	// chunkSize is the payload of a chunk (DefaultChunkSize).
+	chunkSize int
+}
+
 // do sends c and returns the answer: any status, with what was read of its
 // body. An error is a failure to get an answer, of its class.
-func (c *Client) do(ctx context.Context, rq call, document int64) (response, error) {
-	if err := ctx.Err(); err != nil {
-		return response{}, delivery.Failed(localClass(err), fmt.Errorf("s3client.%s: %w", rq.op, err))
-	}
-	// Whether the request went out: a connection that fails after it did
-	// has failed to answer, which is the target's (ClassServer).
-	var wrote atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			wrote.Store(true)
-		}
-	}})
-	req, body, err := c.request(ctx, rq)
+func (c *session) do(ctx context.Context, rq call, document int64) (response, error) {
+	resp, err := c.send(ctx, rq)
 	if err != nil {
 		return response{}, err
-	}
-	resp, err := c.client.Do(req)
-	if body != nil {
-		// net/http may still be reading the body when Do returns - an
-		// answer that came before the body was sent, a request cut off.
-		// The body is ended here and the read in flight waited for, so
-		// that nothing reads the caller's src once the call has returned.
-		body.release()
-		if failed := body.failure(); failed != nil {
-			// The body could not be read to its size: the request was
-			// cut off, whatever the transport says of it.
-			if err == nil {
-				_ = egress.Discard(resp)
-			}
-			return response{}, delivery.Failed(delivery.ClassInternal, fmt.Errorf("s3client.%s: %w", rq.op, failed))
-		}
-	}
-	if err != nil {
-		if wrote.Load() && delivery.ClassOf(err) == delivery.ClassConnect {
-			return response{}, delivery.Failed(delivery.ClassServer, fmt.Errorf("s3client.%s: %w: %w", rq.op, ErrNoAnswer, err))
-		}
-		// Wrapped again, so that the text of every error is its class and
-		// nothing else - not even the origin the egress client's url.Error
-		// names.
-		return response{}, delivery.Failed(delivery.ClassOf(err), fmt.Errorf("s3client.%s: %w", rq.op, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out := response{status: resp.StatusCode, header: resp.Header}
@@ -128,10 +112,56 @@ func (c *Client) do(ctx context.Context, rq call, document int64) (response, err
 	return out, nil
 }
 
+// send sends c and returns the answer as it arrives, its body unread: the
+// caller closes it. An error is a failure to get an answer, of its class.
+func (c *session) send(ctx context.Context, rq call) (*http.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, delivery.Failed(localClass(err), fmt.Errorf("s3client.%s: %w", rq.op, err))
+	}
+	// Whether the request went out: a connection that fails after it did
+	// has failed to answer, which is the target's (ClassServer).
+	var wrote atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			wrote.Store(true)
+		}
+	}})
+	req, body, err := c.request(ctx, rq)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.client.Do(req)
+	if body != nil {
+		// net/http may still be reading the body when Do returns - an
+		// answer that came before the body was sent, a request cut off.
+		// The body is ended here and the read in flight waited for, so
+		// that nothing reads the caller's src once the call has returned.
+		body.release()
+		if failed := body.failure(); failed != nil {
+			// The body could not be read to its size: the request was
+			// cut off, whatever the transport says of it.
+			if err == nil {
+				_ = egress.Discard(resp)
+			}
+			return nil, delivery.Failed(delivery.ClassInternal, fmt.Errorf("s3client.%s: %w", rq.op, failed))
+		}
+	}
+	if err != nil {
+		if wrote.Load() && delivery.ClassOf(err) == delivery.ClassConnect {
+			return nil, delivery.Failed(delivery.ClassServer, fmt.Errorf("s3client.%s: %w: %w", rq.op, ErrNoAnswer, err))
+		}
+		// Wrapped again, so that the text of every error is its class and
+		// nothing else - not even the origin the egress client's url.Error
+		// names.
+		return nil, delivery.Failed(delivery.ClassOf(err), fmt.Errorf("s3client.%s: %w", rq.op, err))
+	}
+	return resp, nil
+}
+
 // readClass returns the class of a failure to read the body of an answer:
 // the class it has (a timeout, a connection that failed), or ClassServer
 // for a body that is too long or no document.
-func (c *Client) readClass(err error) delivery.Class {
+func (c *session) readClass(err error) delivery.Class {
 	var failure *delivery.Error
 	if errors.As(err, &failure) {
 		return failure.Class
@@ -142,7 +172,7 @@ func (c *Client) readClass(err error) delivery.Class {
 // request returns the signed request of rq, and the body of signed chunks
 // when it has one. The secret is opened for as long as it takes to sign and
 // cleared after; what the body holds is the signing key of the day.
-func (c *Client) request(ctx context.Context, rq call) (*http.Request, *chunkedBody, error) {
+func (c *session) request(ctx context.Context, rq call) (*http.Request, *chunkedBody, error) {
 	fail := func(class delivery.Class, err error) (*http.Request, *chunkedBody, error) {
 		return nil, nil, delivery.Failed(class, fmt.Errorf("s3client.%s: %w", rq.op, err))
 	}
@@ -154,7 +184,7 @@ func (c *Client) request(ctx context.Context, rq call) (*http.Request, *chunkedB
 		Scheme: "https", Host: c.host, Path: path, RawPath: sigv4.URIEncode(path, false),
 		RawQuery: encodeQuery(rq.query),
 	}
-	req, err := http.NewRequestWithContext(ctx, rq.method, c.target.Endpoint, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, rq.method, c.endpoint, http.NoBody)
 	if err != nil {
 		// The origin was validated by New; the cause, which repeats it,
 		// is left out all the same.
@@ -210,23 +240,23 @@ func (c *Client) request(ctx context.Context, rq call) (*http.Request, *chunkedB
 	signedRaw := strings.Join(signed, ";")
 	canonical := sigv4.CanonicalRequest(req, signed, signedRaw, payloadHash)
 
-	secret, err := c.secrets.Open(ctx, c.target.Secret, delivery.SecretAAD(c.target.Name))
+	secret, err := c.open(ctx)
 	if err != nil {
 		return fail(localClass(err), fmt.Errorf("%w: %w", ErrCredential, err))
 	}
 	// The key of the day is derived once and the secret cleared at once; the
 	// key is cleared as soon as nothing signs with it: here, or by the body
 	// of chunks that signs on with it.
-	key := sigv4.SigningKey(secret, date, c.target.Region)
+	key := sigv4.SigningKey(secret, date, c.region)
 	clear(secret)
-	scope := sigv4.Scope(date, c.target.Region)
+	scope := sigv4.Scope(date, c.region)
 	signature := sigv4.Signature(key, sigv4.StringToSign(timestamp, scope, canonical))
 	if rq.stream == nil {
 		clear(key)
 		key = nil
 	}
 
-	authorization := sigv4.Algorithm + " Credential=" + c.target.Auth.ID + "/" + scope +
+	authorization := sigv4.Algorithm + " Credential=" + c.keyID + "/" + scope +
 		", SignedHeaders=" + signedRaw + ", Signature=" + signature
 	if len(authorization) > maxAuthorizationHeader {
 		clear(key)

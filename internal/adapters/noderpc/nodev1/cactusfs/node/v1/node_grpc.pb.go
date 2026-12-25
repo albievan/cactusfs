@@ -32,14 +32,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	NodeService_Info_FullMethodName            = "/cactusfs.node.v1.NodeService/Info"
-	NodeService_InFlight_FullMethodName        = "/cactusfs.node.v1.NodeService/InFlight"
-	NodeService_Settings_FullMethodName        = "/cactusfs.node.v1.NodeService/Settings"
-	NodeService_DeliveryStatus_FullMethodName  = "/cactusfs.node.v1.NodeService/DeliveryStatus"
-	NodeService_Activities_FullMethodName      = "/cactusfs.node.v1.NodeService/Activities"
-	NodeService_CancelActivity_FullMethodName  = "/cactusfs.node.v1.NodeService/CancelActivity"
-	NodeService_TransformStatus_FullMethodName = "/cactusfs.node.v1.NodeService/TransformStatus"
-	NodeService_TestTarget_FullMethodName      = "/cactusfs.node.v1.NodeService/TestTarget"
+	NodeService_Info_FullMethodName                  = "/cactusfs.node.v1.NodeService/Info"
+	NodeService_InFlight_FullMethodName              = "/cactusfs.node.v1.NodeService/InFlight"
+	NodeService_Settings_FullMethodName              = "/cactusfs.node.v1.NodeService/Settings"
+	NodeService_DeliveryStatus_FullMethodName        = "/cactusfs.node.v1.NodeService/DeliveryStatus"
+	NodeService_Activities_FullMethodName            = "/cactusfs.node.v1.NodeService/Activities"
+	NodeService_CancelActivity_FullMethodName        = "/cactusfs.node.v1.NodeService/CancelActivity"
+	NodeService_TransformStatus_FullMethodName       = "/cactusfs.node.v1.NodeService/TransformStatus"
+	NodeService_TestTarget_FullMethodName            = "/cactusfs.node.v1.NodeService/TestTarget"
+	NodeService_TestBackupDestination_FullMethodName = "/cactusfs.node.v1.NodeService/TestBackupDestination"
+	NodeService_BrowseBackup_FullMethodName          = "/cactusfs.node.v1.NodeService/BrowseBackup"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -99,6 +101,23 @@ type NodeServiceClient interface {
 	// text of an error is ever part of the answer. A node of a release without
 	// this call answers the RPC with UNIMPLEMENTED.
 	TestTarget(ctx context.Context, in *TestTargetRequest, opts ...grpc.CallOption) (*TestTargetResponse, error)
+	// TestBackupDestination writes, reads, lists and deletes a probe at a
+	// backup destination from this node (ADR-0058): a destination of kind
+	// filesystem is reached only by the nodes that declare its directory, so
+	// the node that is asked through the API asks one that does.
+	// "entity_not_found" when there is no such destination, "unavailable" when
+	// this node cannot reach it (it does not declare the directory). The node
+	// that asked has authorized its caller. Neither an address, a path nor the
+	// text of an error is ever part of the answer. A node of a release without
+	// this call answers the RPC with UNIMPLEMENTED.
+	TestBackupDestination(ctx context.Context, in *TestBackupDestinationRequest, opts ...grpc.CallOption) (*TestBackupDestinationResponse, error)
+	// BrowseBackup lists a page of what a backup holds, read from its manifest
+	// at the destination by this node (ADR-0058): the buckets, or the versions
+	// of one bucket under a prefix. "entity_not_found" when there is no such
+	// backup, "unavailable" when this node cannot reach its destination. The
+	// node that asked has authorized its caller (admin:BrowseBackup). A node
+	// of a release without this call answers the RPC with UNIMPLEMENTED.
+	BrowseBackup(ctx context.Context, in *BrowseBackupRequest, opts ...grpc.CallOption) (*BrowseBackupResponse, error)
 }
 
 type nodeServiceClient struct {
@@ -189,6 +208,26 @@ func (c *nodeServiceClient) TestTarget(ctx context.Context, in *TestTargetReques
 	return out, nil
 }
 
+func (c *nodeServiceClient) TestBackupDestination(ctx context.Context, in *TestBackupDestinationRequest, opts ...grpc.CallOption) (*TestBackupDestinationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TestBackupDestinationResponse)
+	err := c.cc.Invoke(ctx, NodeService_TestBackupDestination_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) BrowseBackup(ctx context.Context, in *BrowseBackupRequest, opts ...grpc.CallOption) (*BrowseBackupResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BrowseBackupResponse)
+	err := c.cc.Invoke(ctx, NodeService_BrowseBackup_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -246,6 +285,23 @@ type NodeServiceServer interface {
 	// text of an error is ever part of the answer. A node of a release without
 	// this call answers the RPC with UNIMPLEMENTED.
 	TestTarget(context.Context, *TestTargetRequest) (*TestTargetResponse, error)
+	// TestBackupDestination writes, reads, lists and deletes a probe at a
+	// backup destination from this node (ADR-0058): a destination of kind
+	// filesystem is reached only by the nodes that declare its directory, so
+	// the node that is asked through the API asks one that does.
+	// "entity_not_found" when there is no such destination, "unavailable" when
+	// this node cannot reach it (it does not declare the directory). The node
+	// that asked has authorized its caller. Neither an address, a path nor the
+	// text of an error is ever part of the answer. A node of a release without
+	// this call answers the RPC with UNIMPLEMENTED.
+	TestBackupDestination(context.Context, *TestBackupDestinationRequest) (*TestBackupDestinationResponse, error)
+	// BrowseBackup lists a page of what a backup holds, read from its manifest
+	// at the destination by this node (ADR-0058): the buckets, or the versions
+	// of one bucket under a prefix. "entity_not_found" when there is no such
+	// backup, "unavailable" when this node cannot reach its destination. The
+	// node that asked has authorized its caller (admin:BrowseBackup). A node
+	// of a release without this call answers the RPC with UNIMPLEMENTED.
+	BrowseBackup(context.Context, *BrowseBackupRequest) (*BrowseBackupResponse, error)
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -286,6 +342,14 @@ func (UnimplementedNodeServiceServer) TransformStatus(context.Context, *Transfor
 
 func (UnimplementedNodeServiceServer) TestTarget(context.Context, *TestTargetRequest) (*TestTargetResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TestTarget not implemented")
+}
+
+func (UnimplementedNodeServiceServer) TestBackupDestination(context.Context, *TestBackupDestinationRequest) (*TestBackupDestinationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TestBackupDestination not implemented")
+}
+
+func (UnimplementedNodeServiceServer) BrowseBackup(context.Context, *BrowseBackupRequest) (*BrowseBackupResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BrowseBackup not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -452,6 +516,42 @@ func _NodeService_TestTarget_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeService_TestBackupDestination_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TestBackupDestinationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).TestBackupDestination(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_TestBackupDestination_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).TestBackupDestination(ctx, req.(*TestBackupDestinationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_BrowseBackup_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BrowseBackupRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).BrowseBackup(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_BrowseBackup_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).BrowseBackup(ctx, req.(*BrowseBackupRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -490,6 +590,14 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TestTarget",
 			Handler:    _NodeService_TestTarget_Handler,
+		},
+		{
+			MethodName: "TestBackupDestination",
+			Handler:    _NodeService_TestBackupDestination_Handler,
+		},
+		{
+			MethodName: "BrowseBackup",
+			Handler:    _NodeService_BrowseBackup_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
