@@ -7,7 +7,10 @@ control.
 
 **Status column:** `implemented` means the control exists and is tested today, and
 where one test or gate proves it, the row names it; `implemented, with a limit` and
-`accepted risk` say what the control does not do; `written, not yet run` is a control
+`accepted risk` say what the control does not do; `mitigated`
+means the same as `implemented`, with the tests that prove it named; `residual` names
+what an implemented control leaves open; `accepted` is a risk the design leaves on
+purpose, with its reason; `written, not yet run` is a control
 of the release workflow, which cannot run before the first release; `not mitigated`,
 `not planned yet` and `M8` (milestone 8 of `PLAN.md`: begun, with its metadata schema,
 its contracts and its three features - quotas, bucket notifications and replication
@@ -62,13 +65,23 @@ two messages, the recipient's claim and download, the sweeper, Settings › Shar
 console's Email button, recipient's page and list of shares - and in no published release
 yet. Its questions are 105 to 119; 105, 106, 116 and 119 are answered.
 
-Accepted as built on 2026-12-24, in no published release yet (the gates of BL.7 and BM.9
-pending): automatic tags of an upload (ADR-0054, PLAN Goal BL, questions 123 to 130 and
-183; trusted proxies for the address tag on cactusfs-only pending Albie, BL.8) and more
-image previews with TIFF converted on the server (ADR-0028 amended, ADR-0055, Goal BM,
-questions 131 to 134). Proposed and not built: testing a target and a target scoped to
-sub-buckets (ADR-0056, Goal BN, questions 135 to 142) and notifications in the audit trail
-(ADR-0057, Goal BO, questions 143 to 148); BN and BO share one rise to entry schema 18.
+Accepted as built on 2026-12-24 and deployed in 0.21.0 on 2026-12-24 (PLAN BL.7, BL.8 and
+BM.9 done): automatic tags of an upload (ADR-0054, PLAN Goal BL, questions 123 to 130 and
+183; trusted proxies for the address tag set on cactusfs-only at Albie's word, BL.8) and
+more image previews with TIFF converted on the server (ADR-0028 amended, ADR-0055, Goal
+BM, questions 131 to 134; the check of BM.10 in a real browser is still to be seen).
+Built and deployed in 0.21.3 and 0.21.4: a fourth automatic tag, `original_filename`, on
+uploads through the management API, and on S3 uploads per bucket, off by default (ADR-0054
+amended, Goal BS; BS.18 blocked). Accepted as built and deployed in 0.22.0 on 2026-12-25: testing a target and a target
+scoped to sub-buckets (ADR-0056, Goal BN, questions 135 to 142) and notifications in the
+audit trail (ADR-0057, Goal BO, questions 143 to 148), which share one rise to entry
+schema 18. Accepted as built and deployed in 0.23.0 on 2026-12-26: backup and restore
+(ADR-0058, Goal BQ, entry schema 19, questions 149b, 149c and 150 to 166b). Accepted on
+2026-12-25 and gated the same day, with no entry schema or on-disk change, shipping in
+0.24.0: configurable Raft timing (ADR-0060, Goal BT). Accepted as built on 2026-12-26 for
+release 0.24.0: request throttling and optional request queues (ADR-0059, Goal BR, entry
+schema 20, questions 167 to 182), in the section "Request throttling and queues
+(ADR-0059)".
 
 ## 1. Assets
 
@@ -641,28 +654,28 @@ against the code at PLAN BQ.30. Each row names the category it answers.
 
 ### Request throttling and queues (ADR-0059)
 
-Proposed in PLAN BR.0 (2026-12-24); built in this tree (PLAN BR.1 to BR.13), not yet
-released. Entry schema 20, after ADR-0058's 19: one-way from the first schema-20 entry
+Accepted as built (PLAN BR.18, 2026-12-26; proposed in BR.0, built in BR.1 to BR.17);
+release 0.24.0. Entry schema 20, after ADR-0058's 19: one-way from the first schema-20 entry
 written once the cluster is at level 20 (a throttle document, or any upload, completed
 multipart upload or sub-bucket made). Each row names the category it
 answers.
 
 | Threat | Control | Status |
 |---|---|---|
-| *Denial of service.* One tenant starves the others of a gateway | Limits per user, access key, address, bucket and sub-bucket; every applicable limit must admit; mode `divided` makes a configured rate a cluster-wide maximum; queues are FIFO per limiter key, so a tenant waits only behind the keys it shares | **planned** (ADR-0059 items 1 to 14; open questions 167, 169) |
-| *Denial of service.* A tenant uses up a shared bucket's or sub-bucket's limit for every other tenant writing to it | An administrator may give the bucket a higher limit or none (rate 0); user, key and address limits apply first in effect, as every limit must admit and a refusal charges no limiter | **planned**; **residual**: a bucket limit is shared by design among the authenticated clients that use the bucket (question 173) |
+| *Denial of service.* One tenant starves the others of a gateway | Limits per user, access key, address, bucket and sub-bucket; every applicable limit must admit; mode `divided` makes a configured rate a cluster-wide maximum; queues are FIFO per limiter key, so a tenant waits only behind the keys it shares | **mitigated** (`TestThrottlerAdmits`, `TestThrottlerQueues`, `TestDividedModeDividesEveryLimit`, `TestAdmissionProperties`, `TestThrottlingAcrossTheCluster`; ADR-0059 items 1 to 14; open questions 167, 169) |
+| *Denial of service.* A tenant uses up a shared bucket's or sub-bucket's limit for every other tenant writing to it | An administrator may give the bucket a higher limit or none (rate 0); user, key and address limits apply first in effect, as every limit must admit and a refusal charges no limiter | **residual**: a bucket limit is shared by design among the authenticated clients that use the bucket (question 173) |
 | *Denial of service.* Unauthenticated clients use up a private bucket's or sub-bucket's limit, or fill its queues, with unsigned requests the authorizer will deny | An anonymous request is limited by `*anonymous` and its address only; bucket, key and prefix limits are charged only for authenticated requests (`app.ThrottleRequestFacts`) | **mitigated** (`TestThrottleRequestFacts`, the anonymous rows of the S3 throttle test; review of BR.10) |
 | *Denial of service.* A flood of distinct keys (addresses, access key IDs) exhausts a node's memory of limiters | Idle limiters evicted every 30 s; at most 200 000 per node, a fifth per scope, so that addresses never crowd out users and keys; entries always bind - a user, key, bucket or sub-bucket entry keeps its own limiter outside the share, an address entry's network shares the entry's overflow at the entry's limit past the share; past its share a scope's default-limited keys share an overflow limiter held to the default, so a ban entry never becomes everyone's limit; past the share of addresses the address default binds only anonymous requests - an authenticated newcomer is held by its user and key limits, `Peek` lets such an address through - and a failed authentication makes no limiter and charges nothing; IPv6 limited per /64 | **mitigated** (`TestFailedAuthenticationsNeverCrowdOutUsersAndKeys`, `TestAnAnonymousFloodNeverLocksOutNewcomers`, `TestEntriesHoldPastEveryShare`, `TestAnOwnAddressLimiterHoldsPastTheShare`, `TestTheOverflowLimiterHasOneLimit`; ADR-0059 item 38); **residual**: with an address default and no user or key default, authenticated newcomers are unlimited while a flood fills the address share (README recommends user and key defaults) |
 | *Denial of service.* An authenticated principal names made-up buckets before authorization to fill the share of bucket limiters, pushing real buckets onto the bucket overflow | The bucket overflow is held to the bucket default; a bucket an entry limits keeps its own limiter outside the share; limiters are idle-evicted every 30 s | **residual** (ADR-0059 "Consequences"): a limiter only for buckets that exist would need a metadata read per request |
-| *Denial of service.* Past the share of addresses, failed signatures from fresh addresses are not limited per address | A failed authentication past the share charges nothing, so that floods never hold back newcomers; it costs CPU only, generated secrets cannot be brute-forced, and it is no worse than rotating /64s below the share | **accepted** (ADR-0059 "Consequences") |
-| *Denial of service.* Queued requests exhaust a node's memory or connections | Queues off by default; a holder's queue at most `queue_depth` (1 to 10 000) and the node's at most `node_capacity` (10 to 50 000); a wait beyond the smallest max wait (at most 60 s) refused at once, never timed out later; a disconnect cancels; SIGTERM answers the queue 503 `Retry-After: 1` | **planned** (`FuzzAdmit`, `TestAdmissionProperties`; open question 179) |
-| *Denial of service.* Unauthenticated requests spend CPU on signatures | S3: a non-consuming check of the address limiter before the signature is computed; a failed authentication charges one address token | **planned** (ADR-0059 item 21); **residual**: behind SNAT or a proxy not trusted, clients share an address limiter (question 174) |
-| *Denial of service.* An administrator locks everybody out with a bad setting | The session endpoints and the throttle endpoints are exempt (`throttle.Exempt`), so a setting can always be read and undone; break glass `--throttle-enforce=false` per node, logged and shown | **planned** (ADR-0059 items 23, 26) |
-| *Spoofing.* A client names another address to escape or exhaust an address limit | S3: the TCP peer; admin: `ClientAddresses.Of`, a header believed only from a trusted proxy; IPv6 limited per /64 so rotating addresses within a /64 gains nothing | **planned** (ADR-0059 item 1; open question 174) |
-| *Information disclosure.* A throttling answer or the status tells a caller about another tenant | A refusal names the scope type only (`user`, `access_key`, `address`, `bucket`, `sub_bucket`, `node`), never a rate, key or state; the top keys of the status (users, addresses: personal data) only for holders of `admin:GetThrottleStatus`; no metric label names a key, user, bucket or address | **planned** (cardinality test, BR.12) |
-| *Tampering / repudiation.* Settings changed unseen, or two administrators overwrite each other | One document replicated through Raft, validated in the domain; a put names its revision (CAS, 409); every change audited with a bounded diff; refusals are not audited (a flood would flood the trail) | **planned** (ADR-0059 items 34, 35; open question 172) |
-| *Denial of service / bypass.* Work escapes the throttle through the node's own services, activities or incoming replication | The node's own services and activities are not throttled (the governor of ADR-0040 already bounds them); incoming site replication is throttled as its access key is | **planned**; **accepted** for in-process work (questions 176, 177) |
-| *Elevation of privilege.* Throttling admits a request the authorizer would deny | Throttling only refuses or delays; it runs after authentication and never takes part in authorization; root and cluster-admin are not exempt unless an entry says so | **planned** (ADR-0059 items 22, 24; question 178) |
+| *Denial of service.* Past the share of addresses, failed signatures from fresh addresses are not limited per address | Past the share, a failed authentication from an address an entry matches is charged to the entry's overflow limiter (`TestEntriesHoldPastEveryShare`); from an address the default limits it charges nothing, so that floods never hold back newcomers; it costs CPU only, generated secrets cannot be brute-forced, and it is no worse than rotating /64s below the share | **accepted** (ADR-0059 "Consequences") |
+| *Denial of service.* Queued requests exhaust a node's memory or connections | Queues off by default; a holder's queue at most `queue_depth` (1 to 10 000) and the node's at most `node_capacity` (10 to 50 000); a wait beyond the smallest max wait (at most 60 s) refused at once, never timed out later; a disconnect cancels; SIGTERM answers the queue 503 `Retry-After: 1` | **mitigated** (`FuzzAdmit`, `TestAdmissionProperties`, `TestThrottlerQueues`, `TestTheAdminAPIIsThrottled`; open question 179) |
+| *Denial of service.* Unauthenticated requests spend CPU on signatures | S3: a non-consuming check of the address limiter (`Peek`) before the signature is computed; a failed authentication charges one token of the address's limiter; past the share of addresses, one from an address only the default limits charges nothing and one from an entry's network is charged to the entry's overflow limiter (the row on failed signatures above); the admin API charges none | **mitigated** (`TestThrottlerBeforeAuthentication`, `TestThrottledRequestsAreAnsweredSlowDown`; ADR-0059 item 21); **residual**: behind SNAT or a proxy not trusted, clients share an address limiter (question 174) |
+| *Denial of service.* An administrator locks everybody out with a bad setting | The session endpoints and the throttle endpoints are exempt (`throttle.Exempt`), so a setting can always be read and undone; break glass `--throttle-enforce=false` per node, logged and shown | **mitigated** (`TestExemptOperationsAreTheTable`, `TestTheAdminAPIIsThrottled`, `TestThrottleEnforceIsBreakGlass`, `TestThrottlingAcrossTheCluster`; ADR-0059 items 23, 26) |
+| *Spoofing.* A client names another address to escape or exhaust an address limit | S3: the TCP peer; admin: `ClientAddresses.Of`, a header believed only from a trusted proxy; IPv6 limited per /64 so rotating addresses within a /64 gains nothing | **mitigated** (`TestResolve`, `TestAppendAddressUnmaps`, the client-address tests of the admin API; ADR-0059 item 1); **residual**: the S3 listener believes no proxy (open question 174) |
+| *Information disclosure.* A throttling answer or the status tells a caller about another tenant | A refusal names the scope type only (`user`, `access_key`, `address`, `bucket`, `sub_bucket`, `node`), never a rate, key or state; the top keys of the status (users, addresses: personal data) only for holders of `admin:GetThrottleStatus`; no metric label names a key, user, bucket or address | **mitigated** (`TestThrottleMetrics`, `TestTheAdminAPIIsThrottled`, `TestThrottleStatusAcrossNodes`) |
+| *Tampering / repudiation.* Settings changed unseen, or two administrators overwrite each other | One document replicated through Raft, validated in the domain; a put names its revision (CAS, 409); every change audited with a bounded diff; refusals are not audited (a flood would flood the trail) | **mitigated** (`TestTheApplyOfThrottleSettingsDecidesTheRevision`, `TestThrottleSettingsPut`, `TestTheAuditOfAChangeIsBounded`; ADR-0059 items 34, 35; open question 172) |
+| *Denial of service / bypass.* Work escapes the throttle through the node's own services, activities or incoming replication | The node's own services and activities are not throttled (the governor of ADR-0040 already bounds them); incoming site replication is throttled as its access key is | **accepted** for in-process work; incoming replication arrives signed on the S3 API and is admitted like any request (questions 176, 177) |
+| *Elevation of privilege.* Throttling admits a request the authorizer would deny | Throttling only refuses or delays; it runs after authentication and never takes part in authorization; root and cluster-admin are not exempt unless an entry says so | **mitigated** (`TestThrottledRequestsAreAnsweredSlowDown`, `TestTheServedNodeThrottles` - root held to 1 a second; ADR-0059 items 22, 24; question 178) |
 
 ## 5. Open questions for the owner
 

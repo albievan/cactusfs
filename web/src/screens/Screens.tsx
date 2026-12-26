@@ -21,6 +21,7 @@ import { SettingsScreen } from './SettingsScreen';
 import { SharingSettingsCard } from './SharingSettings';
 import { SubBucketSettingsCard } from './SubBucketSettings';
 import { TagsScreen } from './TagsScreen';
+import { ThrottlingScreen } from './ThrottlingScreen';
 import { UploadSettingsCard } from './UploadSettings';
 import { TargetsScreen } from './TargetsScreen';
 import { UpdatesScreen } from './UpdatesScreen';
@@ -105,7 +106,8 @@ export function Screens({ passwordSession = false }: ScreensProps) {
     case 'settings':
       // Settings has places of its own (Albie, 2026-12-12): Email, where
       // Settings itself leads, Sub-buckets, Uploads, Sharing (PLAN AT.14), Notification (the targets),
-      // and under Platform the nodes' settings, Activities, Backups (ADR-0058), Cluster, Updates and Tags.
+      // and under Platform the nodes' settings, Activities, Backups (ADR-0058), Throttling (ADR-0059), Cluster,
+      // Updates and Tags.
       switch (item) {
         case undefined:
         case 'email':
@@ -183,6 +185,13 @@ export function Screens({ passwordSession = false }: ScreensProps) {
             <>
               <SettingsTabs current="backups" />
               <BackupsScreen passwordSession={passwordSession} />
+            </>
+          );
+        case 'throttling':
+          return (
+            <>
+              <SettingsTabs current="throttling" />
+              <ThrottlingScreen />
             </>
           );
         default:

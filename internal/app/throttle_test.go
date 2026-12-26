@@ -744,8 +744,9 @@ func TestTheOverflowLimiterHasOneLimit(t *testing.T) {
 // still held to that entry - a user, an access key, a bucket and a
 // sub-bucket keep a limiter of their own outside the share, and an address
 // an entry matches, authenticated or anonymous, shares its entry's
-// overflow limiter, held to the entry's limit, which Peek consults too. An
-// administrator's entry can never be switched off by a flood.
+// overflow limiter, held to the entry's limit, which Peek consults and a
+// failed signature from the network is charged to. An administrator's
+// entry can never be switched off by a flood.
 func TestEntriesHoldPastEveryShare(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -811,6 +812,22 @@ func TestEntriesHoldPastEveryShare(t *testing.T) {
 	}
 	if err := r.t.Peek(netip.MustParseAddr("198.51.100.1")); err != nil {
 		t.Errorf("Peek of an address the default limits = %v", err)
+	}
+	// A failed signature from the entry's network, past the share, is
+	// charged to the entry's overflow (fourth review): the next address of
+	// the network is held back before its signature is computed. One from
+	// an address the default limits is charged to nothing.
+	r.timers.Advance(2 * time.Second)
+	if err := r.t.Peek(netip.MustParseAddr("203.0.113.91")); err != nil {
+		t.Fatalf("Peek of the entry's network once its overflow refilled = %v", err)
+	}
+	r.t.ChargeFailedAuth(netip.MustParseAddr("203.0.113.90"))
+	if refusal := refused(t, r.t.Peek(netip.MustParseAddr("203.0.113.91"))); refusal.Scope != throttle.ScopeAddress {
+		t.Errorf("Peek after a failed signature from the entry's network = %+v", refusal)
+	}
+	r.t.ChargeFailedAuth(netip.MustParseAddr("198.51.100.2"))
+	if err := r.t.Peek(netip.MustParseAddr("198.51.100.3")); err != nil {
+		t.Errorf("Peek after a failed signature from an address the default limits = %v", err)
 	}
 	// The limiters of entries are kept outside the shares; an idle one is
 	// forgotten like any other.

@@ -624,7 +624,7 @@ Prometheus client and are not listed.
 | `cactusfs_throttle_wait_seconds` | histogram | - | how long requests admitted after a wait waited in the throttle's queues on this node |
 | `cactusfs_throttle_queued` | gauge | `scope` | requests waiting in the throttle's queues on this node now, by the scope of the limit that holds them back longest |
 | `cactusfs_throttle_queue_capacity` | gauge | - | requests the throttle's queues of this node may hold at once (`queue.node_capacity`) |
-| `cactusfs_throttle_limiters` | gauge | - | limiters the throttle keeps on this node now (at most 200 000, a fifth per scope; then new keys share the overflow limiter of their scope) |
+| `cactusfs_throttle_limiters` | gauge | - | limiters the throttle keeps on this node now: at most 200 000 shared out a fifth per scope, plus one for each user, access key, bucket or sub-bucket an entry limits; overflow limiters are not counted (ADR-0059 item 38) |
 | `cactusfs_throttle_enforcing` | gauge | - | 1 when this node enforces throttling, 0 when it was started with `--throttle-enforce=false` (break glass) |
 | `cactusfs_outbox_dropped_total` | counter | - | rows pushed out of the outbox at its bound since the deployment began, a count the metadata keeps (`outboxdropped`) and the leader exposes: it does not begin again with a new leader, so aggregate with `max`, never `sum` |
 | `cactusfs_egress_refusals_total` | counter | `class` | requests to a place outside the deployment that got no answer, and connections to one (a NATS server) that could not be made, by class: `egress_refused` (an address the policy refuses), `redirect`, `tls`, `timeout`, `connect`, `internal`; every class a series from the start; no target and no URL is named; counted by the node that sent the request (sum over the nodes) |
@@ -748,7 +748,7 @@ sharded Raft groups later; that move needs an ADR. On-disk formats and Raft entr
 carry a version; no node writes an entry format newer than the oldest member of the
 cluster understands, so version N runs alongside N+1 during a rolling upgrade.
 
-The entry schema is at 19 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
+The entry schema is at 20 (`MetadataVersion`, `internal/adapters/raftmeta/entry.go`):
 
 | Schema | Adds | ADR |
 |---|---|---|
@@ -771,6 +771,7 @@ The entry schema is at 19 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 17 | per-user limits of sending by email: `max_share_bytes` and `max_shares_per_day` of a user record (only when set), and `if_none` of `share.settings.put` (the defaults stored once, 120 days) | 0053 |
 | 18 | targets scoped to sub-buckets: a `target.put` whose `buckets` holds a `bucket/sub/path` entry (not for kind `s3`); a delivery report on `outbox.ack` (`report`: the node, the mode and per item its place, attempts, class and status), from which apply appends `notification:Delivered` and `notification:Refused` records | 0056, 0057 |
 | 19 | backups and restores: the commands `backupdest.put/delete/sweep/unsweep`, `backupplan.put/delete`, `backup.start/claim/progress/complete/fail/cancel/verified/pruned/tombstones_cleared/imported`, `restore.start/claim/progress/end/cancel` and `version.restore` in one entry field `backup`, each naming the node that proposed it; the buckets `backupdest`, `backupplans`, `backupruns`, `backupholds`, `backupheld`, `backuptombstones`, `restores` and `restoringbuckets`. A running run's data hold keeps the data its cut names (`IsDataReferenced`); its holder keeps a copy of the state at the cut (`backup-cut-<id>.db`); a bucket a faithful restore writes into refuses every other change. No other entry changes; a put at level 19 is written as 19, as at every rise | 0058 |
+| 20 | request throttling: the command `throttle.settings.put` (the whole document, with its audit record, applied when the revision it names is the one stored - the apply decides the CAS) and the bucket `throttle` (`settings`). Proposed only at level 20; below it the API answers 503 and nothing is enforced. No other entry changes; a put at level 20 is written as 20, as at every rise | 0059 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -1617,6 +1618,75 @@ of its key service. Restores bring them back - into this deployment or a fresh o
   every change, start, cancel, verify, delete, connect, import and restore is audited, a
   configuration restore per entity. `CactusFSBackupStale` fires when a scheduled plan has
   had no success for 26 hours.
+
+### Request throttling and queues **(implemented, ADR-0059; PLAN Goal BR; entry schema 20)**
+
+Administrators limit how fast users, API keys, addresses, buckets and sub-buckets send
+requests, for the whole deployment, and may let requests a limit holds back wait in
+order. The throttle only refuses or delays: it never authorizes.
+
+- **Shape.** Domain: `internal/domain/throttle` - `Settings` and `Validate` (one
+  document: switch, mode, defaults, queue settings, at most 1000 entries and 512 KiB),
+  `Compile` and `Resolve` (which limits a request meets, from the compiled document
+  alone - no metadata read), the GCRA `Limiter`, `Admit` (every limit must admit; the
+  queue rules), `RefusedError`, `Exempt`. Use cases in `internal/app`:
+  `ThrottleSettingsService` (get, put with the revision, explain; authorized and audited)
+  and `Throttler` (admission on a node, its limiters, queues and status). Ports:
+  `ports.ThrottleSettingsStore`, `ports.ThrottlePeers`, `ports.Timers`. Adapters:
+  `adapters/raftmeta` (entry schema 20), `adapters/s3api` and `adapters/adminapi`
+  (admission; `/settings/throttling`, `/throttling/explain`, `/throttling/status`),
+  `adapters/noderpc` (`NodeService.ThrottleStatus`), `adapters/telemetry`
+  (`cactusfs_throttle_*`). Wired in `cmd/cactusfs/throttle.go`.
+- **Where admission happens.** In the inbound adapters, after authentication and before
+  the operation runs or its body is read (on S3, before it is routed): a queued PUT's body stays in the socket and a
+  client that sent `Expect: 100-continue` waits for the continue. On S3 a non-consuming
+  check of the address (`Peek`) runs before the signature is computed, and a failed
+  authentication is charged as the limiters bullet below says; the admin API charges
+  none (its unauthenticated operations keep their own limits). The admin API extends its I/O deadlines by
+  a granted wait. The session endpoints, the throttle endpoints and the contract are
+  never throttled (`throttle.ExemptOperations`), nor is any operation that needs no
+  credential (`security: []`: sign-in, password reset, receiving a file sent by email -
+  the pipeline admits only authenticated requests; they keep their own per-address
+  attempt limits), nor are health, readiness, metrics, the console's assets, Swagger
+  UI, node RPC, Raft and the node's own work. An S3 CORS preflight is checked with
+  `Peek` and never charged.
+- **The facts of a request.** `app.ThrottleRequestFacts`: the user (`*root` for root,
+  `*anonymous` for nobody), the access key, the address (IPv4 /32, IPv6 /64; the TCP
+  peer on S3, `ClientAddresses.Of` on the admin API) and - only for an authenticated
+  request - the bucket, the key and a listing's prefix. An anonymous request is held by
+  `*anonymous` and its address alone.
+- **Modes.** `divided` (the default): each gateway enforces rate/G and a burst of
+  max(1, ceil(burst/G)), G the gateways of the topology, so a rate is a cluster-wide
+  maximum - except through a node started with `--throttle-enforce=false`, which still
+  counts in G but admits everything; `per_node`: each gateway enforces the rate. Each node reads its copy of the
+  document and the topology every second (`ThrottleRefreshEvery`) and compiles them
+  when either changed; when the topology cannot be read the G in force stays (a WARN
+  once, by error kind), and only a node that never compiled takes G = 1.
+- **Queues.** Off unless the global switch is on; a default or entry may opt out
+  (`queue: off`) or inherit. A request waits only when every limiter holding it back
+  allows queueing, for at most the smallest max wait of those (a longer wait is refused
+  at once), within each holder's depth and the node's capacity. FIFO per limiter key.
+  A client that leaves gives its place back; on SIGTERM queued requests get 503 with
+  `Retry-After: 1` before the drain.
+- **Limiters.** A striped registry per node; idle limiters are forgotten every 30 s
+  (`ThrottleEvictEvery`). At most 200 000, a fifth per scope. A user, API key, bucket or
+  sub-bucket an entry limits keeps its own limiter outside the share; past the share an
+  address an entry matches shares the entry's overflow limiter, at the entry's limit,
+  and keys a default limits share their scope's overflow limiter, at the default. Past
+  the share of addresses an authenticated request from an address without a limiter of
+  its own is held by its user and key limits only. A failed authentication is charged to
+  its address's limiter within the share; past it, from an address an entry matches, to
+  that entry's overflow limiter, and from an address only the default limits, to
+  nothing.
+- **Answers.** S3: 503 `SlowDown` with `Retry-After` (whole seconds, at least 1). Admin
+  API: 429 problem `Throttled` with `Retry-After` and `scope` - the kind of limit only.
+  Refusals are not audited; changes of the settings are, with a bounded diff.
+- **Break glass.** `--throttle-enforce=false` on a node: it enforces nothing, logs so
+  at start, and its status and `cactusfs_throttle_enforcing` say so.
+- **Console.** Settings > Platform > Throttling (`web/src/screens/ThrottlingScreen.tsx`):
+  the document, Explain and the status of every node. The console's client sends a GET or HEAD,
+  or a change with an Idempotency-Key, again after a 429 `Throttled` - at most 3 times,
+  for waits of at most 10 s.
 
 ### Name transformations **(implemented, ADR-0044; PLAN AJ.3 to AJ.12)**
 

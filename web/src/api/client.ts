@@ -601,15 +601,86 @@ const sessionMiddleware: Middleware = {
   },
 };
 
+/** The code of the API's 429 when the deployment's request throttle held a request back (ADR-0059). */
+export const THROTTLED = 'Throttled';
+/** How many times a request the throttle held back is sent again before its refusal is shown. */
+export const THROTTLE_RETRIES = 3;
+/** The longest `Retry-After`, in seconds, the console waits for before it sends a request again; a longer one is shown. */
+export const THROTTLE_WAIT_MOST = 10;
+
+/**
+ * Whether a request may be sent again after the throttle held it back
+ * (ADR-0059 item 30): a read, or a change that carries an Idempotency-Key -
+ * the API admits a request before it looks at the key, so nothing was kept
+ * under it, and a change that went through once is never made twice.
+ */
+export function retriesWhenThrottled(method: string, headers: Headers): boolean {
+  return method === 'GET' || method === 'HEAD' || headers.has('Idempotency-Key');
+}
+
+// Waits, and no longer than until the signal is aborted.
+function waitOrStop(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+// Whether an answer is the throttle's 429, read from a copy so that the
+// answer itself is left for whoever asked.
+async function throttledAnswer(response: Response): Promise<boolean> {
+  if (response.status !== 429) {
+    return false;
+  }
+  try {
+    const body: unknown = await response.clone().json();
+    return isProblem(body) && body.code === THROTTLED;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sends a request of `api`, and sends it again - at most THROTTLE_RETRIES
+ * times, after the `Retry-After` the API names (1 s when it names none) -
+ * while the deployment's throttle holds it back with 429 `Throttled`, if it
+ * may be sent again (retriesWhenThrottled) and the wait is at most
+ * THROTTLE_WAIT_MOST seconds. Every attempt is the same request: the same
+ * Idempotency-Key and the same body. Then the last answer is the answer.
+ */
+export async function fetchRetryingThrottled(request: Request): Promise<Response> {
+  const retries = retriesWhenThrottled(request.method, request.headers);
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await globalThis.fetch(retries ? request.clone() : request);
+    if (!retries || attempt >= THROTTLE_RETRIES || !(await throttledAnswer(response))) {
+      return response;
+    }
+    const wait = readRetryAfter(response.headers.get('Retry-After')) ?? 1;
+    if (wait > THROTTLE_WAIT_MOST || request.signal.aborted) {
+      return response;
+    }
+    await waitOrStop(Math.max(wait, 1) * 1000, request.signal);
+    if (request.signal.aborted) {
+      return response;
+    }
+  }
+}
+
 /**
  * The client of the management API, generated from api/openapi/admin.yaml.
- * Every call the console makes goes through it.
+ * Every call the console makes goes through it. A request the deployment's
+ * throttle holds back is sent again as fetchRetryingThrottled says.
  */
 export const api = createClient<paths>({
   baseUrl: API_BASE,
   credentials: 'same-origin',
-  // Looked up on every call rather than once, so that a test can replace it.
-  fetch: (request) => globalThis.fetch(request),
+  // fetch is looked up on every call rather than once, so that a test can replace it.
+  fetch: (request) => fetchRetryingThrottled(request),
 });
 api.use(sessionMiddleware);
 
@@ -1391,7 +1462,12 @@ async function judgeUpload(
     return 'unreadable';
   }
   if (isProblem(body)) {
-    throw new ApiError(body, response.headers.get(REPLAYED_HEADER) === 'true');
+    throw new ApiError(
+      body,
+      response.headers.get(REPLAYED_HEADER) === 'true',
+      false,
+      readRetryAfter(response.headers.get('Retry-After')),
+    );
   }
   throw new ApiError({
     type: 'about:blank',
@@ -1507,7 +1583,14 @@ function sendObject(
       } else if (isProblem(body)) {
         // The console and the API are one origin: every header of the answer
         // can be read.
-        reject(new ApiError(body, request.getResponseHeader(REPLAYED_HEADER) === 'true'));
+        reject(
+          new ApiError(
+            body,
+            request.getResponseHeader(REPLAYED_HEADER) === 'true',
+            false,
+            readRetryAfter(request.getResponseHeader('Retry-After')),
+          ),
+        );
       } else if (request.status === 400) {
         // Not the API, whose every refusal is a problem: a proxy in front of
         // it, which refuses a body shorter than its Content-Length.

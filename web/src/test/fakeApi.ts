@@ -112,6 +112,20 @@ export function tooManyAttempts(): Response {
 }
 
 /**
+ * What the API answers a request the deployment's throttle held back
+ * (ADR-0059): 429 `Throttled` with `Retry-After` and the kind of limit, as
+ * adminapi/handler.go has it.
+ */
+export function throttled(retryAfter: number | undefined, scope = 'user'): Response {
+  const body = { type: 'about:blank', title: 'Too many requests', status: 429, code: 'Throttled', scope };
+  const headers: Record<string, string> = { 'Content-Type': 'application/problem+json' };
+  if (retryAfter !== undefined) {
+    headers['Retry-After'] = String(retryAfter);
+  }
+  return new Response(JSON.stringify(body), { status: 429, headers });
+}
+
+/**
  * Replaces `fetch` with a fake management API. A request nobody registered an
  * answer for gets a 501 problem, so that a test cannot pass by accident.
  */

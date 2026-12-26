@@ -2,12 +2,14 @@ import { File as NodeFile } from 'node:buffer';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ApiError } from '../api/client';
 import type { NoticeInput } from '../notices/state';
-import { fakeApi, inProgress, json, problem, replayed, type FakeApi, type Handler } from '../test/fakeApi';
+import { fakeApi, inProgress, json, problem, replayed, throttled, type FakeApi, type Handler } from '../test/fakeApi';
 import { NOT_ACCEPTED_REASON, SINGLE_UPLOAD_REASON } from '../ui/size';
 import {
   busyWait,
   createUploads,
+  throttledWait,
   STILL_WORKING,
   UPLOAD_BUSY_MAX_MS,
   UPLOAD_BUSY_MS,
@@ -348,6 +350,46 @@ describe('the sending of uploads', () => {
     await until(() => notices.length === 2, 'a notice a batch');
     expect(api.xhrs).toHaveLength(6);
     expect(notices.map((notice) => notice.title)).toEqual(['Stored 3 objects in photos', 'Stored 3 objects in films']);
+  });
+
+  it('sends a file the throttle held back again after Retry-After, under the same key (PLAN BR.14)', async () => {
+    const api = fakeApi({ 'PUT /buckets/photos/object': inTurn(() => throttled(2), () => throttled(1), stores) });
+    const { engine, notices } = uploadsOf();
+
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await paused();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(api.xhrs).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await until(() => api.xhrs.length === 2, 'the second attempt');
+    await paused();
+    await vi.advanceTimersByTimeAsync(1000);
+    await until(() => statesOf(engine)[0] === 'stored', 'the file to be stored');
+    const keys = keysOf(api);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(1);
+    expect(notices[0]).toMatchObject({ kind: 'success' });
+  });
+
+  it('says the throttle in words when it holds a file back longer than the console waits, and keeps the key', async () => {
+    const api = fakeApi({ 'PUT /buckets/photos/object': () => throttled(60, 'bucket') });
+    const { engine } = uploadsOf();
+
+    engine.start('photos', [{ file: file('a.txt'), key: 'a.txt' }]);
+    await until(() => statesOf(engine)[0] === 'failed', 'the file to fail');
+    expect(api.xhrs).toHaveLength(1);
+    expect(engine.getState().uploads[0]?.reason).toBe("Too many requests: held back by the bucket's limit. Try again in 60 s.");
+  });
+
+  it.each([
+    ['the wait named', throttled(3), 3000],
+    ['1 s when none is named', throttled(undefined), 1000],
+    ['nothing past 10 s', throttled(11), undefined],
+  ])('waits for a throttled upload: %s', async (_name, answer, want) => {
+    const body = (await answer.json()) as { title: string; status: number; code: string; type: string };
+    const seconds = answer.headers.get('Retry-After');
+    const error = new ApiError(body, false, false, seconds === null ? undefined : Number(seconds));
+    expect(throttledWait(error)).toBe(want);
   });
 
   it('asks again with the same key while the API is still working on the first request, and takes its answer', async () => {

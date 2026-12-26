@@ -1,10 +1,10 @@
 # ADR-0059: Request throttling and optional request queues (entry schema 20)
 
-- **Status:** proposed (2026-12-24, PLAN BR.0; Goal BR); built in this tree (PLAN BR.1 to
-  BR.13: the domain model, schema 20, the throttler, the S3 and admin APIs, node status
-  and metrics), not yet released. The choices below are defaults on the stricter reading
-  until Albie answers open questions 167 to 182 of the threat model. To be accepted as
-  built at PLAN BR.18.
+- **Status:** accepted, as built (2026-12-26, PLAN BR.18; proposed 2026-12-24, PLAN
+  BR.0; built in BR.1 to BR.17). Release 0.24.0. The items below describe what is built,
+  with the review fixes folded in where they belong; "As built" below gathers what
+  changed from the proposal. The choices are defaults on the stricter reading until
+  Albie answers open questions 167 to 182 of the threat model, listed at the end.
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (IAM, the single authorizer, the audit trail), ADR-0039 and
   ADR-0047 (sub-buckets, paths of at most 959 bytes), ADR-0040 (activities and the
@@ -64,7 +64,10 @@ is predictable for both administrators and API clients."
    - **Individually per user and per API key** (Albie, 2026-12-24: "remember to apply
      throttling to api keys as well, it needs to be indevidually for user and api
      keys"): every user and every API key is its own limiter - a limit of either scope,
-     scoped entry or default, is never shared between two users or two keys. A request
+     scoped entry or default, is not shared between two users or two keys (an entry's
+     never; a default's while the node keeps fewer than 40 000 limiters of the scope -
+     past that, the users or keys the default limits share one overflow limiter held to
+     the default, item 38). A request
      made with a key passes its key's limit **and** its owner's user limit; a console
      session has no key and passes its user's limit only.
    - **connection** = **client address** - on the S3 API the TCP peer, as `aws:SourceIp`
@@ -186,8 +189,10 @@ is predictable for both administrators and API clients."
     granted wait, so `adminIOTimeout` (15 s) counts from the start, not from arrival.
 21. **Before authentication (S3).** A non-consuming check of the address's limiter
     (`Peek`): if the address alone would be refused, the signature is not computed. A
-    failed authentication charges one address token. The admin API's unauthenticated
-    session endpoints keep their own per-address throttles.
+    failed authentication charges one token of its address's limiter (past the share of
+    addresses, see item 38). The admin API charges nothing for a failed authentication;
+    its unauthenticated operations keep their own per-address attempt limits. A CORS
+    preflight (`OPTIONS`) is checked with `Peek` and never charged.
 22. **Not in use cases.** The use cases stay unaware of rates; authorization stays in the
     single authorizer. Throttling only refuses or delays; it never admits what the
     authorizer would deny. Bucket limits are charged before authorization, so only to
@@ -205,8 +210,15 @@ is predictable for both administrators and API clients."
     `throttle.ExemptOperations`), by operationId: `signIn`, `getSession`, `signOut`,
     `unlockSession`, `getOpenAPIJSON`, `getOpenAPIYAML`, `getThrottleSettings`,
     `putThrottleSettings`, `explainThrottle`, `getThrottleStatus` (BR.1 uses these
-    names). No S3 operation is exempt. Incoming site replication is throttled as its
-    access key is (question 177).
+    names). Nor is any admin operation that needs no credential (`security: []`): the
+    pipeline admits only authenticated requests, so `signIn`, `getPasswordReset`,
+    `requestPasswordReset`, `confirmPasswordReset`, `inspectEmailShare`,
+    `claimEmailShare`, `downloadEmailShare` and the contract skip admission; guessing
+    there is held by their own per-address attempt limits (failed sign-ins, a reset's
+    request and confirmation, a share's inspection and claim; a download needs the
+    ticket a claim gives). No S3 operation is exempt; an S3 CORS preflight is refused
+    when its address is already held back, but never charged. Incoming site replication
+    is throttled as its access key is (question 177).
 24. **Root and cluster-admin are not exempt** (question 178); an entry of rate 0 for
     `*root` or a user exempts them explicitly.
 25. **The console is throttled** like any client and honours 429 (question 170).
@@ -216,8 +228,11 @@ is predictable for both administrators and API clients."
 ### Responses and client guidance
 
 27. **S3: 503 `SlowDown`** with `Retry-After` (seconds, rounded up, at least 1:
-    `throttle.RetryAfterSeconds`). aws-sdk-go-v2 and the AWS CLI retry SlowDown as a
-    throttle with back-off.
+    `throttle.RetryAfterSeconds`). aws-sdk-go-v2's standard retryer treats `SlowDown` as
+    a throttling error and retries it with back-off; with its attempts raised to 10 it
+    recovered in every case tested (`TestThrottlingAcrossTheCluster`), and with the
+    default 3 a client may still see `SlowDown` when a limit is tight. The AWS CLI was
+    not tried.
 28. **Admin API: 429 problem `Throttled`** with `Retry-After` and `scope` (`user`,
     `access_key`, `address`, `bucket`, `sub_bucket`, `node`) - **the scope type only**:
     never a rate, a key, another tenant's name or the limiter's state.
@@ -267,15 +282,18 @@ is predictable for both administrators and API clients."
     CIDR) matches keeps its own limiter while the share has room; past it, every address
     of that entry without one shares the **entry's overflow limiter**, held to the
     entry's limit (one per entry, also bounded by `MaxEntries`), for anonymous and
-    authenticated requests alike, and `Peek` consults it. Exempt entries (rate 0) stay
-    exempt. **Defaults bind within the share.** Past its share, the keys a scope's
+    authenticated requests alike; `Peek` consults it, and a failed authentication from
+    the network is charged to it when it would admit one now (fourth review of BR.8), so
+    failed signatures from an entry's network stay held to the entry. Exempt entries
+    (rate 0) stay exempt. **Defaults bind within the share.** Past its share, the keys a scope's
     default limits share the scope's **overflow limiter**, held to that default - never
     the limit of the key that reaches it last, and never an entry (a ban would become
     every newcomer's limit). Past the share of addresses, **the address default binds
     only anonymous requests**: an authenticated request from an address the default
     limits, without a limiter of its own, skips the address scope and is held by its
     user's and key's limits; `Peek` lets such an address through; a failed
-    authentication makes no limiter and charges nothing. So an anonymous flood from
+    authentication from it makes no limiter and charges nothing (one from an address an
+    entry matches is charged to the entry's overflow, as above). So an anonymous flood from
     fresh addresses (IPv6 /64s of a /48) that fills the share holds back only anonymous
     newcomers, never one with the right credentials. `DefaultSettings` sets no user or
     key default: a deployment with an address default alone leaves authenticated
@@ -286,6 +304,83 @@ is predictable for both administrators and API clients."
 39. **The unlimited path takes no lock and allocates nothing** (`AppendResolved` into a
     reused slice; tested). Targets: unlimited 0 allocations and < 50 ns; five limiters
     < 2 µs (benchmarks, BR.8). Queue memory is bounded by node capacity × one ticket.
+
+## As built (2026-12-26, PLAN BR.18)
+
+What the build added to, or changed from, the proposal - each in its item above, with
+the tests that prove it:
+
+- **Per-scope shares** (item 38, review of BR.8): the node's 200 000 limiters are shared
+  out a fifth to each scope (user, access key, address, bucket, sub-bucket), so failed
+  authentications and anonymous requests from many addresses fill the share of addresses
+  only, and users and keys keep limiters of their own -
+  `TestFailedAuthenticationsNeverCrowdOutUsersAndKeys`.
+- **Entries always bind** (item 38, third review of BR.8): a user, access key, bucket or
+  sub-bucket an exact entry limits keeps its own limiter outside the share; an address a
+  CIDR entry matches, past the share, shares the entry's overflow limiter at the entry's
+  limit, anonymous or authenticated; an entry of rate 0 stays exempt; an address that
+  kept its own limiter when the share filled is still held to it -
+  `TestEntriesHoldPastEveryShare`, `TestAnOwnAddressLimiterHoldsPastTheShare`.
+- **Overflow at the default** (item 38, reviews of BR.8): past its share, the keys a
+  scope's default limits share one overflow limiter held to that default - never the
+  limit of the key that reached it last, never an entry's; sub-buckets have no default,
+  so no overflow - `TestTheOverflowLimiterHasOneLimit`, `TestOverflowLimitIsTheDefault`.
+- **Anonymous requests** (item 22, review of BR.10, question 173): an unsigned request a
+  bucket policy admits is limited by `*anonymous` and its address only - never by a
+  bucket, key or prefix limit - so unauthenticated clients cannot use up a private
+  bucket's limit or fill its queues - `TestThrottleRequestFacts`, the anonymous rows of
+  `TestThrottledRequestsAreAnsweredSlowDown` (s3api).
+- **Authenticated newcomers past the share** (item 38, second review of BR.8): an
+  authenticated request from an address the default limits, with no limiter of its own,
+  skips the address scope and is held by its user's and key's limits; `Peek` lets such
+  an address through - `TestAnAnonymousFloodNeverLocksOutNewcomers`.
+- **Failed signatures** (items 21 and 38, fourth review of BR.8, PLAN BR.17): within the
+  share a failed authentication is charged to its address's limiter; past it, from an
+  address a CIDR entry matches, to the entry's overflow limiter when it would admit one
+  now; from an address only the default limits, to nothing - `TestThrottlerBeforeAuthentication`,
+  `TestEntriesHoldPastEveryShare`, `TestFailedAuthenticationsNeverCrowdOutUsersAndKeys`.
+- **G on a failed topology read** (item 8, review of BR.8): the G in force stays; only a
+  node that never compiled takes G = 1 - `TestThrottlerKeepsTheGatewaysWhenTheViewFails`.
+- **A bounded audit diff** (item 35): at most 20 keys named per list of the diff, then
+  "and k more" - `TestTheAuditOfAChangeIsBounded`.
+- **One-way at level 20** (header, "Rolling upgrade"): any upload, completed multipart
+  upload or sub-bucket made at level 20 is written in schema 20, not only a throttle
+  document - `TestTheEntriesOfSchema20ArePinned` (a put, a completed upload and a
+  sub-bucket at level 20 are written in schema 20), `TestRollingUpgradeFromSchema19ToSchema20`.
+- **Across a cluster and in the binary** (PLAN BR.13, BR.17): four gateways in mode
+  `divided`, break glass on one node, 503 `SlowDown` and 429 `Throttled` with
+  `Retry-After`, aws-sdk-go-v2's standard retryer (attempts raised to 10) recovering by itself, FIFO with queues
+  on, a change applied within 2 s, the status of every node -
+  `TestThrottlingAcrossTheCluster`, `TestTheServedNodeThrottles`,
+  `TestThrottleEnforceIsBreakGlass`.
+- **The console** (PLAN BR.14 to BR.16): Settings > Platform > Throttling edits the
+  document (with its revision; a 409 says it changed), explains a request and shows the
+  status of every node; the console's client sends a GET or HEAD, or a change with an
+  `Idempotency-Key`, again after 429 `Throttled` - at most 3 times, for waits of at most
+  10 s - and the upload engine waits out `Retry-After` - `web/src/api/throttle.test.ts`,
+  `web/src/screens/throttling.test.tsx`, `web/src/uploads/engine.test.ts`.
+
+Residuals, each also in the threat model:
+
+- A bucket limit is shared by every tenant writing to the bucket: one tenant can use up
+  a bucket's limit for the others.
+- An authenticated principal can name made-up buckets to fill the share of buckets;
+  then buckets the default limits without a limiter of their own share the bucket
+  overflow at the bucket default (a bucket an entry limits keeps its own).
+- Past the share of addresses, failed signatures from an address only the default
+  limits are not limited per address (CPU only; accepted).
+- A deployment with an address default and no user or key default leaves authenticated
+  newcomers unlimited while an anonymous flood fills the share of addresses; nothing
+  warns of it (the operator guide recommends user and key defaults).
+- Behind SNAT or a proxy that is not trusted, many clients share one address limiter;
+  the S3 listener has no trusted proxies (question 174).
+- In mode `divided`, unevenly balanced clients see less than the configured rate, the
+  burst may exceed by up to G-1 across the cluster, a node that has never read the
+  topology enforces the full rate until it does, and a node started with
+  `--throttle-enforce=false` still counts in G but admits everything, so the
+  cluster-wide maximum does not hold through it.
+- Past a scope's share (40 000 limiters a node), the users or keys its default limits
+  share one overflow limiter held to the default; entries keep their own.
 
 ## Consequences
 
@@ -304,8 +399,9 @@ is predictable for both administrators and API clients."
   buckets that exist was
   refused: the throttler has no local, cached set of buckets, and a metadata read per
   request is not worth it (residual, threat model; review of BR.8).
-- Past the share of addresses, failed signatures from an address without a limiter are
-  not limited per address: they cost CPU only, generated secrets cannot be guessed, and
+- Past the share of addresses, failed signatures from an address without a limiter that
+  only the default limits are not limited per address (one from an address an entry
+  matches is charged to the entry's overflow limiter): they cost CPU only, generated secrets cannot be guessed, and
   it is no worse than rotating /64s below the share (accepted, threat model).
 - A metadata copy is needed before the release, and no rollback once the first
   schema-20 entry is written at level 20 (see "Rolling upgrade").
@@ -358,7 +454,7 @@ is predictable for both administrators and API clients."
 - Adapters: SlowDown and 429 with `Retry-After` and scope only; no body read while
   queued; 100-continue; presigned and anonymous; the exempt table matches operationIds.
 - Binary and integration: 1 rps standalone; four nodes in mode divided; queue on FIFO;
-  change seen within 2 s; break glass; aws-sdk retry recovers; s3-compat at baseline;
+  change seen within 2 s; break glass; aws-sdk retry (10 attempts) recovers; s3-compat at baseline;
   the rolling upgrade.
 
 ## Open questions (threat model 167 to 182)

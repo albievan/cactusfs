@@ -30,7 +30,7 @@ const (
 	// scope has its own share of them (throttleScopes): addresses that
 	// fail to authenticate can never crowd the limiters of users and keys
 	// out. Beyond its share, the keys of a scope without a limiter share
-	// that scope's overflow limiter, held to its strictest limit.
+	// that scope's overflow limiter, held to that scope's default.
 	MaxThrottleLimiters = 200_000
 	// throttleScopes is how many scopes share MaxLimiters.
 	throttleScopes = int(throttle.ScopeSubBucket-throttle.ScopeUser) + 1
@@ -710,7 +710,8 @@ func (t *Throttler) Peek(addr netip.Addr) error {
 // would let one through now; a limit that holds requests back already is
 // left as it is, and the next request from the address is refused by Peek.
 // Once addresses keep as many limiters as they may, an address without one
-// is not charged at all.
+// is charged to its entry's overflow limiter when an entry matches it, and
+// not at all when its default limits it.
 func (t *Throttler) ChargeFailedAuth(addr netip.Addr) {
 	compiled := t.compiled.Load()
 	if !t.cfg.Enforce || compiled == nil || !compiled.Enabled() || !addr.IsValid() {
@@ -726,6 +727,14 @@ func (t *Throttler) ChargeFailedAuth(addr netip.Addr) {
 	stripe := t.stripeOf(k)
 	var hold locked
 	hold.add(stripe)
+	// An address an entry matches shares, past the share of addresses, its
+	// entry's overflow limiter: its stripe is held too, in order.
+	var entryOver limiterKey
+	held := a.Entry != "" && t.atCap(a.Scope)
+	if held {
+		entryOver = limiterKey{scope: a.Scope, key: entryOverflowPrefix + a.Entry}
+		hold.add(t.stripeOf(entryOver))
+	}
 	stripes := hold.all()
 	now := t.cfg.Timers.Now()
 	t.lock(stripes)
@@ -734,12 +743,17 @@ func (t *Throttler) ChargeFailedAuth(addr netip.Addr) {
 	switch {
 	case ok:
 		slot.limiter.Set(now, a.Limit.Interval, a.Limit.Burst)
+	case t.atCap(a.Scope) && held:
+		// Past the share, a failed authentication from an entry's network
+		// is charged to the entry's overflow, held to the entry's limit:
+		// it holds back only that network, as the entry does.
+		slot = t.overflowSlot(entryOver, a.Limit, now)
 	case t.atCap(a.Scope):
-		// At the cap of addresses a failed authentication makes no
-		// limiter and charges nothing: charged to the overflow limiter
-		// that every address without one shares, failures from many
-		// addresses would hold back every new address that has the right
-		// credentials.
+		// Past the share of addresses, a failed authentication from an
+		// address the default limits makes no limiter and charges nothing:
+		// charged to the overflow limiter that every such address shares,
+		// failures from many addresses would hold back every new address
+		// that has the right credentials.
 		return
 	default:
 		slot, _ = t.slot(stripe, k, a, compiled, now, routeShared)

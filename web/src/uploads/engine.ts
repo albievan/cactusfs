@@ -1,4 +1,13 @@
-import { ApiError, FILE_NOT_READABLE, SESSION_LOCKED, UPLOAD_NOT_WHOLE, uploadObjectWithProgress } from '../api/client';
+import {
+  ApiError,
+  FILE_NOT_READABLE,
+  SESSION_LOCKED,
+  THROTTLE_RETRIES,
+  THROTTLE_WAIT_MOST,
+  THROTTLED,
+  UPLOAD_NOT_WHOLE,
+  uploadObjectWithProgress,
+} from '../api/client';
 import type { NoticeInput } from '../notices/state';
 import { routeHref } from '../router';
 import { limiter } from '../ui/limiter';
@@ -34,6 +43,22 @@ export const UPLOAD_RETRY_MS = 400;
 export const UPLOAD_BUSY_WAITS = 10;
 export const UPLOAD_BUSY_MS = 2000;
 export const UPLOAD_BUSY_MAX_MS = 15000;
+
+/**
+ * How long an upload the deployment's throttle held back (429 `Throttled`,
+ * ADR-0059) waits before it is sent again with the same key, in
+ * milliseconds: the `Retry-After` the API named (1 s when none), or
+ * undefined when the API named longer than THROTTLE_WAIT_MOST seconds -
+ * then the refusal is shown. Nothing was kept under the key: the throttle
+ * decides before the API looks at it.
+ */
+export function throttledWait(error: unknown): number | undefined {
+  if (!(error instanceof ApiError) || error.problem.status !== 429 || error.problem.code !== THROTTLED) {
+    return undefined;
+  }
+  const seconds = Math.max(error.retryAfter ?? 1, 1);
+  return seconds > THROTTLE_WAIT_MOST ? undefined : seconds * 1000;
+}
 
 /** How long the wait is before the API is asked the `nth` time (from 1) whether it is still working. */
 export function busyWait(nth: number): number {
@@ -186,10 +211,18 @@ function tooLarge(error: unknown): error is ApiError {
   return error instanceof ApiError && error.problem.status === 413;
 }
 
-/** Whether the API answered with a refusal: an answer it keeps, and gives again to the same Idempotency-Key. */
+/**
+ * Whether the API answered with a refusal: an answer it keeps, and gives
+ * again to the same Idempotency-Key. The throttle's 429 is not one: it is
+ * decided before the key is looked at.
+ */
 function refusal(error: unknown): boolean {
   return (
-    error instanceof ApiError && error.problem.status >= 400 && error.problem.status < 500 && !inProgress(error)
+    error instanceof ApiError &&
+    error.problem.status >= 400 &&
+    error.problem.status < 500 &&
+    !inProgress(error) &&
+    error.problem.code !== THROTTLED
   );
 }
 
@@ -252,7 +285,9 @@ function objects(count: number): string {
  * leader for a moment - is made again, with the same Idempotency-Key, so
  * that nothing is stored twice. When the API then says that it is still
  * working on the first request with that key, the file is asked for again,
- * with the same key, at longer intervals: see UPLOAD_BUSY_WAITS.
+ * with the same key, at longer intervals: see UPLOAD_BUSY_WAITS. An upload
+ * the deployment's throttle holds back is sent again with the same key after
+ * the time the API names, THROTTLE_RETRIES times at most (throttledWait).
  *
  * A file the API refuses as too large (413) is not sent again, under the
  * same key or a new one: it is said to be larger than the upload limit -
@@ -382,6 +417,7 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
     // refusal that was only a kept one.
     let failures = 0;
     let busy = 0;
+    let throttled = 0;
     let renewed = false;
     for (;;) {
       const repeat = job.tried;
@@ -414,6 +450,17 @@ export function createUploads(notify: (notice: NoticeInput) => void): UploadsEng
           // again is a new upload.
           job.idempotencyKey = crypto.randomUUID();
           job.tried = false;
+        }
+        const wait = throttledWait(error);
+        if (wait !== undefined && throttled < THROTTLE_RETRIES) {
+          // Held back by the throttle: sent again, as the same upload, when
+          // the API said its limits would let it through.
+          throttled += 1;
+          await pause(wait, job.stop.signal);
+          if (job.stop.signal.aborted) {
+            return;
+          }
+          continue;
         }
         const working = inProgress(error);
         if (working && busy < UPLOAD_BUSY_WAITS) {

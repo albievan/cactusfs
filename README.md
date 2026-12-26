@@ -733,17 +733,111 @@ A copy of the files is a backup of the whole deployment, at one moment, or of no
 
 ### Throttling
 
-Settings > Throttling (`PUT /api/v1/settings/throttling`, ADR-0059) limits how fast
-users, access keys, addresses, buckets and sub-buckets send requests. Set **user and
-access key defaults** whenever you set an address default. A node keeps at most 200 000
-limiters, a fifth per scope. When a flood from many addresses fills the share of
-addresses, the address default binds only anonymous requests: a signed request from an
-address that has no limiter of its own is held by its user's and key's limits alone, so
-that a flood never locks out clients with valid credentials. With no user or key
-default, such requests are not limited at all until the flood ends. Entries always bind:
-an address entry (a CIDR) binds every request from its network, and a user, key, bucket
-or sub-bucket entry keeps a limiter of its own whatever the load. The API and the console
-do not warn about this yet.
+Settings > Platform > Throttling in the console, or `GET` and `PUT
+/api/v1/settings/throttling` (ADR-0059), limits how fast users, access keys, client
+addresses, buckets and sub-buckets send requests, on both the S3 API and the management
+API. It needs metadata level 20 (release 0.24.0 on every member): below it a change is
+refused with 503 and nothing is enforced.
+
+**The document.** One document for the deployment, changed whole: `enabled` (nothing is
+enforced while it is false - the state of a deployment that stored none), `mode`,
+`defaults` for `user`, `access_key`, `address` and `bucket`, `queue`, and up to 1000
+`entries` (a scope, a key and a limit). A limit is `rate_milli` (requests per second in
+thousandths: 1000 is 1 a second, 500 one every 2 seconds, 0 unlimited) and an optional
+`burst` (how many may come at once after a quiet spell; 0 or absent is the rate rounded
+up, at least 1). A user entry names a user, `*root` or `*anonymous`; an address entry a
+CIDR prefix (IPv6 at most /64), whose every address gets the limit of its own; a
+sub-bucket entry `bucket/path`. Sub-buckets have no default. A `PUT` names the
+`revision` it was based on and is refused with 409 when somebody changed the document
+since. Every change is in the audit trail. Root and `cluster-admin` are limited like
+anyone; an entry of rate 0 exempts a key.
+
+**How limits combine.** A request must pass every limit that applies to it - its user,
+the API key it was signed with, its address, its bucket and each configured sub-bucket
+above its key - and the most restrictive decides. An entry replaces its scope's default
+for that key only. Each user and each API key is limited on its own: a default is not
+shared by two users or two keys while the node keeps fewer than 40 000 limiters of that
+scope; past that, the users (or keys) the default limits share one limiter held to the
+default. An anonymous request a bucket policy admits is limited
+as `*anonymous` and by its address only, never by a bucket or sub-bucket limit. Use
+`GET /api/v1/throttling/explain` (Explain on the page) to see which limits a request
+would meet.
+
+**Modes.** In `divided` (the default) each gateway enforces the rate divided by the
+gateways in the cluster, so a configured rate is the most the whole cluster admits
+whatever the load balancer does - except through a node started with
+`--throttle-enforce=false`, which still counts in the gateways but admits everything; a client whose requests are spread unevenly sees less.
+In `per_node` each gateway enforces the rate as written, so a cluster of four admits up
+to four times it. A change reaches every node within a couple of seconds.
+
+**Answers to clients.** A request the throttle refuses is answered on the S3 API with
+**503 `SlowDown`**, and on the management API with **429**, a problem of code
+**`Throttled`** whose `scope` says the kind of limit (`user`, `access_key`, `address`,
+`bucket`, `sub_bucket`, or `node` when the node's queue is full) - never a rate, a key or
+another tenant's name. Both carry **`Retry-After`**: whole seconds, rounded up, at least
+1, until the limits would have let the request through. A refused request was not
+carried out. Clients should wait at least `Retry-After` and retry reads; retry a change
+only when it is idempotent - an S3 PUT of a whole object is - or, on the management API,
+carries an `Idempotency-Key`. aws-sdk-go-v2's standard retryer treats `SlowDown` as a
+throttling error and retries it with back-off; with its attempts raised to 10 it
+recovered in every case tested (`TestThrottlingAcrossTheCluster`), and with the default 3
+a client may still see `SlowDown` when a limit is tight. Check other clients' retry
+settings against these answers. The console sends a read, or a change with an
+`Idempotency-Key`, again after a 429 `Throttled` - at most 3 times, when `Retry-After` is at most 10 seconds - and otherwise says how long
+to wait; its uploads wait out `Retry-After` the same way, at most 3 times a file.
+
+**Queues.** Off by default: with `queue.enabled` false nothing waits and every request a
+limit holds back is refused at once. With it on, such a request waits its turn, first in
+first out per limited key, and is then carried out. A default or an entry says `queue:
+on` to let its limit queue, `off` to have it refuse instead, or `inherit` (an entry takes
+its scope default's mode, a default the global switch); `off` wins over the switch, and
+nothing queues while the switch is off. A request waits only when every limit holding it
+back allows queueing, and only as long as the smallest `max_wait_ms` among them - each
+limit's own, or else its default's, or else `queue.max_wait_ms` (default 5000, 100 to
+60 000) - a longer wait is refused at once, not after waiting. Each limited key may have
+`queue_depth` requests waiting - the limit's own, or else its default's, or else
+`queue.depth` (default 100, 1 to 10 000) - and each node `queue.node_capacity` in all
+(default 1000, 10 to 50 000); when either is full the request is refused. A client that disconnects leaves the queue.
+On shutdown, waiting requests are answered 503 with `Retry-After: 1`; they never started,
+so retrying them on another node is safe. Queued requests add latency of up to the max
+wait, and each holds a connection.
+
+**Recommendation.** Set **user and access key defaults** whenever you set an address
+default. A node keeps at most 200 000 limiters, a fifth per scope. When a flood from many
+addresses fills the share of addresses, the address default binds only anonymous
+requests: a signed request from an address that has no limiter of its own is held by its
+user's and key's limits alone, so that a flood never locks out clients with valid
+credentials. With no user or key default, such requests are not limited at all until
+the flood ends. Entries always bind: an address entry (a CIDR) binds every request from
+its network, and a user, key, bucket or sub-bucket entry keeps a limiter of its own
+whatever the load. Neither the API nor the console warns about a deployment set up this
+way.
+
+**Status.** `GET /api/v1/throttling/status` (the page's status) asks every node: whether
+it enforces, the gateways it divides by, what waits against its capacity, its counters
+since it started, its waits over the last 5 minutes, and its limiters; `?top=true` adds the busiest keys of
+each scope. The metrics are `cactusfs_throttle_*` (they name no user, key, bucket or
+address). Refusals are not audited.
+
+**Never throttled:** health, readiness, metrics, the console's own files, Swagger UI and
+the contract, the session endpoints, the throttling endpoints themselves - so an
+administrator can always undo a bad setting - every management API operation that needs
+no credential (sign-in, password reset, and receiving a file sent by email; guessing
+there is held by their own per-address attempt limits - failed sign-ins, a reset's
+request and confirmation, a shared file's inspection and claim), node-to-node traffic and
+the node's own background work. An S3 CORS preflight (`OPTIONS`) is refused when its
+address is already held back, but is never charged.
+
+**Break glass.** A node started with `--throttle-enforce=false`
+(`CACTUSFS_THROTTLE_ENFORCE=false`) enforces nothing, whatever the document says. It says
+so in its log at start and in the status; the other nodes go on enforcing. Use it when a
+setting keeps you out and the throttling endpoints cannot be reached, then restart the
+node without it.
+
+**Upgrading is one-way.** Once every member runs 0.24.0 the deployment is at level 20,
+and the first entry written there in schema 20 - a throttling document, or any upload,
+completed multipart upload or sub-bucket made, whether or not throttling is ever used -
+means no member can go back to 0.23.0. Take a copy of the metadata before you upgrade.
 
 ### Raft timing on loaded hosts
 
@@ -1789,7 +1883,7 @@ bucket, **Search** (the field at the top of the navigation), **Users** (the list
 users, **Add user**, and every API key on the tab **API keys**; a user's own keys on
 their page), **Groups**, **Roles**, **Policies**, **Who may do this?**, **Tags** (the catalogue of tags),
 **Targets** (where notifications and the audit trail are sent, and how delivery to each
-stands), **Cluster**, **Settings** and **Audit log**; a bucket's replication, resync and
+stands), **Cluster**, **Settings** (among its pages **Throttling**: the limits and queues, Explain and each node's status) and **Audit log**; a bucket's replication, resync and
 replica mode are in its details, and the object browser shows the replication status of
 an object's current version (`replication_status` of `/object/metadata`). It talks only to the management API and decides nothing itself. The version and
 build it runs are shown under the logo.

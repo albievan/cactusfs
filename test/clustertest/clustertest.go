@@ -605,23 +605,50 @@ func publishedAddress(ctx context.Context, docker *client.Client, ctr *testconta
 	// Asked of the engine every time, not of a cached inspection: the
 	// engine publishes a port anew, at another number, when a container is
 	// restarted and also when its network is taken away and given back.
-	inspected, err := docker.ContainerInspect(ctx, ctr.GetContainerID(), client.ContainerInspectOptions{})
-	if err != nil {
-		return "", err
+	// A node may log that it started before the engine shows its binding
+	// (seen with Docker Engine 29 under load, PLAN BR.18): the binding is
+	// asked for again, for at most publishWait, before it counts as absent.
+	deadline := time.Now().Add(publishWait)
+	for {
+		inspected, err := docker.ContainerInspect(ctx, ctr.GetContainerID(), client.ContainerInspectOptions{})
+		if err != nil {
+			return "", err
+		}
+		if hostPort := boundPort(inspected.Container.NetworkSettings, port); hostPort != "" {
+			return net.JoinHostPort(host, hostPort), nil
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("port %s of %s is not published", port, name)
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("port %s of %s is not published: %w", port, name, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	if settings := inspected.Container.NetworkSettings; settings != nil {
-		for published, bindings := range settings.Ports {
-			if published.String() != port {
-				continue
-			}
-			for _, binding := range bindings {
-				if binding.HostPort != "" {
-					return net.JoinHostPort(host, binding.HostPort), nil
-				}
+}
+
+// publishWait bounds how long publishedAddress waits for the engine to show
+// a port's binding.
+const publishWait = 5 * time.Second
+
+// boundPort returns the host port a container port is published at, or ""
+// when the engine shows no binding for it.
+func boundPort(settings *container.NetworkSettings, port string) string {
+	if settings == nil {
+		return ""
+	}
+	for published, bindings := range settings.Ports {
+		if published.String() != port {
+			continue
+		}
+		for _, binding := range bindings {
+			if binding.HostPort != "" {
+				return binding.HostPort
 			}
 		}
 	}
-	return "", fmt.Errorf("port %s of %s is not published", port, name)
+	return ""
 }
 
 // transport returns an HTTP transport that reaches a node at its published

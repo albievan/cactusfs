@@ -153,6 +153,7 @@ describe('session', () => {
       'CactusFS Nodes',
       'Activities',
       'Backups',
+      'Throttling',
       'Cluster',
       'Updates',
       'Tags',
@@ -550,6 +551,15 @@ describe('navigation', () => {
     expect(await screen.findByRole('heading', { name: 'Backups', level: 1 })).toBeDefined();
     await waitFor(() => {
       expect(api.callsTo('GET', '/backups')).toHaveLength(1);
+    });
+    // And Throttling, after Backups (ADR-0059, PLAN BR.15).
+    const throttling = platform.getByRole('link', { name: 'Throttling' });
+    expect(throttling.getAttribute('href')).toBe('#/settings/throttling');
+    expect(throttling.querySelector('i.bi-speedometer2')).not.toBeNull();
+    window.location.hash = '#/settings/throttling';
+    expect(await screen.findByRole('heading', { name: 'Throttling', level: 1 })).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/settings/throttling')).toHaveLength(1);
     });
     // How deep sub-buckets nest, beside Email (ADR-0039).
     const subBuckets = pages.getByRole('link', { name: 'Sub-buckets' });

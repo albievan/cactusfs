@@ -127,7 +127,8 @@ func schema20Lines(t *testing.T) string {
 // of what it answered and of the stored document and audit record are those
 // of the golden file; the entry needs schema 20 and is written as 20 at
 // every level; the release of schema 19 cannot read it, and one that claims
-// an older schema stops this binary.
+// an older schema stops this binary. A put, a completed upload and a
+// sub-bucket are written in the schema of the cluster's level.
 func TestTheEntriesOfSchema20ArePinned(t *testing.T) {
 	t.Parallel()
 	raw, err := fs.ReadFile(os.DirFS("testdata"), schema20File)
@@ -181,12 +182,19 @@ func TestTheEntriesOfSchema20ArePinned(t *testing.T) {
 			t.Errorf("this binary reads %s: %v", name, err)
 		}
 	}
-	// A put is written in the cluster's schema: the first of them at level
-	// 20 makes the state schema 20.
-	put := entry{Type: cmdPutObject, PutObject: versionToRecord(porttest.SampleVersion("photos", "a.jpg", 1))}
-	for level, want := range map[byte]byte{entrySchema18: entrySchema18, entrySchema19: entrySchema19, entrySchema20: entrySchema20} {
-		if _, schema := written(put, level); schema != want {
-			t.Errorf("a put is written as schema %d at level %d, want %d", schema, level, want)
+	// A put, a completed upload and a sub-bucket are written in the
+	// cluster's schema: the first of them at level 20 makes the state
+	// schema 20, whether or not throttling is ever set (ADR-0059, the
+	// upgrade is one-way).
+	for what, e := range map[string]entry{
+		"a put":               {Type: cmdPutObject, PutObject: versionToRecord(porttest.SampleVersion("photos", "a.jpg", 1))},
+		"an upload completed": {Type: cmdCompleteUpload, CompleteUpload: &completeUploadCmd{Bucket: "photos", Key: "b.jpg"}},
+		"a sub-bucket":        {Type: cmdPutSubBucket, PutSubBucket: &subBucketCmd{Bucket: "photos"}},
+	} {
+		for level, want := range map[byte]byte{entrySchema18: entrySchema18, entrySchema19: entrySchema19, entrySchema20: entrySchema20} {
+			if _, schema := written(e, level); schema != want {
+				t.Errorf("%s is written as schema %d at level %d, want %d", what, schema, level, want)
+			}
 		}
 	}
 }

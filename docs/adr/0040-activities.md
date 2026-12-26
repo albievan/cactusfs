@@ -116,9 +116,9 @@ stop it.
 - **Throttle downloads to favour uploads:** read as weights on background work only; the
   foreground is never slowed.
 
-## Amended by ADR-0059 (proposed 2026-12-24)
+## Amended by ADR-0059 (accepted 2026-12-26)
 
-Amended by ADR-0059 (proposed 2026-12-24, PLAN Goal BR): an administrator's throttle may
+Amended by ADR-0059 (accepted as built 2026-12-26, PLAN Goal BR): an administrator's throttle may
 refuse or hold back foreground requests (uploads and downloads included) before they
 start. The governor itself is unchanged: it never slows foreground work, and the node's
 own services and activities are not throttled (ADR-0059 item 23, open question 176).

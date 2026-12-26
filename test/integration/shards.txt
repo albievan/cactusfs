@@ -26,7 +26,8 @@
 # files sent by email. TestBackupAndRestoreAcrossTheCluster (PLAN BQ.28: a
 # cluster, two deployments of one, backups and restores of small buckets;
 # 3.4 minutes on a developer's Mac, 2026-12-26, not yet timed by CI) runs
-# with them.
+# with them, and so does TestThrottlingAcrossTheCluster (PLAN BR.17: one
+# cluster, a few seconds of paced requests; not yet timed by CI).
 1 TestActivitiesAcrossTheCluster
 1 TestBackupAndRestoreAcrossTheCluster
 1 TestADeletionResumesAfterItsNodeStops
@@ -35,6 +36,7 @@
 1 TestDeepSubBucketsAcrossTheCluster
 1 TestSendingAFileByEmail
 1 TestADownloadOutlivesItsNode
+1 TestThrottlingAcrossTheCluster
 
 # Shard 2, some 10 minutes: export, notifications, password reset, quota,
 # replication, revocation, the upgrades of the binary from old schemas, the
