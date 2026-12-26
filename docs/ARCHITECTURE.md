@@ -758,7 +758,7 @@ The entry schema is at 19 (`MetadataVersion`, `internal/adapters/raftmeta/entry.
 | 16 | files sent by email: the commands `share.*` (settings, codes, shares, claims, expiry, purge) in one entry field `email_share`, the buckets `emailsharesettings`, `emailsharecodes`, `emailshares`, `emailsharetokens`, `emailsharesbysender`, `emailsharesbytime` and `emailsharedata` | 0051 |
 | 17 | per-user limits of sending by email: `max_share_bytes` and `max_shares_per_day` of a user record (only when set), and `if_none` of `share.settings.put` (the defaults stored once, 120 days) | 0053 |
 | 18 | targets scoped to sub-buckets: a `target.put` whose `buckets` holds a `bucket/sub/path` entry (not for kind `s3`); a delivery report on `outbox.ack` (`report`: the node, the mode and per item its place, attempts, class and status), from which apply appends `notification:Delivered` and `notification:Refused` records | 0056, 0057 |
-| 19 | backups and restores: the commands `backupdest.*`, `backupplan.*`, `backup.start/claim/progress/complete/fail/cancel/verified/pruned`, `restore.start/claim/progress/end/cancel` and `version.restore` in one entry field `backup`, each naming the node that proposed it; the buckets `backupdest`, `backupplans`, `backupruns`, `backupholds`, `backupheld`, `restores` and `restoringbuckets`. A running run's data hold keeps the data its cut names (`IsDataReferenced`); its holder keeps a copy of the state at the cut (`backup-cut-<id>.db`); a bucket a faithful restore writes into refuses every other change. No other entry changes; a put at level 19 is written as 19, as at every rise | 0058 |
+| 19 | backups and restores: the commands `backupdest.put/delete/sweep/unsweep`, `backupplan.put/delete`, `backup.start/claim/progress/complete/fail/cancel/verified/pruned/tombstones_cleared/imported`, `restore.start/claim/progress/end/cancel` and `version.restore` in one entry field `backup`, each naming the node that proposed it; the buckets `backupdest`, `backupplans`, `backupruns`, `backupholds`, `backupheld`, `backuptombstones`, `restores` and `restoringbuckets`. A running run's data hold keeps the data its cut names (`IsDataReferenced`); its holder keeps a copy of the state at the cut (`backup-cut-<id>.db`); a bucket a faithful restore writes into refuses every other change. No other entry changes; a put at level 19 is written as 19, as at every rise | 0058 |
 
 Schema 11 (ADR-0043) has no command of its own: it changes what is decided where
 `subbucket.put`, `object.put`, `upload.complete` and `outbox.ack` are applied. Whether a
@@ -1537,6 +1537,74 @@ them in `extraEnv`.
   member. `notification:Failed` and `notification:Stalled` come from the leader through
   the Auditor, rate-limited. `GET /audit` filters by `action` and `resource`
   (`audit.Filter`, `IAMService.AuditSearch`, a bounded scan of 10 000 records).
+
+### Backup and restore **(implemented, ADR-0058; PLAN Goal BQ; entry schema 19)**
+
+Backups copy buckets and the deployment's configuration to a destination outside it,
+encrypted under keys of their own, so that they survive the loss of the deployment and
+of its key service. Restores bring them back - into this deployment or a fresh one.
+
+- **Shape.** Domain: `internal/domain/backup` (destinations, plans, schedules,
+  retention, runs, restores, tombstones, import) and `internal/domain/backup/repo` (the
+  repository format v1: header and key slots, chunks, catalogue pages, manifests and
+  their chain, documents). Use cases in `internal/app`: `BackupDestinationService`
+  (put, test, connect, import), `BackupPlanService`, `BackupEngine` (a run: cut, data,
+  catalogue, configuration, manifests), `BackupScheduler`, `BackupVerifier`,
+  `BackupPruner` (retention, delete by hand, sweep), `BackupBrowser`, `RestoreService`
+  (plans and starts a restore) and `RestoreExecutor` (runs it: data, configuration), `OfflineRepository` (the CLI's offline
+  inspect and verify). Ports: `ports.BackupStore` (the Raft state),
+  `ports.BackupRepositories`/`BackupRepository` (a destination's objects),
+  `ports.ChunkCache`, `ports.BackupReach` (a directory another node declares). Adapters:
+  `adapters/backups3` (any S3-compatible endpoint, through the egress guard,
+  `ca_pem` as its only roots when set), `adapters/backupfs` (a directory a node
+  declares with `--backup-dir name=/path`, opened with `os.Root`, files 0444),
+  `adapters/backupcache`, `adapters/raftmeta` (entry schema 19), `adapters/adminapi`
+  (`/backup/destinations`, `/backup/plans`, `/backups`, `/restores`) and
+  `adapters/telemetry` (`cactusfs_backup_*`). Wired in `cmd/cactusfs/backups.go`.
+- **The cut and the hold.** `backup.start` is a Raft entry; its index is the cut. The
+  node that holds the run keeps a copy of the state at the cut
+  (`<meta>/backup-cut-<run>.db`, 0600, removed after the catalogue phase and swept at
+  start), and the run's data hold keeps every data ID the cut names from garbage
+  collection (`IsDataReferenced`) for at most 24 hours. A backup is the state at its
+  cut: point in time is per backup.
+- **The repository.** Everything is sealed before it leaves the node: chunks of 8 MiB
+  (segmented AES-256-GCM, a key per object from HKDF), deduplicated by an HMAC of the
+  plaintext under the repository's key; catalogue pages and configuration documents
+  sealed the same way; a manifest per backup and part (data, configuration), with an
+  HMAC and the hash of its predecessor; names only hex the repository chose. The
+  master key sits in `repo.json` in slots: the deployment's (wrapped by the KMS) and a
+  recovery slot under the recovery key, shown once when the repository is made. The
+  newest manifest's hash is in Raft, so a destination that rolls back is found.
+- **One writer per repository.** Only the deployment whose slot the header holds - the
+  last to create or connect it - backs up into it or sweeps it; one that lost it is
+  restore-only until it connects again. A connect takes the destination's sweep fence
+  for the sweep lease plus its margin, so a sweep of the other deployment has stopped
+  before the new holder writes.
+- **Retention and sweep.** A plan's retention (`keep_last`, `keep_daily`, `keep_weekly`,
+  `keep_monthly`, `min_age`) is computed by the proposer, in the plan's zone, and checked
+  in apply without one (`Retention.CheckPrune`); the newest success, a backup in use
+  and one under its destination's Object Lock are never pruned. `backup.pruned` leaves a
+  tombstone per destination; the sweep deletes the manifests tombstones name and the
+  objects no manifest names, after a grace, under the destination's fence. Imported
+  backups are no plan's and are deleted only by hand.
+- **Restores.** Data: faithful (versions and IDs as they were, into a new or empty
+  bucket held `restoring`) or current state (latest versions written as new ones,
+  `skip`, `new-version` or `fail` on a key that is there, never a delete or a marker,
+  never over a locked version), by backup or by a point in time (`at`); every object
+  verified before it is written; the initiator's own s3 rights asked key by key.
+  Configuration: sections `buckets`, `iam`, `targets`, `settings`; only creates, never
+  changes or removes what is there; secrets are never in a backup, so API keys and
+  targets come back to be issued or defined again, and lifecycle, transformation and
+  replication rules come back disabled.
+- **Disaster recovery.** A fresh deployment defines destinations at the same places
+  (kept unconnected), connects them with the recovery key, imports their backups
+  (`POST /backup/destinations/{name}/import`: each manifest opened and its chain
+  checked, registered through `backup.imported` as a run of trigger `import`; bounded,
+  repeated while `truncated`) and restores them.
+- **Events and audit.** `cactusfs.backup.*` and `cactusfs.restore.*` from applied entries;
+  every change, start, cancel, verify, delete, connect, import and restore is audited, a
+  configuration restore per entity. `CactusFSBackupStale` fires when a scheduled plan has
+  had no success for 26 hours.
 
 ### Name transformations **(implemented, ADR-0044; PLAN AJ.3 to AJ.12)**
 

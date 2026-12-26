@@ -1,11 +1,11 @@
 # ADR-0058: Backup and restore (entry schema 19)
 
-- **Status:** proposed (2026-12-24, PLAN BQ.0; Goal BQ). The domain of BQ.2 to BQ.4 is
-  written (`internal/domain/backup`, `internal/domain/backup/repo`); nothing else is
-  built. The choices below are defaults until Albie answers open questions 149b, 149c
-  and 150 to 166 of the threat model; question 149 he decided on 2026-12-24
-  (configuration is backed up, to a separate destination). To be accepted as built at
-  PLAN BQ.30.
+- **Status:** accepted, as built (2026-12-26, PLAN BQ.30; proposed 2026-12-24, PLAN
+  BQ.0; built in BQ.1 to BQ.29). Release 0.23.0. The items below describe what is built,
+  with the review fixes folded in where they belong; "As built" below gathers what
+  changed from the proposal. Question 149 Albie decided on 2026-12-24 (configuration is
+  backed up, to a separate destination); the others - 149b, 149c and 150 to 166b of the
+  threat model, listed at the end - stand at the defaults built until he answers them.
 - **Deciders:** Albie (the goal, the configuration backups), Claude (the design).
 - **Builds on:** ADR-0002 (encryption: `object.Stream`, envelope keys through the KMS),
   ADR-0003 (Raft and bbolt), ADR-0013 (lifecycle), ADR-0023 (outbound connections, the
@@ -498,7 +498,7 @@ one catalogue entry and no read (question 152).
         counts the keys denied per selection; a restore of which no key may be written is
         refused at its start. The source buckets are named by the backup and need not
         exist here: their rights are judged on their names (the stricter reading -
-        open question 167).
+        open question 166b).
       - **A missing target is created** (MAJOR 1) by the restore, in both modes, as its
         caller - `s3:CreateBucket`, and `s3:PutBucketVersioning` without Object Lock -
         keeping versions and with Object Lock as the backed-up bucket had it; the
@@ -714,6 +714,53 @@ one catalogue entry and no read (question 152).
       verification's quick or full checks and reports a class per backup; a manifest
       that does not open is `corrupt`.
 
+## As built (2026-12-26, PLAN BQ.30)
+
+What the build added to, or changed from, the proposal - each in its item above:
+
+- **Import for disaster recovery** (item 5, PLAN BQ.28b): connecting gave a fresh
+  deployment the keys but no record of the backups, so `POST
+  /backup/destinations/{name}/import` registers them (`backup.imported`, trigger
+  `import`). Imported backups are outside this deployment's chain, no plan's - no
+  retention prunes them and they make no plan fresh - and are deleted only by hand. One
+  import is bounded and resumable; its chain check is one pass and covers the link to a
+  predecessor registered before.
+- **One writer per repository** (item 9, reviews of BQ.21): the deployment slot's
+  fingerprint on each destination, a restore-only deployment once another connects, and
+  the connect's sweep fence (`@connect`, the sweep lease plus its margin).
+- **Tombstones of forgotten backups** (item 9): a sweep removes a manifest only when a
+  tombstone names it; `backup.tombstones_cleared` ends them.
+- **`ca_pem` on s3 destinations** (item 8, PLAN BQ.28b): the destination's only roots.
+- **A plan's buckets are sorted** (`Plan.Normalized`, in apply as well): the manifest
+  requires them in order.
+- **Restore rights key by key** (item 12, review of BQ.16-BQ.19): the initiator's own s3
+  rights on each source and target key, as a copy would; question 166b.
+- **Configuration restore** (item 12): only creates; API keys and targets that need a
+  secret are not made; rules come back disabled, notification rules held back.
+- **Golden file:** re-pinned five times before any release wrote schema 19 (below); the
+  final sum is `99089865...6a520c`, frozen: a further change needs a schema 20. The
+  review fixes of BQ.28b (imported runs refused by a plan's prune in apply, the bounds
+  of an import) changed nothing the file holds.
+
+Residuals, each also in the threat model:
+
+- In disaster recovery, without the deployment's Raft record, a destination that drops
+  its newest manifests is not detected.
+- A filesystem destination, or an s3 destination without Object Lock, is not
+  ransomware-proof.
+- Sizes and the equality of chunks are visible to the destination, and deduplication
+  can confirm a guessed file (question 158).
+- Junk under manifest names - plantable by anyone who can write to the destination,
+  without the key - is reported corrupt by every import that reads it, as nothing
+  records it, so enough of it stalls imports until an operator removes it; a cursor or a
+  record of corrupt names may come after the release.
+- An s3 destination's listing pages through every name under the repository's prefix,
+  foreign ones included, without a bound of its own.
+- Two deployments' clocks must agree within the sweep margin (1 minute) for the
+  connect's quiet period to hold; backup directory names are compared as bytes, so a
+  case-insensitive filesystem's two spellings of one directory are not seen as one.
+- Losing both the KMS key and the recovery key loses the backups.
+
 ## Consequences
 
 - The first backup reads and uploads everything; later ones read only versions whose
@@ -819,9 +866,9 @@ of its configuration part`; the sum is now `99089865...6a520c` (it was
 `e353cd5e...91e4b8`), and `TestRollingUpgradeFromSchema18ToSchema19` was run again. The
 file is frozen: a further change needs a schema 20.
 
-## Tests
+## Tests (as built)
 
-- Domain (BQ.2 to BQ.4, written): table tests of destinations, plans, schedules, runs,
+- Domain: table tests of destinations, plans, schedules, runs,
   restores and retention; `FuzzParseSchedule` (strictly increasing, every slot a match
   or a jump, nothing skipped); DST cases (London, Lord Howe); properties: the newest
   success, one in use and one younger than `min_age` never pruned, `Select`
@@ -834,17 +881,25 @@ file is frozen: a further change needs a schema 20.
   property (the cut copy equals the state at the index); GC keeps held data.
 - App: a second unchanged backup uploads 0 chunks; a resumed run gives the same manifest;
   `TestBackupThenRestoreEqualsStateAtT`; a restore that meets a corrupt chunk writes
-  nothing of it.
+  nothing of it; one writer per repository (`TestOneDeploymentWritesARepository`,
+  `TestAConnectStopsTheOtherDeploymentsSweep`); import (`TestBackupImport`,
+  `TestBackupImportIsBounded`, `TestBackupImportContinuesAChain`,
+  `TestBackupImportChecksTheLinkBetweenBatches`, `TestCheckChains`); the configuration
+  restore (`TestConfigRestore*`); offline inspect and verify (`TestOffline*`).
+- Rolling: `TestRollingUpgradeFromSchema18ToSchema19` from 0.22.0 (`c4eaaf45`).
 - Integration and chaos (BQ.28, BQ.29): a second CactusFS with versioning and Object Lock
   as destination; PITR into a new bucket; DR into a fresh node with the recovery key;
   IAM and transformations restored into a fresh deployment; the leader killed in phases
   1 and 2; a destination down; a corrupt chunk; a node killed mid-restore.
 
-## Open questions (threat model 149b, 149c, 150 to 166)
+## Open questions for Albie (threat model 149b, 149c, 150 to 166b)
+
+Each stands at the default built - the first answer in each - until Albie decides.
 
 149. *(Decided by Albie, 2026-12-24.)* Configuration is backed up, to a separate
      destination (item 2).
-149b. Secrets in configuration backups: password hashes in, every other secret out?
+149b. Secrets in configuration backups: password hashes in, every other secret out (API
+     keys and targets that need a secret are not restored)?
 149c. The audit trail is not copied, only its head - or copy it too?
 150. SSE-C versions skipped?
 151. The recovery key mandatory, or may a deployment rely on its KMS alone?
@@ -859,13 +914,15 @@ file is frozen: a further change needs a schema 20.
      owner?
 159. A faithful restore into a non-empty bucket refused?
 160. Compliance retention restored as is, or as governance?
-161. Lifecycle, transformations, notifications and replication restored disabled?
+161. Lifecycle, transformation and replication rules restored disabled, notification rules
+     held back?
 162. Throughput defaults (concurrency 4, no rate limit)?
 163. Release order: schema 19 after BN and BO?
 164. `auditor` sees plans, runs and destinations, not contents?
 165. Schedules in UTC unless a zone is set?
 166. A plaintext `cactusfs backup extract` left out of Goal BQ?
-167. *(Review of BQ.16-BQ.19.)* A data restore asks `s3:GetObject` and `s3:ListBucket` on
+166b. *(Review of BQ.16-BQ.19; numbered 167 before BQ.30, which the threat model gives to
+     ADR-0059.)* A data restore asks `s3:GetObject` and `s3:ListBucket` on
      each source bucket by its name in the backup, as a copy would - the stricter reading.
      Is that right when the source no longer exists here (disaster recovery), or should
      `admin:StartRestore` alone stand for the right to read the backup?

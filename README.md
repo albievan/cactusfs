@@ -590,6 +590,127 @@ virtual machine - and does not tell the nodes.
 
 ### Backing up
 
+CactusFS backs itself up (ADR-0058): buckets, and the deployment's configuration, are
+copied to a destination outside the deployment, encrypted under keys of their own, so
+that they survive the loss of the nodes, of the drives and of the key service. In the
+console: **Settings, Backups** (tabs Backups, Plans, Destinations, Restore); from a
+shell: [`cactusfs backup`](#backups-from-the-command-line); through the API:
+`/api/v1/backup/destinations`, `/api/v1/backup/plans`, `/api/v1/backups` and
+`/api/v1/restores` (`cluster-admin`). Every change is audited.
+
+Backups need metadata level 19: every node of 0.23.0 or later. Until the last node is
+upgraded, every change of backups is refused with 503. The first destination stored
+makes the deployment schema 19, which 0.22.0 cannot read: **copy the metadata first**
+([A copy of the files](#a-copy-of-the-files)).
+
+**1. Define two destinations** - one for data, one for configuration (`purpose`), never
+the same place:
+- `s3`: any S3-compatible endpoint (`endpoint`, `region`, `bucket`, `prefix`,
+  `access_key_id`, `secret_key`; `ca_pem` when its certificate is of a private CA). The
+  nodes reach it through the egress guard: no proxy, no redirect, a private address
+  only with `--egress-allow`; on Kubernetes, `backup.egressTo` in the chart. With
+  `object_lock` (`GOVERNANCE` or `COMPLIANCE`, days) and a bucket with Object Lock on,
+  every object written is retained. Such a destination survives ransomware and stolen
+  credentials only with `COMPLIANCE`, or with `GOVERNANCE` when the credentials given to
+  CactusFS do not hold `s3:BypassGovernanceRetention` - whoever holds that right can
+  remove governance retention and delete the backups. No other destination does.
+- `filesystem`: a directory the nodes declare, by name, with `--backup-dir
+  name=/path` - a destination names `dir`, never a path. A share mounted on every node
+  (NFS, SMB) serves them all; the compose cluster declares `shared`, its volume `backup`.
+  Files are written 0444; that is not ransomware-proof.
+
+`Test` writes, reads, lists and deletes a probe from the nodes.
+
+**2. Store the recovery key.** Making a destination's repository shows its **recovery
+key** (`CFSRK1-...`) once, and never again: the console keeps it on the page until you
+confirm it is stored. Keep it apart from the deployment and from the destination. With
+it, any deployment can open the repository after this one and its key service are gone;
+without it and without this deployment's KMS key, the backups are lost.
+
+**3. Make a plan**: its two destinations, the `buckets` (names or patterns; none is every
+bucket), a 5-field cron `schedule` read in `zone` (default UTC; at least 5 minutes
+between two runs), `enabled`, a `retention` (`keep_last`, `keep_daily`, `keep_weekly`,
+`keep_monthly`, `min_age_seconds`), `concurrency` (default 4), `rate_mib`, and `verify`
+(`quick` or `full`, after each backup). **Run now** starts one by hand. A backup is the
+state at one moment, its cut - a Raft entry - however long it takes; the first copies
+everything, later ones only what changed, deduplicated. One backup runs at a time. The
+newest success, a backup a restore reads and one under Object Lock are never pruned.
+Versions encrypted with SSE-C are skipped and counted.
+
+**4. Verify.** `quick` checks the chain of manifests and that every object is there, of
+its size; `full` reads, decrypts and hashes every object. A plan can verify each backup;
+**Verify** on a backup verifies it now. The alert `CactusFSBackupStale` fires when a
+scheduled plan has had no backup succeed for 26 hours.
+
+**5. Restore** (tab Restore, or `POST /restores`), from a backup or from the newest one at
+or before a time (`at`); `dry_run` says what would be done:
+- **Data, point in time** (`mode: faithful`): the buckets as they were at the cut, every
+  version with its ID, into a new or empty bucket (`target`), held `restoring` until done.
+- **Data, current state** (`mode: current`): the latest versions written as new ones into
+  buckets in use; a key that is there is skipped (`conflict: skip`, the default), gets a
+  new version (`new-version`) or stops the restore (`fail`). Nothing is deleted, no
+  delete marker is written and a locked version is never touched.
+- Object Lock is restored as it was (`object_lock: keep`), or dropped (`drop`, audited).
+  Every object is verified before it is written; the initiator needs their own rights to
+  read the source key and write the target.
+- **Configuration** (`kind: config`, `sections`: `buckets`, `iam`, `targets`,
+  `settings`): only creates what this deployment lacks, never changes or removes what it
+  has. Held back, each with its reason in the report: secrets are never in a backup, so
+  API keys are not restored - their owners issue them again - nor targets that need a
+  secret, which are defined again: every webhook (its signing key is never in a backup)
+  and every target scoped to a sub-bucket are held back, and a bucket's replication
+  whose target is missing;
+  lifecycle, transformation and replication rules come back disabled and notification
+  rules are held back; the default `admin` is never made again, and a password that is
+  the default one is not restored. Users keep their passwords (the Argon2id hashes are
+  in the backup), unless the restore is run with an API key narrowed by its own policy:
+  then users with a password or an email are held back (`bounded_sign_in`) - restore the
+  IAM section from the console or with an unscoped key.
+
+A backup is deleted by hand from the console, which asks for your password; one locked
+at its destination cannot be.
+
+**One writer per repository.** Only the deployment that last created or connected a
+repository backs up into it or sweeps it. Another that connects with the recovery key
+takes it over: the first becomes restore-only - its runs fail with class `repository` -
+until it connects again. A connect starts a quiet period of 16 minutes in which no
+backup into that destination starts and nothing is swept, so that the other
+deployment's sweep has stopped; restores and imports are not held. The two deployments'
+clocks must agree within a minute. Point two deployments at two places.
+
+**A purge keeps the backups.** `deploy/deploy.sh --uninstall --purge` leaves the compose
+volume `backup` and the claims `backup-*`; only `--purge-backups` deletes them
+([Upgrade, uninstall, purge](#upgrade-uninstall-purge)).
+
+#### Disaster recovery
+
+The deployment is gone - nodes, drives, metadata, perhaps its key service. You have the
+destinations and the recovery keys.
+
+1. Start a fresh deployment of this release or later.
+2. Define each destination again, as before, at the same place. It finds the repository
+   there (409) and keeps the destination unconnected - nothing is written into it.
+3. Connect each with its recovery key (`destinations connect NAME --recovery-key-file
+   F`, or **Connect** in the console). A wrong key is refused.
+4. Import their backups (`destinations import NAME`, or **Import**): each manifest is
+   opened with the repository's keys and its chain checked; the backups appear as
+   succeeded, of trigger `import`. One import reads at most 10 000 manifests: **repeat
+   it while the answer says `truncated`** - it continues where it stopped. Import the
+   configuration destination too, so that each backup has both parts.
+5. Restore: the configuration first (`kind: config`, users and buckets), then the data
+   (`mode: faithful` into the empty buckets, or `current`).
+6. Make plans again; backups into a connected destination start 16 minutes after the
+   connect (the quiet period above). Imported backups are no plan's: no retention prunes them, even a
+   plan of the same name; delete them by hand when they are no longer needed.
+
+Without a deployment at all, `cactusfs backup inspect` and `verify --offline` read a
+filesystem repository from its directory and its recovery key alone, and change nothing
+([Backups from the command line](#backups-from-the-command-line)). Without the old
+deployment's record, a repository whose newest backups were removed cannot be told from
+one that never had them.
+
+#### A copy of the files
+
 A copy of the files is a backup of the whole deployment, at one moment, or of nothing:
 - **What:** every node's metadata directory and all of its drives, together - an object's
   shards are on several drives and nodes, and its record in the metadata. The Mapping and
@@ -1074,10 +1195,10 @@ Which write that is depends on the release you come from:
 | From a release of | The way back ends with |
 |---|---|
 | entry schema 3 | the first upload, the first flushed count of downloads or the first bucket created |
-| entry schema 13 (0.11.0; this tree raises it to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 14 each is written in schema 14 ([ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md)), as at 11 to 13 - whether or not a depth of 0 was ever set or anybody signed in. Level 14 is one-way: **copy the metadata first** - a snapshot of the metadata, taken before you upgrade the last node, is the only way back ([Backing up](#backing-up)). Then upgrade as from 12 to 13, one node at a time: the nodes that do not vote, then the voters, the one that leads last, each ready before the next ([Upgrade, uninstall, purge](#upgrade-uninstall-purge); on Kubernetes, **Upgrading** under [On Kubernetes](#on-kubernetes)). Until every node runs this release, the nodes of this release answer `503` - with the level in the problem's `detail`, "the cluster is at metadata level 13, ... from 14" - to a depth of 0 (`PUT /api/v1/settings/sub-buckets`) and to a transformation rule with `target_prefix` or `target_suffix`, which a node of 0.11.0 saves without them (200); a sub-bucket deeper than 15 levels is `400 SubBucketTooDeep`, as in 0.11.0; a sign-in records no time, and the console's Last sign-in says "Not recorded (recorded from 0.12.0)"; `GET /api/v1/keys` answers `404` from a node of 0.11.0 |
-| entry schema 12 (0.10.0, 0.10.1; 0.11.0 raises it to 13, this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 13 each is written in schema 13 ([ADR-0046](docs/adr/0046-upload-size-limits.md)), as at 11 and 12 - whether or not an upload limit was ever set. Level 13 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs 0.11.0 or later, the default upload limit cannot be read or set and no user can be given a limit (503 from the nodes of this release; a creation that names a limit creates nothing), and every upload is held to S3's maxima alone, as before ([Upload limits](#upload-limits)) |
-| entry schema 11 (a release of Goal AK raises it to 12; this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([Backing up](#backing-up)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) by the nodes of this release, while a node of the release before ignores a rule's `target_sub_bucket` and saves the rule into the target bucket itself (200): set such rules only once `GET /api/v1/settings/sub-buckets` answers 200 - until then the console offers no sub-bucket (unless that read is refused 403, when it cannot tell), and after a save says if an older node kept a rule without its sub-bucket |
-| entry schema 10 (a release of Goal AJ raises it to 11; this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([Backing up](#backing-up)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
+| entry schema 13 (0.11.0; this tree raises it to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 14 each is written in schema 14 ([ADR-0047](docs/adr/0047-sign-ins-and-unlimited-sub-bucket-depth.md)), as at 11 to 13 - whether or not a depth of 0 was ever set or anybody signed in. Level 14 is one-way: **copy the metadata first** - a snapshot of the metadata, taken before you upgrade the last node, is the only way back ([A copy of the files](#a-copy-of-the-files)). Then upgrade as from 12 to 13, one node at a time: the nodes that do not vote, then the voters, the one that leads last, each ready before the next ([Upgrade, uninstall, purge](#upgrade-uninstall-purge); on Kubernetes, **Upgrading** under [On Kubernetes](#on-kubernetes)). Until every node runs this release, the nodes of this release answer `503` - with the level in the problem's `detail`, "the cluster is at metadata level 13, ... from 14" - to a depth of 0 (`PUT /api/v1/settings/sub-buckets`) and to a transformation rule with `target_prefix` or `target_suffix`, which a node of 0.11.0 saves without them (200); a sub-bucket deeper than 15 levels is `400 SubBucketTooDeep`, as in 0.11.0; a sign-in records no time, and the console's Last sign-in says "Not recorded (recorded from 0.12.0)"; `GET /api/v1/keys` answers `404` from a node of 0.11.0 |
+| entry schema 12 (0.10.0, 0.10.1; 0.11.0 raises it to 13, this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 13 each is written in schema 13 ([ADR-0046](docs/adr/0046-upload-size-limits.md)), as at 11 and 12 - whether or not an upload limit was ever set. Level 13 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([A copy of the files](#a-copy-of-the-files)). Until every node runs 0.11.0 or later, the default upload limit cannot be read or set and no user can be given a limit (503 from the nodes of this release; a creation that names a limit creates nothing), and every upload is held to S3's maxima alone, as before ([Upload limits](#upload-limits)) |
+| entry schema 11 (a release of Goal AK raises it to 12; this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 12 each is written in schema 12 ([ADR-0039](docs/adr/0039-nested-sub-buckets.md)), as at 11. Level 12 is one-way: **take a snapshot of the metadata before you upgrade the last node** if you may need a way back ([A copy of the files](#a-copy-of-the-files)). Until every node runs this release, a nested sub-bucket, the depth setting and a transformation into a sub-bucket are refused (503) by the nodes of this release, while a node of the release before ignores a rule's `target_sub_bucket` and saves the rule into the target bucket itself (200): set such rules only once `GET /api/v1/settings/sub-buckets` answers 200 - until then the console offers no sub-bucket (unless that read is refused 403, when it cannot tell), and after a save says if an older node kept a rule without its sub-bucket |
+| entry schema 10 (a release of Goal AJ raises it to 11; this tree to 14) | **the first write after the last node has registered** - an upload, a completed multipart upload or a sub-bucket made, by anybody, through any node: from metadata level 11 each is written in schema 11 ([ADR-0043](docs/adr/0043-sub-buckets-without-a-limit.md)). Level 11 is one-way. **Take a snapshot of the metadata before you upgrade the last node** if you may need a way back - with the drives, as one backup of the whole deployment ([A copy of the files](#a-copy-of-the-files)): once that write is made it is the only way back, and what was written after it is lost by it. Until every node runs this release, an eleventh sub-bucket is still refused and transformations cannot be set (503) |
 | entry schema 4 (a release of milestone 8 raises it to 5) | **within seconds of the last node's upgrade**: the node that leads begins by itself to count what each bucket you already have holds ([Quotas](#quotas)), and that count is a write of schema 5 - as is the first bucket created, a quota set and a target defined. A deployment without a bucket keeps its way back until its first bucket. A node that runs alone has no other node to wait for: it writes schema 5 from its first start on this release, and its first count of a bucket ends the way back |
 
 Two things about the machine, which are not the chart's to do:

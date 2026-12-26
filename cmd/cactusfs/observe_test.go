@@ -168,6 +168,17 @@ func spansOf(recorder *tracetest.SpanRecorder, trace oteltrace.TraceID) map[stri
 	return byName
 }
 
+// callsSeen reports whether the gateway's spans of its calls hold the parent
+// of every span a node served.
+func callsSeen(calls map[oteltrace.SpanID]string, served []sdktrace.ReadOnlySpan) bool {
+	for _, span := range served {
+		if _, ok := calls[span.Parent().SpanID()]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // TestAPutThroughTheClusterIsOneTrace: an object written through the
 // gateway of a cluster of four is one trace. Every other node holds shards
 // of it, and each one's span of the write is a child of the gateway's span
@@ -210,17 +221,23 @@ func TestAPutThroughTheClusterIsOneTrace(t *testing.T) {
 	}
 	trace := request.SpanContext().TraceID()
 
-	// The gateway's spans of its calls, by their IDs.
-	calls := map[oteltrace.SpanID]string{}
-	for name, spans := range spansOf(recorders["n4"], trace) {
-		if strings.HasPrefix(name, "cactusfs.noderpc/") {
-			for _, span := range spans {
-				if span.SpanKind() == oteltrace.SpanKindClient {
-					calls[span.SpanContext().SpanID()] = name
+	// The gateway's spans of its calls, by their IDs. The PUT is answered once a
+	// write quorum holds, so the gateway may still be ending the calls of the
+	// other shards: gatewayCalls is read again below until a node's call is seen.
+	gatewayCalls := func() map[oteltrace.SpanID]string {
+		calls := map[oteltrace.SpanID]string{}
+		for name, spans := range spansOf(recorders["n4"], trace) {
+			if strings.HasPrefix(name, "cactusfs.noderpc/") {
+				for _, span := range spans {
+					if span.SpanKind() == oteltrace.SpanKindClient {
+						calls[span.SpanContext().SpanID()] = name
+					}
 				}
 			}
 		}
+		return calls
 	}
+	calls := gatewayCalls()
 	if len(calls) == 0 {
 		t.Fatal("the gateway recorded no call to another node in the trace of the request")
 	}
@@ -240,6 +257,12 @@ func TestAPutThroughTheClusterIsOneTrace(t *testing.T) {
 		writes := spans["cactusfs.noderpc/WriteShard"]
 		if len(writes) != 2 {
 			t.Errorf("node %s served %d shard writes in the trace of the request, want 2", id, len(writes))
+		}
+		// The gateway's span of a call ends after the node's: wait, within the
+		// same deadline, until it has recorded the call of each write.
+		for !callsSeen(calls, writes) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			calls = gatewayCalls()
 		}
 		served := map[oteltrace.SpanID]bool{}
 		for _, span := range writes {

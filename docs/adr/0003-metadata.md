@@ -88,7 +88,7 @@ address equal to the node ID.
   reads N, and N+1 does not write version N+1 entries until every node runs N+1.
 - Raft logs through a small `slog` bridge, so its messages share the JSON log stream.
 
-## Amended by ADR-0058 (proposed 2026-12-24)
+## Amended by ADR-0058 (proposed 2026-12-24, accepted as built 2026-12-26)
 
 Backups (PLAN Goal BQ, entry schema 19). Data held for a backup is referenced: while a
 backup's data hold is open - from the apply of its `backup.start`, whose index is the
