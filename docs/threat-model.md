@@ -641,15 +641,20 @@ against the code at PLAN BQ.30. Each row names the category it answers.
 
 ### Request throttling and queues (ADR-0059)
 
-Proposed in PLAN BR.0 (2026-12-24); only the domain model is written (PLAN BR.2, BR.3),
-nothing is enforced. Entry schema 20, after ADR-0058's 19. Each row names the category it
+Proposed in PLAN BR.0 (2026-12-24); built in this tree (PLAN BR.1 to BR.13), not yet
+released. Entry schema 20, after ADR-0058's 19: one-way from the first schema-20 entry
+written once the cluster is at level 20 (a throttle document, or any upload, completed
+multipart upload or sub-bucket made). Each row names the category it
 answers.
 
 | Threat | Control | Status |
 |---|---|---|
 | *Denial of service.* One tenant starves the others of a gateway | Limits per user, access key, address, bucket and sub-bucket; every applicable limit must admit; mode `divided` makes a configured rate a cluster-wide maximum; queues are FIFO per limiter key, so a tenant waits only behind the keys it shares | **planned** (ADR-0059 items 1 to 14; open questions 167, 169) |
-| *Denial of service.* A tenant uses up a shared bucket's or sub-bucket's limit for every other tenant writing to it | An administrator may give the bucket a higher limit or none (rate 0); user, key and address limits apply first in effect, as every limit must admit and a refusal charges no limiter | **planned**; **residual**: a bucket limit is shared by design (question 173) |
-| *Denial of service.* A flood of distinct keys (addresses, access key IDs) exhausts a node's memory of limiters | Idle limiters evicted every 30 s; at most 200 000 per node, then a stricter overflow limiter per scope; IPv6 limited per /64 | **planned** (ADR-0059 item 38) |
+| *Denial of service.* A tenant uses up a shared bucket's or sub-bucket's limit for every other tenant writing to it | An administrator may give the bucket a higher limit or none (rate 0); user, key and address limits apply first in effect, as every limit must admit and a refusal charges no limiter | **planned**; **residual**: a bucket limit is shared by design among the authenticated clients that use the bucket (question 173) |
+| *Denial of service.* Unauthenticated clients use up a private bucket's or sub-bucket's limit, or fill its queues, with unsigned requests the authorizer will deny | An anonymous request is limited by `*anonymous` and its address only; bucket, key and prefix limits are charged only for authenticated requests (`app.ThrottleRequestFacts`) | **mitigated** (`TestThrottleRequestFacts`, the anonymous rows of the S3 throttle test; review of BR.10) |
+| *Denial of service.* A flood of distinct keys (addresses, access key IDs) exhausts a node's memory of limiters | Idle limiters evicted every 30 s; at most 200 000 per node, a fifth per scope, so that addresses never crowd out users and keys; entries always bind - a user, key, bucket or sub-bucket entry keeps its own limiter outside the share, an address entry's network shares the entry's overflow at the entry's limit past the share; past its share a scope's default-limited keys share an overflow limiter held to the default, so a ban entry never becomes everyone's limit; past the share of addresses the address default binds only anonymous requests - an authenticated newcomer is held by its user and key limits, `Peek` lets such an address through - and a failed authentication makes no limiter and charges nothing; IPv6 limited per /64 | **mitigated** (`TestFailedAuthenticationsNeverCrowdOutUsersAndKeys`, `TestAnAnonymousFloodNeverLocksOutNewcomers`, `TestEntriesHoldPastEveryShare`, `TestAnOwnAddressLimiterHoldsPastTheShare`, `TestTheOverflowLimiterHasOneLimit`; ADR-0059 item 38); **residual**: with an address default and no user or key default, authenticated newcomers are unlimited while a flood fills the address share (README recommends user and key defaults) |
+| *Denial of service.* An authenticated principal names made-up buckets before authorization to fill the share of bucket limiters, pushing real buckets onto the bucket overflow | The bucket overflow is held to the bucket default; a bucket an entry limits keeps its own limiter outside the share; limiters are idle-evicted every 30 s | **residual** (ADR-0059 "Consequences"): a limiter only for buckets that exist would need a metadata read per request |
+| *Denial of service.* Past the share of addresses, failed signatures from fresh addresses are not limited per address | A failed authentication past the share charges nothing, so that floods never hold back newcomers; it costs CPU only, generated secrets cannot be brute-forced, and it is no worse than rotating /64s below the share | **accepted** (ADR-0059 "Consequences") |
 | *Denial of service.* Queued requests exhaust a node's memory or connections | Queues off by default; a holder's queue at most `queue_depth` (1 to 10 000) and the node's at most `node_capacity` (10 to 50 000); a wait beyond the smallest max wait (at most 60 s) refused at once, never timed out later; a disconnect cancels; SIGTERM answers the queue 503 `Retry-After: 1` | **planned** (`FuzzAdmit`, `TestAdmissionProperties`; open question 179) |
 | *Denial of service.* Unauthenticated requests spend CPU on signatures | S3: a non-consuming check of the address limiter before the signature is computed; a failed authentication charges one address token | **planned** (ADR-0059 item 21); **residual**: behind SNAT or a proxy not trusted, clients share an address limiter (question 174) |
 | *Denial of service.* An administrator locks everybody out with a bad setting | The session endpoints and the throttle endpoints are exempt (`throttle.Exempt`), so a setting can always be read and undone; break glass `--throttle-enforce=false` per node, logged and shown | **planned** (ADR-0059 items 23, 26) |
@@ -1551,8 +1556,10 @@ none of them is answered by the owner, and each stays open:
 172. **Audit each refusal** (ADR-0059 item 33). Default: no - a flood would flood the
      trail; refusals are counted in the status and metrics.
 173. **Charge bucket limits only after authorization** (ADR-0059 item 22). Default: no -
-     admission runs before the request is routed, so a request the authorizer later
-     denies still spends its bucket's limit.
+     admission runs before the request is routed, so an authenticated request the
+     authorizer later denies still spends its bucket's limit. Unauthenticated clients
+     never do: an anonymous request is limited by `*anonymous` and its address only
+     (review of BR.10).
 174. **Trusted proxies on the S3 listener** (ADR-0059 items 1, 21). Default: no - the S3
      address is the TCP peer; a separate decision.
 175. **Address entries per address or shared per prefix** (ADR-0059 item 1). Default: per

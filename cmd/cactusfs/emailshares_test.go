@@ -28,7 +28,7 @@ func TestANodeWiresEmailShares(t *testing.T) {
 	if n.emailShares == nil || n.receive == nil || n.sharingSettings == nil || n.shareSweeper == nil {
 		t.Fatal("a use case of sharing by email is not wired")
 	}
-	if level, err := n.meta.MetadataLevel(); err != nil || level != ports.Level19 {
+	if level, err := n.meta.MetadataLevel(); err != nil || level != ports.Level20 {
 		t.Fatalf("a standalone node is at level %d, %v", level, err)
 	}
 	if got, err := n.sharingSettings.Get(ctx, root); err != nil || got != share.Schema16Settings() {

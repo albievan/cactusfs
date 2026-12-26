@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
+	"github.com/albievan/cactusfs/internal/domain/throttle"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -109,6 +111,23 @@ type Identities interface {
 	Authenticated(p iam.Principal)
 }
 
+// Throttle admits requests by the deployment's throttling settings
+// (ADR-0059). *app.Throttler implements it.
+type Throttle interface {
+	// Admit lets a request with the facts it is limited by through, after
+	// a wait in the queues when the settings allow one, or refuses it with
+	// a *throttle.RefusedError.
+	// onWait, when not nil, is told how long the request is to wait
+	// before it waits.
+	Admit(ctx context.Context, f throttle.Facts, onWait func(wait time.Duration)) (time.Duration, error)
+	// Peek refuses, without taking anything, a request its address's
+	// limit alone would refuse: asked before a signature is computed.
+	Peek(addr netip.Addr) error
+	// ChargeFailedAuth takes one request from the limit of the address
+	// of a request whose credentials were not accepted.
+	ChargeFailedAuth(addr netip.Addr)
+}
+
 // Observation describes one finished request, for metrics and traces.
 type Observation struct {
 	// Operation is the S3 operation name, such as "PutObject", or
@@ -146,6 +165,9 @@ type Config struct {
 	Domain string
 	// Observe, when not nil, is called after every request.
 	Observe func(ctx context.Context, o Observation)
+	// Throttle, when not nil, admits every request after it is
+	// authenticated and before it is routed or its body read (ADR-0059).
+	Throttle Throttle
 }
 
 // Handler serves the S3 API.
@@ -297,6 +319,14 @@ func newRequestID() string {
 // with rules for an origin can be told from one without.
 func (h *Handler) serve(ctx context.Context, req *request) error {
 	h.address(req)
+	from := sessionOf(req).SourceIP
+	if h.cfg.Throttle != nil {
+		// An address its own limit refuses is refused before a signature
+		// is computed (ADR-0059 item 21).
+		if err := h.cfg.Throttle.Peek(from); err != nil {
+			return err
+		}
+	}
 	if req.Method == http.MethodOptions {
 		return h.preflight(ctx, req)
 	}
@@ -314,6 +344,9 @@ func (h *Handler) serve(ctx context.Context, req *request) error {
 			// counts repeats from one address instead of writing each.
 			// A store that could not answer refused nobody.
 			h.cfg.Identities.AuthenticationFailed(ctx, claimed, sessionOf(req), code.code)
+			if h.cfg.Throttle != nil {
+				h.cfg.Throttle.ChargeFailedAuth(from)
+			}
 		}
 		h.cfg.Logger.WarnContext(ctx, "authentication failed",
 			slog.String("request_id", req.id),
@@ -322,7 +355,30 @@ func (h *Handler) serve(ctx context.Context, req *request) error {
 		)
 		return err
 	}
+	if err := h.admit(ctx, req, from); err != nil {
+		return err
+	}
 	return h.route(ctx, req)
+}
+
+// admit lets an authenticated request through the throttle, before it is
+// routed: a request that waits has not read its body, and a client that
+// asked "100-continue" is not told to go on until its wait is over. Its
+// signature was judged before the wait, so a wait never makes a valid
+// request expire (ADR-0059 items 18 and 19).
+func (h *Handler) admit(ctx context.Context, req *request, from netip.Addr) error {
+	if h.cfg.Throttle == nil {
+		return nil
+	}
+	prefix := ""
+	if req.key == "" && req.bucket != "" {
+		prefix = req.URL.Query().Get("prefix")
+	}
+	facts := app.ThrottleRequestFacts(req.principal, from, req.bucket, req.key, prefix)
+	if _, err := h.cfg.Throttle.Admit(ctx, facts, nil); err != nil {
+		return fmt.Errorf("s3api: %w", err)
+	}
+	return nil
 }
 
 func remoteHost(addr string) string {
@@ -874,7 +930,13 @@ func (h *Handler) writeError(ctx context.Context, req *request, err error) {
 	if req.replica && errors.Is(err, domain.ErrObjectLocked) {
 		api = errReplicaObjectLocked()
 	}
-	if api.nodeFault() {
+	var throttled *throttle.RefusedError
+	if errors.As(err, &throttled) {
+		// How long until the limits would let the request through, in
+		// whole seconds: what the SDKs wait before they try again.
+		req.w.Header().Set("Retry-After", strconv.FormatInt(throttled.RetryAfterSeconds(), 10))
+	}
+	if api.nodeFault() && throttled == nil && !errors.Is(err, domain.ErrThrottled) {
 		h.cfg.Logger.ErrorContext(ctx, "s3 request failed",
 			slog.String("request_id", req.id), slog.String("operation", req.operation), slog.Any("error", err))
 	}

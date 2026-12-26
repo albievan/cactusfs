@@ -90,8 +90,8 @@ func TestTheEntriesOfSchema8ArePinned(t *testing.T) {
 	if got := versionOf(entry{Type: cmdPutSubBucket, PutSubBucket: &subBucketCmd{Bucket: "b"}}); got != entrySchema3 {
 		t.Errorf("a put of a sub-bucket without a condition is of schema %d", got)
 	}
-	if MetadataVersion != entrySchema19 {
-		t.Errorf("MetadataVersion = %d: this release announces schema 19 (ADR-0058)", MetadataVersion)
+	if MetadataVersion != entrySchema20 {
+		t.Errorf("MetadataVersion = %d: this release announces schema 20 (ADR-0059)", MetadataVersion)
 	}
 }
 

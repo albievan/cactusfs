@@ -73,6 +73,10 @@ type serveOptions struct {
 	ready <-chan struct{}
 	// build is which build this is; the listeners say it when they open.
 	build buildinfo.Info
+	// stopping, when not nil, is called as soon as the node is told to
+	// stop, before the drain: the requests waiting in the throttle's queues
+	// are answered at once (ADR-0059 item 16).
+	stopping func()
 }
 
 // runServer runs a node until ctx is cancelled, then shuts it down
@@ -162,6 +166,9 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 	openCtx, stopOpening := context.WithCancel(ctx)
 	defer stopOpening()
 	served := make(chan error, 1)
+	// The throttle of the node, once it is open: what stops it when the
+	// node is told to stop.
+	var throttler atomic.Pointer[app.Throttler]
 	go func() {
 		defer stopOpening()
 		served <- serve(serveCtx, endpoints, serveOptions{
@@ -170,6 +177,11 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 			drainDelay:      cfg.DrainDelay,
 			shutdownTimeout: cfg.ShutdownTimeout,
 			ready:           ready,
+			stopping: func() {
+				if t := throttler.Load(); t != nil {
+					t.Close()
+				}
+			},
 		}, gate, logger)
 	}()
 
@@ -195,6 +207,7 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 	// An upgrade in Kubernetes waits for this node to be ready, as /readyz
 	// says it.
 	n.readiness.Store(readiness)
+	throttler.Store(n.throttler)
 	n.startBackground(ctx, cfg)
 
 	admin := http.NewServeMux()
@@ -212,7 +225,7 @@ func runServer(ctx context.Context, cfg serverConfig, logOutput, notice io.Write
 	}
 	s3Handler.set(tel.TraceS3(s3api.NewHandler(s3api.Config{
 		Buckets: n.buckets, Objects: n.objects, Identities: n.identities, Notifications: n.notifications, Replication: n.replication,
-		Clock: n.clock, Logger: logger, Region: cfg.Region, Domain: cfg.S3Domain,
+		Throttle: n.throttle, Clock: n.clock, Logger: logger, Region: cfg.Region, Domain: cfg.S3Domain,
 		Observe: tel.ObserveS3,
 	})))
 	adminHandler.set(admin)
@@ -451,6 +464,9 @@ func serve(ctx context.Context, endpoints []endpoint, opts serveOptions, gate *h
 	}
 
 	gate.Close()
+	if opts.stopping != nil {
+		opts.stopping()
+	}
 	logger.InfoContext(ctx, "shutting down",
 		slog.String("drain_delay", opts.drainDelay.String()),
 		slog.String("timeout", opts.shutdownTimeout.String()),
@@ -541,6 +557,7 @@ func (n *node) adminConfig(cfg serverConfig, tel *telemetry.Telemetry, logger *s
 		EmailShares: n.emailShares, Receive: n.receive, SharingSettings: n.sharingSettings,
 		BackupDestinations: n.backupDests, BackupPlans: n.backupPlans, Backups: n.backupScheduler, BackupPruner: n.backupPruner,
 		BackupVerifier: n.backupVerifier, BackupBrowser: n.backupBrowser, Restores: n.restores,
+		ThrottleSettings: n.throttleSettings, Throttle: n.throttle, IOTimeout: adminIOTimeout,
 		Idempotency: n.idempotency, Identities: n.identities,
 		Clock: n.clock, Logger: logger,
 		SpecYAML: openapi.AdminYAML(), SpecJSON: openapi.AdminJSON(), Observe: tel.ObserveAdmin,

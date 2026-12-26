@@ -103,6 +103,9 @@ endif
 # The upgrade to entry schema 19 (PLAN BQ.5-BQ.8, ADR-0058) is from 0.22.0,
 # build 526, the last release whose MetadataVersion is 18:
 #   make test-rolling ROLLING_FROM_COMMIT=c4eaaf45 ROLLING_TEST=TestRollingUpgradeFromSchema18ToSchema19
+# The upgrade to entry schema 20 (PLAN BR.6, ADR-0059) is from 0.23.0, the
+# last release whose MetadataVersion is 19:
+#   make test-rolling ROLLING_FROM_COMMIT=aa6fbfc2 ROLLING_TEST=TestRollingUpgradeFromSchema19ToSchema20
 ROLLING_FROM_COMMIT ?= 84334a7
 ROLLING_TEST        ?= TestRollingUpgradeFromSchema4ToSchema5
 

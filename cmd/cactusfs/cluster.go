@@ -186,6 +186,8 @@ func (n *node) openCluster(ctx context.Context, cfg serverConfig, logger *slog.L
 		Tester: nodeTester{node: n},
 		// This node's activities, for the node that lists or stops them.
 		Activities: nodeActivities{node: n},
+		// How request throttling stands on this node (ADR-0059).
+		Throttle: nodeThrottle{node: n},
 		// The backup destinations this node reaches - the directories it
 		// declares - for a node that does not (ADR-0058).
 		Backups: n.telemetry.InstrumentBackupReach(nodeBackups{node: n}),

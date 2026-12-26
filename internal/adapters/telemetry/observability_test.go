@@ -21,6 +21,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/object"
+	"github.com/albievan/cactusfs/internal/domain/throttle"
 	"github.com/albievan/cactusfs/internal/ports"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
 )
@@ -86,6 +87,12 @@ func observedTelemetry(t *testing.T) *telemetry.Telemetry {
 	tel.ObserveQuotaRefusal()
 	tel.ObserveUsageDrift()
 	tel.ObserveBackground(app.NewGovernor(8))
+	// The throttle (ADR-0059): one admission and its gauges.
+	throttler := app.NewThrottler(app.ThrottlerConfig{Settings: &porttest.MemThrottleSettings{}, Timers: porttest.NewTimers(time.Now()), Enforce: true})
+	t.Cleanup(throttler.Close)
+	if _, err := tel.InstrumentThrottle(throttler).Admit(ctx, throttle.Facts{User: "a"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	tel.ObserveEvent(ctx, ports.Event{Type: "cactusfs.bucket.created.v1"})
 	kms, err := porttest.NewKMS("test:1")
 	if err != nil {

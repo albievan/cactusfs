@@ -99,6 +99,8 @@ tags:
   - name: activities
     description: Background work - bulk deletions - that goes on after the request that started it, and its kill switch.
   - name: cluster
+  - name: throttling
+    description: Request throttling and request queues - settings, explanation and status (ADR-0059).
   - name: updates
     description: Which releases there are, which of them may be installed, and installing one.
   - name: sharing
@@ -268,6 +270,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Bucket'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -296,6 +300,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Bucket'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}:
@@ -313,6 +319,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Bucket'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -327,6 +335,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/links:
@@ -363,6 +373,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketLinks'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/usage:
@@ -391,6 +403,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketUsage'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/usage/recount:
@@ -418,6 +432,8 @@ paths:
       responses:
         '202':
           description: The count was asked for.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/quota:
@@ -438,6 +454,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketQuota'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -487,6 +505,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -501,6 +521,8 @@ paths:
       responses:
         '204':
           description: Removed, or there was none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/policy:
@@ -521,6 +543,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketPolicy'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -561,6 +585,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -578,6 +604,8 @@ paths:
       responses:
         '204':
           description: Removed, or there was none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/policy/validation:
@@ -625,6 +653,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/subbuckets:
@@ -663,6 +693,8 @@ paths:
                 maxItems: 10
                 items:
                   $ref: '#/components/schemas/SubBucketSummary'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/subbucket-pages:
@@ -746,6 +778,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/subbuckets/{name}:
@@ -772,6 +806,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -876,6 +912,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -912,6 +950,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/subbuckets/{name}/policy/validation:
@@ -961,6 +1001,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/tags:
@@ -981,6 +1023,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketTags'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1020,6 +1064,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -1036,6 +1082,8 @@ paths:
       responses:
         '204':
           description: Removed, or there were none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/tag-rules:
@@ -1061,6 +1109,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TagRules'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1139,6 +1189,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -1157,6 +1209,8 @@ paths:
       responses:
         '204':
           description: Removed, or there were none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/lifecycle:
@@ -1180,6 +1234,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketLifecycle'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1225,6 +1281,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -1242,6 +1300,8 @@ paths:
       responses:
         '204':
           description: Removed, or there were none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/transformations:
@@ -1273,6 +1333,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1367,6 +1429,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -1385,6 +1449,8 @@ paths:
       responses:
         '204':
           description: Removed, or there were none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/transformations/test:
@@ -1425,6 +1491,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/transformation-rules:
@@ -1447,6 +1515,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TransformationRules'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1516,6 +1586,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -1533,6 +1605,8 @@ paths:
       responses:
         '204':
           description: Removed, or there were none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/transformation-rules/test:
@@ -1576,6 +1650,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/transformations/status:
@@ -1600,6 +1676,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TransformStatus'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/transformations/runs:
@@ -1649,6 +1727,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/notifications:
@@ -1670,6 +1750,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketNotifications'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1705,6 +1787,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketNotifications'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -1721,6 +1805,8 @@ paths:
       responses:
         '204':
           description: Removed, or there were none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/replication:
@@ -1741,6 +1827,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketReplication'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1776,6 +1864,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketReplication'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -1794,6 +1884,8 @@ paths:
       responses:
         '204':
           description: Removed, or there was none.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/replication/status:
@@ -1815,6 +1907,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketReplicationStatus'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/replication/resync:
@@ -1844,6 +1938,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReplicationResync'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/replica:
@@ -1861,6 +1957,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketReplicaMode'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -1897,6 +1995,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BucketReplicaMode'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/objects:
@@ -1956,6 +2056,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ObjectList'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/counts:
@@ -2039,6 +2141,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/deletions:
@@ -2081,6 +2185,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Activity'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/subbucket-removals:
@@ -2130,6 +2236,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/object:
@@ -2163,6 +2271,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -2326,6 +2436,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -2341,6 +2453,8 @@ paths:
       responses:
         '204':
           description: Deleted, or was not there.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/object/metadata:
@@ -2359,6 +2473,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ObjectMetadata'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/object/access:
@@ -2390,6 +2506,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ObjectAccess'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/object/tags:
@@ -2425,6 +2543,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -2488,6 +2608,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -2526,6 +2648,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /buckets/{bucket}/object/preview:
@@ -2691,6 +2815,8 @@ paths:
             The caller has 2 previews running already, or the node 16, or the node is converting another TIFF
             (`code` is `TooManyRequests`). Nothing was read - of a TIFF stored untyped, only its first bytes,
             which said it is one; the same request can be sent again.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -2828,6 +2954,8 @@ paths:
           description: |
             The caller has a search running already, or the node is running as many as it runs at a time
             (`code` is `TooManyRequests`). Nothing was searched; the same request can be sent again.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -2860,6 +2988,8 @@ paths:
                 maxItems: 200
                 items:
                   $ref: '#/components/schemas/TagDefinition'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -2908,6 +3038,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /tag-definitions/{key}:
@@ -2931,6 +3063,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -2967,6 +3101,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -2997,6 +3133,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /users:
@@ -3014,6 +3152,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/User'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -3054,6 +3194,8 @@ paths:
             the body, of which a node computes few at a time and one at a time for a caller; none could be
             computed at once (`code` is `TooManyRequests`). Nothing was reserved or changed; the same request,
             with the same key, can be sent again.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -3081,6 +3223,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -3133,6 +3277,8 @@ paths:
             the body, of which a node computes few at a time and one at a time for a caller; none could be
             computed at once (`code` is `TooManyRequests`). Nothing was reserved or changed; the same request,
             with the same key, can be sent again.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -3157,6 +3303,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /users/{name}/revoke:
@@ -3188,6 +3336,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserRevocation'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /users/{name}/keys:
@@ -3207,6 +3357,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/APIKey'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -3238,6 +3390,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/APIKeyCreated'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /keys:
@@ -3267,6 +3421,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /keys/{access_key_id}:
@@ -3288,6 +3444,8 @@ paths:
       responses:
         '204':
           description: Revoked. It stops working at once.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /groups:
@@ -3305,6 +3463,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Group'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -3330,6 +3490,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Group'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /groups/{name}:
@@ -3347,6 +3509,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Group'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -3372,6 +3536,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Group'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -3386,6 +3552,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /roles:
@@ -3403,6 +3571,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Role'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -3428,6 +3598,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Role'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /roles/{name}:
@@ -3445,6 +3617,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Role'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -3469,6 +3643,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Role'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -3483,6 +3659,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /policies:
@@ -3500,6 +3678,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Policy'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -3528,6 +3708,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Policy'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /policies/{name}:
@@ -3545,6 +3727,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Policy'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -3573,6 +3757,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Policy'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -3587,6 +3773,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /policy-catalogue:
@@ -3611,6 +3799,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicyCatalogue'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /policy-validation:
@@ -3661,6 +3851,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /access/explain:
@@ -3802,6 +3994,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /cluster:
@@ -3817,6 +4011,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClusterStatus'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /cluster/maintenance:
@@ -3834,6 +4030,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MaintenanceStatus'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /mail/settings:
@@ -3852,6 +4050,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MailSettings'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -3882,6 +4082,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MailSettings'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -3896,6 +4098,8 @@ paths:
       responses:
         '204':
           description: Removed.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /mail/settings/test:
@@ -3919,6 +4123,8 @@ paths:
       responses:
         '204':
           description: The relay took the message.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /password-reset:
@@ -4008,6 +4214,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EmailSharingAvailability'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /email-shares/codes:
@@ -4075,7 +4283,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '429':
-          description: Too many codes; `Retry-After` says when to ask again.
+          description: |
+            Too many codes; `Retry-After` says when to ask again.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           content:
             application/problem+json:
               schema:
@@ -4153,6 +4364,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -4212,7 +4425,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '429':
-          description: Too many attempts, or too many shares today; `Retry-After` says when to try again.
+          description: |
+            Too many attempts, or too many shares today; `Retry-After` says when to try again.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           content:
             application/problem+json:
               schema:
@@ -4249,6 +4465,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /email-shares/{id}/revoke:
@@ -4285,6 +4503,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /email-shares/receive:
@@ -4478,6 +4698,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /settings/sub-buckets:
@@ -4510,6 +4732,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -4560,6 +4784,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /settings/uploads:
@@ -4592,6 +4818,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -4642,6 +4870,219 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Problem'
+  /settings/throttling:
+    get:
+      operationId: getThrottleSettings
+      tags: [throttling]
+      summary: The request throttling settings
+      description: |
+        The deployment's throttle document (ADR-0059): whether anything is enforced, how the gateways share a
+        rate (`divided` or `per_node`), the defaults of the user, access-key, address and bucket scopes, the
+        queue settings and the scoped entries. Each entry says whether what it names exists now (`exists`): a
+        user, key, bucket or sub-bucket removed since the entry was saved keeps its entry. A deployment that
+        saved none answers the defaults: disabled, `divided`, every default unlimited, queues off, revision 0.
+        Never throttled, so an administrator can always read and undo a setting. Needs
+        `admin:GetThrottleSettings` (`cluster-admin`, `auditor`); a refusal is written to the audit trail. Needs
+        metadata level 20: while a member of an older release remains, this is answered 503.
+      x-cactusfs-action: admin:GetThrottleSettings
+      responses:
+        '200':
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThrottleSettings'
+        '403':
+          description: The caller is not allowed `admin:GetThrottleSettings`. The refusal is written to the audit trail.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: A member of the cluster is of a release below metadata level 20, or the metadata cannot be read now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: putThrottleSettings
+      tags: [throttling]
+      summary: Replace the request throttling settings
+      description: |
+        Replaces the throttle document, for the whole deployment (ADR-0059). It is replicated: every gateway
+        enforces it within about a second, for requests that arrive after it; requests already waiting keep the
+        start they were given. `revision` names the revision the change was based on: when the document moved
+        since, nothing is changed and the answer is 409 - read it again and repeat. Rates are thousandths of a
+        request a second (`rate_milli`, 1000 is one request a second, 0 is unlimited); a request must pass every
+        limit that applies to it - its user's, its access key's (each user and each key its own limiter), its
+        address's, its bucket's and its sub-buckets' - and the most restrictive decides. An entry replaces its
+        scope's default for its key; an entry of rate 0 exempts the key. An entry's user, access key, bucket or
+        sub-bucket must exist when it is saved (an address, `*root` and `*anonymous` need not). Never
+        throttled. Needs `admin:PutThrottleSettings` (`cluster-admin`); the change, with a bounded account of
+        what changed, and a refusal are written to the audit trail. Needs metadata level 20: while a member of
+        an older release remains, it is refused with 503 and nothing is enforced.
+      x-cactusfs-action: admin:PutThrottleSettings
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ThrottleSettings'
+      responses:
+        '200':
+          description: The settings now, at their new revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThrottleSettings'
+        '400':
+          description: |
+            Settings that cannot be kept (`code` is `InvalidArgument`): a bound broken, a key that is not valid
+            for its scope, a key named twice, more than 1000 entries or 512 KiB, or an entry naming a user, access
+            key, bucket or sub-bucket that does not exist. An entry is named by its index, never by its key.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller is not allowed `admin:PutThrottleSettings`. The refusal is written to the audit trail.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The settings changed since the revision the request names (`code` is `Conflict`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: A member of the cluster is of a release below metadata level 20, or the change could not be committed now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /throttling/explain:
+    get:
+      operationId: explainThrottle
+      tags: [throttling]
+      summary: Which limits apply to a request
+      description: |
+        Says which limits a request with the facts given would meet on this node, as the settings stand now -
+        whether or not they are enabled - each with the limiter key it is counted by, the entry that set it
+        (absent for the scope's default) and the limit one gateway enforces (in mode `divided`, the configured
+        rate divided by the gateways). Nothing is counted: no limiter changes. A limit of rate 0 is no limit and
+        is not listed. Never throttled. Needs `admin:GetThrottleSettings` (`cluster-admin`, `auditor`); a refusal
+        is written to the audit trail.
+      x-cactusfs-action: admin:GetThrottleSettings
+      parameters:
+        - name: user
+          in: query
+          description: The user's name, `*root` or `*anonymous`.
+          schema:
+            type: string
+            maxLength: 128
+        - name: access_key
+          in: query
+          description: The access key ID the request is signed with.
+          schema:
+            type: string
+            maxLength: 128
+        - name: address
+          in: query
+          description: The client's address, IPv4 or IPv6.
+          schema:
+            type: string
+            maxLength: 64
+        - name: bucket
+          in: query
+          schema:
+            type: string
+            maxLength: 63
+        - name: key
+          in: query
+          description: The object key the request names.
+          schema:
+            type: string
+            maxLength: 1024
+        - name: prefix
+          in: query
+          description: The prefix of a listing; read only without `key`.
+          schema:
+            type: string
+            maxLength: 1024
+      responses:
+        '200':
+          description: The limits that apply.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThrottleExplanation'
+        '400':
+          description: An address that is not one (`code` is `InvalidArgument`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The caller is not allowed `admin:GetThrottleSettings`. The refusal is written to the audit trail.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: A member of the cluster is of a release below metadata level 20, or the metadata cannot be read now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /throttling/status:
+    get:
+      operationId: getThrottleStatus
+      tags: [throttling]
+      summary: How request throttling stands on every node
+      description: |
+        Asks every node how throttling stands on it (ADR-0059): whether it enforces (`--throttle-enforce=false`
+        stops it on one node), the gateways a rate is divided by, the requests waiting and the node's capacity,
+        those waiting per scope, counters since the node started, the wait over the last five minutes and the
+        limiters it holds. A node that does not answer within a few seconds is named in `unanswered`. With
+        `top=true` each node adds its ten busiest keys of each scope - users, access keys, addresses, buckets
+        and sub-buckets, which may be personal data. Never throttled. Needs `admin:GetThrottleStatus`
+        (`cluster-admin`, `auditor`); a refusal is written to the audit trail.
+      x-cactusfs-action: admin:GetThrottleStatus
+      parameters:
+        - name: top
+          in: query
+          description: Add each node's ten busiest keys of each scope.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: The status of the nodes that answered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThrottleStatus'
+        '403':
+          description: The caller is not allowed `admin:GetThrottleStatus`. The refusal is written to the audit trail.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
   /settings/sharing:
@@ -4674,6 +5115,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -4719,6 +5162,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /updates:
@@ -4756,6 +5201,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpdatesView'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /updates/check:
@@ -4810,6 +5257,8 @@ paths:
           description: |
             The node asked less than a minute ago (`code` is `TooManyRequests`). Nothing was asked; `GET /updates`
             answers what that check found.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -4931,6 +5380,8 @@ paths:
           description: |
             Too many attempts from the caller's address (`code` is `TooManyAttempts`). The password was not
             judged; nothing was started.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -4972,6 +5423,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpgradeProgress'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /targets:
@@ -4993,6 +5446,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Target'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /targets/{name}:
@@ -5010,6 +5465,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Target'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -5072,6 +5529,8 @@ paths:
             the body, of which a node computes few at a time and one at a time for a caller; none could be
             computed at once (`code` is `TooManyRequests`). Nothing was reserved or changed; the same request,
             with the same key, can be sent again.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -5099,6 +5558,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /targets/{name}/status:
@@ -5121,6 +5582,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TargetStatus'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /targets/{name}/test:
@@ -5167,6 +5630,8 @@ paths:
           description: |
             Too many tests: of this target, of the deployment, or of the caller (`code` is `TooManyRequests`).
             Nothing was sent.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds a test may be asked again.
@@ -5207,6 +5672,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ActivityList'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /activities/{id}:
@@ -5225,6 +5692,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Activity'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /activities/{id}/cancel:
@@ -5251,6 +5720,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Activity'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /audit:
@@ -5323,6 +5794,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditPage'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /openapi.json:
@@ -5374,6 +5847,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/BackupDestination'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backup/destinations/{name}:
@@ -5391,6 +5866,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupDestination'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -5439,6 +5916,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupDestinationPutResult'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -5457,6 +5936,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backup/destinations/{name}/test:
@@ -5483,6 +5964,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupDestinationTestResult'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backup/destinations/{name}/connect:
@@ -5514,6 +5997,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupDestination'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backup/destinations/{name}/import:
@@ -5553,6 +6038,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupImportResult'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backup/plans:
@@ -5571,6 +6058,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/BackupPlan'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backup/plans/{name}:
@@ -5588,6 +6077,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupPlan'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     put:
@@ -5619,6 +6110,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupPlan'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -5634,6 +6127,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backup/plans/{name}/run:
@@ -5659,6 +6154,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupRun'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backups:
@@ -5693,6 +6190,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/BackupRun'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backups/{id}:
@@ -5710,6 +6209,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupRun'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     delete:
@@ -5735,6 +6236,8 @@ paths:
       responses:
         '204':
           description: Deleted.
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backups/{id}/cancel:
@@ -5757,6 +6260,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupRun'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /backups/{id}/verify:
@@ -5791,6 +6296,8 @@ paths:
           description: |
             The node verifies four backups in the background already (`code` is `TooManyRequests`). Nothing was
             started; the same request can be sent again once one is done.
+            Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+            the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
           headers:
             Retry-After:
               description: After how many seconds to send the request again.
@@ -5851,6 +6358,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BackupContents'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /restores:
@@ -5869,6 +6378,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Restore'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
     post:
@@ -5915,6 +6426,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Restore'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /restores/{id}:
@@ -5932,6 +6445,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Restore'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
   /restores/{id}/cancel:
@@ -5954,6 +6469,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Restore'
+        '429':
+          $ref: '#/components/responses/Throttled'
         default:
           $ref: '#/components/responses/Problem'
 components:
@@ -6093,7 +6610,349 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    Throttled:
+      description: |
+        The request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it - its user's, its
+        access key's, its address's, its bucket's or a sub-bucket's - or the node's queue would not let it through
+        now. Nothing was done. `scope` names the kind of limit, never a rate or a key. Retry after `Retry-After`
+        seconds; repeat a change only with the same `Idempotency-Key`.
+      headers:
+        Retry-After:
+          description: Whole seconds until the limits would let the request through, at least 1.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
   schemas:
+    ThrottleQueueMode:
+      type: string
+      description: |
+        Whether requests a limit holds back may wait: `on`, `off`, or `inherit` - an entry takes its scope's
+        default, a default takes the global switch. While the global switch is off nothing waits.
+      enum: [inherit, 'on', 'off']
+      x-enum-varnames: [ThrottleQueueInherit, ThrottleQueueOn, ThrottleQueueOff]
+    ThrottleLimit:
+      type: object
+      description: A limit of one scope - its default, or one entry's.
+      required: [rate_milli]
+      properties:
+        rate_milli:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+          description: Thousandths of a request a second (1000 is one a second, 500 one every two seconds); 0 is unlimited.
+        burst:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          description: Requests that may come at once after a quiet spell; 0 or absent is max(1, ceil(rate)).
+        queue:
+          $ref: '#/components/schemas/ThrottleQueueMode'
+        max_wait_ms:
+          type: integer
+          minimum: 0
+          maximum: 60000
+          description: The longest a request this limit holds back may wait, 100 to 60000; 0 or absent inherits.
+        queue_depth:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: How many requests may wait for one key of this limit, 1 to 10000; 0 or absent inherits.
+    ThrottleDefaults:
+      type: object
+      description: The limits of each scope where no entry names the key. Sub-buckets have none.
+      required: [user, access_key, address, bucket]
+      properties:
+        user:
+          $ref: '#/components/schemas/ThrottleLimit'
+        access_key:
+          $ref: '#/components/schemas/ThrottleLimit'
+        address:
+          $ref: '#/components/schemas/ThrottleLimit'
+        bucket:
+          $ref: '#/components/schemas/ThrottleLimit'
+    ThrottleQueueSettings:
+      type: object
+      description: The global settings of request queues.
+      required: [enabled, max_wait_ms, depth, node_capacity]
+      properties:
+        enabled:
+          type: boolean
+          description: The global switch. Off, no request waits; the client handles 503 SlowDown and 429 itself.
+        max_wait_ms:
+          type: integer
+          minimum: 100
+          maximum: 60000
+          description: The longest a request waits where no limit says another. A longer wait is refused at once.
+        depth:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          description: How many requests may wait for one key where no limit says another.
+        node_capacity:
+          type: integer
+          minimum: 10
+          maximum: 50000
+          description: How many requests may wait on one node in all.
+    ThrottleMode:
+      type: string
+      description: |
+        How the gateways share a configured rate. `divided`: each gateway enforces the rate divided by the
+        gateways, so a rate is a cluster-wide maximum. `per_node`: each gateway enforces it as it is.
+      enum: [divided, per_node]
+      x-enum-varnames: [ThrottleModeDivided, ThrottleModePerNode]
+    ThrottleScope:
+      type: string
+      description: What a limit is counted by.
+      enum: [user, access_key, address, bucket, sub_bucket]
+      x-enum-varnames: [ThrottleScopeUser, ThrottleScopeAccessKey, ThrottleScopeAddress, ThrottleScopeBucket, ThrottleScopeSubBucket]
+    ThrottleEntry:
+      type: object
+      description: |
+        A limit of one key of a scope, which replaces the scope's default for that key. `key` is a user's name
+        (or `*root`, `*anonymous`), an access key ID, a CIDR prefix written from its first address (IPv6 at most
+        /64; each address under it is its own limiter), a bucket, or `bucket/path` of a sub-bucket.
+      required: [scope, key, rate_milli]
+      properties:
+        scope:
+          $ref: '#/components/schemas/ThrottleScope'
+        key:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        rate_milli:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+          description: Thousandths of a request a second; 0 exempts the key.
+        burst:
+          type: integer
+          minimum: 0
+          maximum: 100000
+        queue:
+          $ref: '#/components/schemas/ThrottleQueueMode'
+        max_wait_ms:
+          type: integer
+          minimum: 0
+          maximum: 60000
+        queue_depth:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        exists:
+          type: boolean
+          readOnly: true
+          description: In an answer, whether what the key names exists now; ignored in a request.
+    ThrottleSettings:
+      type: object
+      description: The deployment's throttle document (ADR-0059).
+      required: [revision, enabled, mode, defaults, queue, entries]
+      properties:
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The document's revision. A change names the revision it was based on.
+        enabled:
+          type: boolean
+          description: Whether anything is enforced.
+        mode:
+          $ref: '#/components/schemas/ThrottleMode'
+        defaults:
+          $ref: '#/components/schemas/ThrottleDefaults'
+        queue:
+          $ref: '#/components/schemas/ThrottleQueueSettings'
+        entries:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/ThrottleEntry'
+    ThrottleApplied:
+      type: object
+      description: One limit a request meets, as this node enforces it.
+      required: [scope, key, interval_us, burst, queue, max_wait_ms, queue_depth]
+      properties:
+        scope:
+          $ref: '#/components/schemas/ThrottleScope'
+        key:
+          type: string
+          description: The limiter key it is counted by - the address's /32 or /64 for an address.
+        entry:
+          type: string
+          description: The key of the entry that set it; absent for the scope's default.
+        exists:
+          type: boolean
+          description: For an entry, whether what it names exists now.
+        interval_us:
+          type: integer
+          format: int64
+          description: One request every so many microseconds, on this node.
+        burst:
+          type: integer
+        queue:
+          type: boolean
+          description: Whether a request it holds back may wait.
+        max_wait_ms:
+          type: integer
+        queue_depth:
+          type: integer
+    ThrottleExplanation:
+      type: object
+      required: [enabled, mode, gateways, revision, limits]
+      properties:
+        enabled:
+          type: boolean
+        mode:
+          $ref: '#/components/schemas/ThrottleMode'
+        gateways:
+          type: integer
+          description: The gateways a rate is divided by in mode `divided`.
+        revision:
+          type: integer
+          format: int64
+        limits:
+          type: array
+          maxItems: 64
+          items:
+            $ref: '#/components/schemas/ThrottleApplied'
+    ThrottleScopeCounts:
+      type: object
+      description: A count for each scope.
+      required: [user, access_key, address, bucket, sub_bucket]
+      properties:
+        user:
+          type: integer
+          format: int64
+        access_key:
+          type: integer
+          format: int64
+        address:
+          type: integer
+          format: int64
+        bucket:
+          type: integer
+          format: int64
+        sub_bucket:
+          type: integer
+          format: int64
+    ThrottleCounters:
+      type: object
+      description: Requests decided since the node started.
+      required: [admitted, admitted_after_wait, refused_queue_off, refused_wait, refused_full, cancelled]
+      properties:
+        admitted:
+          type: integer
+          format: int64
+          description: Admitted at once.
+        admitted_after_wait:
+          type: integer
+          format: int64
+          description: Admitted after waiting in a queue.
+        refused_queue_off:
+          type: integer
+          format: int64
+          description: Refused because a limit holding them back does not queue.
+        refused_wait:
+          type: integer
+          format: int64
+          description: Refused because the wait would pass the max wait.
+        refused_full:
+          type: integer
+          format: int64
+          description: Refused because a queue, or the node's, was full.
+        cancelled:
+          type: integer
+          format: int64
+          description: Left while waiting - the client went away, or the node stopped.
+    ThrottleTopKey:
+      type: object
+      required: [scope, key, requests, queued]
+      properties:
+        scope:
+          $ref: '#/components/schemas/ThrottleScope'
+        key:
+          type: string
+        requests:
+          type: integer
+          format: int64
+          description: Requests the limiter took since it was made.
+        queued:
+          type: integer
+          description: Requests waiting for it now.
+    ThrottleNodeStatus:
+      type: object
+      required: [node, enforcing, enabled, revision, gateways, queued, capacity, queued_by_scope, counters, wait_ms, limiters]
+      properties:
+        node:
+          type: string
+        enforcing:
+          type: boolean
+          description: False when the node was started with `--throttle-enforce=false`, or is below metadata level 20.
+        enabled:
+          type: boolean
+          description: Whether the settings the node holds are enabled.
+        revision:
+          type: integer
+          format: int64
+          description: The revision of the settings the node holds.
+        gateways:
+          type: integer
+        queued:
+          type: integer
+          description: Requests waiting on the node now.
+        capacity:
+          type: integer
+          description: How many may wait on the node in all.
+        queued_by_scope:
+          $ref: '#/components/schemas/ThrottleScopeCounts'
+        counters:
+          $ref: '#/components/schemas/ThrottleCounters'
+        wait_ms:
+          type: object
+          description: The waits of requests admitted after waiting, over the last five minutes, in milliseconds.
+          required: [p50, p95, max]
+          properties:
+            p50:
+              type: integer
+              format: int64
+            p95:
+              type: integer
+              format: int64
+            max:
+              type: integer
+              format: int64
+        limiters:
+          type: integer
+          description: The limiters the node holds.
+        overflow:
+          type: boolean
+          description: Whether the node holds as many limiters as it may, so that new keys share an overflow limiter.
+        top:
+          type: array
+          maxItems: 50
+          description: With `top=true`, the ten busiest keys of each scope.
+          items:
+            $ref: '#/components/schemas/ThrottleTopKey'
+    ThrottleStatus:
+      type: object
+      required: [nodes, unanswered]
+      properties:
+        nodes:
+          type: array
+          maxItems: 1024
+          items:
+            $ref: '#/components/schemas/ThrottleNodeStatus'
+        unanswered:
+          type: array
+          maxItems: 1024
+          description: The nodes that did not answer.
+          items:
+            type: string
     EmailSharingAvailability:
       type: object
       description: |
@@ -6421,6 +7280,13 @@ components:
             validation gives (ADR-0032).
           items:
             $ref: '#/components/schemas/PolicyFault'
+        scope:
+          type: string
+          description: |
+            Present only on a 429 `Throttled`: the kind of limit that held the request back longest - `user`,
+            `access_key`, `address`, `bucket`, `sub_bucket`, or `node` when the node's queue was full. Never a rate,
+            a key or another's name (ADR-0059).
+          x-extensible-enum: [user, access_key, address, bucket, sub_bucket, node]
     PreviewKind:
       type: string
       description: |

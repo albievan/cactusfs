@@ -89,7 +89,11 @@ type ServerConfig struct {
 	// (PLAN Goal AG). A nil one is a node that cannot be asked, and answers
 	// as a release without the calls.
 	Activities ActivitySource
-	Meta       Meta
+	// Throttle says how request throttling stands on this node (ADR-0059).
+	// A nil one is a node that cannot be asked, and answers as a release
+	// without the call.
+	Throttle ThrottleSource
+	Meta     Meta
 	// Drive returns one of this node's drives.
 	Drive  func(driveID string) (ports.ShardStore, bool)
 	Clock  ports.Clock

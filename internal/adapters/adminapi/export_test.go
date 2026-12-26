@@ -19,6 +19,12 @@ func RequiredItemFields() map[string]map[string][]string {
 	return requiredItemFields()
 }
 
+// RequiredObjectFields returns, for each operation, the fields each object
+// of its body must give, by the object's dotted path.
+func RequiredObjectFields() map[string]map[string][]string {
+	return requiredObjectFields()
+}
+
 // AskedFirst returns the operations whose first question to the authorizer
 // the request alone decides.
 func AskedFirst() map[string]bool {

@@ -599,8 +599,10 @@ shell: [`cactusfs backup`](#backups-from-the-command-line); through the API:
 `/api/v1/restores` (`cluster-admin`). Every change is audited.
 
 Backups need metadata level 19: every node of 0.23.0 or later. Until the last node is
-upgraded, every change of backups is refused with 503. The first destination stored
-makes the deployment schema 19, which 0.22.0 cannot read: **copy the metadata first**
+upgraded, every change of backups is refused with 503. Once it is, the first write -
+a destination stored, or any upload, completed multipart upload or sub-bucket made, by
+anybody, whether or not backups are ever used - makes the deployment schema 19, which
+0.22.0 cannot read: **copy the metadata first**
 ([A copy of the files](#a-copy-of-the-files)).
 
 **1. Define two destinations** - one for data, one for configuration (`purpose`), never
@@ -728,6 +730,20 @@ A copy of the files is a backup of the whole deployment, at one moment, or of no
   Transit key. Keep it apart from the copy.
 - **Online:** replication to another site (ADR-0026), or an S3-level copy with a read-only
   key (`aws s3 sync`), needs no node stopped.
+
+### Throttling
+
+Settings > Throttling (`PUT /api/v1/settings/throttling`, ADR-0059) limits how fast
+users, access keys, addresses, buckets and sub-buckets send requests. Set **user and
+access key defaults** whenever you set an address default. A node keeps at most 200 000
+limiters, a fifth per scope. When a flood from many addresses fills the share of
+addresses, the address default binds only anonymous requests: a signed request from an
+address that has no limiter of its own is held by its user's and key's limits alone, so
+that a flood never locks out clients with valid credentials. With no user or key
+default, such requests are not limited at all until the flood ends. Entries always bind:
+an address entry (a CIDR) binds every request from its network, and a user, key, bucket
+or sub-bucket entry keeps a limiter of its own whatever the load. The API and the console
+do not warn about this yet.
 
 ### Raft timing on loaded hosts
 
@@ -873,6 +889,12 @@ can take up to about 10s, during which operations may fail as unavailable.
 | `--update-ca` | `CACTUSFS_UPDATE_CA` | the system's CAs | path of a PEM file of the CA certificates the update source's certificate is verified against; default the system's CAs |
 | `--update-trusted-root` | `CACTUSFS_UPDATE_TRUSTED_ROOT` | the root embedded in the binary | path of a Sigstore `trusted_root.json` that the signatures of releases are verified against, instead of the one embedded in the binary: for a node that has been offline across a rotation of Sigstore's keys. A file that does not parse stops the node at start |
 | `--upgrade-mode` | `CACTUSFS_UPGRADE_MODE` | `off` | how a release is installed from the console: `off` installs nothing and shows the commands to run instead; `binary` replaces the binary of a node on its own and restarts it (needs `--update-source`; refused by the binary of the container image); `kubernetes` moves the nodes of a chart to the release's image one at a time, this node last (set by the chart's `upgrade.fromConsole.enabled`, which mounts the token it needs; refused without it) |
+
+**Throttling: limits on how fast callers send requests**
+
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `--throttle-enforce` | `CACTUSFS_THROTTLE_ENFORCE` | `true` | enforce the deployment's throttling settings (Settings > Throttling, ADR-0059) on this node. `false` is break glass: this node lets every request through whatever the settings say, says so in its log when it starts and in the throttling status, and the other nodes go on enforcing |
 
 **Observability: log, audit export and traces**
 

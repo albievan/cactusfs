@@ -167,7 +167,7 @@ func (h *Healer) HealVersion(ctx context.Context, bucketName, key string, ref ob
 	return h.heal(ctx, healTarget{bucket: bucketName, key: key, named: true, ref: ref}, nil)
 }
 
-func (h *Healer) heal(ctx context.Context, target healTarget, slow throttle) (HealResult, error) {
+func (h *Healer) heal(ctx context.Context, target healTarget, slow byteThrottle) (HealResult, error) {
 	bucketName, key := target.bucket, target.key
 	result := HealResult{Bucket: bucketName, Key: key}
 
@@ -276,7 +276,7 @@ func (h *Healer) heal(ctx context.Context, target healTarget, slow throttle) (He
 // healPart verifies and repairs one part of a multipart upload in progress.
 // A part that is gone - replaced, or its upload completed or aborted - is
 // not an error: what became of its data is the business of whatever has it.
-func (h *Healer) healPart(ctx context.Context, target healTarget, slow throttle) (HealResult, error) {
+func (h *Healer) healPart(ctx context.Context, target healTarget, slow byteThrottle) (HealResult, error) {
 	result := HealResult{Bucket: target.bucket, Key: target.key}
 	if h.uploads == nil {
 		return result, nil

@@ -1,6 +1,10 @@
 package throttle
 
-import "time"
+import (
+	"time"
+
+	"github.com/albievan/cactusfs/internal/domain"
+)
 
 // Held is one limiter a request must pass, with the queue rules of its
 // limit (from Applied.Limit).
@@ -246,3 +250,42 @@ func RetryAfterSeconds(d time.Duration) int64 {
 	}
 	return max(s, 1)
 }
+
+// RefusedError is a request the throttle refused (ADR-0059): what the
+// inbound adapters answer it with - S3 503 SlowDown, the admin API 429
+// Throttled - and how long until it may be sent again. It wraps
+// domain.ErrThrottled; one refused because the node stops wraps
+// domain.ErrShuttingDown too.
+type RefusedError struct {
+	// Scope is the kind of limit that held the request back longest, or
+	// ScopeNode when the node's queue was full or the node stops. Only the
+	// kind is ever told to the caller, never a rate or a key.
+	Scope Scope
+	// Reason is why it was refused.
+	Reason Reason
+	// RetryAfter is how long until the limits would have let it through.
+	RetryAfter time.Duration
+	// Stopping says the request waited and the node stops.
+	Stopping bool
+}
+
+// Error says the request was throttled and by which kind of limit.
+func (e *RefusedError) Error() string {
+	if e.Stopping {
+		return "throttled: the node stops"
+	}
+	return "throttled by a limit of scope " + e.Scope.String() + " (" + e.Reason.String() + ")"
+}
+
+// Unwrap returns domain.ErrThrottled, and domain.ErrShuttingDown for a
+// request refused because the node stops.
+func (e *RefusedError) Unwrap() []error {
+	if e.Stopping {
+		return []error{domain.ErrThrottled, domain.ErrShuttingDown}
+	}
+	return []error{domain.ErrThrottled}
+}
+
+// RetryAfterSeconds is what the Retry-After header of the refusal says:
+// whole seconds, at least 1.
+func (e *RefusedError) RetryAfterSeconds() int64 { return RetryAfterSeconds(e.RetryAfter) }

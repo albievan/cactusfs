@@ -116,6 +116,9 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrCSRFTokenRefused: {403, "AccessDenied"},
 		// No change of a user is made through S3.
 		domain.ErrOwnedNotStopped: {500, "InternalError"},
+		// The request throttle (ADR-0059): AWS's own answer to a rate,
+		// which the SDKs retry with back-off.
+		domain.ErrThrottled: {503, "SlowDown"},
 	}
 	sentinels := domain.Sentinels()
 	if len(sentinels) != len(answers) {

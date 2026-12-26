@@ -73,7 +73,11 @@ const (
 var undecorated = map[string]string{
 	// Not adapters: the time, and use cases and compositions of this
 	// program that are themselves made of decorated ports.
-	"ports.Clock":      "telling the time crosses no boundary and cannot fail",
+	"ports.Clock": "telling the time crosses no boundary and cannot fail",
+	// The throttle's clock and its waits (ADR-0059): a wait is the time
+	// of the request that waits, measured by cactusfs_throttle_wait_seconds
+	// and a span event of that request.
+	"ports.Timers":     "telling the time and waiting for it cross no boundary; waits are measured as the throttle's",
 	"ports.Authorizer": "the authorizer is a use case (app.Authorizer); the policies it reads come through a decorated port",
 	// The explainer of the explanation use case (app.NewExplainer) is the
 	// authorizer's own decision: no boundary is crossed but those it

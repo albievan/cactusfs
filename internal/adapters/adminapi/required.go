@@ -75,6 +75,34 @@ func requiredFields() map[string][]string {
 		"DELETE " + BasePath + "/backups/{id}":                     {"password"},
 		"POST " + BasePath + "/backups/{id}/verify":                {"mode"},
 		"POST " + BasePath + "/restores":                           {"kind"},
+
+		// Throttling (ADR-0059).
+		patternPutThrottleSettings: {"revision", "enabled", "mode", "defaults", "queue", "entries"},
+	}
+}
+
+// patternPutThrottleSettings is the route of putThrottleSettings.
+const patternPutThrottleSettings = "PUT " + BasePath + "/settings/throttling"
+
+// requiredObjectFields are, for each operation as the router matches it, for
+// an object at the top of its body, the fields the contract requires of it
+// - and, for a field that is itself an object, of that, dotted. The
+// throttling settings are held to it (ADR-0059): a default without
+// "rate_milli" would be decoded as a rate of 0, no limit at all, and a queue
+// without "enabled" as a queue that is off, and nobody would have said so.
+// An operation listed here is listed in requiredFields too, with the
+// objects.
+func requiredObjectFields() map[string]map[string][]string {
+	limit := []string{"rate_milli"}
+	return map[string]map[string][]string{
+		patternPutThrottleSettings: {
+			"defaults":            {"user", "access_key", "address", "bucket"},
+			"defaults.user":       limit,
+			"defaults.access_key": limit,
+			"defaults.address":    limit,
+			"defaults.bucket":     limit,
+			"queue":               {"enabled", "max_wait_ms", "depth", "node_capacity"},
+		},
 	}
 }
 
@@ -104,6 +132,8 @@ func requiredItemFields() map[string]map[string][]string {
 		// A rule without a scope would be about every key, and nobody would
 		// have said so (PLAN AS.8).
 		"PUT " + BasePath + "/buckets/{bucket}/transformation-rules": {"rules": {"enabled", "scope", "target"}},
+		// An entry without a rate would be one without a limit (ADR-0059).
+		patternPutThrottleSettings: {"entries": {"scope", "key", "rate_milli"}},
 	}
 }
 
@@ -203,7 +233,47 @@ func requireFields(pattern string, body []byte) error {
 	if missing != "" {
 		return fmt.Errorf("%w: the body must give %q a value", domain.ErrInvalidArgument, missing)
 	}
-	return requireItemFields(pattern, body)
+	if err := requireItemFields(pattern, body); err != nil {
+		return err
+	}
+	return requireObjectFields(pattern, body)
+}
+
+// requireObjectFields refuses a body an object of which lacks a field the
+// contract requires of it (requiredObjectFields). An object given under its
+// name in another case is held to it too: the generated decoder would read
+// it. A value that is not an object is left to the decoder, which refuses
+// it. Nothing of the body is in the error.
+func requireObjectFields(pattern string, body []byte) error {
+	objects := requiredObjectFields()[pattern]
+	for path, fields := range objects {
+		values := []json.RawMessage{body}
+		for _, step := range strings.Split(path, ".") {
+			var next []json.RawMessage
+			for _, value := range values {
+				var object map[string]json.RawMessage
+				if json.Unmarshal(value, &object) != nil {
+					continue
+				}
+				for key, inner := range object {
+					if strings.EqualFold(key, step) {
+						next = append(next, inner)
+					}
+				}
+			}
+			values = next
+		}
+		for _, value := range values {
+			missing, err := missingField(value, fields)
+			if err != nil {
+				continue
+			}
+			if missing != "" {
+				return fmt.Errorf("%w: %q must give %q a value", domain.ErrInvalidArgument, path, missing)
+			}
+		}
+	}
+	return nil
 }
 
 // requireItemFields refuses a body an item of whose arrays lacks a field the

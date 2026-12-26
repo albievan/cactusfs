@@ -36,6 +36,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/mail"
 	"github.com/albievan/cactusfs/internal/domain/object"
+	"github.com/albievan/cactusfs/internal/domain/throttle"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -317,10 +318,22 @@ type Config struct {
 	BackupVerifier     *app.BackupVerifier
 	BackupBrowser      *app.BackupBrowser
 	Restores           *app.RestoreService
-	Idempotency        *app.IdempotencyService
-	Identities         Identities
-	Clock              ports.Clock
-	Logger             *slog.Logger
+	// ThrottleSettings reads, changes and explains the throttling
+	// settings (ADR-0059); Throttle admits every request of the contract
+	// that needs a credential, after it is authenticated, and tells how
+	// throttling stands. Either may be nil: without ThrottleSettings its
+	// operations answer 501, without Throttle nothing is throttled and the
+	// status answers 501.
+	ThrottleSettings *app.ThrottleSettingsService
+	Throttle         Throttle
+	// IOTimeout is the bound of the listener on a whole request and on a
+	// whole response; a request that waits in the throttle's queues has
+	// its deadlines moved by its wait. Zero moves nothing.
+	IOTimeout   time.Duration
+	Idempotency *app.IdempotencyService
+	Identities  Identities
+	Clock       ports.Clock
+	Logger      *slog.Logger
 	// SpecYAML and SpecJSON are the contract, served as it is.
 	SpecYAML []byte
 	SpecJSON []byte
@@ -345,13 +358,15 @@ type Config struct {
 type Handler struct {
 	cfg Config
 	mux *http.ServeMux
+	// exempt are the routes the throttle never holds back.
+	exempt map[string]bool
 	// drain bounds what is read of a body before an early answer.
 	drain httpdrain.Bounds
 }
 
 // NewHandler returns the handler of everything under BasePath.
 func NewHandler(cfg Config) *Handler {
-	h := &Handler{cfg: cfg, mux: http.NewServeMux()}
+	h := &Handler{cfg: cfg, mux: http.NewServeMux(), exempt: exemptRoutes()}
 	strict := api.NewStrictHandlerWithOptions(&operations{h: h}, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			h.fail(w, r, errors.Join(domain.ErrInvalidArgument, err))
@@ -496,6 +511,9 @@ func (h *Handler) pipeline(next http.Handler) http.Handler {
 		if !public {
 			if err := h.authenticate(r, info); err != nil {
 				h.fail(w, r, err)
+				return
+			}
+			if !h.admit(w, r, info) {
 				return
 			}
 		}
@@ -847,6 +865,9 @@ const codeOwnedNotStopped = "OwnedNotStopped"
 // sign-ins.
 const codeTooManyRequests = "TooManyRequests"
 
+// codeThrottled is the code of the 429 of the request throttle (ADR-0059).
+const codeThrottled = "Throttled"
+
 // codeCSRFTokenInvalid is the code of the 403 that refuses a change of a
 // console session made without that session's CSRF token: told apart from
 // a denial by its code, so that a console asks for the token anew.
@@ -913,6 +934,8 @@ type problem struct {
 	// faults are the located faults of the policy document the request
 	// sent, on the 400 that refuses it (ADR-0032).
 	faults []iam.PolicyFault
+	// scope is the kind of limit of a 429 Throttled (ADR-0059).
+	scope string
 }
 
 // problemOf maps an error of the use cases to an answer. This is the only
@@ -945,6 +968,16 @@ func problemOf(err error) problem {
 		return problem{status: http.StatusRequestEntityTooLarge, code: "EntityTooLarge", title: "Request body too large"}
 	case is(errUnauthenticated), is(domain.ErrCredentialNotFound):
 		return problem{status: http.StatusUnauthorized, code: "Unauthenticated", title: "Authentication required"}
+	case is(domain.ErrThrottled) && !is(domain.ErrShuttingDown):
+		// The request throttle (ADR-0059): the kind of limit only, never
+		// a rate or a key. A request that waited while the node stops is
+		// the 503 of a node that stops, below.
+		p := problem{status: http.StatusTooManyRequests, code: codeThrottled, title: "Too many requests", scope: throttle.ScopeNode.String()}
+		var refused *throttle.RefusedError
+		if errors.As(err, &refused) {
+			p.scope = refused.Scope.String()
+		}
+		return p
 	case is(domain.ErrTooManyAttempts):
 		return problem{status: http.StatusTooManyRequests, code: "TooManyAttempts", title: "Too many attempts"}
 	case is(domain.ErrTooManyRequests):
@@ -1139,6 +1172,11 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		case errors.Is(err, domain.ErrUpgradeUnavailable):
 			// How the deployment was set up, not a fault (ADR-0029).
 			h.cfg.Logger.InfoContext(ctx, "request refused", slog.String("request_id", info.id), slog.Any("error", err))
+		case errors.Is(err, domain.ErrThrottled):
+			// A request that waited in the throttle's queues while the
+			// node stops (ADR-0059 item 16): it never started, and a retry
+			// on another node is safe. No fault.
+			h.cfg.Logger.InfoContext(ctx, "request refused: the node stops", slog.String("request_id", info.id))
 		case errors.Is(err, domain.ErrTooManyBuckets):
 			// A limit of the size of the deployment, not an outage.
 			h.cfg.Logger.WarnContext(ctx, "request refused", slog.String("request_id", info.id), slog.Any("error", err))
@@ -1170,6 +1208,15 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case p.status == http.StatusUnauthorized:
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cactusfs"`)
+	case p.code == codeThrottled:
+		// How long until the limits would let the request through: told
+		// by the throttle, at least a second.
+		retry := int64(1)
+		var refused *throttle.RefusedError
+		if errors.As(err, &refused) {
+			retry = refused.RetryAfterSeconds()
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(retry, 10))
 	case p.code == codeTooManyRequests:
 		// The node is busy with this caller's own work, or with as much
 		// as it does at a time: a moment later there is room again. A
@@ -1289,6 +1336,9 @@ func (h *Handler) problem(w http.ResponseWriter, r *http.Request, p problem) {
 	if len(p.faults) > 0 {
 		faults := faultsOf(p.faults)
 		body.Faults = &faults
+	}
+	if p.scope != "" {
+		body.Scope = &p.scope
 	}
 	instance := r.URL.Path
 	body.Instance = &instance

@@ -324,6 +324,11 @@ func TestBuiltInRoles(t *testing.T) {
 		{iam.ActionDeleteBackup, iam.Resource{Admin: "backup/00000000000000000000000000000001"}, []string{iam.RoleClusterAdmin}},
 		{iam.ActionStartRestore, iam.Resource{Admin: "restores"}, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetRestore, iam.Resource{Admin: "restore/00000000000000000000000000000002"}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
+		// Request throttling (ADR-0059): the auditor reads the settings
+		// and the status; only the cluster-admin changes them.
+		{iam.ActionGetThrottleSettings, iam.Resource{Admin: "throttling"}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
+		{iam.ActionPutThrottleSettings, iam.Resource{Admin: "throttling"}, []string{iam.RoleClusterAdmin}},
+		{iam.ActionGetThrottleStatus, iam.Resource{Admin: "throttling"}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
 		{iam.ActionGetReplicationStatus, bucket, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
 		{iam.ActionResyncReplication, bucket, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetBucketReplicaMode, bucket, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},

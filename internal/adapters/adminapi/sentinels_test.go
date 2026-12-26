@@ -114,6 +114,7 @@ func TestEverySentinelHasAnAnswer(t *testing.T) {
 		domain.ErrCSRFTokenRefused:     {403, "CSRFTokenInvalid"},
 		// A change made, its user's transformations not stopped (ADR-0044).
 		domain.ErrOwnedNotStopped: {503, "OwnedNotStopped"},
+		domain.ErrThrottled:       {429, "Throttled"},
 	}
 	sentinels := domain.Sentinels()
 	if len(sentinels) != len(answers) {

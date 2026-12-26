@@ -101,6 +101,8 @@ Usage of cactusfs server:
     	how long after its last upload a console session that is locked ends ($CACTUSFS_SESSION_UPLOAD_GRACE) (default 1m30s)
   -shutdown-timeout duration
     	time allowed for in-flight requests to finish once the listeners have closed ($CACTUSFS_SHUTDOWN_TIMEOUT) (default 30s)
+  -throttle-enforce
+    	enforce the deployment's throttling settings on this node; false lets every request through (break glass) ($CACTUSFS_THROTTLE_ENFORCE) (default true)
   -tls-cert path
     	path of the PEM certificate chain ($CACTUSFS_TLS_CERT)
   -tls-key path

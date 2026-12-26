@@ -2438,6 +2438,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/throttling": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The request throttling settings
+         * @description The deployment's throttle document (ADR-0059): whether anything is enforced, how the gateways share a
+         *     rate (`divided` or `per_node`), the defaults of the user, access-key, address and bucket scopes, the
+         *     queue settings and the scoped entries. Each entry says whether what it names exists now (`exists`): a
+         *     user, key, bucket or sub-bucket removed since the entry was saved keeps its entry. A deployment that
+         *     saved none answers the defaults: disabled, `divided`, every default unlimited, queues off, revision 0.
+         *     Never throttled, so an administrator can always read and undo a setting. Needs
+         *     `admin:GetThrottleSettings` (`cluster-admin`, `auditor`); a refusal is written to the audit trail. Needs
+         *     metadata level 20: while a member of an older release remains, this is answered 503.
+         */
+        get: operations["getThrottleSettings"];
+        /**
+         * Replace the request throttling settings
+         * @description Replaces the throttle document, for the whole deployment (ADR-0059). It is replicated: every gateway
+         *     enforces it within about a second, for requests that arrive after it; requests already waiting keep the
+         *     start they were given. `revision` names the revision the change was based on: when the document moved
+         *     since, nothing is changed and the answer is 409 - read it again and repeat. Rates are thousandths of a
+         *     request a second (`rate_milli`, 1000 is one request a second, 0 is unlimited); a request must pass every
+         *     limit that applies to it - its user's, its access key's (each user and each key its own limiter), its
+         *     address's, its bucket's and its sub-buckets' - and the most restrictive decides. An entry replaces its
+         *     scope's default for its key; an entry of rate 0 exempts the key. An entry's user, access key, bucket or
+         *     sub-bucket must exist when it is saved (an address, `*root` and `*anonymous` need not). Never
+         *     throttled. Needs `admin:PutThrottleSettings` (`cluster-admin`); the change, with a bounded account of
+         *     what changed, and a refusal are written to the audit trail. Needs metadata level 20: while a member of
+         *     an older release remains, it is refused with 503 and nothing is enforced.
+         */
+        put: operations["putThrottleSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/throttling/explain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which limits apply to a request
+         * @description Says which limits a request with the facts given would meet on this node, as the settings stand now -
+         *     whether or not they are enabled - each with the limiter key it is counted by, the entry that set it
+         *     (absent for the scope's default) and the limit one gateway enforces (in mode `divided`, the configured
+         *     rate divided by the gateways). Nothing is counted: no limiter changes. A limit of rate 0 is no limit and
+         *     is not listed. Never throttled. Needs `admin:GetThrottleSettings` (`cluster-admin`, `auditor`); a refusal
+         *     is written to the audit trail.
+         */
+        get: operations["explainThrottle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/throttling/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How request throttling stands on every node
+         * @description Asks every node how throttling stands on it (ADR-0059): whether it enforces (`--throttle-enforce=false`
+         *     stops it on one node), the gateways a rate is divided by, the requests waiting and the node's capacity,
+         *     those waiting per scope, counters since the node started, the wait over the last five minutes and the
+         *     limiters it holds. A node that does not answer within a few seconds is named in `unanswered`. With
+         *     `top=true` each node adds its ten busiest keys of each scope - users, access keys, addresses, buckets
+         *     and sub-buckets, which may be personal data. Never throttled. Needs `admin:GetThrottleStatus`
+         *     (`cluster-admin`, `auditor`); a refusal is written to the audit trail.
+         */
+        get: operations["getThrottleStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/sharing": {
         parameters: {
             query?: never;
@@ -3300,6 +3393,215 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * @description Whether requests a limit holds back may wait: `on`, `off`, or `inherit` - an entry takes its scope's
+         *     default, a default takes the global switch. While the global switch is off nothing waits.
+         * @enum {string}
+         */
+        ThrottleQueueMode: "inherit" | "on" | "off";
+        /** @description A limit of one scope - its default, or one entry's. */
+        ThrottleLimit: {
+            /**
+             * Format: int64
+             * @description Thousandths of a request a second (1000 is one a second, 500 one every two seconds); 0 is unlimited.
+             */
+            rate_milli: number;
+            /** @description Requests that may come at once after a quiet spell; 0 or absent is max(1, ceil(rate)). */
+            burst?: number;
+            queue?: components["schemas"]["ThrottleQueueMode"];
+            /** @description The longest a request this limit holds back may wait, 100 to 60000; 0 or absent inherits. */
+            max_wait_ms?: number;
+            /** @description How many requests may wait for one key of this limit, 1 to 10000; 0 or absent inherits. */
+            queue_depth?: number;
+        };
+        /** @description The limits of each scope where no entry names the key. Sub-buckets have none. */
+        ThrottleDefaults: {
+            user: components["schemas"]["ThrottleLimit"];
+            access_key: components["schemas"]["ThrottleLimit"];
+            address: components["schemas"]["ThrottleLimit"];
+            bucket: components["schemas"]["ThrottleLimit"];
+        };
+        /** @description The global settings of request queues. */
+        ThrottleQueueSettings: {
+            /** @description The global switch. Off, no request waits; the client handles 503 SlowDown and 429 itself. */
+            enabled: boolean;
+            /** @description The longest a request waits where no limit says another. A longer wait is refused at once. */
+            max_wait_ms: number;
+            /** @description How many requests may wait for one key where no limit says another. */
+            depth: number;
+            /** @description How many requests may wait on one node in all. */
+            node_capacity: number;
+        };
+        /**
+         * @description How the gateways share a configured rate. `divided`: each gateway enforces the rate divided by the
+         *     gateways, so a rate is a cluster-wide maximum. `per_node`: each gateway enforces it as it is.
+         * @enum {string}
+         */
+        ThrottleMode: "divided" | "per_node";
+        /**
+         * @description What a limit is counted by.
+         * @enum {string}
+         */
+        ThrottleScope: "user" | "access_key" | "address" | "bucket" | "sub_bucket";
+        /**
+         * @description A limit of one key of a scope, which replaces the scope's default for that key. `key` is a user's name
+         *     (or `*root`, `*anonymous`), an access key ID, a CIDR prefix written from its first address (IPv6 at most
+         *     /64; each address under it is its own limiter), a bucket, or `bucket/path` of a sub-bucket.
+         */
+        ThrottleEntry: {
+            scope: components["schemas"]["ThrottleScope"];
+            key: string;
+            /**
+             * Format: int64
+             * @description Thousandths of a request a second; 0 exempts the key.
+             */
+            rate_milli: number;
+            burst?: number;
+            queue?: components["schemas"]["ThrottleQueueMode"];
+            max_wait_ms?: number;
+            queue_depth?: number;
+            /** @description In an answer, whether what the key names exists now; ignored in a request. */
+            readonly exists?: boolean;
+        };
+        /** @description The deployment's throttle document (ADR-0059). */
+        ThrottleSettings: {
+            /**
+             * Format: int64
+             * @description The document's revision. A change names the revision it was based on.
+             */
+            revision: number;
+            /** @description Whether anything is enforced. */
+            enabled: boolean;
+            mode: components["schemas"]["ThrottleMode"];
+            defaults: components["schemas"]["ThrottleDefaults"];
+            queue: components["schemas"]["ThrottleQueueSettings"];
+            entries: components["schemas"]["ThrottleEntry"][];
+        };
+        /** @description One limit a request meets, as this node enforces it. */
+        ThrottleApplied: {
+            scope: components["schemas"]["ThrottleScope"];
+            /** @description The limiter key it is counted by - the address's /32 or /64 for an address. */
+            key: string;
+            /** @description The key of the entry that set it; absent for the scope's default. */
+            entry?: string;
+            /** @description For an entry, whether what it names exists now. */
+            exists?: boolean;
+            /**
+             * Format: int64
+             * @description One request every so many microseconds, on this node.
+             */
+            interval_us: number;
+            burst: number;
+            /** @description Whether a request it holds back may wait. */
+            queue: boolean;
+            max_wait_ms: number;
+            queue_depth: number;
+        };
+        ThrottleExplanation: {
+            enabled: boolean;
+            mode: components["schemas"]["ThrottleMode"];
+            /** @description The gateways a rate is divided by in mode `divided`. */
+            gateways: number;
+            /** Format: int64 */
+            revision: number;
+            limits: components["schemas"]["ThrottleApplied"][];
+        };
+        /** @description A count for each scope. */
+        ThrottleScopeCounts: {
+            /** Format: int64 */
+            user: number;
+            /** Format: int64 */
+            access_key: number;
+            /** Format: int64 */
+            address: number;
+            /** Format: int64 */
+            bucket: number;
+            /** Format: int64 */
+            sub_bucket: number;
+        };
+        /** @description Requests decided since the node started. */
+        ThrottleCounters: {
+            /**
+             * Format: int64
+             * @description Admitted at once.
+             */
+            admitted: number;
+            /**
+             * Format: int64
+             * @description Admitted after waiting in a queue.
+             */
+            admitted_after_wait: number;
+            /**
+             * Format: int64
+             * @description Refused because a limit holding them back does not queue.
+             */
+            refused_queue_off: number;
+            /**
+             * Format: int64
+             * @description Refused because the wait would pass the max wait.
+             */
+            refused_wait: number;
+            /**
+             * Format: int64
+             * @description Refused because a queue, or the node's, was full.
+             */
+            refused_full: number;
+            /**
+             * Format: int64
+             * @description Left while waiting - the client went away, or the node stopped.
+             */
+            cancelled: number;
+        };
+        ThrottleTopKey: {
+            scope: components["schemas"]["ThrottleScope"];
+            key: string;
+            /**
+             * Format: int64
+             * @description Requests the limiter took since it was made.
+             */
+            requests: number;
+            /** @description Requests waiting for it now. */
+            queued: number;
+        };
+        ThrottleNodeStatus: {
+            node: string;
+            /** @description False when the node was started with `--throttle-enforce=false`, or is below metadata level 20. */
+            enforcing: boolean;
+            /** @description Whether the settings the node holds are enabled. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description The revision of the settings the node holds.
+             */
+            revision: number;
+            gateways: number;
+            /** @description Requests waiting on the node now. */
+            queued: number;
+            /** @description How many may wait on the node in all. */
+            capacity: number;
+            queued_by_scope: components["schemas"]["ThrottleScopeCounts"];
+            counters: components["schemas"]["ThrottleCounters"];
+            /** @description The waits of requests admitted after waiting, over the last five minutes, in milliseconds. */
+            wait_ms: {
+                /** Format: int64 */
+                p50: number;
+                /** Format: int64 */
+                p95: number;
+                /** Format: int64 */
+                max: number;
+            };
+            /** @description The limiters the node holds. */
+            limiters: number;
+            /** @description Whether the node holds as many limiters as it may, so that new keys share an overflow limiter. */
+            overflow?: boolean;
+            /** @description With `top=true`, the ten busiest keys of each scope. */
+            top?: components["schemas"]["ThrottleTopKey"][];
+        };
+        ThrottleStatus: {
+            nodes: components["schemas"]["ThrottleNodeStatus"][];
+            /** @description The nodes that did not answer. */
+            unanswered: string[];
+        };
+        /**
          * @description Whether files can be sent by email now (ADR-0051), and the bounds a sender meets. `enabled` is true only
          *     when sharing is on, mail is configured and every member of the cluster is at metadata level 16; `reason`
          *     then is absent, and otherwise says which is missing. `max_object_bytes` and `max_shares_per_day` are the
@@ -3508,6 +3810,12 @@ export interface components {
              *     validation gives (ADR-0032).
              */
             faults?: components["schemas"]["PolicyFault"][];
+            /**
+             * @description Present only on a 429 `Throttled`: the kind of limit that held the request back longest - `user`,
+             *     `access_key`, `address`, `bucket`, `sub_bucket`, or `node` when the node's queue was full. Never a rate,
+             *     a key or another's name (ADR-0059).
+             */
+            scope?: string;
         };
         /**
          * @description What an object is shown as by the console (`X-CactusFS-Preview-Kind`). Values are only ever added to.
@@ -6649,6 +6957,22 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /**
+         * @description The request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it - its user's, its
+         *     access key's, its address's, its bucket's or a sub-bucket's - or the node's queue would not let it through
+         *     now. Nothing was done. `scope` names the kind of limit, never a rate or a key. Retry after `Retry-After`
+         *     seconds; repeat a change only with the same `Idempotency-Key`.
+         */
+        Throttled: {
+            headers: {
+                /** @description Whole seconds until the limits would let the request through, at least 1. */
+                "Retry-After"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
     };
     parameters: {
         /** @description The ID of a share. */
@@ -6822,6 +7146,7 @@ export interface operations {
                     "application/json": components["schemas"]["Bucket"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -6852,6 +7177,7 @@ export interface operations {
                     "application/json": components["schemas"]["Bucket"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -6875,6 +7201,7 @@ export interface operations {
                     "application/json": components["schemas"]["Bucket"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -6901,6 +7228,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -6924,6 +7252,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketLinks"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -6947,6 +7276,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketUsage"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -6973,6 +7303,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -6996,6 +7327,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketQuota"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7050,6 +7382,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7076,6 +7409,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7099,6 +7433,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketPolicy"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7143,6 +7478,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7169,6 +7505,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7213,6 +7550,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7236,6 +7574,7 @@ export interface operations {
                     "application/json": components["schemas"]["SubBucketSummary"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7295,6 +7634,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7335,6 +7675,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7422,6 +7763,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7477,6 +7819,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7527,6 +7870,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7550,6 +7894,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketTags"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7591,6 +7936,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7617,6 +7963,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7640,6 +7987,7 @@ export interface operations {
                     "application/json": components["schemas"]["TagRules"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7681,6 +8029,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7707,6 +8056,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7730,6 +8080,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketLifecycle"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7771,6 +8122,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7797,6 +8149,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7833,6 +8186,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7892,6 +8246,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /**
              * @description A member of the cluster is of a release below metadata level 11 and could not apply the rules, or
              *     below metadata level 12 and a rule has a target sub-bucket, or below metadata level 14 and a rule has
@@ -7932,6 +8287,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7973,6 +8329,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -7996,6 +8353,7 @@ export interface operations {
                     "application/json": components["schemas"]["TransformationRules"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8040,6 +8398,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /**
              * @description A member of the cluster is of a release below the metadata level a rule needs (11, 12, 14 or 15),
              *     or the metadata cannot be changed now (`code` is `ServiceUnavailable`). Nothing was changed.
@@ -8078,6 +8437,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8119,6 +8479,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8142,6 +8503,7 @@ export interface operations {
                     "application/json": components["schemas"]["TransformStatus"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8187,6 +8549,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8210,6 +8573,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketNotifications"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8242,6 +8606,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketNotifications"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8268,6 +8633,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8291,6 +8657,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketReplication"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8323,6 +8690,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketReplication"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8349,6 +8717,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8372,6 +8741,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketReplicationStatus"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8400,6 +8770,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReplicationResync"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8423,6 +8794,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketReplicaMode"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8455,6 +8827,7 @@ export interface operations {
                     "application/json": components["schemas"]["BucketReplicaMode"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8492,6 +8865,7 @@ export interface operations {
                     "application/json": components["schemas"]["ObjectList"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8554,6 +8928,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /** @description The metadata cannot be read now (`code` is `ServiceUnavailable`); the request can be sent again. */
             503: {
                 headers: {
@@ -8596,6 +8971,7 @@ export interface operations {
                     "application/json": components["schemas"]["Activity"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8637,6 +9013,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8667,6 +9044,7 @@ export interface operations {
                     "application/octet-stream": string;
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8781,6 +9159,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8810,6 +9189,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8836,6 +9216,7 @@ export interface operations {
                     "application/json": components["schemas"]["ObjectMetadata"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8864,6 +9245,7 @@ export interface operations {
                     "application/json": components["schemas"]["ObjectAccess"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8910,6 +9292,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -8977,6 +9360,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9035,6 +9419,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9154,6 +9539,8 @@ export interface operations {
              * @description The caller has 2 previews running already, or the node 16, or the node is converting another TIFF
              *     (`code` is `TooManyRequests`). Nothing was read - of a TIFF stored untyped, only its first bytes,
              *     which said it is one; the same request can be sent again.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -9209,6 +9596,8 @@ export interface operations {
             /**
              * @description The caller has a search running already, or the node is running as many as it runs at a time
              *     (`code` is `TooManyRequests`). Nothing was searched; the same request can be sent again.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -9241,6 +9630,7 @@ export interface operations {
                     "application/json": components["schemas"]["TagDefinition"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9292,6 +9682,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9325,6 +9716,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9367,6 +9759,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9412,6 +9805,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9433,6 +9827,7 @@ export interface operations {
                     "application/json": components["schemas"]["User"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9468,6 +9863,8 @@ export interface operations {
              *     the body, of which a node computes few at a time and one at a time for a caller; none could be
              *     computed at once (`code` is `TooManyRequests`). Nothing was reserved or changed; the same request,
              *     with the same key, can be sent again.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -9515,6 +9912,7 @@ export interface operations {
                     "application/json": components["schemas"]["User"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9558,6 +9956,8 @@ export interface operations {
              *     the body, of which a node computes few at a time and one at a time for a caller; none could be
              *     computed at once (`code` is `TooManyRequests`). Nothing was reserved or changed; the same request,
              *     with the same key, can be sent again.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -9610,6 +10010,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9638,6 +10039,7 @@ export interface operations {
                     "application/json": components["schemas"]["UserRevocation"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9661,6 +10063,7 @@ export interface operations {
                     "application/json": components["schemas"]["APIKey"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9693,6 +10096,7 @@ export interface operations {
                     "application/json": components["schemas"]["APIKeyCreated"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9723,6 +10127,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9749,6 +10154,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9770,6 +10176,7 @@ export interface operations {
                     "application/json": components["schemas"]["Group"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9800,6 +10207,7 @@ export interface operations {
                     "application/json": components["schemas"]["Group"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9823,6 +10231,7 @@ export interface operations {
                     "application/json": components["schemas"]["Group"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9861,6 +10270,7 @@ export interface operations {
                     "application/json": components["schemas"]["Group"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9887,6 +10297,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9908,6 +10319,7 @@ export interface operations {
                     "application/json": components["schemas"]["Role"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9938,6 +10350,7 @@ export interface operations {
                     "application/json": components["schemas"]["Role"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9961,6 +10374,7 @@ export interface operations {
                     "application/json": components["schemas"]["Role"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -9993,6 +10407,7 @@ export interface operations {
                     "application/json": components["schemas"]["Role"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10019,6 +10434,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10040,6 +10456,7 @@ export interface operations {
                     "application/json": components["schemas"]["Policy"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10070,6 +10487,7 @@ export interface operations {
                     "application/json": components["schemas"]["Policy"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10093,6 +10511,7 @@ export interface operations {
                     "application/json": components["schemas"]["Policy"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10125,6 +10544,7 @@ export interface operations {
                     "application/json": components["schemas"]["Policy"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10151,6 +10571,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10172,6 +10593,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyCatalogue"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10215,6 +10637,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10294,6 +10717,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /**
              * @description The answer could not be written to the audit trail, and is not given (`code` is
              *     `ServiceUnavailable`).
@@ -10329,6 +10753,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterStatus"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10350,6 +10775,7 @@ export interface operations {
                     "application/json": components["schemas"]["MaintenanceStatus"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10371,6 +10797,7 @@ export interface operations {
                     "application/json": components["schemas"]["MailSettings"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10401,6 +10828,7 @@ export interface operations {
                     "application/json": components["schemas"]["MailSettings"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10425,6 +10853,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10453,6 +10882,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10547,6 +10977,7 @@ export interface operations {
                     "application/json": components["schemas"]["EmailSharingAvailability"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10617,7 +11048,11 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many codes; `Retry-After` says when to ask again. */
+            /**
+             * @description Too many codes; `Retry-After` says when to ask again.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
+             */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -10668,6 +11103,7 @@ export interface operations {
                     "application/json": components["schemas"]["EmailShareList"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /** @description A member of the cluster is below metadata level 16, or the metadata cannot be read now. */
             503: {
                 headers: {
@@ -10734,7 +11170,11 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many attempts, or too many shares today; `Retry-After` says when to try again. */
+            /**
+             * @description Too many attempts, or too many shares today; `Retry-After` says when to try again.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
+             */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -10785,6 +11225,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -10832,6 +11273,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11038,6 +11480,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11068,6 +11511,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /** @description A member of the cluster is of a release below metadata level 12, or the metadata cannot be read now. */
             503: {
                 headers: {
@@ -11125,6 +11569,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /**
              * @description A member of the cluster is of a release below metadata level 12 - or below 14 for a depth of 0 - or
              *     the change could not be committed now.
@@ -11167,6 +11612,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /** @description A member of the cluster is of a release below metadata level 13, or the metadata cannot be read now. */
             503: {
                 headers: {
@@ -11224,8 +11670,211 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /** @description A member of the cluster is of a release below metadata level 13, or the change could not be committed now. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getThrottleSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThrottleSettings"];
+                };
+            };
+            /** @description The caller is not allowed `admin:GetThrottleSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is of a release below metadata level 20, or the metadata cannot be read now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    putThrottleSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThrottleSettings"];
+            };
+        };
+        responses: {
+            /** @description The settings now, at their new revision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThrottleSettings"];
+                };
+            };
+            /**
+             * @description Settings that cannot be kept (`code` is `InvalidArgument`): a bound broken, a key that is not valid
+             *     for its scope, a key named twice, more than 1000 entries or 512 KiB, or an entry naming a user, access
+             *     key, bucket or sub-bucket that does not exist. An entry is named by its index, never by its key.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller is not allowed `admin:PutThrottleSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The settings changed since the revision the request names (`code` is `Conflict`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is of a release below metadata level 20, or the change could not be committed now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    explainThrottle: {
+        parameters: {
+            query?: {
+                /** @description The user's name, `*root` or `*anonymous`. */
+                user?: string;
+                /** @description The access key ID the request is signed with. */
+                access_key?: string;
+                /** @description The client's address, IPv4 or IPv6. */
+                address?: string;
+                bucket?: string;
+                /** @description The object key the request names. */
+                key?: string;
+                /** @description The prefix of a listing; read only without `key`. */
+                prefix?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The limits that apply. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThrottleExplanation"];
+                };
+            };
+            /** @description An address that is not one (`code` is `InvalidArgument`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller is not allowed `admin:GetThrottleSettings`. The refusal is written to the audit trail. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A member of the cluster is of a release below metadata level 20, or the metadata cannot be read now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getThrottleStatus: {
+        parameters: {
+            query?: {
+                /** @description Add each node's ten busiest keys of each scope. */
+                top?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The status of the nodes that answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThrottleStatus"];
+                };
+            };
+            /** @description The caller is not allowed `admin:GetThrottleStatus`. The refusal is written to the audit trail. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11263,6 +11912,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /** @description A member of the cluster is below metadata level 16, or the metadata cannot be read now. */
             503: {
                 headers: {
@@ -11320,6 +11970,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Throttled"];
             /** @description A member of the cluster is below metadata level 16, or the change could not be committed now. */
             503: {
                 headers: {
@@ -11350,6 +12001,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpdatesView"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11400,6 +12052,8 @@ export interface operations {
             /**
              * @description The node asked less than a minute ago (`code` is `TooManyRequests`). Nothing was asked; `GET /updates`
              *     answers what that check found.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -11432,6 +12086,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeProgress"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11534,6 +12189,8 @@ export interface operations {
             /**
              * @description Too many attempts from the caller's address (`code` is `TooManyAttempts`). The password was not
              *     judged; nothing was started.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -11579,6 +12236,7 @@ export interface operations {
                     "application/json": components["schemas"]["Target"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11602,6 +12260,7 @@ export interface operations {
                     "application/json": components["schemas"]["Target"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11639,6 +12298,8 @@ export interface operations {
              *     the body, of which a node computes few at a time and one at a time for a caller; none could be
              *     computed at once (`code` is `TooManyRequests`). Nothing was reserved or changed; the same request,
              *     with the same key, can be sent again.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -11676,6 +12337,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11699,6 +12361,7 @@ export interface operations {
                     "application/json": components["schemas"]["TargetStatus"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11730,6 +12393,8 @@ export interface operations {
             /**
              * @description Too many tests: of this target, of the deployment, or of the caller (`code` is `TooManyRequests`).
              *     Nothing was sent.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -11765,6 +12430,7 @@ export interface operations {
                     "application/json": components["schemas"]["ActivityList"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11788,6 +12454,7 @@ export interface operations {
                     "application/json": components["schemas"]["Activity"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11816,6 +12483,7 @@ export interface operations {
                     "application/json": components["schemas"]["Activity"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11852,6 +12520,7 @@ export interface operations {
                     "application/json": components["schemas"]["AuditPage"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11915,6 +12584,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupDestination"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11938,6 +12608,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupDestination"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11970,6 +12641,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupDestinationPutResult"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -11996,6 +12668,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12024,6 +12697,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupDestinationTestResult"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12056,6 +12730,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupDestination"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12084,6 +12759,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupImportResult"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12105,6 +12781,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupPlan"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12128,6 +12805,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupPlan"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12160,6 +12838,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupPlan"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12186,6 +12865,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12214,6 +12894,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRun"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12240,6 +12921,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRun"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12263,6 +12945,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRun"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12293,6 +12976,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12321,6 +13005,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRun"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12356,6 +13041,8 @@ export interface operations {
             /**
              * @description The node verifies four backups in the background already (`code` is `TooManyRequests`). Nothing was
              *     started; the same request can be sent again once one is done.
+             *     Or the request was throttled (`code` is `Throttled`, ADR-0059): a limit that applies to it, or
+             *     the node's queue, would not let it through now; `scope` names the kind of limit. Nothing was done.
              */
             429: {
                 headers: {
@@ -12396,6 +13083,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupContents"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12417,6 +13105,7 @@ export interface operations {
                     "application/json": components["schemas"]["Restore"][];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12456,6 +13145,7 @@ export interface operations {
                     "application/json": components["schemas"]["Restore"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12479,6 +13169,7 @@ export interface operations {
                     "application/json": components["schemas"]["Restore"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };
@@ -12507,6 +13198,7 @@ export interface operations {
                     "application/json": components["schemas"]["Restore"];
                 };
             };
+            429: components["responses"]["Throttled"];
             default: components["responses"]["Problem"];
         };
     };

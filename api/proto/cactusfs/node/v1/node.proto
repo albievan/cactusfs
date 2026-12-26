@@ -102,6 +102,12 @@ service NodeService {
   // node that asked has authorized its caller (admin:BrowseBackup). A node
   // of a release without this call answers the RPC with UNIMPLEMENTED.
   rpc BrowseBackup(BrowseBackupRequest) returns (BrowseBackupResponse);
+  // ThrottleStatus reports how request throttling stands on the node
+  // (ADR-0059): what it holds in memory since it started. With top, the
+  // busiest limiter keys of each scope - personal data, asked only for a
+  // caller the asking node authorized (admin:GetThrottleStatus). A node of a
+  // release without this call answers the RPC with UNIMPLEMENTED.
+  rpc ThrottleStatus(ThrottleStatusRequest) returns (ThrottleStatusResponse);
 }
 
 message ActivitiesRequest {}
@@ -496,6 +502,52 @@ message BackupBucket {
   string name = 1;
   int64 versions = 2;
   int64 bytes = 3;
+}
+
+message ThrottleStatusRequest {
+  // Add the busiest keys of each scope.
+  bool top = 1;
+}
+
+message ThrottleStatusResponse {
+  Error error = 1;
+  ThrottleNodeStatus status = 2;
+}
+
+// ThrottleNodeStatus is how throttling stands on one node. Scopes travel as
+// their names ("user", "access_key", "address", "bucket", "sub_bucket"), so
+// that a release that adds one is still understood.
+message ThrottleNodeStatus {
+  bool enforcing = 1;
+  bool enabled = 2;
+  uint64 revision = 3;
+  int32 gateways = 4;
+  int32 queued = 5;
+  int32 capacity = 6;
+  // Requests waiting now, by scope name.
+  map<string, int64> queued_by_scope = 7;
+  uint64 admitted = 8;
+  uint64 admitted_after_wait = 9;
+  uint64 refused_queue_off = 10;
+  uint64 refused_wait = 11;
+  uint64 refused_full = 12;
+  uint64 cancelled = 13;
+  // The waits of requests admitted after waiting, over the last five
+  // minutes, in milliseconds.
+  int64 wait_p50_ms = 14;
+  int64 wait_p95_ms = 15;
+  int64 wait_max_ms = 16;
+  int32 limiters = 17;
+  bool overflow = 18;
+  repeated ThrottleTopKey top = 19;
+}
+
+// ThrottleTopKey is one of the busiest limiter keys of a scope.
+message ThrottleTopKey {
+  string scope = 1;
+  string key = 2;
+  uint64 requests = 3;
+  int32 queued = 4;
 }
 
 // BackupVersionEntry is a version a backup holds, as it may be listed: never

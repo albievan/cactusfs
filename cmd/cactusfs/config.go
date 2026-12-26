@@ -49,6 +49,7 @@ const (
 	envVaultServerName = "CACTUSFS_VAULT_SERVER_NAME"
 	envVaultNamespace  = "CACTUSFS_VAULT_NAMESPACE"
 	envAuditExport     = "CACTUSFS_AUDIT_EXPORT"
+	envThrottleEnforce = "CACTUSFS_THROTTLE_ENFORCE"
 	envTLSCert         = "CACTUSFS_TLS_CERT"
 	envTLSKey          = "CACTUSFS_TLS_KEY"
 	envTLSReload       = "CACTUSFS_TLS_RELOAD_INTERVAL"
@@ -229,6 +230,11 @@ type serverConfig struct {
 	// AuditExport writes every audit record to standard output as a JSON
 	// line, next to the log.
 	AuditExport bool
+	// ThrottleNotEnforced is set on a node started with
+	// --throttle-enforce=false (break glass, ADR-0059 item 26): every
+	// request is let through. The zero value enforces, so that no
+	// configuration made without the flag turns throttling off.
+	ThrottleNotEnforced bool
 	// TLSCert and TLSKey are the paths of the PEM certificate chain and
 	// private key of the listeners.
 	TLSCert string
@@ -507,6 +513,7 @@ func parseServerSettings(args []string, getenv func(string) string, stderr io.Wr
 	if err := cfg.LogLevel.UnmarshalText([]byte(targets.logLevel)); err != nil {
 		return cfg, nil, fmt.Errorf("log level %q: want debug, info, warn or error", targets.logLevel)
 	}
+	cfg.ThrottleNotEnforced = !targets.throttleEnforce
 
 	// What validate fills in for a setting nobody gave is derived: the
 	// metadata directory inside the first drive, the addresses a node

@@ -758,11 +758,14 @@ func TestStoreSchema19ClockedContract(t *testing.T) {
 
 // TestEveryNodeOfAClusterHonoursTheContractOfSchema19: what schema 19
 // added, asked of a node that neither leads nor votes, in a cluster whose
-// members have all said that they apply it.
+// members have all said that they apply it: the release of schema 19.
 func TestEveryNodeOfAClusterHonoursTheContractOfSchema19(t *testing.T) {
 	t.Parallel()
 	porttest.Schema19Contract(t, func(t *testing.T) (porttest.Schema19, string) {
 		c := newTestCluster(t)
+		for _, id := range []string{"m1", "m2", "m3", "s4"} {
+			c.schema19[id] = true
+		}
 		c.form([]string{"m1", "m2", "m3"}, []string{"s4"})
 		c.register("m1", "m2", "m3", "s4")
 		eventually(t, "the node to see every member's version", func() bool {
@@ -878,7 +881,7 @@ func TestRollingUpgradeToSchema19(t *testing.T) {
 	for i, id := range nodes {
 		c.stop(id)
 		c.mu.Lock()
-		c.schema18[id] = false
+		c.schema18[id], c.schema19[id] = false, true
 		c.mu.Unlock()
 		c.start(id, i < 3)
 		c.ready(id)
@@ -939,6 +942,9 @@ func TestAMemberThatHasNotRegisteredDoesNotTakeSchema19Back(t *testing.T) {
 	ctx := t.Context()
 	c := newTestCluster(t)
 	nodes := []string{"m1", "m2", "m3", "s4"}
+	for _, id := range nodes {
+		c.schema19[id] = true
+	}
 	c.form(nodes[:3], nodes[3:])
 	c.register(nodes...)
 	store := c.store("m1")

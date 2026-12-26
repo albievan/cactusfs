@@ -78,6 +78,11 @@ func (v view) Nodes(context.Context) ([]cluster.Node, error) {
 // fixture is the management API over real use cases and in-memory stores.
 type fixture struct {
 	t *testing.T
+	// throttleStore holds the throttling settings, timers is the clock
+	// of the throttle and throttler admits every request (ADR-0059).
+	throttleStore *porttest.MemThrottleSettings
+	timers        *porttest.Timers
+	throttler     *app.Throttler
 	// shares is the table of files sent by email, and emailShares the
 	// use case that sends them (ADR-0051).
 	shares      *porttest.MemEmailShares
@@ -384,11 +389,26 @@ func newFixtureOf(t *testing.T, updates func(*fixture) *app.UpdateService, tune 
 	}
 	f.updates = updates(f)
 	subBuckets := app.NewSubBucketService(meta, authz, f.auditor, f.clock, logger)
+	// Throttling (ADR-0059): the settings are the fixture's own, and the
+	// throttle's clock stands still until a test moves it.
+	f.throttleStore, f.timers = &porttest.MemThrottleSettings{}, porttest.NewTimers(testNow)
+	f.throttler = app.NewThrottler(app.ThrottlerConfig{
+		Settings: f.throttleStore, Timers: f.timers, Enforce: true, NodeID: "node-a", Authz: authz, Logger: logger,
+	})
+	t.Cleanup(f.throttler.Close)
+	if err := f.throttler.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
 	config := adminapi.Config{
-		Updates: f.updates,
-		Quotas:  f.quotas,
-		Counter: f.counter,
-		Targets: targets,
+		ThrottleSettings: app.NewThrottleSettingsService(app.ThrottleSettingsConfig{
+			Store: f.throttleStore, Authz: authz, Auditor: f.auditor,
+			Directory: app.ThrottleDirectory{Users: f.store, Root: meta, Buckets: meta, SubBuckets: meta},
+		}),
+		Throttle: f.throttler,
+		Updates:  f.updates,
+		Quotas:   f.quotas,
+		Counter:  f.counter,
+		Targets:  targets,
 		// The notification rules of buckets name the targets above.
 		Notifications: app.NewNotificationService(app.NotificationServiceConfig{Buckets: meta, Targets: meta, Authz: authz, Auditor: f.auditor}),
 		// Replica mode carries its audit record to the trail, as targets do.

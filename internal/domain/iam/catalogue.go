@@ -100,6 +100,7 @@ const (
 	templateMailSettings   = adminARNPrefix + "mail-settings"
 	templateSubBucketSet   = adminARNPrefix + "sub-bucket-settings"
 	templateUploadSet      = adminARNPrefix + "upload-settings"
+	templateThrottling     = adminARNPrefix + "throttling"
 	templateActivity       = adminARNPrefix + "activity/{id}"
 	templateActivities     = adminARNPrefix + "activities"
 	templateTargets        = adminARNPrefix + "targets"
@@ -157,6 +158,7 @@ func ResourceKinds() []ResourceKind {
 		{"mail-settings", templateMailSettings, "the deployment's settings of email"},
 		{"sub-bucket-settings", templateSubBucketSet, "the deployment's settings of sub-buckets: how deep they may nest"},
 		{"upload-settings", templateUploadSet, "the deployment's settings of uploads: the default maximum size of an upload"},
+		{"throttling", templateThrottling, "the deployment's request throttling: its settings and how it stands on every node"},
 		{"activity", templateActivity, "a piece of background work, such as a bulk deletion, by its ID"},
 		{"activities", templateActivities, "the activities as a whole: what listing them is asked on"},
 		{"targets", templateTargets, "the targets as a whole: what listing them is asked on"},
@@ -401,6 +403,9 @@ func adminEntries() []entry {
 		{ActionPutSubBucketSettings, groupCluster, "Change how many levels sub-buckets may nest, 1 to 15; lowering it refuses new deeper ones and keeps those there.", []string{templateSubBucketSet}, false},
 		{ActionGetUploadSettings, groupCluster, "Read the deployment's settings of uploads: the largest object a user without a limit of their own may upload.", []string{templateUploadSet}, true},
 		{ActionPutUploadSettings, groupCluster, "Change the default maximum size of an upload, 1 byte to 5 TiB; a user's own limit is set with the user.", []string{templateUploadSet}, false},
+		{ActionGetThrottleSettings, groupCluster, "Read the request throttling settings and explain which limits apply to a request.", []string{templateThrottling}, true},
+		{ActionPutThrottleSettings, groupCluster, "Change the request throttling settings: the limits of every user, access key, address, bucket and sub-bucket, and the queues.", []string{templateThrottling}, false},
+		{ActionGetThrottleStatus, groupCluster, "Read how request throttling stands on every node, with its busiest users, keys and addresses.", []string{templateThrottling}, true},
 		{ActionGetActivity, groupCluster, "See an activity - background work such as a bulk deletion - with who started it; who started one sees it without this.", []string{templateActivities, templateActivity}, true},
 		{ActionCancelActivity, groupCluster, "Stop an activity; who started one may stop it without this.", []string{templateActivities, templateActivity}, false},
 		{ActionGetMetrics, groupCluster, "Read the metrics of a node.", []string{templateMetrics}, true},

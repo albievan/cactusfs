@@ -130,6 +130,14 @@ type node struct {
 	governor   *app.Governor
 	activities *app.ActivityService
 	shared     atomic.Pointer[app.ActivityService]
+	// Request throttling (ADR-0059): the settings, and the throttle that
+	// admits every request of both APIs - as the APIs and the metrics
+	// reach it (throttle) and as node RPC reads its status
+	// (sharedThrottle: the RPC server starts first).
+	throttleSettings *app.ThrottleSettingsService
+	throttler        *app.Throttler
+	throttle         *telemetry.InstrumentedThrottle
+	sharedThrottle   atomic.Pointer[app.Throttler]
 	// transforms holds the name transformations of buckets, and
 	// transformer makes their copies - of new objects from the outbox, on
 	// the node that leads, and of the objects there are in a run (ADR-0044).
@@ -697,6 +705,7 @@ func (n *node) open(ctx context.Context, cfg serverConfig, logger *slog.Logger, 
 	})
 	n.shared.Store(n.activities)
 	n.telemetry.ObserveBackground(n.governor)
+	n.openThrottle(ctx, cfg, throttleDeps{view: view, identities: identities, meta: meta, subBuckets: subBucketStore, logger: logger})
 	if err := n.openBackups(cfg, backupDeps{
 		kms: kms, identities: identities, targets: targetStore, buckets: meta, index: meta, usage: usage, hasher: hasher, view: view,
 		version: userAgentVersion(ctx, logger, buildinfo.Get().Version), logger: logger,
@@ -1109,6 +1118,9 @@ func (n *node) startBackground(ctx context.Context, cfg serverConfig) {
 			activities.Run(ctx)
 		})
 	}
+	// Reads the throttling settings every second, and forgets the
+	// limiters of keys that went quiet (ADR-0059).
+	n.background.Go(func() { n.throttler.Run(ctx) })
 	n.background.Go(func() { n.objects.Healer().Run(ctx) })
 	if cfg.ScrubInterval > 0 {
 		n.background.Go(func() { n.scrubber.Run(ctx, cfg.ScrubInterval) })
@@ -1161,6 +1173,13 @@ func (n *node) Close() error {
 	// What runs in the background for callers ends first, as interrupted,
 	// while the store its deletes go to is still open.
 	var stopping error
+	if n.throttler != nil {
+		// No request waits in the throttle's queues past this point
+		// (ADR-0059 item 16); the server has stopped it already when it
+		// was told to stop.
+		n.sharedThrottle.Store(nil)
+		n.throttler.Close()
+	}
 	if n.activities != nil {
 		n.shared.Store(nil)
 		stopping = n.activities.Close(activitiesStopTimeout)
@@ -1209,6 +1228,7 @@ func (n *node) Close() error {
 	n.telemetry.ObserveTLS(telemetry.TLSUseNode, nil)
 	n.telemetry.ObserveHandshakes(nil)
 	n.telemetry.ObserveBackground(nil)
+	n.telemetry.ObserveThrottle(nil)
 	errs := []error{stopping, closingBackups}
 	if n.meta != nil {
 		// Let the others carry on without waiting for an election timeout.

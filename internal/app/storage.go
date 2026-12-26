@@ -813,12 +813,12 @@ var (
 	_ io.ReaderAt = (*streamReader)(nil)
 )
 
-// throttle is told how many stored bytes were just read, and may wait.
-type throttle func(ctx context.Context, bytes int64)
+// byteThrottle is told how many stored bytes were just read, and may wait.
+type byteThrottle func(ctx context.Context, bytes int64)
 
 // verifyShard reads a shard from beginning to end, which makes the drive
 // verify every block of it. It returns the number of bytes verified.
-func verifyShard(ctx context.Context, reader ports.ShardReader, slow throttle) (int64, error) {
+func verifyShard(ctx context.Context, reader ports.ShardReader, slow byteThrottle) (int64, error) {
 	buf := make([]byte, 1<<20)
 	off := int64(0)
 	for off < reader.Size() {
@@ -876,7 +876,7 @@ type repair struct {
 // might be left but cannot be reached now, or when a damaged shard could not
 // be written again: the version is then not healed, and what was rebuilt is
 // still reported.
-func (s *shardStorage) heal(ctx context.Context, v object.Extent, slow throttle) (repair, error) {
+func (s *shardStorage) heal(ctx context.Context, v object.Extent, slow byteThrottle) (repair, error) {
 	geometry, err := geometryOf(v.Layout)
 	if err != nil {
 		return repair{}, err

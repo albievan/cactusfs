@@ -217,3 +217,20 @@ takes; it was `33c8605a…eb69c1` - and when BQ.28b added `backup.imported`, a d
 writer `TestWriteSchema19Golden` (`schema19_golden_gen_test.go`) is kept to show how it
 came to be. The files of schemas 7 to 18 are unchanged
 (`TestTheGoldenFilesOfSchema18AndBeforeAreUnchanged`).
+
+## Frozen: the bytes of entry schema 20
+
+`schema20.golden.txt` is **frozen from PLAN BR.6 on**, the step in which this release
+announced entry schema 20 (`MetadataVersion = 20`, ADR-0059, one rise). It holds the one
+command of request throttling twice: a `throttle.settings.put` of a first document based
+on revision 0 - enabled, mode `divided`, a user default and an entry of each of the five
+scopes (a user, an access key, an address range, a bucket and a sub-bucket), the queues
+on - with its audit record, then a second based on revision 1 - mode `per_node`, the
+queues off, one entry - without one. The command carries the revision it was based on
+(`base`); the apply decides the CAS, so every replica refuses a stale put alike, and
+stores the document at `base + 1`. Then what each answered, the stored document (bucket
+`throttle`, key `settings`) and the audit record. `TestTheEntriesOfSchema20ArePinned`
+holds the code to it and `TestTheGoldenFileOfSchema20IsFrozen` holds it to its SHA-256
+(`6c65f96f…f3510c`); the writer `TestWriteSchema20Golden` (`schema20_golden_gen_test.go`)
+is kept to show how it came to be. The files of schemas 7 to 19 are unchanged
+(`TestTheGoldenFilesOfSchema19AndBeforeAreUnchanged`).

@@ -34,6 +34,7 @@ const (
 	groupDelivery      = "delivery"
 	groupMaintenance   = "maintenance"
 	groupUpdates       = "updates"
+	groupThrottling    = "throttling"
 	groupObservability = "observability"
 )
 
@@ -57,6 +58,7 @@ func settingGroups() []settingGroup {
 		{Name: groupDelivery, Title: "Delivery: outbound connections to notification targets and other sites"},
 		{Name: groupMaintenance, Title: "Maintenance: background work"},
 		{Name: groupUpdates, Title: "Updates: checking for releases, and installing one from the console"},
+		{Name: groupThrottling, Title: "Throttling: limits on how fast callers send requests"},
 		{Name: groupObservability, Title: "Observability: log, audit export and traces"},
 	}
 }
@@ -80,6 +82,9 @@ type settingTargets struct {
 	// wrong with one is reported as every other error of the configuration
 	// is and not as a mistake of the command line.
 	roles, peers, logLevel string
+	// throttleEnforce is --throttle-enforce; the configuration holds its
+	// opposite (ThrottleNotEnforced), whose zero value enforces.
+	throttleEnforce bool
 }
 
 // settingSpec declares one setting of "cactusfs server": its flag, its
@@ -711,6 +716,16 @@ func serverSettings() []settingSpec {
 			bind: func(t *settingTargets) any { return &t.cfg.UpgradeMode },
 		},
 
+		// Throttling (ADR-0059).
+		{
+			Name: "throttle-enforce", Env: envThrottleEnforce, Flag: true, Default: "true", Group: groupThrottling, Kind: plain, Scope: node,
+			Usage: "enforce the deployment's throttling settings on this node; false lets every request through (break glass)",
+			Doc: "enforce the deployment's throttling settings (Settings > Throttling, ADR-0059) on this node. `false` is break " +
+				"glass: this node lets every request through whatever the settings say, says so in its log when it starts and " +
+				"in the throttling status, and the other nodes go on enforcing",
+			bind: func(t *settingTargets) any { return &t.throttleEnforce },
+		},
+
 		// Observability.
 		{
 			Name: "log-level", Env: envLogLevel, Flag: true, Default: defaultLogLevel, Group: groupObservability, Kind: plain, Scope: node,
@@ -825,6 +840,7 @@ func settingTexts(cfg serverConfig, specs []settingSpec) map[string]string {
 		cfg: &cfg, data: cfg.Data, driveLabels: cfg.DriveLabels, backupDirs: cfg.BackupDirs, egressAllow: prefixesText(cfg.EgressAllow),
 		trustedProxies: prefixesText(cfg.TrustedProxies),
 		roles:          cfg.Roles.String(), peers: peersText(cfg.Peers), logLevel: strings.ToLower(cfg.LogLevel.String()),
+		throttleEnforce: !cfg.ThrottleNotEnforced,
 	}
 	texts := make(map[string]string, len(specs))
 	for _, spec := range specs {

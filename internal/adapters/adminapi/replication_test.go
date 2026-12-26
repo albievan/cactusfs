@@ -199,12 +199,15 @@ func TestTheRequiredFieldsOfARuleAreTheContracts(t *testing.T) {
 	if err := json.Unmarshal(openapi.AdminJSON(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	schemas := map[string]string{
-		"PUT " + adminapi.BasePath + "/buckets/{bucket}/replication": "ReplicationRule",
-		"PUT " + adminapi.BasePath + "/buckets/{bucket}/lifecycle":   "LifecycleRule",
+	type array struct{ field, schema string }
+	schemas := map[string]array{
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/replication": {"rules", "ReplicationRule"},
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/lifecycle":   {"rules", "LifecycleRule"},
 
-		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformations":      "TransformRule",
-		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformation-rules": "TransformRuleV2",
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformations":      {"rules", "TransformRule"},
+		"PUT " + adminapi.BasePath + "/buckets/{bucket}/transformation-rules": {"rules", "TransformRuleV2"},
+		// The entries of the throttling settings (ADR-0059).
+		"PUT " + adminapi.BasePath + "/settings/throttling": {"entries", "ThrottleEntry"},
 	}
 	items := adminapi.RequiredItemFields()
 	if len(items) != len(schemas) {
@@ -214,13 +217,13 @@ func TestTheRequiredFieldsOfARuleAreTheContracts(t *testing.T) {
 		if len(items[pattern]) != 1 {
 			t.Fatalf("the items required of %s are %v", pattern, items[pattern])
 		}
-		want := slices.Sorted(slices.Values(doc.Components.Schemas[schema].Required))
-		got := slices.Sorted(slices.Values(items[pattern]["rules"]))
+		want := slices.Sorted(slices.Values(doc.Components.Schemas[schema.schema].Required))
+		got := slices.Sorted(slices.Values(items[pattern][schema.field]))
 		if len(want) == 0 || fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Errorf("%s: each rule must give %v; the contract requires %v", pattern, got, want)
+			t.Errorf("%s: each of %s must give %v; the contract requires %v", pattern, schema.field, got, want)
 		}
-		if !slices.Contains(adminapi.RequiredFields()[pattern], "rules") {
-			t.Errorf("%s does not require its rules: %v", pattern, adminapi.RequiredFields()[pattern])
+		if !slices.Contains(adminapi.RequiredFields()[pattern], schema.field) {
+			t.Errorf("%s does not require its %s: %v", pattern, schema.field, adminapi.RequiredFields()[pattern])
 		}
 	}
 }

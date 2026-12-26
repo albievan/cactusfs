@@ -122,6 +122,7 @@ type Telemetry struct {
 	egressRefusals   *prometheus.CounterVec
 	delivery         *deliveryGauges
 	background       *backgroundGauges
+	throttle         *throttleMetrics
 	// Replication between sites (ADR-0026): bytes and versions sent, the
 	// events of resyncs, and the gauges of the node that leads.
 	replication *replicationMetrics
@@ -255,10 +256,11 @@ func New(ctx context.Context, cfg Config) (*Telemetry, error) {
 	t.share = newShareMetrics()
 	t.backup = newBackupMetrics()
 	t.background = newBackgroundGauges()
+	t.throttle = newThrottleMetrics()
 
 	t.updates = newUpdateMetrics()
 	collected := append(append(append(t.updates.collectors(), t.replication.collectors()...), t.transform.collectors()...), t.share.collectors()...)
-	collected = append(collected, t.backup.collectors()...)
+	collected = append(append(collected, t.backup.collectors()...), t.throttle.collectors()...)
 	for _, collector := range append([]prometheus.Collector{
 		buildInfo, t.requests, t.requestSeconds, t.requestBytes, t.adminRequests, t.adminSeconds, t.uploadLimitRefusals, t.conversions, t.portCalls, t.portSeconds,
 		t.healObjects, t.healShards, t.scrubPasses, t.scrubObjects, t.scrubBytes, t.gcPasses, t.gcRemoved, t.lifecycle, t.accessDropped, t.events,

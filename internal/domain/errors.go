@@ -311,6 +311,14 @@ var (
 	// everybody. Nothing is wrong with the request; it can be repeated in
 	// a moment.
 	ErrTooManyRequests = errors.New("too many requests at once")
+	// ErrThrottled means that a request was refused by the request
+	// throttle an administrator set (ADR-0059): a limit of its user, its
+	// access key, its address, its bucket or a sub-bucket, or the node's
+	// queue, would not let it through now. Nothing was done; it can be
+	// repeated after the wait the refusal names. S3 answers it 503
+	// SlowDown, the admin API 429 Throttled. It is made and answered on the
+	// node that admitted the request.
+	ErrThrottled = errors.New("throttled: the request rate is above a limit")
 	// ErrTooManyBuckets means that the deployment has more buckets than a
 	// request that must decide each of them gets through in the time it
 	// has. It comes together with ErrUnavailable, and differs from it:
@@ -452,6 +460,7 @@ func LocalSentinels() []error {
 		ErrSessionLocked,
 		ErrCSRFTokenRefused,
 		ErrOwnedNotStopped,
+		ErrThrottled,
 	}
 }
 

@@ -117,6 +117,10 @@ func errorMappings() []mapping {
 		{domain.ErrOutcomeUnknown, errInternal()},
 
 		// Availability.
+		// The request throttle (ADR-0059), before ErrShuttingDown: a
+		// request that waited while the node stops is told to slow down
+		// too, and a retry on another node is safe - it never started.
+		{domain.ErrThrottled, apiError{http.StatusServiceUnavailable, "SlowDown", "Please reduce your request rate."}},
 		{domain.ErrInsufficientDrives, apiError{http.StatusServiceUnavailable, "ServiceUnavailable", "Service is unable to handle request."}},
 		{domain.ErrNotLeader, apiError{http.StatusServiceUnavailable, "ServiceUnavailable", "Service is unable to handle request."}},
 		{domain.ErrShuttingDown, apiError{http.StatusServiceUnavailable, "ServiceUnavailable", "Service is unable to handle request."}},

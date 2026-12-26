@@ -13,8 +13,10 @@
   fence), ADR-0050 (named places on a node, `os.Root`), ADR-0006 (IAM, the audit trail).
 - **Amends:** ADR-0003 (data held for a backup is referenced: garbage collection and
   `discardData` keep what an open backup's cut names; see its "Amended by ADR-0058").
-- **Entry schema 19, one-way once a destination is stored.** After entry schema 18 (PLAN
-  Goals BN and BO). Deploy only at Albie's word, with a copy of the metadata taken
+- **Entry schema 19, one-way from the first schema-19 entry written once every member is
+  at level 19** - a destination stored, or any upload, completed multipart upload or
+  sub-bucket made, which from level 19 is written in schema 19 whether or not backups
+  are ever used. After entry schema 18 (PLAN Goals BN and BO). Deploy only at Albie's word, with a copy of the metadata taken
   first. Release 0.23.0. No new Go dependency.
 
 ## Context

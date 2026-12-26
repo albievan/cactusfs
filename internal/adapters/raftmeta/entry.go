@@ -129,6 +129,9 @@ const (
 	// destinations, plans, runs and their data holds, restores and the
 	// versions a faithful restore commits (schema19.go).
 	entrySchema19 = 19
+	// entrySchema20 is the schema of ADR-0059: the deployment's request
+	// throttling settings (schema20.go).
+	entrySchema20 = 20
 )
 
 // MetadataVersion is the newest entry schema this binary can apply. A node
@@ -150,8 +153,9 @@ const (
 // testdata/schema16.golden.txt), then 17 (ADR-0053; pinned by
 // testdata/schema17.golden.txt), then 18 (ADR-0056, ADR-0057; pinned by
 // testdata/schema18.golden.txt), then 19 (ADR-0058; pinned by
-// testdata/schema19.golden.txt).
-const MetadataVersion = entrySchema19
+// testdata/schema19.golden.txt), then 20 (ADR-0059; pinned by
+// testdata/schema20.golden.txt).
+const MetadataVersion = entrySchema20
 
 // Command types.
 const (
@@ -234,6 +238,8 @@ type entry struct {
 	EmailShare *shareCmd `json:"email_share,omitempty"`
 	// Schema 19 (ADR-0058): every command of backups and restores.
 	Backup *backupCmd `json:"backup,omitempty"`
+	// Schema 20 (ADR-0059): the deployment's throttling settings.
+	PutThrottleSettings *throttleSettingsCmd `json:"put_throttle_settings,omitempty"`
 }
 
 // bucketConfigCmd replaces one configuration document of a bucket; without
@@ -581,6 +587,11 @@ func encodeEntry(e entry, version byte) ([]byte, error) {
 
 // versionOf returns the oldest schema version that can express an entry.
 func versionOf(e entry) byte {
+	// What only the twentieth schema says (ADR-0059): a binary of the
+	// nineteenth would stop at the command.
+	if ofSchema20(e) {
+		return entrySchema20
+	}
 	// What only the nineteenth schema says (ADR-0058): a binary of the
 	// eighteenth would stop at the commands.
 	if ofSchema19(e) {
@@ -744,8 +755,9 @@ func versionOf(e entry) byte {
 // which the release of schema 12 does not open. And for 14 (ADR-0047) and
 // the release of 13, for 15 (ADR-0049) and the release of 14, for 16
 // (ADR-0051) and the release of 15, for 17 (ADR-0053) and the release of
-// 16, for 18 (ADR-0056, ADR-0057) and the release of 17, and for 19
-// (ADR-0058) and the release of 18.
+// 16, for 18 (ADR-0056, ADR-0057) and the release of 17, for 19
+// (ADR-0058) and the release of 18, and for 20 (ADR-0059) and the release
+// of 19.
 func writtenAt(e entry, needs, level byte) byte {
 	if level < entrySchema4 {
 		return needs
@@ -753,7 +765,7 @@ func writtenAt(e entry, needs, level byte) byte {
 	if level >= entrySchema11 {
 		switch e.Type {
 		case cmdPutObject, cmdCompleteUpload, cmdPutSubBucket:
-			return max(needs, min(level, entrySchema19))
+			return max(needs, min(level, entrySchema20))
 		}
 	}
 	switch e.Type {
@@ -826,6 +838,11 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		// backups.
 		e.Backup = nil
 	}
+	if data[0] < entrySchema20 {
+		// Nor does a binary of the nineteenth see the throttling
+		// settings.
+		e.PutThrottleSettings = nil
+	}
 	set := 0
 	for _, present := range []bool{
 		e.CreateBucket != nil, e.DeleteBucket != nil, e.PutObject != nil, e.DeleteObject != nil, e.SetRoot != nil, e.SetTopology != nil,
@@ -838,6 +855,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		e.AckOutbox != nil, e.SetBucketReplica != nil, e.PutResync != nil,
 		e.RevokeNode != nil, e.Activity != nil, e.PutSubBucketSettings != nil, e.PutUploadSettings != nil,
 		e.ClaimTransformNumbers != nil, e.SweepTransformNumbers != nil, e.EmailShare != nil, e.Backup != nil,
+		e.PutThrottleSettings != nil,
 	} {
 		if present {
 			set++
@@ -938,6 +956,8 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup, cmdClearedTombstones,
 		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion, cmdImportedBackup:
 		ok = ok && e.Backup != nil && data[0] >= entrySchema19 && backupCmdFits(e.Type, *e.Backup)
+	case cmdPutThrottleSettings:
+		ok = ok && e.PutThrottleSettings != nil && data[0] >= entrySchema20
 	default:
 		if !isIAMCommand(e.Type) {
 			return entry{}, fmt.Errorf("%w: metadata command %q", domain.ErrUnsupportedFormat, e.Type)

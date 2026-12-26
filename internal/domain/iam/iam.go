@@ -222,6 +222,19 @@ const (
 	// ActionPutUploadSettings allows changing them. A user's own limit is
 	// set with the user, under ActionPutUser.
 	ActionPutUploadSettings Action = "admin:PutUploadSettings"
+	// ActionGetThrottleSettings allows reading the deployment's request
+	// throttling settings and explaining which limits apply to a request,
+	// asked on "throttling" (ADR-0059). It begins with Get, so the built-in
+	// auditor holds it.
+	ActionGetThrottleSettings Action = "admin:GetThrottleSettings"
+	// ActionPutThrottleSettings allows replacing them: every limit of
+	// every user, access key, address, bucket and sub-bucket.
+	ActionPutThrottleSettings Action = "admin:PutThrottleSettings"
+	// ActionGetThrottleStatus allows reading how throttling stands on
+	// every node, its busiest keys included - users and addresses, which
+	// may be personal data (ADR-0059 item 31). It begins with Get, so the
+	// built-in auditor holds it.
+	ActionGetThrottleStatus Action = "admin:GetThrottleStatus"
 	// ActionGetActivity allows seeing an activity - background work such
 	// as a bulk deletion - on "activity/<id>" (PLAN Goal AG). Who started
 	// one may see it without it (Request.Initiator).

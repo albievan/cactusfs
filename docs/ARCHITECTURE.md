@@ -359,6 +359,12 @@ test. The binary reads no file of variables: what starts it hands it its environ
 | `--update-trusted-root` | `CACTUSFS_UPDATE_TRUSTED_ROOT` | the root embedded in the binary | path of a Sigstore `trusted_root.json` that the signatures of releases are verified against, instead of the one embedded in the binary: for a node that has been offline across a rotation of Sigstore's keys. A file that does not parse stops the node at start |
 | `--upgrade-mode` | `CACTUSFS_UPGRADE_MODE` | `off` | how a release is installed from the console: `off` installs nothing and shows the commands to run instead; `binary` replaces the binary of a node on its own and restarts it (needs `--update-source`; refused by the binary of the container image); `kubernetes` moves the nodes of a chart to the release's image one at a time, this node last (set by the chart's `upgrade.fromConsole.enabled`, which mounts the token it needs; refused without it) |
 
+**Throttling: limits on how fast callers send requests**
+
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `--throttle-enforce` | `CACTUSFS_THROTTLE_ENFORCE` | `true` | enforce the deployment's throttling settings (Settings > Throttling, ADR-0059) on this node. `false` is break glass: this node lets every request through whatever the settings say, says so in its log when it starts and in the throttling status, and the other nodes go on enforcing |
+
 **Observability: log, audit export and traces**
 
 | Flag | Variable | Default | Meaning |
@@ -614,6 +620,12 @@ Prometheus client and are not listed.
 | `cactusfs_background_max` | gauge | - | background workers the node allows while it serves nothing else (`--background-workers`) |
 | `cactusfs_background_threads` | gauge | - | background workers alive now, over every deletion and every pass of the node's own work (Settings > Platform > Activities shows them by activity) |
 | `cactusfs_background_connections` | gauge | - | operations the background has in flight now: deletes, each a commit through Raft and the removal of its shards, and the objects the node's own work (scrub, heal, lifecycle, GC, resync) deals with |
+| `cactusfs_throttle_requests_total` | counter | `verdict`, `scope`, `reason` | requests the throttle decided on this node (ADR-0059): `verdict` `admitted`, `admitted_after_wait`, `refused` or `cancelled` (the client left while it waited); `scope` the kind of limit that held it back (`user`, `access_key`, `address`, `bucket`, `sub_bucket`, `node`; `none` when no limit did); `reason` of a refusal `queue_off`, `wait`, `full` or `stopping` (`none` otherwise). No user, key, address or bucket is named, and a refusal is not audited |
+| `cactusfs_throttle_wait_seconds` | histogram | - | how long requests admitted after a wait waited in the throttle's queues on this node |
+| `cactusfs_throttle_queued` | gauge | `scope` | requests waiting in the throttle's queues on this node now, by the scope of the limit that holds them back longest |
+| `cactusfs_throttle_queue_capacity` | gauge | - | requests the throttle's queues of this node may hold at once (`queue.node_capacity`) |
+| `cactusfs_throttle_limiters` | gauge | - | limiters the throttle keeps on this node now (at most 200 000, a fifth per scope; then new keys share the overflow limiter of their scope) |
+| `cactusfs_throttle_enforcing` | gauge | - | 1 when this node enforces throttling, 0 when it was started with `--throttle-enforce=false` (break glass) |
 | `cactusfs_outbox_dropped_total` | counter | - | rows pushed out of the outbox at its bound since the deployment began, a count the metadata keeps (`outboxdropped`) and the leader exposes: it does not begin again with a new leader, so aggregate with `max`, never `sum` |
 | `cactusfs_egress_refusals_total` | counter | `class` | requests to a place outside the deployment that got no answer, and connections to one (a NATS server) that could not be made, by class: `egress_refused` (an address the policy refuses), `redirect`, `tls`, `timeout`, `connect`, `internal`; every class a series from the start; no target and no URL is named; counted by the node that sent the request (sum over the nodes) |
 | `cactusfs_replication_bytes_total` | counter | - | bytes of versions and parts this node read into requests to other deployments (ADR-0026), whatever became of the request - the traffic `--replication-rate-mib` bounds; no bucket, key or target is named (sum over the nodes) |

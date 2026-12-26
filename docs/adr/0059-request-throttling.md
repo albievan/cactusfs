@@ -1,9 +1,10 @@
 # ADR-0059: Request throttling and optional request queues (entry schema 20)
 
-- **Status:** proposed (2026-12-24, PLAN BR.0; Goal BR). Only the domain model is
-  written (`internal/domain/throttle`, PLAN BR.2 and BR.3); nothing is enforced. The
-  choices below are defaults on the stricter reading until Albie answers open questions
-  167 to 182 of the threat model. To be accepted as built at PLAN BR.18.
+- **Status:** proposed (2026-12-24, PLAN BR.0; Goal BR); built in this tree (PLAN BR.1 to
+  BR.13: the domain model, schema 20, the throttler, the S3 and admin APIs, node status
+  and metrics), not yet released. The choices below are defaults on the stricter reading
+  until Albie answers open questions 167 to 182 of the threat model. To be accepted as
+  built at PLAN BR.18.
 - **Deciders:** Albie (the goal), Claude (the design).
 - **Builds on:** ADR-0006 (IAM, the single authorizer, the audit trail), ADR-0039 and
   ADR-0047 (sub-buckets, paths of at most 959 bytes), ADR-0040 (activities and the
@@ -13,8 +14,11 @@
   administrator's throttle; the governor still never slows them, and the node's own
   services and activities are not throttled).
 - **Entry schema 20, after ADR-0058's 19 (PLAN Goal BQ).** One replicated document,
-  `throttle.settings.put`. **One-way once a throttle document is stored**: deploy only at
-  Albie's word, with a copy of the metadata taken first. Release 0.24.0.
+  `throttle.settings.put`. **One-way from the first schema-20 entry written once every
+  member is at level 20** - a throttle document, or any upload, completed multipart
+  upload or sub-bucket made, by anybody, which from level 20 is written in schema 20
+  whether or not throttling is ever set: deploy only at Albie's word, with a copy of the
+  metadata taken first. Release 0.24.0.
 - **No new Go dependency.** The limiter is our own GCRA (see "Alternatives").
 
 ## Context
@@ -120,7 +124,11 @@ is predictable for both administrators and API clients."
    interval rounds up; the burst may exceed by up to G-1 across the cluster). Unevenly
    balanced clients see less than the configured rate. **`per_node`**: each gateway
    enforces the limit as configured (question 169). G changes with the topology and is
-   taken up within ~1 s. Exact cluster-wide limiting is refused (see "Alternatives").
+   taken up within ~1 s. When the topology cannot be read, the G in force stays (a WARN
+   is logged once when reading starts to fail, by error kind, and an info line when it
+   works again); only a node that has never compiled takes G = 1, so in that first
+   window, until the topology is read, it enforces the full configured rate in mode
+   `divided`. Exact cluster-wide limiting is refused (see "Alternatives").
 
 ### Queues
 
@@ -182,8 +190,11 @@ is predictable for both administrators and API clients."
     session endpoints keep their own per-address throttles.
 22. **Not in use cases.** The use cases stay unaware of rates; authorization stays in the
     single authorizer. Throttling only refuses or delays; it never admits what the
-    authorizer would deny (and bucket limits are charged before authorization - question
-    173).
+    authorizer would deny. Bucket limits are charged before authorization, so only to
+    authenticated requests: an anonymous (unsigned) request is limited by `*anonymous`
+    and its address alone, never by a bucket, key or prefix limit, so that
+    unauthenticated clients cannot use up a private bucket's limit or fill its queues
+    (review of BR.10; question 173).
 
 ### Exemptions and break glass
 
@@ -247,10 +258,31 @@ is predictable for both administrators and API clients."
 ### Memory and performance bounds
 
 38. Limiters live in a striped registry per node. An idle limiter (as a new one would be)
-    is evicted exactly every 30 s. At most **200 000** limiters per node; beyond, keys
-    without a limiter share a stricter **overflow limiter per scope**, so a flood of
-    distinct keys (addresses, access key IDs) costs bounded memory and is limited, not
-    admitted.
+    is evicted exactly every 30 s. At most **200 000** limiters per node, **a fifth per
+    scope** (user, access key, address, bucket, sub-bucket), so that addresses - which
+    unauthenticated clients choose - never crowd out the limiters of users and keys.
+    **Entries always bind.** A user, access key, bucket or sub-bucket an exact entry
+    limits keeps a limiter of its own outside the share (one per entry, so `MaxEntries`,
+    1000, bounds them; they neither take nor need the share). An address an entry (a
+    CIDR) matches keeps its own limiter while the share has room; past it, every address
+    of that entry without one shares the **entry's overflow limiter**, held to the
+    entry's limit (one per entry, also bounded by `MaxEntries`), for anonymous and
+    authenticated requests alike, and `Peek` consults it. Exempt entries (rate 0) stay
+    exempt. **Defaults bind within the share.** Past its share, the keys a scope's
+    default limits share the scope's **overflow limiter**, held to that default - never
+    the limit of the key that reaches it last, and never an entry (a ban would become
+    every newcomer's limit). Past the share of addresses, **the address default binds
+    only anonymous requests**: an authenticated request from an address the default
+    limits, without a limiter of its own, skips the address scope and is held by its
+    user's and key's limits; `Peek` lets such an address through; a failed
+    authentication makes no limiter and charges nothing. So an anonymous flood from
+    fresh addresses (IPv6 /64s of a /48) that fills the share holds back only anonymous
+    newcomers, never one with the right credentials. `DefaultSettings` sets no user or
+    key default: a deployment with an address default alone leaves authenticated
+    newcomers unlimited during such a flood, so the operator guide recommends user and
+    key defaults. A warning in the explanation or the status would need a contract
+    change and is not made. A flood of distinct keys costs bounded memory and is
+    limited, not admitted (reviews of BR.8).
 39. **The unlimited path takes no lock and allocates nothing** (`AppendResolved` into a
     reused slice; tested). Targets: unlimited 0 allocations and < 50 ns; five limiters
     < 2 µs (benchmarks, BR.8). Queue memory is bounded by node capacity × one ticket.
@@ -264,8 +296,19 @@ is predictable for both administrators and API clients."
 - With queues on, latency rises by up to the max wait before a request is refused;
   waiting requests hold a connection each (bounded by node capacity).
 - Behind SNAT or a proxy that is not trusted, many clients share one address limiter.
-- A metadata copy is needed before the release, and no rollback once a throttle document
-  is stored.
+- Bucket limits are charged before authorization, to the bucket a request names. An
+  authenticated principal can name made-up buckets (about 40 000 per eviction window)
+  to fill the share of buckets, after which buckets the default limits without a
+  limiter of their own - real ones included - share the bucket overflow, held to the
+  bucket default; a bucket an entry limits keeps its own limiter. A limiter only for
+  buckets that exist was
+  refused: the throttler has no local, cached set of buckets, and a metadata read per
+  request is not worth it (residual, threat model; review of BR.8).
+- Past the share of addresses, failed signatures from an address without a limiter are
+  not limited per address: they cost CPU only, generated secrets cannot be guessed, and
+  it is no worse than rotating /64s below the share (accepted, threat model).
+- A metadata copy is needed before the release, and no rollback once the first
+  schema-20 entry is written at level 20 (see "Rolling upgrade").
 
 ## Alternatives considered
 
@@ -293,8 +336,10 @@ is predictable for both administrators and API clients."
   proposed only at level 20; below it the API answers 503 and no node enforces.
 - A node of 0.23.0 never sees the entry: the level rule keeps it from being proposed
   while one remains.
-- **One-way:** once a document is stored the state is schema 20; upgrade only at Albie's
-  word with a metadata copy; `TestRollingUpgradeFromSchema19ToSchema20` proves the way up.
+- **One-way:** the first schema-20 entry written once the cluster is at level 20 makes
+  the state schema 20 - a throttle document, or any upload, completed multipart upload or
+  sub-bucket made, which is written in the cluster's schema (`writtenAt`); upgrade only
+  at Albie's word with a metadata copy; `TestRollingUpgradeFromSchema19ToSchema20` proves the way up.
 
 ## Tests
 
@@ -324,7 +369,9 @@ is predictable for both administrators and API clients."
 170. Throttle console sessions (default: yes).
 171. `RateLimit-*` headers (default: no).
 172. Audit each refusal (default: no).
-173. Charge bucket limits only after authorization (default: no).
+173. Charge bucket limits only after authorization (default: no, but only authenticated
+     requests are charged to bucket, key and prefix limits; unauthenticated clients are
+     limited by `*anonymous` and their address).
 174. Trusted proxies on the S3 listener (default: no, a separate decision).
 175. Address entries per address or shared per prefix (default: per address).
 176. Throttle server-side activities per item (default: no).

@@ -725,6 +725,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 		}
+		if log.Data[0] >= entrySchema20 {
+			// And for the release of schema 19 (ADR-0059): no record of
+			// an older schema holds what 20 means, so nothing goes first
+			// (schema20.go).
+			if err := raiseStateSchema(tx, stateSchema20); err != nil {
+				return err
+			}
+		}
 		result, err = applyEntry(tx, e, now)
 		if err != nil {
 			return err
@@ -825,6 +833,8 @@ func applyEntry(tx *bbolt.Tx, e entry, now applied) (applyResult, error) {
 		return audited(tx, e.PutSubBucketSettings.Audit)(applyPutSubBucketSettings(tx, *e.PutSubBucketSettings, now.schema))
 	case cmdPutUploadSettings:
 		return audited(tx, e.PutUploadSettings.Audit)(applyPutUploadSettings(tx, *e.PutUploadSettings))
+	case cmdPutThrottleSettings:
+		return audited(tx, e.PutThrottleSettings.Audit)(applyPutThrottleSettings(tx, *e.PutThrottleSettings))
 	case cmdPutSharingSettings, cmdIssueShareCode, cmdFailShareCode, cmdCreateShare, cmdPackShare, cmdShareSent, cmdShareFailed,
 		cmdFailShareOTP, cmdClaimShare, cmdRenewShareClaim, cmdCompleteShare, cmdRevokeShare, cmdVoidShare:
 		if e.EmailShare.IfNone {

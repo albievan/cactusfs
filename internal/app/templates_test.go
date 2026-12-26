@@ -18,6 +18,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/domain/release"
 	"github.com/albievan/cactusfs/internal/domain/share"
+	"github.com/albievan/cactusfs/internal/domain/throttle"
 	"github.com/albievan/cactusfs/internal/ports"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
 )
@@ -57,6 +58,8 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		transforms    *app.TransformService
 		subSettings   *app.SubBucketSettingsService
 		uploads       *app.UploadSettingsService
+		throttling    *app.ThrottleSettingsService
+		throttler     *app.Throttler
 	}{
 		iam: app.NewIAMService(app.IAMServiceConfig{
 			Store: identities, Trail: identities, Authz: f.authz, Auditor: auditor, KMS: f.kms, Hasher: &porttest.Hasher{},
@@ -95,7 +98,15 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		}),
 		subSettings: app.NewSubBucketSettingsService(f.meta, f.authz, auditor),
 		uploads:     app.NewUploadSettingsService(identities, f.authz, auditor),
+		throttling: app.NewThrottleSettingsService(app.ThrottleSettingsConfig{
+			Store: &porttest.MemThrottleSettings{}, Authz: f.authz, Auditor: auditor,
+			Directory: app.ThrottleDirectory{Users: identities, Root: f.meta, Buckets: f.meta, SubBuckets: f.meta},
+		}),
+		throttler: app.NewThrottler(app.ThrottlerConfig{
+			Settings: &porttest.MemThrottleSettings{}, Timers: porttest.NewTimers(f.clock.Now()), Enforce: true, NodeID: "n1", Authz: f.authz,
+		}),
 	}
+	t.Cleanup(services.throttler.Close)
 	var err error
 	if services.search, err = app.NewSearchService(app.SearchServiceConfig{
 		Buckets: f.meta, Index: f.meta, Policies: f.meta, Authz: f.authz, Clock: f.clock, Logger: logger,
@@ -320,6 +331,11 @@ func TestUseCasesAskWhatTheCatalogueSays(t *testing.T) {
 		// The default upload limit (ADR-0046).
 		ignore(services.uploads.Get(ctx, p))
 		ignore(services.uploads.Put(ctx, p, object.UploadSettings{DefaultMaxBytes: 8 << 20}))
+		// Request throttling (ADR-0059).
+		ignore(services.throttling.Get(ctx, p))
+		ignore(services.throttling.Put(ctx, p, throttle.DefaultSettings()))
+		ignore(services.throttling.Explain(ctx, p, throttle.Facts{User: "alice"}))
+		ignore(services.throttler.Status(ctx, p, true))
 		// Sending files by email (ADR-0051).
 		ignore(sharing.Get(ctx, p))
 		ignore(sharing.Put(ctx, p, share.DefaultSettings()))

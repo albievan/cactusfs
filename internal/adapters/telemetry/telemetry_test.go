@@ -670,8 +670,10 @@ func TestMetricsCarryNoTenantData(t *testing.T) {
 	// kind of a target, the state of delivery to it and the class of a
 	// failure (ADR-0023: no label names a target), and the event of a
 	// resync (ADR-0026: no label names a bucket); and so is api, which API
-	// refused an upload for its limit (ADR-0046: s3 or admin).
-	allowed := regexp.MustCompile(`^(port|method|result|operation|code|direction|version|goversion|le|quantile|reason|side|drive|outcome|kind|state|class|event|api)$`)
+	// refused an upload for its limit (ADR-0046: s3 or admin); and so are
+	// the scope of a throttle's limit - its kind, never its key - and the
+	// verdict of an admission (ADR-0059 item 32).
+	allowed := regexp.MustCompile(`^(port|method|result|operation|code|direction|version|goversion|le|quantile|reason|side|drive|outcome|kind|state|class|event|api|scope|verdict)$`)
 	for _, family := range families {
 		if !strings.HasPrefix(family.GetName(), "cactusfs_") {
 			continue

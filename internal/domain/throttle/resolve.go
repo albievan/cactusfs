@@ -159,6 +159,21 @@ func Compile(s Settings, gateways int) (*Compiled, error) {
 	return c, nil
 }
 
+// OverflowLimit returns the limit of a scope's overflow limiter, which
+// the keys a scope's default limits share once a node keeps as many
+// limiters of the scope as it may: that default. A key an entry limits
+// never shares it - it keeps a limiter of its own, or, for an address,
+// shares its entry's overflow held to the entry's limit - so an entry made
+// to hold one key back never becomes everybody's limit. Its interval is 0
+// for a scope without a default (sub-buckets have none), and for
+// ScopeNode.
+func (c *Compiled) OverflowLimit(scope Scope) Effective {
+	if scope < ScopeUser || scope > ScopeBucket {
+		return Effective{}
+	}
+	return c.defaults[scope]
+}
+
 // add files one validated entry.
 func (c *Compiled) add(e Entry) {
 	switch e.Scope {
@@ -267,7 +282,7 @@ func (c *Compiled) AppendResolved(dst []Applied, f Facts) []Applied {
 		dst = c.appendKeyed(dst, ScopeAccessKey, f.AccessKey, c.keys)
 	}
 	if f.Address.IsValid() {
-		dst = c.appendAddress(dst, f.Address.Unmap().WithZone(""))
+		dst = c.appendAddress(dst, f.Address)
 	}
 	if f.Bucket != "" {
 		dst = c.appendKeyed(dst, ScopeBucket, f.Bucket, c.buckets)
@@ -296,6 +311,9 @@ func (c *Compiled) appendKeyed(dst []Applied, s Scope, key string, entries map[s
 }
 
 func (c *Compiled) appendAddress(dst []Applied, addr netip.Addr) []Applied {
+	// An IPv4 address mapped into IPv6 is the IPv4 address: its limiter
+	// and its entries are the IPv4 ones, whoever calls.
+	addr = addr.Unmap().WithZone("")
 	table, bits := &c.v4, ipv4KeyBits
 	if addr.Is6() {
 		table, bits = &c.v6, ipv6KeyBits

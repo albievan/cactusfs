@@ -108,6 +108,7 @@ func TestResolve(t *testing.T) {
 		{"address most specific", Facts{Address: netip.MustParseAddr("10.1.2.3")}, []Applied{{ScopeAddress, "10.1.2.3/32", "10.1.0.0/16", q(250*ms, 4, true, 5000*ms, 100)}}},
 		{"address /8", Facts{Address: netip.MustParseAddr("10.2.2.3")}, []Applied{{ScopeAddress, "10.2.2.3/32", "10.0.0.0/8", q(333_333_334, 3, true, 5000*ms, 100)}}},
 		{"address mapped", Facts{Address: netip.MustParseAddr("::ffff:10.2.2.3")}, []Applied{{ScopeAddress, "10.2.2.3/32", "10.0.0.0/8", q(333_333_334, 3, true, 5000*ms, 100)}}},
+		{"address mapped, default", Facts{Address: netip.MustParseAddr("::ffff:198.51.100.1")}, []Applied{{ScopeAddress, "198.51.100.1/32", "", q(50*ms, 20, true, 5000*ms, 100)}}},
 		{"address default", Facts{Address: netip.MustParseAddr("198.51.100.1")}, []Applied{{ScopeAddress, "198.51.100.1/32", "", q(50*ms, 20, true, 5000*ms, 100)}}},
 		{"address exempt", Facts{Address: netip.MustParseAddr("192.0.2.9")}, nil},
 		{"ipv6 per /64", Facts{Address: netip.MustParseAddr("2001:db8:1:2:3:4:5:6")}, []Applied{{ScopeAddress, "2001:db8:1:2::/64", "2001:db8::/32", q(166_666_667, 6, true, 5000*ms, 100)}}},
@@ -395,4 +396,79 @@ func FuzzResolve(f *testing.F) {
 			seen[id] = true
 		}
 	})
+}
+
+// TestAppendAddressUnmaps: the address resolver takes an IPv4 address
+// mapped into IPv6 as the IPv4 address itself, whoever calls it - its
+// entries and its /32 limiter, never an IPv6 /64.
+func TestAppendAddressUnmaps(t *testing.T) {
+	st := DefaultSettings()
+	st.Enabled = true
+	st.Defaults.Address = Limit{Rate: 1000}
+	st.Entries = []Entry{{Scope: ScopeAddress, Key: "10.0.0.0/8", Limit: Limit{Rate: 2000}}}
+	c, err := Compile(st, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		addr, key, entry string
+	}{
+		{"10.1.2.3", "10.1.2.3/32", "10.0.0.0/8"},
+		{"::ffff:10.1.2.3", "10.1.2.3/32", "10.0.0.0/8"},
+		{"::ffff:198.51.100.7", "198.51.100.7/32", ""},
+		{"2001:db8::1", "2001:db8::/64", ""},
+	}
+	for _, tt := range tests {
+		got := c.appendAddress(nil, netip.MustParseAddr(tt.addr))
+		if len(got) != 1 || got[0].Key != tt.key || got[0].Entry != tt.entry {
+			t.Errorf("appendAddress(%s) = %+v, want key %s of entry %q", tt.addr, got, tt.key, tt.entry)
+		}
+	}
+}
+
+// TestOverflowLimitIsTheDefault (reviews of BR.8): the overflow limiter
+// of a scope, which only keys its default limits share, is held to that
+// default; an entry - a stricter one, a ban - never becomes everybody's
+// limit, and a scope without a default has none.
+func TestOverflowLimitIsTheDefault(t *testing.T) {
+	st := DefaultSettings()
+	st.Enabled = true
+	st.Mode = ModePerNode
+	st.Defaults.User = Limit{Rate: 10_000}
+	st.Defaults.Address = Limit{Rate: 1000, Burst: 5}
+	st.Entries = []Entry{
+		{Scope: ScopeUser, Key: "slow", Limit: Limit{Rate: 500, Burst: 3}},
+		{Scope: ScopeUser, Key: "fast", Limit: Limit{Rate: 50_000}},
+		{Scope: ScopeUser, Key: "exempt"},
+		{Scope: ScopeAddress, Key: "10.0.0.0/8", Limit: Limit{Rate: 1000, Burst: 2}},
+		{Scope: ScopeAddress, Key: "203.0.113.0/24", Limit: Limit{Rate: 1, Burst: 1}},
+		{Scope: ScopeBucket, Key: "media", Limit: Limit{Rate: 1, Burst: 1}},
+		{Scope: ScopeBucket, Key: "logs", Limit: Limit{Rate: 2000}},
+		{Scope: ScopeSubBucket, Key: "photos/a", Limit: Limit{Rate: 4000}},
+	}
+	c, err := Compile(st, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		scope    Scope
+		interval time.Duration
+		burst    int
+	}{
+		// The default, never an entry - a stricter one or a ban.
+		{ScopeUser, 100 * time.Millisecond, 10},
+		{ScopeAccessKey, 0, 0},
+		{ScopeAddress, time.Second, 5},
+		// No default: no overflow limit, whatever the entries say - a
+		// bucket an entry limits keeps its own limiter.
+		{ScopeBucket, 0, 0},
+		{ScopeSubBucket, 0, 0},
+		{ScopeNode, 0, 0},
+	}
+	for _, tt := range tests {
+		got := c.OverflowLimit(tt.scope)
+		if got.Interval != tt.interval || (tt.interval > 0 && got.Burst != tt.burst) {
+			t.Errorf("OverflowLimit(%s) = %+v, want interval %v burst %d", tt.scope, got, tt.interval, tt.burst)
+		}
+	}
 }
