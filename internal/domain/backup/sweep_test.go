@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/albievan/cactusfs/internal/domain/backup"
+	"github.com/albievan/cactusfs/internal/domain/cluster"
 )
 
 func TestBeginSweep(t *testing.T) {
@@ -145,11 +146,11 @@ func TestTakeOver(t *testing.T) {
 				}
 				return
 			}
-			want := backup.Sweep{Epoch: 5, Holder: backup.ConnectHolder, Until: now.Add(backup.SweepLease)}
+			want := backup.Sweep{Epoch: 5, Holder: backup.ConnectHolder, Until: now.Add(backup.SweepLease + backup.SweepMargin)}
 			if got.Sweep != want {
 				t.Fatalf("the fence = %+v, want %+v", got.Sweep, want)
 			}
-			if err := backup.CheckNotSwept([]backup.Destination{got}, backup.Run{DataDestination: "vault"}, now.Add(backup.SweepLease-time.Second)); !errors.Is(err, backup.ErrSweeping) {
+			if err := backup.CheckNotSwept([]backup.Destination{got}, backup.Run{DataDestination: "vault"}, now.Add(backup.SweepLease+backup.SweepMargin-time.Second)); !errors.Is(err, backup.ErrSweeping) {
 				t.Errorf("a backup during the quiet period = %v", err)
 			}
 			if _, err := backup.BeginSweep(got, nil, "n1", now.Add(time.Minute)); !errors.Is(err, backup.ErrSweeping) {
@@ -158,9 +159,18 @@ func TestTakeOver(t *testing.T) {
 			if _, err := backup.EndSweep(got, backup.ConnectHolder, 5); !errors.Is(err, backup.ErrNotHolder) {
 				t.Errorf("ending the connect's fence = %v", err)
 			}
-			if err := backup.CheckNotSwept([]backup.Destination{got}, backup.Run{DataDestination: "vault"}, now.Add(backup.SweepLease)); err != nil {
+			if err := backup.CheckNotSwept([]backup.Destination{got}, backup.Run{DataDestination: "vault"}, now.Add(backup.SweepLease+backup.SweepMargin)); err != nil {
 				t.Errorf("a backup after the quiet period = %v", err)
 			}
 		})
+	}
+}
+
+// TestConnectHolderIsNoNode: no node can be named as the holder of a
+// connect's fence.
+func TestConnectHolderIsNoNode(t *testing.T) {
+	t.Parallel()
+	if err := cluster.ValidateNodeID(backup.ConnectHolder); err == nil {
+		t.Errorf("%q is a valid node ID", backup.ConnectHolder)
 	}
 }

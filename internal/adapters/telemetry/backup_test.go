@@ -10,6 +10,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/albievan/cactusfs/internal/adapters/backupcache"
+	"github.com/albievan/cactusfs/internal/adapters/telemetry"
+	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/ports"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
 )
@@ -105,4 +107,72 @@ func TestBackupRepositoryIsCountedAndTraced(t *testing.T) {
 			}
 		}
 	}
+}
+
+// fixedFreshness says how current the backups are, or that it cannot say.
+type fixedFreshness struct {
+	f     backup.Freshness
+	known bool
+}
+
+func (s fixedFreshness) BackupFreshness() (backup.Freshness, bool) { return s.f, s.known }
+
+// TestBackupFreshnessGauges: the scheduled plans, and the moment the
+// stalest is current to as Unix seconds - absent while it is zero; both
+// absent with no source or one that cannot say, and after the source is
+// detached. Whether the node could say is 1 or 0 while a source is attached
+// - 0 is what CactusFSBackupFreshnessUnknown reads - and absent without one.
+func TestBackupFreshnessGauges(t *testing.T) {
+	t.Parallel()
+	stalest := time.Date(2026, 12, 25, 3, 0, 0, 500_000_000, time.UTC)
+	names := []string{"cactusfs_backup_plans_scheduled", "cactusfs_backup_stalest_plan_last_success_timestamp_seconds", "cactusfs_backup_freshness_known"}
+	for name, tt := range map[string]struct {
+		source telemetry.BackupFreshnessSource
+		want   map[string]float64
+	}{
+		"no source":            {},
+		"a source that cannot": {source: fixedFreshness{}, want: map[string]float64{"cactusfs_backup_freshness_known{}": 0}},
+		"no plan": {source: fixedFreshness{known: true}, want: map[string]float64{
+			"cactusfs_backup_plans_scheduled{}": 0, "cactusfs_backup_freshness_known{}": 1,
+		}},
+		"plans": {source: fixedFreshness{known: true, f: backup.Freshness{ScheduledPlans: 2, Stalest: stalest}}, want: map[string]float64{
+			"cactusfs_backup_plans_scheduled{}": 2, "cactusfs_backup_stalest_plan_last_success_timestamp_seconds{}": 1798167600.5,
+			"cactusfs_backup_freshness_known{}": 1,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tel := newTelemetry(t, nil)
+			if tt.source != nil {
+				tel.ObserveBackupFreshness(tt.source)
+			}
+			got := freshnessSeries(t, tel, names)
+			if len(got) != len(tt.want) {
+				t.Errorf("exposed %v, want %v", got, tt.want)
+			}
+			for series, want := range tt.want {
+				if value, ok := got[series]; !ok || value != want {
+					t.Errorf("%s = %v, want %v", series, value, want)
+				}
+			}
+			tel.ObserveBackupFreshness(nil)
+			if got := freshnessSeries(t, tel, names); len(got) != 0 {
+				t.Errorf("after the source was detached: %v", got)
+			}
+		})
+	}
+}
+
+// freshnessSeries returns the series of the gauges named.
+func freshnessSeries(t *testing.T, tel *telemetry.Telemetry, names []string) map[string]float64 {
+	t.Helper()
+	got := map[string]float64{}
+	for series, value := range gauges(t, tel) {
+		for _, name := range names {
+			if strings.HasPrefix(series, name+"{") {
+				got[series] = value
+			}
+		}
+	}
+	return got
 }

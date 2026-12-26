@@ -1,0 +1,19 @@
+volumes:
+  config:
+  node1-meta:
+  node1-data1:
+  node1-data2:
+  node2-meta:
+  node2-data1:
+  node2-data2:
+  node3-meta:
+  node3-data1:
+  node3-data2:
+  node4-meta:
+  node4-data1:
+  node4-data2:
+  export:
+    driver_opts:
+      type: ${CACTUSFS_EXPORT_SHARE_TYPE:-}
+      device: ${CACTUSFS_EXPORT_SHARE_DEVICE:-}
+      o: ${CACTUSFS_EXPORT_SHARE_OPTIONS:-}

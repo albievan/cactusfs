@@ -1,0 +1,4 @@
+# expect: backup.dirs: the directory offsite is named twice
+# Laid over ci/cluster-values.yaml; one name, two directories.
+backup:
+  dirs: [{name: offsite, size: 1Gi}, {name: offsite, existingClaim: share}]

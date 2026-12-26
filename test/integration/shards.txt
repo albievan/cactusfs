@@ -23,8 +23,12 @@
 # Each shard also builds the test image once (some 2.5 minutes).
 
 # Shard 1, some 11 minutes: the activities, the API keys, deep sub-buckets,
-# files sent by email.
+# files sent by email. TestBackupAndRestoreAcrossTheCluster (PLAN BQ.28: a
+# cluster, two deployments of one, backups and restores of small buckets;
+# 3.4 minutes on a developer's Mac, 2026-12-26, not yet timed by CI) runs
+# with them.
 1 TestActivitiesAcrossTheCluster
+1 TestBackupAndRestoreAcrossTheCluster
 1 TestADeletionResumesAfterItsNodeStops
 1 TestEveryAPIKeyAcrossTheCluster
 1 TestBucketListShowsTheCallersBuckets

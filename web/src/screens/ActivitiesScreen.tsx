@@ -25,6 +25,8 @@ const KINDS: Record<string, string> = {
   'replication-resync': 'Replication resync',
   transform: 'Transformation',
   'transform-run': 'Transformation run',
+  backup: 'Backup',
+  restore: 'Restore',
 };
 
 /** What an activity does, in words: its kind as it is, for one this console does not know. */

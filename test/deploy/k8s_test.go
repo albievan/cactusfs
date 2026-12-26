@@ -3413,6 +3413,23 @@ func purgeBase(k kube) kube {
 	return k
 }
 
+// withBackupClaim is then with a claim of a backup directory (ADR-0058)
+// among the release's: listed with the others, and still there once they
+// are deleted unless it was deleted too.
+func withBackupClaim(then func(k kube) kube) func(k kube) kube {
+	return func(k kube) kube {
+		k = then(k)
+		backup := obj{"metadata": obj{"name": "backup-shared-cactusfs-node-0-0"}}
+		k.extra = append([]rule{
+			{Tool: k.tool, Contains: []string{"get", "persistentvolumeclaims"}, After: []string{"delete", "persistentvolumeclaim/backup-shared-cactusfs-node-0-0"}, Stdout: kjsonNoT(kubeList())},
+			{Tool: k.tool, Contains: []string{"get", "persistentvolumeclaims"}, After: []string{"delete", "persistentvolumeclaim/meta-cactusfs-node-0-0"}, Stdout: kjsonNoT(kubeList(backup))},
+			{Tool: k.tool, Contains: []string{"get", "persistentvolumeclaims"}, Stdout: kjsonNoT(kubeList(
+				backup, obj{"metadata": obj{"name": "meta-cactusfs-node-0-0"}}, obj{"metadata": obj{"name": "data1-cactusfs-node-0-0"}}))},
+		}, k.extra...)
+		return k
+	}
+}
+
 // TestK8sPurge: --uninstall --purge, confirmed, deletes in the order of
 // ADR-0033 section 3 - the workload, the release's claims, a listing that
 // proves none and no PersistentVolume bound to one is left (a Released one
@@ -3558,6 +3575,40 @@ func TestK8sPurge(t *testing.T) {
 		{
 			name: "what hostpath made is named and left", env: "K8S_STORAGE=hostpath\n", k: otherNS, purged: true,
 			want: []string{"purge: left, cluster-scoped and never deleted by the script: the StorageClass cactusfs-cactusfs-local and the PersistentVolumes cactusfs-<node ID>-<volume>, and the directories /var/lib/cactusfs-deploy/cactusfs on the node"},
+		},
+		{
+			name: "a backup claim is kept", k: withBackupClaim(otherNS), purged: true,
+			want: []string{
+				"purge: no claim of cactusfs is left in the namespace cactusfs but the backup claims backup-shared-cactusfs-node-0-0",
+				"purge: kept the claims backup-shared-cactusfs-node-0-0, the backups (ADR-0058)",
+				"'kubectl -n cactusfs delete pvc backup-shared-cactusfs-node-0-0'; next time, purge with --purge-backups to delete them with the rest",
+				"An --install run at a terminal takes the namespace back, once you type the deployment's name", "purged: cactusfs",
+			},
+			check: func(t *testing.T, _ *rig, res result) {
+				if kubeIndex(res.calls, 0, "delete", "persistentvolumeclaim/backup-shared-cactusfs-node-0-0") >= 0 {
+					t.Error("the purge deleted the backups' claim")
+				}
+				if kubeIndex(res.calls, 0, "delete", "persistentvolumeclaim/data1-cactusfs-node-0-0") < 0 {
+					t.Error("the purge kept the data claims")
+				}
+			},
+		},
+		{
+			name: "--purge-backups deletes the backup claim", k: withBackupClaim(otherNS), purged: true,
+			args: []string{"--uninstall", "--purge", "--purge-backups", "--purge-confirm=cactusfs"},
+			want: []string{"purge: no claim of cactusfs is left in the namespace cactusfs\n", "purged: cactusfs"},
+			check: func(t *testing.T, _ *rig, res result) {
+				if kubeIndex(res.calls, 0, "delete", "persistentvolumeclaim/backup-shared-cactusfs-node-0-0") < 0 {
+					t.Error("--purge-backups kept the backups' claim")
+				}
+				if strings.Contains(res.stdout, "kept the claims") {
+					t.Errorf("--purge-backups says it kept claims:\n%s", res.stdout)
+				}
+			},
+		},
+		{
+			name: "--purge-backups without --purge", args: []string{"--uninstall", "--purge-backups"}, code: 2,
+			want: []string{"--purge-backups goes with --purge"},
 		},
 		{
 			name: "not confirmed", args: []string{"--uninstall", "--purge"}, code: 2,

@@ -316,6 +316,7 @@ func TestBuiltInRoles(t *testing.T) {
 		{iam.ActionPutBackupDestination, iam.Resource{Admin: "backup-destination/vault"}, []string{iam.RoleClusterAdmin}},
 		{iam.ActionTestBackupDestination, iam.Resource{Admin: "backup-destination/vault"}, []string{iam.RoleClusterAdmin}},
 		{iam.ActionConnectBackupRepository, iam.Resource{Admin: "backup-destination/vault"}, []string{iam.RoleClusterAdmin}},
+		{iam.ActionImportBackups, iam.Resource{Admin: "backup-destination/vault"}, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetBackupPlan, iam.Resource{Admin: "backup-plan/nightly"}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},
 		{iam.ActionStartBackup, iam.Resource{Admin: "backup-plan/nightly"}, []string{iam.RoleClusterAdmin}},
 		{iam.ActionGetBackup, iam.Resource{Admin: "backup/00000000000000000000000000000001"}, []string{iam.RoleClusterAdmin, iam.RoleAuditor}},

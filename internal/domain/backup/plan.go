@@ -99,7 +99,8 @@ func PlanResource(name string) string {
 }
 
 // Normalized returns the plan with its defaults: the zone UTC and four
-// uploads in flight.
+// uploads in flight; its buckets in order (a copy), as a manifest names
+// them.
 func (p Plan) Normalized() Plan {
 	if p.Zone == "" {
 		p.Zone = DefaultZone
@@ -109,6 +110,8 @@ func (p Plan) Normalized() Plan {
 	}
 	if len(p.Buckets) == 0 {
 		p.Buckets = nil
+	} else {
+		p.Buckets = slices.Sorted(slices.Values(p.Buckets))
 	}
 	return p
 }

@@ -69,6 +69,9 @@ type settingTargets struct {
 	// export is the configuration of "cactusfs export", whose settings are
 	// declared as the server's are (exportSettings).
 	export *exportConfig
+	// cli is the configuration of the admin API client of "cactusfs
+	// backup" (cliSettings).
+	cli *cliConfig
 	// data, driveLabels, egressAllow, trustedProxies and backupDirs are
 	// lists; a list
 	// is taken from the variable when its flag names nothing.

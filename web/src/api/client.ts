@@ -68,6 +68,28 @@ export type SubBucketRemoval = Schemas['SubBucketRemoval'];
 export type ActivityList = Schemas['ActivityList'];
 /** How busy a node is: what its background work gives way to. */
 export type NodeLoad = Schemas['NodeLoad'];
+/** A place backups go to (ADR-0058). */
+export type BackupDestination = Schemas['BackupDestination'];
+/** A backup destination as it is defined; the secret is write-only. */
+export type BackupDestinationPut = Schemas['BackupDestinationPut'];
+/** How a test of a backup destination went. */
+export type BackupDestinationTestResult = Schemas['BackupDestinationTestResult'];
+/** What an import of the backups in a connected destination's repository did. */
+export type BackupImportResult = Schemas['BackupImportResult'];
+/** A backup plan, with its next five runs. */
+export type BackupPlan = Schemas['BackupPlan'];
+/** A backup plan as it is defined. */
+export type BackupPlanPut = Schemas['BackupPlanPut'];
+/** A backup: a run of a plan. */
+export type BackupRun = Schemas['BackupRun'];
+/** A page of what a backup holds. */
+export type BackupContents = Schemas['BackupContents'];
+/** What a restore asks for. */
+export type RestoreRequest = Schemas['RestoreRequest'];
+/** A restore, and where it stands. */
+export type Restore = Schemas['Restore'];
+/** What a restore would do, changing nothing. */
+export type RestoreDryRun = Schemas['RestoreDryRun'];
 /** One page of what a search found. */
 export type SearchResults = Schemas['SearchResults'];
 /** A bucket, a sub-bucket or an object that a search found. */

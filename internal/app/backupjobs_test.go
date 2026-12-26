@@ -950,7 +950,7 @@ func TestOneDeploymentWritesARepository(t *testing.T) {
 	if _, err := second.tryStart(ctx, "node-a"); !errors.Is(err, backup.ErrSweeping) {
 		t.Errorf("a backup by the holder in the quiet period = %v, want %v", err, backup.ErrSweeping)
 	}
-	first.clock.Advance(backup.SweepLease)
+	first.clock.Advance(backup.SweepLease + backup.SweepMargin)
 	held := second.backup(t)
 	if held.State != backup.RunSucceeded {
 		t.Fatalf("the holder's backup = %s %s\n%s", held.State, held.Class, first.logs)
@@ -1006,7 +1006,7 @@ func TestOneDeploymentWritesARepository(t *testing.T) {
 	if r := second.backup(t); r.State != backup.RunFailed || r.Class != backup.ClassRepository {
 		t.Errorf("a backup by the deployment that lost the slot back = %s %s", r.State, r.Class)
 	}
-	first.clock.Advance(backup.SweepLease)
+	first.clock.Advance(backup.SweepLease + backup.SweepMargin)
 	if r := first.backup(t); r.State != backup.RunSucceeded {
 		t.Errorf("a backup by the deployment that connected again = %s %s", r.State, r.Class)
 	}
@@ -1135,7 +1135,7 @@ func TestAConnectStopsTheOtherDeploymentsSweep(t *testing.T) {
 					t.Errorf("%s was swept in the quiet period: %v", name, err)
 				}
 			}
-			first.clock.Advance(backup.SweepLease)
+			first.clock.Advance(backup.SweepLease + backup.SweepMargin)
 			if n, err := second.pruner().Sweep(ctx, "vault"); err != nil || n < len(orphans) {
 				t.Errorf("a sweep by the new holder after the quiet period = %d, %v; want the orphans swept", n, err)
 			}
@@ -1197,5 +1197,89 @@ func TestAConnectBeforeTheSealRefusesTheManifest(t *testing.T) {
 	name, _ := repo.ManifestName(r.ID)
 	if _, err := first.vault(t).Stat(ctx, name); !errors.Is(err, domain.ErrEntityNotFound) {
 		t.Errorf("the manifest was written after the repository was taken: %v", err)
+	}
+}
+
+// failingPlans is a store whose plans cannot be read.
+type failingPlans struct{ ports.BackupStore }
+
+func (failingPlans) ListBackupPlans(context.Context) ([]backup.Plan, error) {
+	return nil, domain.ErrUnavailable
+}
+
+// TestBackupFreshness: the scheduled plans and the moment the stalest is
+// current to, as the gauge behind CactusFSBackupStale reads them: the
+// newest successful cut of the plan that backs up, the creation of one
+// that never did.
+func TestBackupFreshness(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		backups   int
+		scheduled bool
+		idle      bool // a second scheduled plan, which never backs up
+		failing   bool
+	}{
+		{"no schedule", 2, false, false, false},
+		{"a schedule, no backup yet", 0, true, false, false},
+		{"after two backups", 2, true, false, false},
+		{"after two backups, beside a plan that never backed up", 2, true, true, false},
+		{"the store cannot say", 0, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			e := newEngineFixture(t, nil)
+			schedule := func(name string) backup.Plan {
+				t.Helper()
+				if _, err := e.b.plans.Put(ctx, porttest.Root(), backup.Plan{
+					Name: name, DataDestination: "vault", ConfigDestination: "conf", Concurrency: 2, Schedule: "0 * * * *", Zone: "UTC", Enabled: true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				p, err := e.b.store.GetBackupPlan(ctx, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			want := backup.Freshness{}
+			if tc.scheduled {
+				want.ScheduledPlans, want.Stalest = 1, schedule("nightly").CreatedAt
+			}
+			for range tc.backups {
+				e.clock.Advance(time.Hour)
+				r := e.backup(t)
+				if r.State != backup.RunSucceeded {
+					t.Fatalf("a backup = %s", r.State)
+				}
+				if tc.scheduled {
+					want.Stalest = r.CutTime
+				}
+			}
+			if tc.idle {
+				e.clock.Advance(time.Hour)
+				// Made after the backups: it is current to its creation,
+				// later than the other's newest cut, which stays the
+				// stalest.
+				schedule("weekly")
+				want.ScheduledPlans = 2
+			}
+			var store ports.BackupStore = e.b.store
+			if tc.failing {
+				store = failingPlans{store}
+			}
+			s := app.NewBackupScheduler(app.BackupSchedulerConfig{Store: store, Clock: e.clock, Node: "node-a"})
+			got, err := s.Freshness(ctx)
+			if tc.failing {
+				if !errors.Is(err, domain.ErrUnavailable) {
+					t.Errorf("Freshness = %v, want unavailable", err)
+				}
+				return
+			}
+			if err != nil || got != want {
+				t.Errorf("Freshness = %+v, %v; want %+v", got, err, want)
+			}
+		})
 	}
 }

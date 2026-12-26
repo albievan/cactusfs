@@ -621,6 +621,17 @@ func checkCAFraming(data []byte) (blocks int, err error) {
 	return blocks, nil
 }
 
+// CheckCAFraming checks only the framing of certificates (checkCAFraming):
+// their length and that they are PEM blocks of certificates and nothing
+// else, by a rule of bytes that asks no parser. It is what a state machine
+// may ask of certificates another record carries - a backup destination's -
+// as Target.Validate asks it of a target's; CheckCA, which parses them, is
+// for the use case. The error wraps domain.ErrInvalidArgument.
+func CheckCAFraming(data []byte) error {
+	_, err := checkCAFraming(data)
+	return err
+}
+
 // CheckCA reports whether data is what a target can be verified against: PEM
 // blocks of certificates that can be read, and nothing else. Empty data is
 // valid and means the roots of the system. The error wraps

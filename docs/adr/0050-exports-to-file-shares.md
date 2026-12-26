@@ -66,7 +66,11 @@ it does for any authorized GET, over TLS, and the paths are the client's.
    `exporter.claimName` (so no dependency on a CSI driver), `exporter.secretName`, a
    Deployment under the restricted Pod Security Standard and a NetworkPolicy whose only
    egress is the release's S3 port and DNS. Compose: a service `exporter` under the
-   profile `export`, a volume by `driver_opts` (nfs or cifs). `deploy.sh`: `EXPORT_*`
+   profile `export`, a volume by `driver_opts` (nfs or cifs; empty, a plain volume). The
+   declaration is kept as 0.22.0 made it: Docker Compose offers to recreate - empty - a
+   volume whose options change, and with `-y` does so (2026-12-26, tested with Compose
+   5.7.1). Whether a rootless engine makes it with the empty options is an open item of
+   PLAN BQ.27. `deploy.sh`: `EXPORT_*`
    variables, on Kubernetes targets (on a Docker target the profile is run by hand).
 
 ## Consequences

@@ -2993,6 +2993,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/backup/destinations/{name}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register the backups in a connected destination's repository
+         * @description For disaster recovery: after a fresh deployment connects a destination to the repository at its place
+         *     (`/connect`), this registers the backups another deployment made there, so that they can be listed,
+         *     verified and restored here. Every manifest is read with the repository's keys - which checks that it
+         *     is the repository's and was not changed - and the chain of manifests that leads to it is checked; one
+         *     that fails is in `corrupt` and is not registered. Each backup found is registered as succeeded, of
+         *     trigger `import`, with its plan's name as the manifest says; a backup of a configuration destination
+         *     completes one imported from the data destination of the same backup. A backup this deployment knows
+         *     is in `known`, and one it deleted whose removal is still under way in `tombstoned`: a repeated import
+         *     registers nothing twice, and reads no manifest of a backup it registered before, except the newest one
+         *     a new manifest follows, read again to check the chain across them.
+         *
+         *     One import is bounded - at most 10000 manifests and 1 GiB of them read, oldest first, and 250000 names
+         *     listed - and says when it stopped short (`truncated`); an import repeated continues.
+         *
+         *     An imported backup is no plan's, whatever its plan's name: no retention prunes it - not even that of a
+         *     plan of the same name made here - and it makes no plan fresh. It is kept until it is deleted by hand. 409 `Conflict` when the destination is not connected. Each
+         *     backup registered is written to the audit trail (`admin:ImportBackups`); a request that registers none
+         *     is written once. The request has no body. Answers 503 until every member of the metadata group is of a
+         *     release that knows backups.
+         */
+        post: operations["importBackups"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/backup/plans": {
         parameters: {
             query?: never;
@@ -4665,6 +4703,11 @@ export interface components {
             /** @description Whether a secret key is set. It is all that is told of it. */
             secret_set: boolean;
             object_lock?: components["schemas"]["BackupObjectLock"];
+            /**
+             * @description Kind `s3`. The certificates the endpoint's own must chain to, in PEM. Absent when the system's roots
+             *     are used. Certificates are public; no key is ever part of a destination.
+             */
+            ca_pem?: string;
             /** @description Kind `filesystem`. The name of a directory nodes declare with `--backup-dir`; never a path. */
             dir?: string;
             /** @description Whether the destination is connected to a repository. */
@@ -4693,6 +4736,12 @@ export interface components {
              */
             secret_key?: string;
             object_lock?: components["schemas"]["BackupObjectLock"];
+            /**
+             * @description Kind `s3`. The certificates the endpoint's own must chain to, in PEM, as a target's: PEM blocks of
+             *     certificates and nothing else (400 otherwise). Absent or empty: the system's roots. A change without
+             *     it removes the ones the destination had.
+             */
+            ca_pem?: string;
             dir?: string;
         };
         BackupDestinationPutResult: {
@@ -4707,6 +4756,25 @@ export interface components {
         BackupConnectRequest: {
             /** Format: password */
             recovery_key: string;
+        };
+        /** @description What one import did with the backups of the repository, each by its ID. One import is bounded: it reads at most 10000 manifests and 1 GiB of them, oldest first, and lists at most 250000 names; truncated says it stopped short, and an import repeated continues, reading nothing it registered before. Known, tombstoned and corrupt list the first 1000 of each; their counts say how many there were. */
+        BackupImportResult: {
+            /** @description Registered now, or completed with the part this repository holds, in the order of the repository. */
+            imported: components["schemas"]["BackupIDValue"][];
+            /** @description Known to this deployment already - imported before, or its own - and not read again. */
+            known: components["schemas"]["BackupIDValue"][];
+            /** @description How many backups were known. */
+            known_count: number;
+            /** @description Deleted here, and still being removed from the repository. */
+            tombstoned: components["schemas"]["BackupIDValue"][];
+            /** @description How many backups were tombstoned. */
+            tombstoned_count: number;
+            /** @description Manifests that do not open with the repository's keys, whose chain does not verify, or that this deployment refuses (a cut after now). */
+            corrupt: components["schemas"]["BackupIDValue"][];
+            /** @description How many manifests were corrupt. */
+            corrupt_count: number;
+            /** @description Whether the import stopped at one of its bounds; import again to continue. */
+            truncated: boolean;
         };
         BackupDestinationTestResult: {
             /** @description Whether the probe was written, read, listed and deleted. */
@@ -4807,8 +4875,11 @@ export interface components {
             plan?: string;
             data_destination?: string;
             config_destination?: string;
-            /** @enum {string} */
-            trigger: "schedule" | "manual";
+            /**
+             * @description What started it. More may be added; a client shows one it does not know as it is. `import`: a backup another deployment made, registered from the repository of a connected
+             *     destination (`POST /backup/destinations/{name}/import`). It was never run here.
+             */
+            trigger: string;
             /**
              * Format: date-time
              * @description The time of the schedule a scheduled backup is for.
@@ -11983,6 +12054,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BackupDestination"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    importBackups: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description The CSRF token of the session. Required when the request is made with a session; ignored with an API key. */
+                "X-CSRF-Token"?: components["parameters"]["CSRFToken"];
+            };
+            path: {
+                name: components["parameters"]["BackupDestinationName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the import found and registered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupImportResult"];
                 };
             };
             default: components["responses"]["Problem"];

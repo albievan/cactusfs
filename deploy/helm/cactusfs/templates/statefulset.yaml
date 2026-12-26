@@ -11,6 +11,7 @@
 {{- $upgrade := include "cactusfs.upgradeFromConsole" . -}}
 {{- $updateCA := include "cactusfs.updateCA" . -}}
 {{- $updateRoot := include "cactusfs.updateTrustedRoot" . -}}
+{{- $backupDirs := include "cactusfs.backupDirs" . | fromJsonArray -}}
 {{- range $nodes }}
 {{- $id := .id -}}
 {{- $pool := index $root.Values.pools (int .pool) -}}
@@ -155,6 +156,12 @@ spec:
             - name: CACTUSFS_DRIVE_LABELS
               value: "{{- range $d := until (int $root.Values.drives.count) }}{{ if $d }},{{ end }}data{{ add $d 1 }}-{{ $id }}-0{{- end }}"
             {{- end }}
+            {{- if $backupDirs }}
+            # The directories filesystem backup destinations may name
+            # (ADR-0058): the API names a directory, never a path.
+            - name: CACTUSFS_BACKUP_DIR
+              value: "{{- range $i, $b := $backupDirs }}{{ if $i }},{{ end }}{{ $b.name }}=/var/lib/cactusfs/backup/{{ $b.name }}{{- end }}"
+            {{- end }}
             # Where this node's directories are on its server (ADR-0042):
             # written by deploy/deploy.sh from the bound claims, read at
             # every question of the settings. The chart renders no such
@@ -239,6 +246,9 @@ spec:
             - {name: data{{ add $d 1 }}, mountPath: /var/lib/cactusfs/data{{ add $d 1 }}}
             {{- end }}
             {{- end }}
+            {{- range $backupDirs }}
+            - {name: backup-{{ .name }}, mountPath: /var/lib/cactusfs/backup/{{ .name }}}
+            {{- end }}
             - {name: tls, mountPath: /etc/cactusfs/tls, readOnly: true}
             - {name: host-locations, mountPath: /etc/cactusfs/host-locations, readOnly: true}
             - {name: root-credentials, mountPath: /etc/cactusfs/root, readOnly: true}
@@ -267,6 +277,14 @@ spec:
       volumes:
         - name: tls
           secret: {secretName: {{ $root.Values.secrets.tls | quote }}, defaultMode: 0440}
+        {{- range $b := $backupDirs }}
+        {{- if $b.existingClaim }}
+        # A backup directory every node shares: a claim of the operator's,
+        # ReadWriteMany.
+        - name: backup-{{ $b.name }}
+          persistentVolumeClaim: {claimName: {{ $b.existingClaim | quote }}}
+        {{- end }}
+        {{- end }}
         # Optional, the ConfigMap and this node's key in it: a pod starts
         # before deploy/deploy.sh has written them, and the kubelet brings
         # them in when it has.
@@ -339,6 +357,19 @@ spec:
         storageClassName: {{ . | quote }}
         {{- end }}
         resources: {requests: {storage: {{ $root.Values.drives.size | quote }}}}
+    {{- end }}
+    {{- end }}
+    {{- range $backupDirs }}
+    {{- if .size }}
+    # A backup directory of this node's own.
+    - metadata:
+        name: backup-{{ .name }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $class }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources: {requests: {storage: {{ .size | quote }}}}
     {{- end }}
     {{- end }}
 {{- end }}

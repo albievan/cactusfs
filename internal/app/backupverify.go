@@ -298,7 +298,12 @@ func (v *BackupVerifier) checkRepo(ctx context.Context, run backup.Run, dest, re
 
 // checkChain checks the chain of the manifests of the successful backups
 // into the repository, up to the run's, whose hash is recorded: those cut at
-// a Raft index no later than its, in the order of their cuts.
+// a Raft index no later than its, in the order of their cuts. The chain of
+// an imported backup is another deployment's, whose cut indexes order
+// nothing here (backup.Run.Chained): it is the imported backups into the
+// repository, followed from the run's manifest by the hash each names as
+// the one before it, as an offline verification follows them. Neither
+// chain counts a backup of the other.
 func (v *BackupVerifier) checkChain(ctx context.Context, o *openedRepo, run backup.Run, hash string) error {
 	runs, err := v.store.ListBackups(ctx)
 	if err != nil {
@@ -310,9 +315,12 @@ func (v *BackupVerifier) checkChain(ctx context.Context, o *openedRepo, run back
 		if o.header.Purpose == backup.PurposeConfig {
 			h, in = r.ConfigManifest, r.ConfigRepo
 		}
+		if r.State != backup.RunSucceeded || in != o.header.RepoID || h == "" || r.Chained() != run.Chained() {
+			continue
+		}
 		// By the cut's Raft index, which every backup has of its own: two
 		// backups may share a cut time.
-		if r.State == backup.RunSucceeded && in == o.header.RepoID && h != "" && r.Cut <= run.Cut {
+		if !run.Chained() || r.Cut <= run.Cut {
 			chain = append(chain, r)
 		}
 	}
@@ -328,6 +336,17 @@ func (v *BackupVerifier) checkChain(ctx context.Context, o *openedRepo, run back
 	recorded, err := repo.ParseID(hash)
 	if err != nil {
 		return fmt.Errorf("%w: a recorded hash that does not read", repo.ErrCorrupt)
+	}
+	if !run.Chained() {
+		byHash := make(map[repo.ID]repo.Link, len(links))
+		for _, l := range links {
+			byHash[l.Hash] = l
+		}
+		own, ok := byHash[recorded]
+		if !ok {
+			return fmt.Errorf("%w: the manifest is not the one recorded", repo.ErrCorrupt)
+		}
+		links = chainTo(own, byHash)
 	}
 	_, err = repo.VerifyChain(links, recorded)
 	return err

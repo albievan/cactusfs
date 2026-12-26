@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -106,7 +107,62 @@ func (n *node) openBackups(cfg serverConfig, d backupDeps) error {
 	})
 	// What another node asks of this one: the destinations it reaches.
 	n.backupHere.Store(&app.BackupHere{Destinations: n.backupDests, Browser: n.backupBrowser})
+	// The gauges behind the alert CactusFSBackupStale: enabled plans and
+	// the newest successful cut, from this node's copy of the metadata.
+	n.telemetry.ObserveBackupFreshness(&backupFreshnessGauges{read: n.backupScheduler.Freshness, now: time.Now, logger: d.logger})
 	return nil
+}
+
+// The reading of the freshness of backups.
+const (
+	// backupFreshnessTimeout bounds one reading.
+	backupFreshnessTimeout = 2 * time.Second
+	// backupFreshnessReuse is how long a reading is shown again: a reading
+	// lists every plan and run, and scrapes come every few seconds, while
+	// the alert that reads it counts in hours.
+	backupFreshnessReuse = 30 * time.Second
+	// backupFreshnessLogEvery is how often a reading that fails is logged:
+	// the first, then at most one in this long while they go on failing.
+	backupFreshnessLogEvery = 10 * time.Minute
+)
+
+// backupFreshnessGauges is the scheduler as the gauges of the freshness of
+// backups read it: no plan named. A reading is reused for
+// backupFreshnessReuse; one that failed is not kept, and is logged - the
+// first, then at most every backupFreshnessLogEvery - so that a store that
+// cannot be read is seen beside the gauge cactusfs_backup_freshness_known.
+type backupFreshnessGauges struct {
+	read   func(context.Context) (backup.Freshness, error)
+	now    func() time.Time
+	logger *slog.Logger
+
+	mu     sync.Mutex
+	last   backup.Freshness
+	at     time.Time
+	logged time.Time
+}
+
+// BackupFreshness implements telemetry.BackupFreshnessSource.
+func (g *backupFreshnessGauges) BackupFreshness() (backup.Freshness, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if !g.at.IsZero() && now.Sub(g.at) < backupFreshnessReuse && !now.Before(g.at) {
+		return g.last, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), backupFreshnessTimeout)
+	defer cancel()
+	f, err := g.read(ctx)
+	if err != nil {
+		if g.logger != nil && (g.logged.IsZero() || now.Sub(g.logged) >= backupFreshnessLogEvery || now.Before(g.logged)) {
+			g.logged = now
+			g.logger.Warn("the freshness of backups could not be read: the alert CactusFSBackupStale cannot fire while this lasts",
+				slog.String("error", err.Error()))
+		}
+		return backup.Freshness{}, false
+	}
+	g.last, g.at, g.logged = f, now, time.Time{}
+	return f, true
 }
 
 // closeBackups stops the verifications, and the removals of deleted
@@ -115,6 +171,7 @@ func (n *node) openBackups(cfg serverConfig, d backupDeps) error {
 // background work.
 func (n *node) closeBackups() error {
 	n.backupHere.Store(nil)
+	n.telemetry.ObserveBackupFreshness(nil)
 	if n.backupVerifier != nil {
 		n.backupVerifier.Close()
 	}
@@ -207,10 +264,18 @@ func (r *backupRepositories) Open(ctx context.Context, d backup.Destination) (po
 }
 
 // openS3 makes the repository of an s3 destination: an egress client of
-// its own - egress-allow, the system's roots, no redirect, a body as large
-// as the largest object of a repository - observed as every egress is.
+// its own - egress-allow, the destination's certificates or the system's
+// roots, no redirect, a body as large as the largest object of a
+// repository - observed as every egress is.
 func (r *backupRepositories) openS3(d backup.Destination) (*s3Repository, error) {
-	client, _, err := egress.NewClient(egress.Policy{Allow: r.allow, MaxResponseBody: backups3.MaxObjectBytes})
+	policy := egress.Policy{Allow: r.allow, MaxResponseBody: backups3.MaxObjectBytes}
+	if len(d.CAPEM) > 0 {
+		policy.RootCAs = x509.NewCertPool()
+		if !policy.RootCAs.AppendCertsFromPEM(d.CAPEM) {
+			return nil, fmt.Errorf("%w: the destination's certificates cannot be read", domain.ErrInvalidArgument)
+		}
+	}
+	client, _, err := egress.NewClient(policy)
 	if err != nil {
 		return nil, err
 	}
@@ -224,12 +289,13 @@ func (r *backupRepositories) openS3(d backup.Destination) (*s3Repository, error)
 }
 
 // sameS3Destination reports whether a destination is still the one a
-// repository was made for: the same place, credentials and retention.
+// repository was made for: the same place, credentials, retention and
+// certificates.
 func sameS3Destination(a, b backup.Destination) bool {
 	return a.Endpoint == b.Endpoint && a.Region == b.Region && a.Bucket == b.Bucket && a.Prefix == b.Prefix &&
 		a.AccessKeyID == b.AccessKeyID && a.Secret.KMSKeyID == b.Secret.KMSKeyID && bytes.Equal(a.Secret.WrappedKey, b.Secret.WrappedKey) &&
 		bytes.Equal(a.Secret.Ciphertext, b.Secret.Ciphertext) &&
-		a.Lock == b.Lock && a.LockDays == b.LockDays
+		a.Lock == b.Lock && a.LockDays == b.LockDays && bytes.Equal(a.CAPEM, b.CAPEM)
 }
 
 // Close closes the directories opened and the connections kept; nothing

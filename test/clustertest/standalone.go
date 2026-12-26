@@ -78,6 +78,22 @@ func StandaloneDriveDirs() []string {
 // test ends; a node that is paused then is resumed first.
 func StartStandalone(t *testing.T, network, name string) *Standalone {
 	t.Helper()
+	return StartStandaloneWith(t, network, name, StandaloneOptions{})
+}
+
+// StandaloneOptions adjust a standalone node.
+type StandaloneOptions struct {
+	// Env is added to the node's environment.
+	Env map[string]string
+	// Mounts are volumes of the engine - a cluster's SharedVolume - mounted
+	// on the node, by path. They are not the node's: they are not removed
+	// with it.
+	Mounts map[string]string
+}
+
+// StartStandaloneWith is StartStandalone with options.
+func StartStandaloneWith(t *testing.T, network, name string, opts StandaloneOptions) *Standalone {
+	t.Helper()
 	img, err := image(t.Context())
 	if err != nil {
 		t.Fatalf("product image: %v", err)
@@ -118,19 +134,26 @@ func StartStandalone(t *testing.T, network, name string) *Standalone {
 	for i, dir := range StandaloneDriveDirs() {
 		mounts = append(mounts, testcontainers.VolumeMount(s.volume(fmt.Sprintf("data%d", i+1)), testcontainers.ContainerMountTarget(dir)))
 	}
+	for path, volume := range opts.Mounts {
+		mounts = append(mounts, testcontainers.VolumeMount(volume, testcontainers.ContainerMountTarget(path)))
+	}
+	env := map[string]string{
+		"CACTUSFS_DATA":            strings.Join(StandaloneDriveDirs(), ","),
+		"CACTUSFS_META_DIR":        MetaDir(),
+		"CACTUSFS_KMS":             "local",
+		"CACTUSFS_KMS_KEY_FILE":    configDir + "/kms.json",
+		"CACTUSFS_KMS_PASSPHRASE":  s.KMSPassphrase,
+		"CACTUSFS_ROOT_ACCESS_KEY": s.AccessKey,
+		"CACTUSFS_ROOT_SECRET_KEY": s.SecretKey,
+		"CACTUSFS_TLS_CERT":        configDir + "/s3.pem",
+		"CACTUSFS_TLS_KEY":         configDir + "/s3.key",
+	}
+	for k, v := range opts.Env {
+		env[k] = v
+	}
 	ctr, err := testcontainers.Run(ctx, img,
 		testcontainers.WithCmd("server"),
-		testcontainers.WithEnv(map[string]string{
-			"CACTUSFS_DATA":            strings.Join(StandaloneDriveDirs(), ","),
-			"CACTUSFS_META_DIR":        MetaDir(),
-			"CACTUSFS_KMS":             "local",
-			"CACTUSFS_KMS_KEY_FILE":    configDir + "/kms.json",
-			"CACTUSFS_KMS_PASSPHRASE":  s.KMSPassphrase,
-			"CACTUSFS_ROOT_ACCESS_KEY": s.AccessKey,
-			"CACTUSFS_ROOT_SECRET_KEY": s.SecretKey,
-			"CACTUSFS_TLS_CERT":        configDir + "/s3.pem",
-			"CACTUSFS_TLS_KEY":         configDir + "/s3.key",
-		}),
+		testcontainers.WithEnv(env),
 		testcontainers.WithExposedPorts(s3Port, adminPort),
 		tcnetwork.WithNetworkName([]string{name}, network),
 		testcontainers.WithMounts(mounts...),

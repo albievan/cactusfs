@@ -389,6 +389,43 @@ The Secret `cactusfs-smb-credentials` holds the keys `username` and `password` o
 account that may write the share and nothing else. The files on the share are plaintext:
 who may mount it is who may read them.
 
+## Backups
+
+Backups (ADR-0058) are defined in the console or the admin API; the chart gives the nodes
+the places they write to. A **filesystem** destination names a directory, never a path:
+each entry of `backup.dirs` is mounted at `/var/lib/cactusfs/backup/<name>` on every node
+and declared with `CACTUSFS_BACKUP_DIR`.
+
+| Value | What it is |
+|---|---|
+| `backup.dirs[].name` | the directory's name, which a destination names: 1 to 56 lowercase letters, digits and hyphens, no hyphen at either end |
+| `backup.dirs[].existingClaim` | a claim of yours that every node mounts: it must be `ReadWriteMany` (NFS, SMB, CephFS). One repository, which every node writes into and restores from |
+| `backup.dirs[].size` | instead: a claim of each node's own (`ReadWriteOnce`, of `storageClassName`; a local volume with `localVolumes`). Each node has a repository of its own, and a destination is written by the node it was defined at |
+| `backup.egressTo` | what the nodes may reach for **s3** destinations - an S3 service of another site, or a cloud's - in the form of `networkPolicy.egressTo`, and refused as it is |
+
+```yaml
+backup:
+  dirs:
+    - {name: offsite, existingClaim: cactusfs-backup-nfs}
+  egressTo:
+    - to: [{ipBlock: {cidr: 198.51.100.20/32}}]
+      ports: [443]
+```
+
+What a backup writes is sealed - encrypted and authenticated - on the node, so a share
+holds no plaintext; its recovery key, shown once when the destination is made, is what
+opens it without the cluster (`cactusfs backup inspect`, `cactusfs backup verify
+--offline`). A directory on the volumes of the drives protects nothing from their
+loss: put it on other storage. A directory with a `size` is a claim template, and a
+StatefulSet's claim templates cannot change: adding or removing one on an installed
+release means `kubectl delete statefulset --cascade=orphan` of the nodes, then the
+upgrade. A directory with an `existingClaim` is a volume of the pod, and can be added by
+an upgrade alone. The alert `CactusFSBackupStale` (below) says when no backup has
+succeeded for a day; for plans that run less often than daily, see
+[changing its threshold](../../observability/README.md). `helm uninstall` leaves the
+claims of a StatefulSet, `backup-*` among them, and `deploy/deploy.sh --uninstall
+--purge` keeps the `backup-*` claims unless it is also given `--purge-backups`.
+
 ## Monitoring
 
 Two resources for the Prometheus Operator, both off by default; the chart needs no

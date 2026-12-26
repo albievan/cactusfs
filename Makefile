@@ -237,7 +237,7 @@ BUILDER_RUN = $(ENGINE) run --rm $(BUILDER_LABEL) \
 	-e HOST_GOOS=$(HOST_GOOS) -e HOST_GOARCH=$(HOST_GOARCH) \
 	-e CONTRACT_BASE -e CACTUSFS_TEST_IMAGE \
 	-e ROLLING_FROM_COMMIT=$(ROLLING_FROM_COMMIT) -e ROLLING_TEST=$(ROLLING_TEST) \
-	-e INT_RUN='$(INT_RUN)' -e INT_SHARD='$(INT_SHARD)' -e WEB_TESTS='$(WEB_TESTS)' \
+	-e INT_RUN='$(INT_RUN)' -e INT_SHARD='$(INT_SHARD)' -e WEB_TESTS='$(WEB_TESTS)' -e CHAOS_RUN='$(CHAOS_RUN)' \
 	-e WEB_P='$(WEB_P)' -e HUB_MIRROR='$(HUB_MIRROR)' \
 	$(if $(GO_P),-e GOFLAGS=-p=$(GO_P) -e GOMAXPROCS=$(GO_P))
 
@@ -305,8 +305,14 @@ run: build
 # A copy of it named deploy/compose/.env (git ignores it) is handed to compose
 # when it exists, and only then: the cluster starts without one. A variable of
 # the shell wins over the file.
+# A share behind the backup volume (ADR-0058) is opt-in: with
+# CACTUSFS_BACKUP_SHARE_TYPE set, in the shell or in that file,
+# deploy/compose/compose.backup-share.yaml is given after compose.yaml.
 COMPOSE_ENV_FILE := deploy/compose/.env
-COMPOSE := $(ENGINE) compose $(if $(wildcard $(COMPOSE_ENV_FILE)),--env-file $(COMPOSE_ENV_FILE)) -f deploy/compose/compose.yaml
+compose_env_value = $(or $($(1)),$(shell sed -n 's/^$(1)=\(..*\)/\1/p' $(COMPOSE_ENV_FILE) 2>/dev/null))
+COMPOSE_BACKUP_SHARE := $(call compose_env_value,CACTUSFS_BACKUP_SHARE_TYPE)
+COMPOSE := $(ENGINE) compose $(if $(wildcard $(COMPOSE_ENV_FILE)),--env-file $(COMPOSE_ENV_FILE)) -f deploy/compose/compose.yaml \
+	$(if $(COMPOSE_BACKUP_SHARE),-f deploy/compose/compose.backup-share.yaml)
 
 up:
 	@scripts/compose-secrets.sh
@@ -575,9 +581,12 @@ s3-compat-record:
 # kill nodes during writes, kill the leader, partition the network, take two
 # nodes away, corrupt and delete shards on other nodes. Must pass before a
 # milestone that touches the write path, quorum, Raft or healing is marked done.
+# CHAOS_RUN, when set, runs only the tests it matches (go test -run), verbosely,
+# for working on one; it is not the gate, which runs them all:
+#   make test-chaos CHAOS_RUN=TestBackupsUnderFaults
 test-chaos: tc-reaper
-	go test -count=1 -tags=chaos -timeout 40m ./test/chaos/...
-	@echo "test-chaos: PASS"
+	go test -count=1 -tags=chaos -timeout 40m $(if $(CHAOS_RUN),-v -run '$(CHAOS_RUN)') ./test/chaos/...
+	@echo "test-chaos: PASS$(if $(CHAOS_RUN), (only $(CHAOS_RUN)))"
 
 # A rolling upgrade with the binaries themselves: three voters of the release
 # before this entry schema - built here from the history of the repository,
@@ -721,7 +730,9 @@ release:
 helm-lint:
 	@scripts/helm-lint.sh
 	@CACTUSFS_KMS_PASSPHRASE=only-to-render-the-file docker compose -f deploy/compose/compose.yaml config --quiet
-	@echo "compose: deploy/compose/compose.yaml is valid"
+	@CACTUSFS_KMS_PASSPHRASE=only-to-render-the-file CACTUSFS_BACKUP_SHARE_TYPE=nfs CACTUSFS_BACKUP_SHARE_DEVICE=:/exports/backup \
+		docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.backup-share.yaml config --quiet
+	@echo "compose: deploy/compose/compose.yaml is valid, alone and with compose.backup-share.yaml"
 
 # The deployment script, deploy/deploy.sh (PLAN 10.1, 10.9): shfmt's POSIX
 # format, dash -n and bash -n on every shell file of deploy/, and the harness

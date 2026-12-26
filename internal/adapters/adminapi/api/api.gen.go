@@ -318,24 +318,6 @@ func (e BackupRunPhase) Valid() bool {
 	}
 }
 
-// Defines values for BackupRunTrigger.
-const (
-	Manual   BackupRunTrigger = "manual"
-	Schedule BackupRunTrigger = "schedule"
-)
-
-// Valid indicates whether the value is a known member of the BackupRunTrigger enum.
-func (e BackupRunTrigger) Valid() bool {
-	switch e {
-	case Manual:
-		return true
-	case Schedule:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for BackupRunVerifiedMode.
 const (
 	BackupRunVerifiedModeFull  BackupRunVerifiedMode = "full"
@@ -1796,6 +1778,10 @@ type BackupDestination struct {
 	// Bucket Kind `s3`. The bucket at the endpoint.
 	Bucket *string `json:"bucket,omitempty"`
 
+	// CaPem Kind `s3`. The certificates the endpoint's own must chain to, in PEM. Absent when the system's roots
+	// are used. Certificates are public; no key is ever part of a destination.
+	CaPem *string `json:"ca_pem,omitempty"`
+
 	// Connected Whether the destination is connected to a repository.
 	Connected bool      `json:"connected"`
 	CreatedAt time.Time `json:"created_at"`
@@ -1838,11 +1824,16 @@ type BackupDestinationPurpose string
 
 // BackupDestinationPut A destination as it is defined. Fields of the other kind are refused.
 type BackupDestinationPut struct {
-	AccessKeyId *string                  `json:"access_key_id,omitempty"`
-	Bucket      *string                  `json:"bucket,omitempty"`
-	Dir         *string                  `json:"dir,omitempty"`
-	Endpoint    *string                  `json:"endpoint,omitempty"`
-	Kind        BackupDestinationPutKind `json:"kind"`
+	AccessKeyId *string `json:"access_key_id,omitempty"`
+	Bucket      *string `json:"bucket,omitempty"`
+
+	// CaPem Kind `s3`. The certificates the endpoint's own must chain to, in PEM, as a target's: PEM blocks of
+	// certificates and nothing else (400 otherwise). Absent or empty: the system's roots. A change without
+	// it removes the ones the destination had.
+	CaPem    *string                  `json:"ca_pem,omitempty"`
+	Dir      *string                  `json:"dir,omitempty"`
+	Endpoint *string                  `json:"endpoint,omitempty"`
+	Kind     BackupDestinationPutKind `json:"kind"`
 
 	// ObjectLock Kind `s3`. Retention put on everything the destination writes, when its bucket has Object Lock.
 	ObjectLock *BackupObjectLock           `json:"object_lock,omitempty"`
@@ -1897,6 +1888,33 @@ type BackupFailureClass string
 
 // BackupIDValue The ID of a backup (its run) or of a restore.
 type BackupIDValue = string
+
+// BackupImportResult What one import did with the backups of the repository, each by its ID. One import is bounded: it reads at most 10000 manifests and 1 GiB of them, oldest first, and lists at most 250000 names; truncated says it stopped short, and an import repeated continues, reading nothing it registered before. Known, tombstoned and corrupt list the first 1000 of each; their counts say how many there were.
+type BackupImportResult struct {
+	// Corrupt Manifests that do not open with the repository's keys, whose chain does not verify, or that this deployment refuses (a cut after now).
+	Corrupt []BackupIDValue `json:"corrupt"`
+
+	// CorruptCount How many manifests were corrupt.
+	CorruptCount int `json:"corrupt_count"`
+
+	// Imported Registered now, or completed with the part this repository holds, in the order of the repository.
+	Imported []BackupIDValue `json:"imported"`
+
+	// Known Known to this deployment already - imported before, or its own - and not read again.
+	Known []BackupIDValue `json:"known"`
+
+	// KnownCount How many backups were known.
+	KnownCount int `json:"known_count"`
+
+	// Tombstoned Deleted here, and still being removed from the repository.
+	Tombstoned []BackupIDValue `json:"tombstoned"`
+
+	// TombstonedCount How many backups were tombstoned.
+	TombstonedCount int `json:"tombstoned_count"`
+
+	// Truncated Whether the import stopped at one of its bounds; import again to continue.
+	Truncated bool `json:"truncated"`
+}
 
 // BackupNameValue The name of a backup destination or plan. Lower-case letters, digits and inner hyphens.
 type BackupNameValue = string
@@ -2031,11 +2049,14 @@ type BackupRun struct {
 	Plan      *string         `json:"plan,omitempty"`
 
 	// Slot The time of the schedule a scheduled backup is for.
-	Slot         *time.Time             `json:"slot,omitempty"`
-	StartedAt    *time.Time             `json:"started_at,omitempty"`
-	State        BackupRunState         `json:"state"`
-	Stats        BackupRunStats         `json:"stats"`
-	Trigger      BackupRunTrigger       `json:"trigger"`
+	Slot      *time.Time     `json:"slot,omitempty"`
+	StartedAt *time.Time     `json:"started_at,omitempty"`
+	State     BackupRunState `json:"state"`
+	Stats     BackupRunStats `json:"stats"`
+
+	// Trigger What started it. More may be added; a client shows one it does not know as it is. `import`: a backup another deployment made, registered from the repository of a connected
+	// destination (`POST /backup/destinations/{name}/import`). It was never run here.
+	Trigger      string                 `json:"trigger"`
 	VerifiedAt   *time.Time             `json:"verified_at,omitempty"`
 	VerifiedMode *BackupRunVerifiedMode `json:"verified_mode,omitempty"`
 
@@ -2046,9 +2067,6 @@ type BackupRun struct {
 
 // BackupRunPhase defines model for BackupRun.Phase.
 type BackupRunPhase string
-
-// BackupRunTrigger defines model for BackupRun.Trigger.
-type BackupRunTrigger string
 
 // BackupRunVerifiedMode defines model for BackupRun.VerifiedMode.
 type BackupRunVerifiedMode string
@@ -5352,6 +5370,15 @@ type ConnectBackupRepositoryParams struct {
 	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
 }
 
+// ImportBackupsParams defines parameters for ImportBackups.
+type ImportBackupsParams struct {
+	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+
+	// XCSRFToken The CSRF token of the session. Required when the request is made with a session; ignored with an API key.
+	XCSRFToken *CSRFToken `json:"X-CSRF-Token,omitempty"`
+}
+
 // TestBackupDestinationParams defines parameters for TestBackupDestination.
 type TestBackupDestinationParams struct {
 	// IdempotencyKey Makes the request safe to repeat. Any string of 1 to 128 printable ASCII characters, unique per request.
@@ -6519,6 +6546,9 @@ type ServerInterface interface {
 	// ConnectBackupRepository Connect a destination to the repository at its place
 	// (POST /backup/destinations/{name}/connect)
 	ConnectBackupRepository(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params ConnectBackupRepositoryParams)
+	// ImportBackups Register the backups in a connected destination's repository
+	// (POST /backup/destinations/{name}/import)
+	ImportBackups(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params ImportBackupsParams)
 	// TestBackupDestination Test a backup destination
 	// (POST /backup/destinations/{name}/test)
 	TestBackupDestination(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params TestBackupDestinationParams)
@@ -7666,6 +7696,82 @@ func (siw *ServerInterfaceWrapper) ConnectBackupRepository(w http.ResponseWriter
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ConnectBackupRepository(w, r, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ImportBackups operation middleware
+func (siw *ServerInterfaceWrapper) ImportBackups(w http.ResponseWriter, r *http.Request) {
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name BackupDestinationName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, ApiKeyScopes, []string{})
+
+	ctx = context.WithValue(ctx, SessionScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ImportBackupsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	// ------------- Optional header parameter "X-CSRF-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-CSRF-Token")]; found {
+		var XCSRFToken CSRFToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-CSRF-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-CSRF-Token", valueList[0], &XCSRFToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-CSRF-Token", Err: err})
+			return
+		}
+
+		params.XCSRFToken = &XCSRFToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ImportBackups(w, r, name, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -16676,6 +16782,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/backup/destinations/{name}", wrapper.PutBackupDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backup/destinations/{name}/test", wrapper.TestBackupDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backup/destinations/{name}/connect", wrapper.ConnectBackupRepository)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/backup/destinations/{name}/import", wrapper.ImportBackups)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backup/plans", wrapper.ListBackupPlans)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/backup/plans/{name}", wrapper.DeleteBackupPlan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/backup/plans/{name}", wrapper.GetBackupPlan)
@@ -17117,6 +17224,44 @@ type ConnectBackupRepositorydefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ConnectBackupRepositorydefaultApplicationProblemPlusJSONResponse) VisitConnectBackupRepositoryResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ImportBackupsRequestObject struct {
+	Name   BackupDestinationName `json:"name"`
+	Params ImportBackupsParams
+}
+
+type ImportBackupsResponseObject interface {
+	VisitImportBackupsResponse(w http.ResponseWriter) error
+}
+
+type ImportBackups200JSONResponse BackupImportResult
+
+func (response ImportBackups200JSONResponse) VisitImportBackupsResponse(w http.ResponseWriter) error {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ImportBackupsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ImportBackupsdefaultApplicationProblemPlusJSONResponse) VisitImportBackupsResponse(w http.ResponseWriter) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
@@ -24375,6 +24520,9 @@ type StrictServerInterface interface {
 	// ConnectBackupRepository Connect a destination to the repository at its place
 	// (POST /backup/destinations/{name}/connect)
 	ConnectBackupRepository(ctx context.Context, request ConnectBackupRepositoryRequestObject) (ConnectBackupRepositoryResponseObject, error)
+	// ImportBackups Register the backups in a connected destination's repository
+	// (POST /backup/destinations/{name}/import)
+	ImportBackups(ctx context.Context, request ImportBackupsRequestObject) (ImportBackupsResponseObject, error)
 	// TestBackupDestination Test a backup destination
 	// (POST /backup/destinations/{name}/test)
 	TestBackupDestination(ctx context.Context, request TestBackupDestinationRequestObject) (TestBackupDestinationResponseObject, error)
@@ -25139,6 +25287,33 @@ func (sh *strictHandler) ConnectBackupRepository(w http.ResponseWriter, r *http.
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ConnectBackupRepositoryResponseObject); ok {
 		if err := validResponse.VisitConnectBackupRepositoryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ImportBackups operation middleware
+func (sh *strictHandler) ImportBackups(w http.ResponseWriter, r *http.Request, name BackupDestinationName, params ImportBackupsParams) {
+	var request ImportBackupsRequestObject
+
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ImportBackups(ctx, request.(ImportBackupsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ImportBackups")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ImportBackupsResponseObject); ok {
+		if err := validResponse.VisitImportBackupsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

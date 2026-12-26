@@ -216,6 +216,54 @@ one catalogue entry and no read (question 152).
    slot in place of the one there: the first deployment then connects again with the
    recovery key. A destination defined at a place that holds a repository is kept
    unconnected until it is connected.
+   *Import (PLAN BQ.28b, 2026-12-26):* connecting gives a fresh deployment the
+   repository's keys but no record of its backups, so `POST /restores` could name none.
+   `POST /backup/destinations/{name}/import` (`admin:ImportBackups`, `Idempotency-Key`)
+   reads every manifest of the connected repository with its keys (AEAD and MAC),
+   follows the chain to each by the hashes the manifests name and checks it
+   (`repo.VerifyChain`); one that fails is reported `corrupt` and not registered. Each
+   other is registered through the schema 19 entry `backup.imported`
+   (`backup.ImportRun`), carrying its audit record: one part (data or configuration)
+   of a run of trigger `import`, succeeded, held by no one, with the manifest's plan
+   name, cut, cut time and counts, its destination, repository and manifest hash;
+   apply takes its values from the entry alone and sets `created_at` to the entry's
+   time. Idempotent by run ID: an ID that is known is refused (`ErrKnown`), except the
+   other part of a backup imported before (same plan and cut), which completes it; an
+   ID tombstoned at the destination is refused (`ErrTombstoned`) - it is being removed.
+   The destination must be connected to the repository the entry names. Imported
+   backups are listed, verified and restored as any other. Their cut indexes are the
+   other deployment's and order nothing here (`Run.Chained`): no backup of this
+   deployment names one as its predecessor (`PreviousManifest`, the engine's chain),
+   and the verification of an imported backup follows its chain by hash among the
+   imported backups of the repository, as an offline verification does. A deployment
+   that backs up into the repository after a connect starts its own chain, as it did
+   before import existed. An imported backup is no plan's, whatever its plan's name
+   (review of BQ.28b): no retention prunes it - the pruner leaves it out of a plan's
+   candidates and apply refuses it in a plan's prune, so every member decides alike -
+   not even a plan of the same name made after the DR, and it makes no plan fresh
+   (`FreshnessOf`). It is kept until deleted by hand, with the password. `ImportRun`
+   refuses a cut after the entry's time and an end before the cut. One import is
+   bounded (it runs in one request, holding the destination's lock, and the
+   manifest names are anyone's who can write there): at most 10000 manifests and
+   1 GiB of them read (sealed lengths, as read), 250000 names still to read listed;
+   known backups and tombstoned IDs are sorted out by their names as they are
+   listed, without a read and without being kept, so an import repeated continues
+   past them; the rest are read oldest first, so that predecessors come first, and of
+   each only what a chain and a run need is kept (not its pages or documents). The
+   chains are checked in one pass, each manifest against the one it names. A
+   manifest whose predecessor is a backup registered before - the newest of an
+   earlier import - has that predecessor read again as soon as it opens; when the
+   bound leaves no read for it, the manifest is left for the next import, so the link
+   between two imports is always checked. The result says `truncated`, with counts
+   and at most 1000 IDs per kind. Residuals: junk under manifest names - which anyone
+   who can write to the destination can plant, without the key - is reported corrupt
+   each time it is read, as nothing records it, so enough of it, listed oldest, stalls
+   imports until an operator removes it (a cursor or a record of corrupt names may
+   come after the release); and the s3 destination's listing (`backups3` List) pages
+   through every name under the repository's prefix, those not the repository's
+   included, without a bound of its own. No event is published for an import
+   (the AsyncAPI document is unchanged): registering history changes nothing a
+   consumer acts on.
 
 6. **Integrity and verification.** A chunk reference carries the sealed size and SHA-256;
    every segment is authenticated; every manifest has an HMAC and names its
@@ -277,6 +325,13 @@ one catalogue entry and no read (question 152).
    compliance retention of L days on everything it writes; a seal extends the retention
    of reused chunks; pruning skips what is locked. A filesystem destination makes its
    files read-only (0444) and is **not** ransomware-proof.
+   - **Certificates (PLAN BQ.28b, 2026-12-26).** An `s3` destination may name the
+     certificates its endpoint's own must chain to (`ca_pem`), as a target does:
+     parsed by `delivery.CheckCA` when it is defined, its framing checked where the
+     entry is applied (`delivery.CheckCAFraming`), kept in the destination record
+     (schema 19, the fifth re-pin) and given to that destination's egress client as its
+     only roots. Absent, the system's roots are used. A filesystem destination names
+     none. Certificates are public; no key is part of a destination.
    - **Write-once, as built (BQ.10-BQ.11, re-review 2026-12-25).** *s3:* `Put` asks
      HEAD first and leaves a present object as it is (giving it the destination's
      retention if it has none, which heals a stream whose retention did not take);
@@ -354,10 +409,15 @@ one catalogue entry and no read (question 152).
    have ended - and meanwhile the new holder could reuse, through create-if-absent, an
    old chunk that sweep has not marked, which the sweep then deletes. So the put that
    writes a new slot (`backup.TakeOver`, in the same entry) also takes the destination's
-   sweep fence for `SweepLease` under the holder `connect` and a new epoch (every node
-   forgets the chunks it remembers): no backup of the new holder starts
-   (`CheckNotSwept`) and no sweep of it begins (`BeginSweep`; no node sweeps as
-   `connect`) until any sweep of the other deployment must have stopped. A put that
+   sweep fence for `SweepLease` + `SweepMargin` under the holder `@connect` (no node's
+   ID: `cluster.ValidateNodeID` refuses it) and a new epoch (every node forgets the
+   chunks it remembers): no backup of the new holder starts (`CheckNotSwept`) and no
+   sweep of it begins (`BeginSweep`) until any sweep of the other deployment must have
+   stopped. **Clock assumption:** the losing sweep stops deleting `SweepMargin` before
+   its own fence ends by its own clock, and the quiet period is measured by the new
+   holder's leader clock; the two deployments' clocks must agree within `SweepMargin`
+   (1 minute), as the nodes of one deployment must. Clocks further apart can let the
+   new holder write while the other's sweep still deletes. A put that
    keeps the slot keeps the fence; a destination's first put takes none. A put that
    makes a repository at a destination already recorded unconnected also takes it
    (the store cannot tell it from a connect): a quiet period on the safe side.
@@ -582,6 +642,25 @@ one catalogue entry and no read (question 152).
     Audit records of every change of a destination or plan, start, cancel, verify,
     delete, connect, recovery-key issue and restore. Metrics `cactusfs_backup_*` without
     bucket, key, plan or destination labels; alert `CactusFSBackupStale`.
+    - *As built (PLAN BQ.27):* `CactusFSBackupStale` fires when a plan with a schedule has
+      had no backup succeed for more than 26 hours (`for: 15m`), from
+      `cactusfs_backup_stalest_plan_last_success_timestamp_seconds`: of each enabled plan
+      with a schedule the cut of its newest successful backup, or its creation when none
+      has, and the earliest of those - one failing plan is not hidden by another that
+      succeeds (review of BQ.27). `cactusfs_backup_plans_scheduled` counts those plans.
+      Each node computes them from its copy of the metadata (`backup.FreshnessOf`), at
+      most every 30 seconds. 26 hours fits a daily schedule; an operator with weekly
+      plans raises it in the copy of the rules. A reading that fails is logged (at most
+      every ten minutes) and makes `cactusfs_backup_freshness_known` 0;
+      `CactusFSBackupFreshnessUnknown` fires when no node of a job can say for 30 minutes,
+      so the alert cannot go quiet while the metadata is unreadable (review of BQ.23-27).
+      A re-enabled plan counts from its last success: a plan that has not backed up for
+      long is stale.
+      The chart mounts `backup.dirs` (a shared RWX claim, or a claim per node) at
+      `/var/lib/cactusfs/backup/<name>` and adds `backup.egressTo` to the NetworkPolicy;
+      compose shares one volume `backup` as the directory `shared` - a plain volume; an
+      NFS or SMB share behind it is opt-in, `compose.backup-share.yaml` (review of
+      BQ.27: empty driver options could make a rootless engine try a mount).
 
 15. **Entry schema 19 and the state.** Entries `backupdest.put/delete`,
     `backupplan.put/delete`, `backup.start/claim/progress/complete/fail/cancel/verified/
@@ -617,6 +696,23 @@ one catalogue entry and no read (question 152).
     and restores - and offline `inspect` and `verify --offline` that read a repository
     with a recovery key file. A plaintext `cactusfs backup extract` is not in Goal BQ
     (question 166).
+    *As built (PLAN BQ.22):*
+    - `cactusfs backup destinations|plans|runs|restores <action>` makes the request the
+      API defines and prints its JSON. The API key is `CACTUSFS_CLI_ACCESS_KEY_ID` and a
+      secret file, never a flag value. The client speaks https with TLS 1.3 only (the
+      admin API speaks it), or http to loopback only. It uses no proxy and follows no
+      redirect, so the bearer goes nowhere else. A change carries a random or given
+      `Idempotency-Key`.
+    - `DeleteBackup` is not a command: it needs a console session's password.
+    - The offline commands (`app.OfflineRepository`) open the repository with the
+      recovery key (`openWithRecovery`, shared with connect) and only read. They read a
+      directory (`backupfs.Open`); an s3 repository must first be copied into one,
+      because the s3 adapter opens its secret through the deployment's KMS.
+    - `verify --offline` checks each backup's chain by following the hashes the
+      manifests name back from it. Duplicate sequences, left by a run that wrote its
+      manifest and then failed, therefore do not break the check. It applies the
+      verification's quick or full checks and reports a class per backup; a manifest
+      that does not open is `corrupt`.
 
 ## Consequences
 
@@ -692,11 +788,36 @@ In its final check, without changing the file (its destinations are each put onc
 put that writes another slot than the stored one also takes the destination's sweep
 fence for `SweepLease` (`backup.TakeOver`, holder `connect`, epoch + 1), the quiet
 period of item 9; `Schema19ClockedContract` holds stores to it.
+
+**Fourth re-pin (2026-12-25, PLAN BQ.21a).** Still before any release wrote schema 19, the
+last minors of the review: the fence a connect takes is held by `@connect` - a name
+`cluster.ValidateNodeID` refuses, so no node's ID can renew or end it - and lasts
+`SweepLease` + `SweepMargin` (the budget for the clocks of the two deployments, item 9);
+the file gains a step `backupdest.put of a connect (another slot)` on the configuration
+destination, so the entry and the fence it leaves are pinned. The sum is now
+`e353cd5e...91e4b8` (it was `33c8605a...eb69c1`), and
+`TestRollingUpgradeFromSchema18ToSchema19` was run again. `MemBackupStore` is held to the
+same clocked contract (`BackupStoreClockedContract`). The file is frozen: a further
+change needs a schema 20.
 In the same review, and without changing the file: a `backup.start` (startRun) that
 forgets unsuccessful runs older than `keep_unsuccessful` now writes their tombstones as
 `backup.pruned` does - a run may have written its manifest and ended before it completed
 - and refuses a run ID that is tombstoned at either destination (`ErrTombstoned`, a
 conflict). The file is frozen again.
+
+**Fifth re-pin (2026-12-26, PLAN BQ.28b).** Still before any release wrote schema 19,
+for the import of item 5 and the certificates of item 8: the command `backup.imported`
+(a `run` record of trigger `import`), an s3 destination's `ca_pem` (the certificates its
+endpoint is verified against, framed as `delivery.CheckCAFraming` checks in apply and
+parsed by `delivery.CheckCA` in the use case, as a target's; `omitempty`, so a record
+without it is a destination of the system's roots), and - found by the review of the
+bucket-order fix - a `backupplan.put` whose buckets are out of order, which the apply
+sorts (`Plan.Normalized` runs in `applyPutBackupPlan`). The generator wrote the file again
+with steps `backupplan.put with its buckets out of order`, `backupdest.put of an s3
+destination with its certificates`, `backup.imported of a data part` and `backup.imported
+of its configuration part`; the sum is now `99089865...6a520c` (it was
+`e353cd5e...91e4b8`), and `TestRollingUpgradeFromSchema18ToSchema19` was run again. The
+file is frozen: a further change needs a schema 20.
 
 ## Tests
 

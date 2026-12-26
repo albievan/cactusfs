@@ -51,10 +51,56 @@ func destEntry(name, dir string, purpose backup.Purpose, repo byte) entry {
 	return backupEntry(cmdPutBackupDest, backupCmd{Destination: &r})
 }
 
+// connectEntry is a backupdest.put of a sample destination with another
+// deployment slot than its sample's, as a connect with the recovery key
+// writes it: the put takes the destination's sweep fence (backup.TakeOver).
+func connectEntry(name, dir string, purpose backup.Purpose, repo byte) entry {
+	d := porttest.SampleDestination(name, dir, purpose, repo)
+	d.Slot = strings.Repeat("ce", 32)
+	r := destToRecord(d)
+	return backupEntry(cmdPutBackupDest, backupCmd{Destination: &r})
+}
+
 // planEntry is a backupplan.put of the plan "nightly".
 func planEntry() entry {
 	r := planToRecord(backup.Plan{Name: "nightly", DataDestination: "data", ConfigDestination: "config", Schedule: "0 3 * * *", Enabled: true}.Normalized())
 	return backupEntry(cmdPutBackupPlan, backupCmd{Plan: &r})
+}
+
+// unsortedPlanEntry is a backupplan.put of the plan "nightly" again, naming
+// its buckets out of order as a proposer that does not normalise would: the
+// apply sorts them (backup.Plan.Normalized), and the golden file freezes
+// that it does.
+func unsortedPlanEntry() entry {
+	r := planToRecord(backup.Plan{Name: "nightly", DataDestination: "data", ConfigDestination: "config", Schedule: "0 3 * * *", Enabled: true}.Normalized())
+	r.Buckets = []string{"photos", "archive"}
+	return backupEntry(cmdPutBackupPlan, backupCmd{Plan: &r})
+}
+
+// caDestinationEntry is a backupdest.put of an s3 destination that names
+// the certificates its endpoint is verified against (ca_pem).
+func caDestinationEntry() entry {
+	d := porttest.SampleS3Destination("offsite", "site-a", backup.PurposeData)
+	d.CAPEM = []byte(porttest.SampleCAPEM)
+	r := destToRecord(d)
+	return backupEntry(cmdPutBackupDest, backupCmd{Destination: &r})
+}
+
+// importedEntry is a backup.imported of one part of backup n of another
+// deployment: its data at "data", or its configuration at "config".
+func importedEntry(n int, purpose backup.Purpose) entry {
+	r := backup.Run{
+		ID: porttest.SampleBackupID(n), Plan: "elsewhere", Trigger: backup.TriggerImport, Initiator: "user/alice", Cut: 4242,
+		CutTime: schema19At.Add(-24 * time.Hour), EndedAt: schema19At.Add(-23 * time.Hour), Stats: backup.RunStats{Buckets: 1, Versions: 2, BytesReused: 2048},
+	}
+	if purpose == backup.PurposeData {
+		r.DataDestination, r.DataRepo, r.Manifest, r.Previous = "data", porttest.SampleRepoID(1), strings.Repeat("d3", 32), strings.Repeat("d2", 32)
+	} else {
+		r.ConfigDestination, r.ConfigRepo, r.ConfigManifest = "config", porttest.SampleRepoID(2), strings.Repeat("c3", 32)
+		r.Stats = backup.RunStats{ConfigDocuments: 5}
+	}
+	rec := runToRecord(r)
+	return backupEntry(cmdImportedBackup, backupCmd{Run: &rec})
 }
 
 // startEntry is a backup.start of the sample run n.
@@ -132,6 +178,8 @@ func schema19Steps() []schema19Step {
 		{"backupdest.put of a data destination", destEntry("data", "vault-a", backup.PurposeData, 1)},
 		{"backupdest.put of a configuration destination", destEntry("config", "vault-b", backup.PurposeConfig, 2)},
 		{"backupplan.put", planEntry()},
+		{"backupplan.put with its buckets out of order", unsortedPlanEntry()},
+		{"backupdest.put of an s3 destination with its certificates", caDestinationEntry()},
 		{"backup.start of a run that runs", startEntry(1)},
 		{"backup.claim by its holder", backupEntry(cmdClaimBackup, backupCmd{ID: run1, Epoch: 1})},
 		{"backup.progress into the data phase", backupEntry(cmdProgressBackup, backupCmd{ID: run1, Epoch: 2, Progress: &runProgressRecord{Phase: string(backup.PhaseData), Cursor: cursor, Stats: counts}})},
@@ -143,6 +191,9 @@ func schema19Steps() []schema19Step {
 		{"backup.fail of a run asked to stop", backupEntry(cmdFailBackup, backupCmd{ID: run2, Epoch: 1, Class: string(backup.ClassInternal)})},
 		{"backupdest.sweep", backupEntry(cmdSweepBackupDest, backupCmd{Name: "data"})},
 		{"backupdest.unsweep", backupEntry(cmdUnsweepBackupDest, backupCmd{Name: "data", Epoch: 1})},
+		{"backupdest.put of a connect (another slot)", connectEntry("config", "vault-b", backup.PurposeConfig, 2)},
+		{"backup.imported of a data part", importedEntry(3, backup.PurposeData)},
+		{"backup.imported of its configuration part", importedEntry(3, backup.PurposeConfig)},
 		{"restore.start of a faithful restore", faithfulEntry(11, "restored")},
 		{"restore.claim", backupEntry(cmdClaimRestore, backupCmd{ID: restore1})},
 		{"version.restore", backupEntry(cmdRestoreVersion, backupCmd{ID: restore1, Epoch: 1, Version: versionToRecord(restoredVersion("a.jpg", 1, 7))})},
@@ -310,8 +361,17 @@ func TestTheGoldenFilesOfSchema18AndBeforeAreUnchanged(t *testing.T) {
 // re-pinned a third time, still before any release wrote schema 19
 // (2026-12-25, second review of PLAN BQ.21): the slot a destination's
 // deployment wrote into its repository (one writer per repository). It was
-// edb637a6066aa01c9f4f7b45c09aac05ff1f5b14d52682a7cd7cd7a422e1a00a.
-const schema19Frozen = "33c8605a33f2d5a98327bacc44820e6df3707dd709d52007fe8784917beb69c1"
+// edb637a6066aa01c9f4f7b45c09aac05ff1f5b14d52682a7cd7cd7a422e1a00a. It was
+// re-pinned a fourth time, still before any release wrote schema 19
+// (2026-12-25, PLAN BQ.21a): a backupdest.put of a connect (another slot)
+// and the fence it takes. It was
+// 33c8605a33f2d5a98327bacc44820e6df3707dd709d52007fe8784917beb69c1. It was
+// re-pinned a fifth time, still before any release wrote schema 19
+// (2026-12-26, PLAN BQ.28b): the command backup.imported (both parts of a
+// backup another deployment made), a destination's ca_pem, and a
+// backupplan.put whose buckets are out of order, which the apply sorts. It
+// was e353cd5e2c297197e112cec75dace74387ede396576c848b270160939b91e4b8.
+const schema19Frozen = "99089865d6cf32415542b38eb2cfd3219f21c5514bbf3b0d5984e122e46a520c"
 
 // TestTheGoldenFileOfSchema19IsFrozen: the file that pins the entries, the
 // answers and the stored records of schema 19 is the bytes it was when

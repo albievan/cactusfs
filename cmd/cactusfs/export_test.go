@@ -200,8 +200,8 @@ func TestExportSettingsRegistry(t *testing.T) {
 	if secretFiles != 1 || !seen["secret-file"] {
 		t.Errorf("%d settings hold a secret; want the one of secret-file", secretFiles)
 	}
-	if documentedGroups()[len(documentedGroups())-1] != exportSettingGroup() {
-		t.Error("the exporter's heading is not the documents' last")
+	if groups := documentedGroups(); groups[len(settingGroups())] != exportSettingGroup() {
+		t.Error("the exporter's heading does not follow the server's")
 	}
 }
 

@@ -218,31 +218,11 @@ func newRepository(ctx context.Context, store ports.BackupRepository, kms ports.
 // place without a repository wraps domain.ErrEntityNotFound. It returns
 // the repository's ID and the fingerprint of the deployment slot written.
 func connectRepository(ctx context.Context, store ports.BackupRepository, kms ports.KMS, entropy io.Reader, purpose backup.Purpose, recoveryText string) (repoID, fingerprint string, err error) {
-	recovery, err := repo.ParseRecoveryKey(recoveryText)
-	if err != nil {
-		return "", "", fmt.Errorf("%w: the recovery key does not open the repository", domain.ErrInvalidArgument)
-	}
-	defer clear(recovery)
-	h, err := readHeader(ctx, store)
+	h, _, master, err := openWithRecovery(ctx, store, recoveryText)
 	if err != nil {
 		return "", "", err
-	}
-	slot, ok := h.Slot(repo.SlotRecovery)
-	if !ok {
-		return "", "", fmt.Errorf("%w: the recovery key does not open the repository", domain.ErrInvalidArgument)
-	}
-	master, err := slot.OpenRecovery(recovery, h.RepoID)
-	if err != nil {
-		return "", "", fmt.Errorf("%w: the recovery key does not open the repository", domain.ErrInvalidArgument)
 	}
 	defer clear(master)
-	keys, err := repo.DeriveKeys(master, h.RepoID)
-	if err != nil {
-		return "", "", err
-	}
-	if err := keys.Verify(h); err != nil {
-		return "", "", err
-	}
 	if h.Purpose != purpose {
 		return "", "", fmt.Errorf("%w: the repository holds %s, the destination %s", domain.ErrInvalidArgument, h.Purpose, purpose)
 	}
@@ -258,6 +238,42 @@ func connectRepository(ctx context.Context, store ports.BackupRepository, kms po
 		return "", "", err
 	}
 	return h.RepoID, deployment.Fingerprint(), nil
+}
+
+// openWithRecovery opens the recovery slot of the repository at a place with
+// a recovery key and checks the header's MAC: it returns the header, the
+// repository's keys and its master key, which the caller clears. A key
+// that does not open the slot wraps domain.ErrInvalidArgument and says
+// nothing more; a place without a repository wraps
+// domain.ErrEntityNotFound.
+func openWithRecovery(ctx context.Context, store ports.BackupRepository, recoveryText string) (repo.Header, repo.Keys, []byte, error) {
+	refused := fmt.Errorf("%w: the recovery key does not open the repository", domain.ErrInvalidArgument)
+	recovery, err := repo.ParseRecoveryKey(recoveryText)
+	if err != nil {
+		return repo.Header{}, repo.Keys{}, nil, refused
+	}
+	defer clear(recovery)
+	h, err := readHeader(ctx, store)
+	if err != nil {
+		return repo.Header{}, repo.Keys{}, nil, err
+	}
+	slot, ok := h.Slot(repo.SlotRecovery)
+	if !ok {
+		return repo.Header{}, repo.Keys{}, nil, refused
+	}
+	master, err := slot.OpenRecovery(recovery, h.RepoID)
+	if err != nil {
+		return repo.Header{}, repo.Keys{}, nil, refused
+	}
+	keys, err := repo.DeriveKeys(master, h.RepoID)
+	if err == nil {
+		err = keys.Verify(h)
+	}
+	if err != nil {
+		clear(master)
+		return repo.Header{}, repo.Keys{}, nil, err
+	}
+	return h, keys, master, nil
 }
 
 // putContent seals a content-addressed object (repo.Keys.SealContent,

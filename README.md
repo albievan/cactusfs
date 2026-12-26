@@ -65,6 +65,7 @@ control and a hash-chained audit trail.
 - [The S3 API](#the-s3-api)
 - [Management API, documentation and console](#management-api-documentation-and-console)
 - [Exporting to a file share](#exporting-to-a-file-share)
+- [Backups from the command line](#backups-from-the-command-line)
 - [Users, keys and the audit trail](#users-keys-and-the-audit-trail)
 - [Operations](#operations)
 - [Versions and builds](#versions-and-builds)
@@ -777,6 +778,15 @@ can take up to about 10s, during which operations may fail as unavailable.
 | `--log-level` | `CACTUSFS_EXPORT_LOG_LEVEL` | `info` | minimum log level: debug, info, warn or error; keys are logged at debug only |
 | `--otlp-endpoint` | `CACTUSFS_EXPORT_OTLP_ENDPOINT` | — | URL of an OTLP/HTTP trace collector, https unless on loopback; traces are not exported when empty |
 
+**Admin API client: "cactusfs backup" (CACTUSFS_CLI_ENDPOINT is --endpoint)**
+
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `--endpoint` | `CACTUSFS_CLI_ENDPOINT` | required | URL of the deployment's admin API, an https origin such as https://cactusfs.example:9001; http on loopback only |
+| `--access-key-id` | `CACTUSFS_CLI_ACCESS_KEY_ID` | required | ID of the API key the client signs in with |
+| `--secret-file` | `CACTUSFS_CLI_SECRET_FILE` | required | path of a file holding the secret of the API key. The file holds a secret: its path is not shown with the node's settings |
+| `--ca-file` | `CACTUSFS_CLI_CA_FILE` | the system's CAs | path of a PEM file of the CA certificates the admin API's certificate is verified against; default the system's CAs |
+
 <!-- settings:end -->
 
 ### An environment file
@@ -1123,7 +1133,8 @@ lists, but no secret and none the script sets itself).
 | `--install` | installs; on a deployment that is installed, upgrades it, one node at a time, keeping its data |
 | `--status` | how it stands and where it is reached. Exits 0 when it is ready or not installed, 1 when it is installed and not ready |
 | `--uninstall` | removes it and keeps its data |
-| `--uninstall --purge` | removes it and its data and keys, for good; asks for the deployment's name at the terminal, or takes `--purge-confirm=NAME` |
+| `--uninstall --purge` | removes it and its data and keys, for good; asks for the deployment's name at the terminal, or takes `--purge-confirm=NAME`. The backups are kept: the compose volume `backup`, and the claims `backup-*` on Kubernetes |
+| `--uninstall --purge --purge-backups` | the same, and deletes the backups too |
 | `--print-namespace` | Kubernetes: prints the namespace, its Role and the ClusterRole for a cluster's administrator to create beforehand, when your context may not do more than that namespace (ADR-0033 section 7) |
 | `--dry-run` | prints the commands that would change something and runs none of them; what it only reads, it still asks |
 | `--from-source` | with `--install`: builds the image from this tree with the `Dockerfile` instead of from `dist/image` |
@@ -1477,6 +1488,12 @@ and a Helm value for them, in place of `extraEnv`, is part of the same step.
   With `K8S_STORAGE=hostpath` the host directories, and on a StorageClass whose
   `reclaimPolicy` is `Retain` the released PersistentVolumes, are named and left:
   the script deletes no cluster-scoped object.
+- **Backups are kept** (ADR-0058): a purge leaves the compose volume `<name>_backup` and,
+  on Kubernetes, the claims `backup-*` (and so the namespace that holds them), says so,
+  and says how to delete them. Backups that went with the deployment would protect
+  little; their recovery key opens them without it, and a new install beside the kept
+  volume asks for no `--adopt`. `--purge-backups` (only with `--purge`) deletes them
+  with the rest.
 
 ### Image tags
 
@@ -3142,6 +3159,74 @@ With `deploy/deploy.sh` (k3s, k8s, Rancher Desktop's Kubernetes): `EXPORT=yes`,
 `EXPORT_SECRET_FILE` and `EXPORT_CLAIM` (the claim, made beforehand). The script makes
 the Secrets, and with `EXPORT=yes` at the first install its development certificate
 names `<DEPLOY_NAME>.<namespace>.svc`, by which the exporter reaches S3.
+
+## Backups from the command line
+
+`cactusfs backup` is a client of the management API for backups (ADR-0058): destinations,
+plans, backups and restores. It signs in with an API key of its own - `--access-key-id` and
+`--secret-file`, or `CACTUSFS_CLI_ACCESS_KEY_ID` and `CACTUSFS_CLI_SECRET_FILE` - to the
+admin API at `--endpoint` (https with TLS 1.3, verified against `--ca-file` or the system's
+CAs; plain http only to a loopback IP literal such as `127.0.0.1` or `[::1]`, not the name
+`localhost`). It follows no redirect and uses no proxy, and strips control characters from
+the server's problem before it prints it. The secret file, like a recovery key file, must
+be readable by its owner alone (`chmod 600`; not checked on Windows). Every decision is
+the server's. Each answer is printed as JSON:
+
+```sh
+export CACTUSFS_CLI_ENDPOINT=https://cactusfs.example:9001
+export CACTUSFS_CLI_ACCESS_KEY_ID=AKIA...   CACTUSFS_CLI_SECRET_FILE=$HOME/.cactusfs/secret
+cactusfs backup destinations put vault --file vault.json   # the recovery key is shown once
+cactusfs backup plans put nightly --file plan.json
+cactusfs backup plans run nightly
+cactusfs backup runs list --plan nightly
+cactusfs backup runs verify <id> --mode full
+cactusfs backup restores start --file restore.json
+```
+
+A body (`--file`) is the JSON the API reads. A change carries an `Idempotency-Key`: a
+random one, or the one `--idempotency-key` names, so that a change repeated with the
+same key is made once. A backup is deleted from the console, which asks for the session's
+password.
+
+Two commands read a repository **offline**, from its directory and its recovery key alone,
+with no deployment, metadata or key service. They only read: they never write to,
+connect or sweep the repository.
+
+```sh
+cactusfs backup inspect --dir /mnt/backups/vault --recovery-key-file recovery.txt
+cactusfs backup verify --offline --dir /mnt/backups/vault --recovery-key-file recovery.txt --mode full
+```
+
+- `inspect` lists the repository's header and every backup, in order, with its plan,
+  cut time and counts.
+- `verify --offline` checks each backup, or the one `--backup` names, as a verification
+  through the deployment does:
+  - `quick`: every object is there, of its size;
+  - `full`: every object is read and decrypted.
+
+  It also checks the chain of manifests that leads to each backup.
+
+Exit codes: 0 done; 2 a usage error (a flag missing or wrong, found before anything is
+opened, such as a `--backup` that is no backup's ID); 1 the admin API refused or could
+not be reached, or an offline verification failed; 3 a `--secret-file` or
+`--recovery-key-file` could not be read, holds nothing, is not a regular file or is not
+private - for every command, online or offline - or an offline command could not open
+or list the repository (the directory, or a key that does not open it).
+
+`--dir` is the directory of a filesystem destination. A repository at an s3 destination
+is read once it has been copied into a directory. The recovery key is read from a file,
+never from a flag or a variable. Without the deployment's record, a repository that lost
+its newest backups cannot be told from one that never had them.
+
+**Deployments.** The compose cluster declares the backup directory `shared` on every
+node, the volume `backup`: a plain volume of the machine, or - opt-in - an NFS or SMB
+share through `deploy/compose/compose.backup-share.yaml`, which `make up` adds when
+`.env` sets `CACTUSFS_BACKUP_SHARE_TYPE` (`.env.example`, "Backups"; it needs a rootful
+engine). The chart mounts each of `backup.dirs` and lets the nodes reach s3
+destinations through `backup.egressTo` ([chart README](deploy/helm/cactusfs/README.md#backups)).
+The alert `CactusFSBackupStale` fires when a plan with a schedule has had no backup
+succeed for 26 hours ([`deploy/observability`](deploy/observability/README.md)), from
+`cactusfs_backup_stalest_plan_last_success_timestamp_seconds`.
 
 ## Users, keys and the audit trail
 

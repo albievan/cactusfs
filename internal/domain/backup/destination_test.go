@@ -21,6 +21,10 @@ func s3Destination(name string, purpose backup.Purpose) backup.Destination {
 	}
 }
 
+// framedPEM is framed as a block of a certificate: what Validate asks.
+// Whether it is one is the use case's to ask (delivery.CheckCA).
+const framedPEM = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+
 func dirDestination(name string, purpose backup.Purpose) backup.Destination {
 	return backup.Destination{Name: name, Kind: backup.KindFilesystem, Purpose: purpose, Dir: name}
 }
@@ -130,6 +134,15 @@ func TestDestinationValidate(t *testing.T) {
 		{"a directory with an endpoint", with(dir, func(d *backup.Destination) { d.Endpoint = "https://x.example.com" }), false},
 		{"a directory with a secret", with(dir, func(d *backup.Destination) { d.Secret = secret() }), false},
 		{"a directory locked", with(dir, func(d *backup.Destination) { d.Lock, d.LockDays = backup.LockGovernance, 1 }), false},
+		{"certificates", with(good, func(d *backup.Destination) { d.CAPEM = []byte(framedPEM) }), true},
+		{"certificates that are no PEM", with(good, func(d *backup.Destination) { d.CAPEM = []byte("not a certificate") }), false},
+		{"a key for certificates", with(good, func(d *backup.Destination) {
+			d.CAPEM = []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+		}), false},
+		{"too many certificates", with(good, func(d *backup.Destination) {
+			d.CAPEM = []byte(strings.Repeat(framedPEM, 64<<10/len(framedPEM)+1))
+		}), false},
+		{"a directory with certificates", with(dir, func(d *backup.Destination) { d.CAPEM = []byte(framedPEM) }), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

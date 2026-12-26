@@ -20,6 +20,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/bucket"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/domain/object"
+	"github.com/albievan/cactusfs/internal/ports"
 	"github.com/albievan/cactusfs/internal/ports/porttest"
 )
 
@@ -301,6 +302,43 @@ func TestBackupEngine(t *testing.T) {
 	if _, err := repo.VerifyChain([]repo.Link{{Manifest: m1, Hash: hash1}, {Manifest: m2, Hash: hash2}}, hash2); err != nil {
 		t.Errorf("VerifyChain: %v", err)
 	}
+}
+
+// TestBackupEngineOrdersThePlansBuckets: a plan that names its buckets out
+// of order backs them up, and its manifest names them in order, as a
+// manifest must (found by the integration test of PLAN BQ.28: a plan of
+// "photos" then "locked" failed every backup).
+func TestBackupEngineOrdersThePlansBuckets(t *testing.T) {
+	t.Parallel()
+	e := newEngineFixture(t, func(cfg *app.BackupEngineConfig) { cfg.Store = unsortedPlans{BackupStore: cfg.Store} })
+	e.createBucket(t, "archive")
+	e.put(t, "photos", "a.txt", []byte("in photos"))
+	if _, err := e.b.plans.Put(context.Background(), porttest.Root(), backup.Plan{
+		Name: "nightly", DataDestination: "vault", ConfigDestination: "conf", Concurrency: 2, Buckets: []string{"photos", "archive"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := e.backup(t)
+	if r.State != backup.RunSucceeded || r.Stats.Buckets != 2 || r.Stats.Versions != 1 {
+		t.Fatalf("the backup of a plan whose buckets are out of order = %s (%s), %+v", r.State, r.Class, r.Stats)
+	}
+	if m, _ := e.reader(t, "vault").manifest(r.ID); !slices.Equal(m.Buckets, []string{"archive", "photos"}) {
+		t.Errorf("the manifest names %v, want [archive photos]", m.Buckets)
+	}
+}
+
+// unsortedPlans is a store that answers every plan with its buckets in the
+// reverse of their order, as a plan stored before the apply sorted them
+// would be: the engine must not rely on the store to order them.
+type unsortedPlans struct {
+	ports.BackupStore
+}
+
+func (s unsortedPlans) GetBackupPlan(ctx context.Context, name string) (backup.Plan, error) {
+	p, err := s.BackupStore.GetBackupPlan(ctx, name)
+	p.Buckets = slices.Clone(p.Buckets)
+	slices.Reverse(p.Buckets)
+	return p, err
 }
 
 // TestBackupEngineHoldsWhatIsRemoved: a version removed after the cut -

@@ -377,11 +377,13 @@ EOF
 }
 
 # compose_volume_names: the volumes compose makes for the deployment, one a
-# line: <name>_nodeN-meta, -data1 and -data2.
+# line: <name>_nodeN-meta, -data1 and -data2, and <name>_backup, the backup
+# directory "shared" every node mounts (ADR-0058).
 compose_volume_names() {
 	for _cvn in $COMPOSE_NODES; do
 		printf '%s\n' "${_cp_name}_$_cvn-meta" "${_cp_name}_$_cvn-data1" "${_cp_name}_$_cvn-data2"
 	done
+	printf '%s\n' "${_cp_name}_backup"
 }
 
 # compose_volumes: the deployment's volumes the engine holds - _cp_vols
@@ -394,6 +396,7 @@ compose_volume_names() {
 compose_volumes() {
 	_cp_vols=
 	_cp_cfg=
+	_cp_backup_vol=
 	_cv_out=$(target_engine query volume ls --filter "label=$LABEL_NAME=$_cp_name" --format '{{.Name}}' </dev/null) ||
 		fail "could not list the volumes of $(engine) (its message is above)"
 	_cv_names=$(printf '%s\n' "$_cv_out" | printable | sed '/^$/d' | sort)
@@ -409,6 +412,11 @@ compose_volumes() {
 				refuse "the volume $_cv is the deployment's on the target '$_cv_target', not $TARGET: run with --docker $_cv_target, or choose another DEPLOY_NAME"
 			if [ "$_cv" = "$_cp_name-config" ]; then
 				_cp_cfg=1
+			elif [ "$_cv" = "${_cp_name}_backup" ]; then
+				# The backups (ADR-0058), which a purge keeps: sealed, opened
+				# by their recovery key, they need no record or key file
+				# here; a new install writes new backups beside them.
+				_cp_backup_vol=$_cv
 			elif printf '%s\n' "$_cv_expected" | grep -qxF "$_cv"; then
 				_cp_vols="$_cp_vols $_cv"
 			else
@@ -420,6 +428,7 @@ compose_volumes() {
 		fail "could not list the volumes of $(engine) (its message is above)"
 	for _cv in $(printf '%s\n' "$_cv_out" | printable); do
 		printf '%s\n' "$_cv_expected" | grep -qxF "$_cv" || continue
+		[ "$_cv" != "$_cp_backup_vol" ] || continue
 		case " $_cp_vols " in
 		*" $_cv "*) ;;
 		*) refuse "a volume named $_cv is there without the label $LABEL_NAME=$_cp_name: compose would take it over, and the script never takes over what it did not make; remove or rename it, or choose another DEPLOY_NAME" ;;
@@ -579,6 +588,11 @@ compose_override() {
 			compose_labels '    '
 		done
 	done
+	# The backup directory "shared" (ADR-0058): a plain volume of the
+	# target's machine (the script names no share behind it), labelled like
+	# the others; --purge keeps it, --purge-backups deletes it.
+	echo "  backup:"
+	compose_labels '    '
 	echo "networks:"
 	echo "  default:"
 	compose_labels '    '
@@ -1151,9 +1165,12 @@ EOF
 		fail "could not list the networks of $(engine) (its message is above)"
 	_cu_nets=$(printf '%s\n' "$_cu_nets" | printable | sed '/^$/d' | tr '\n' ' ' | sed 's/ *$//')
 	if [ "$PURGE" = 1 ]; then
+		# The backups' volume, which docker_purge keeps without
+		# --purge-backups.
+		_dk_backup_volume="${_cp_name}_backup"
 		docker_labelled
 		# Every volume the purge would delete is the cluster's: compose's
-		# 12 or the config volume - never another deployment's of the name.
+		# 13 or the config volume - never another deployment's of the name.
 		_cu_expected=$(compose_volume_names)
 		for _cu_v in $_dk_labelled; do
 			[ "$_cu_v" != "$_cp_name-config" ] || continue

@@ -142,6 +142,10 @@ type Trigger string
 const (
 	TriggerSchedule Trigger = "schedule"
 	TriggerManual   Trigger = "manual"
+	// TriggerImport marks a backup another deployment made, found in a
+	// repository this one connected to and registered by hand (ImportRun):
+	// it was never run here.
+	TriggerImport Trigger = "import"
 )
 
 // Class is why a run or a restore failed, or what was skipped: a fixed word,
@@ -293,12 +297,14 @@ func (r Run) Validate() error {
 		return invalid("the data destination and its repository")
 	case r.ConfigDestination != "" && (!ValidName(r.ConfigDestination) || !ValidRepoID(r.ConfigRepo)):
 		return invalid("the configuration destination and its repository")
-	case r.Trigger != TriggerSchedule && r.Trigger != TriggerManual:
-		return invalid("a run is started by the schedule or by hand")
+	case r.Trigger != TriggerSchedule && r.Trigger != TriggerManual && r.Trigger != TriggerImport:
+		return invalid("a run is started by the schedule or by hand, or imported")
 	case r.Trigger == TriggerSchedule && r.Slot.IsZero():
 		return invalid("a scheduled run names its slot")
 	case r.Trigger == TriggerManual && !r.Slot.IsZero():
 		return invalid("a run started by hand has no slot")
+	case r.Trigger == TriggerImport && !r.Slot.IsZero():
+		return invalid("an imported backup has no slot")
 	case r.Initiator == "" || len(r.Initiator) > MaxTextBytes || len(r.CancelledBy) > MaxTextBytes:
 		return invalid("a run names who started it")
 	case r.Previous != "" && !ValidHash(r.Previous):
@@ -318,6 +324,9 @@ func (r Run) Validate() error {
 func StartRun(stored []Run, r Run, index uint64, at time.Time) (Run, error) {
 	if err := r.Validate(); err != nil {
 		return Run{}, err
+	}
+	if r.Trigger == TriggerImport {
+		return Run{}, invalid("an imported backup is registered, never started")
 	}
 	busy := false
 	for _, other := range stored {
@@ -556,4 +565,45 @@ func heldRun(r Run, node string, epoch uint64) error {
 		return ErrNotHolder
 	}
 	return r.holds(node, epoch)
+}
+
+// Freshness is how current the backups are, as an alert reads it. No plan
+// is named.
+type Freshness struct {
+	// ScheduledPlans counts the plans whose schedule starts backups:
+	// enabled, with a schedule.
+	ScheduledPlans int
+	// Stalest is the moment the stalest of them is current to: for each,
+	// the cut time of its newest backup that succeeded, or its creation
+	// when none has - since then a backup of it has been expected - and of
+	// those the earliest. Zero when no plan has a schedule. One plan that
+	// fails is not hidden by another that succeeds.
+	Stalest time.Time
+}
+
+// FreshnessOf returns the freshness of the stored plans and runs. An
+// imported backup counts for no plan: it was made by another deployment,
+// whatever its plan's name (Run.Chained).
+func FreshnessOf(plans []Plan, runs []Run) Freshness {
+	newest := make(map[string]time.Time, len(plans))
+	for _, r := range runs {
+		if r.State == RunSucceeded && r.Chained() && r.CutTime.After(newest[r.Plan]) {
+			newest[r.Plan] = r.CutTime
+		}
+	}
+	var f Freshness
+	for _, p := range plans {
+		if !p.Enabled || p.Schedule == "" {
+			continue
+		}
+		f.ScheduledPlans++
+		current := p.CreatedAt
+		if cut, ok := newest[p.Name]; ok && cut.After(current) {
+			current = cut
+		}
+		if f.Stalest.IsZero() || current.Before(f.Stalest) {
+			f.Stalest = current
+		}
+	}
+	return f
 }

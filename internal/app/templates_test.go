@@ -442,6 +442,7 @@ func askedLater() map[iam.Action]string {
 		iam.ActionDeleteBackupDestination: "PLAN BQ.13",
 		iam.ActionTestBackupDestination:   "PLAN BQ.13",
 		iam.ActionConnectBackupRepository: "PLAN BQ.13",
+		iam.ActionImportBackups:           "PLAN BQ.28b",
 		iam.ActionListBackupPlans:         "PLAN BQ.13",
 		iam.ActionGetBackupPlan:           "PLAN BQ.13",
 		iam.ActionPutBackupPlan:           "PLAN BQ.13",

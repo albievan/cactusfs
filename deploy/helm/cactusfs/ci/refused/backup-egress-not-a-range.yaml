@@ -1,0 +1,6 @@
+# expect: backup.egressTo[0].to: "s3.example.com" is not an address range
+# Laid over ci/cluster-values.yaml; a NetworkPolicy reaches addresses, not names.
+backup:
+  egressTo:
+    - to: [{ipBlock: {cidr: s3.example.com}}]
+      ports: [443]

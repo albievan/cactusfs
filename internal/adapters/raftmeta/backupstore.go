@@ -230,6 +230,25 @@ func (s *Store) StartBackup(ctx context.Context, r backup.Run, node string, reco
 	return answeredRun("StartBackup", answer)
 }
 
+// ImportBackup implements ports.BackupStore.
+func (s *Store) ImportBackup(ctx context.Context, r backup.Run, node string, record audit.Record) (backup.Run, error) {
+	if err := r.Validate(); err != nil {
+		return backup.Run{}, fmt.Errorf("raftmeta.ImportBackup: %w", err)
+	}
+	if r.Trigger != backup.TriggerImport {
+		return backup.Run{}, fmt.Errorf("raftmeta.ImportBackup: %w: an imported backup is of the trigger import", backup.ErrInvalid)
+	}
+	if node == "" {
+		node = s.nodeID
+	}
+	rec := runToRecord(r)
+	answer, err := s.proposeBackup(ctx, "ImportBackup", cmdImportedBackup, backupCmd{Node: node, Run: &rec}, record)
+	if err != nil {
+		return backup.Run{}, err
+	}
+	return answeredRun("ImportBackup", answer)
+}
+
 // runStep commits a command of one run and returns the run it left.
 func (s *Store) runStep(ctx context.Context, op, kind string, cmd backupCmd, record audit.Record) (backup.Run, error) {
 	if !backup.ValidID(cmd.ID) {

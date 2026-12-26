@@ -311,6 +311,10 @@ const (
 	// ActionConnectBackupRepository allows connecting a destination to a
 	// repository that is there already, with its recovery key.
 	ActionConnectBackupRepository Action = "admin:ConnectBackupRepository"
+	// ActionImportBackups allows registering the backups found in the
+	// repository a destination is connected to: another deployment's, which
+	// this one may then restore from (ADR-0058 item 5).
+	ActionImportBackups Action = "admin:ImportBackups"
 	// ActionListBackupPlans allows listing the backup plans.
 	ActionListBackupPlans Action = "admin:ListBackupPlans"
 	// ActionGetBackupPlan allows reading a backup plan.

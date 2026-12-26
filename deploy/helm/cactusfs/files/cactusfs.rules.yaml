@@ -509,6 +509,43 @@ groups:
           summary: "A resync is held"
           description: "A resync of the job {{ $labels.job }} has been held at a version for fifteen minutes by a failure to send to another deployment. The status of each bucket's replication (GET /api/v1/buckets/{bucket}/replication/status) says which target, its state and the class of the failure; the walk goes on from the version once the failure ends."
 
+  - name: cactusfs.backup
+    rules:
+      # A plan whose schedule starts backups has had no backup succeed for
+      # more than 26 hours (ADR-0058 item 14): its runs fail (the
+      # destination cannot be reached, refuses the credentials, is full, a
+      # hold has expired, the KMS refuses), are cancelled, or start no
+      # more. The gauge is the stalest such plan's: of each, the cut of its
+      # newest backup that succeeded - or its creation, when none has - and
+      # the earliest of those, so a plan that fails is not hidden by another
+      # that succeeds, and a new plan has a day before it fires. 26 hours is
+      # a daily schedule and two hours of slack; a deployment whose plans run
+      # less often than daily raises it in its copy (README of this pack).
+      # No plan is named: the console's Backups page, or GET
+      # /api/v1/backups, says which plan and the class of its last failure.
+      # Every node shows the same gauge, from its copy of the metadata,
+      # taken with max.
+      - alert: CactusFSBackupStale
+        expr: time() - max by (job) (cactusfs_backup_stalest_plan_last_success_timestamp_seconds) > 93600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A backup plan has had no backup succeed for more than a day"
+          description: "A backup plan with a schedule of the job {{ $labels.job }} has had no backup succeed in the last 26 hours. GET /api/v1/backups (or the console's Backups page) says which plan's runs failed and the class of each failure; that plan's newest backup that succeeded is the newest point a restore of it can return to."
+
+      # While no node can read how current the backups are, the gauge above
+      # is absent and CactusFSBackupStale cannot fire: this says so. Each
+      # node logs why ("the freshness of backups could not be read").
+      - alert: CactusFSBackupFreshnessUnknown
+        expr: max by (job) (cactusfs_backup_freshness_known) == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No node can say how current the backups are"
+          description: "No node of the job {{ $labels.job }} has been able to read the freshness of backups for 30 minutes, so the alert CactusFSBackupStale cannot fire. The nodes' logs say why: the metadata could not be read in time."
+
   - name: cactusfs.nodes
     rules:
       - alert: CactusFSNodeCertificateExpiresSoon

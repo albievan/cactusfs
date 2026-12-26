@@ -19,6 +19,14 @@ reclaimPolicy: Retain
 {{- $volumes = append $volumes (dict "name" (printf "data%d" (add $d 1)) "size" $root.Values.drives.size) -}}
 {{- end -}}
 {{- end -}}
+{{- /* A backup directory of each node's own (ADR-0058): a volume of its
+     own too - on the same machine as the drives, which protects nothing
+     from its loss; for a development cluster. */ -}}
+{{- range include "cactusfs.backupDirs" $root | fromJsonArray -}}
+{{- if .size -}}
+{{- $volumes = append $volumes (dict "name" (printf "backup-%s" .name) "size" .size) -}}
+{{- end -}}
+{{- end -}}
 {{- range $volumes }}
 ---
 apiVersion: v1

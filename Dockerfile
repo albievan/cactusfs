@@ -152,7 +152,7 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" GOTOOLCHAIN=local \
  # The directories a volume is mounted on. A volume takes the ownership of the
  # directory it is first mounted on, and the image runs as a user that is not
  # root, so they must exist in the image and belong to that user.
- && mkdir -p /out/var/data1 /out/var/data2 /out/var/data3 /out/var/data4 /out/var/meta /out/var/config /out/var/secrets \
+ && mkdir -p /out/var/data1 /out/var/data2 /out/var/data3 /out/var/data4 /out/var/meta /out/var/config /out/var/secrets /out/var/backup/shared \
  # What the binary was told it is, for the folder `make image-binaries` writes
  # (the image-binaries stage): the same build arguments as the flags above.
  && printf 'version=%s\nbuild=%s\ncommit=%s\npackaging=image\n' "${VERSION}" "${BUILD}" "${COMMIT}" >/out/BUILDINFO

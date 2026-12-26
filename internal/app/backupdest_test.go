@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -435,6 +436,7 @@ func TestBackupServicesAuthorizeFirst(t *testing.T) {
 		{"delete destination", func() error { return f.dests.Delete(ctx, nobody, "vault") }},
 		{"test destination", func() error { _, err := f.dests.Test(ctx, nobody, "vault"); return err }},
 		{"connect", func() error { _, err := f.dests.Connect(ctx, nobody, "vault", "CFSRK1-AAAA"); return err }},
+		{"import", func() error { _, err := f.dests.Import(ctx, nobody, "vault"); return err }},
 		{"list plans", func() error { _, err := f.plans.List(ctx, nobody); return err }},
 		{"get plan", func() error { _, err := f.plans.Get(ctx, nobody, "nightly"); return err }},
 		{"put plan", func() error {
@@ -511,4 +513,46 @@ func TestBackupPlanService(t *testing.T) {
 	if _, err := f.plans.Get(ctx, root, "paused"); !errors.Is(err, domain.ErrEntityNotFound) {
 		t.Errorf("Get of a deleted plan = %v", err)
 	}
+}
+
+// TestBackupDestinationCertificates: an s3 destination names the
+// certificates its endpoint is verified against, parsed as a target's are;
+// a change without them removes them; a filesystem destination names none.
+func TestBackupDestinationCertificates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newBackupFixture(t)
+	root := porttest.Root()
+	ca := selfSigned(t)
+	for _, tc := range []struct {
+		name string
+		in   app.BackupDestinationInput
+		want error
+		ca   []byte
+	}{
+		{"certificates", withCA(s3Input("offsite", "site-a", backup.PurposeData), ca), nil, ca},
+		{"a change without them", s3Input("offsite", "site-a", backup.PurposeData), nil, nil},
+		{"framed, but no certificate", withCA(s3Input("offsite", "site-a", backup.PurposeData), []byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")), backup.ErrInvalid, nil},
+		{"no PEM", withCA(s3Input("offsite", "site-a", backup.PurposeData), []byte("hello")), backup.ErrInvalid, nil},
+		{"a directory", withCA(dirInput("vault", "vault", backup.PurposeData), ca), backup.ErrInvalid, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := f.dests.Put(ctx, root, tc.in)
+			if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+				t.Fatalf("Put = %v, want %v", err, tc.want)
+			}
+			if err != nil {
+				return
+			}
+			stored, _ := f.store.GetBackupDestination(ctx, tc.in.Name)
+			if !bytes.Equal(got.Destination.CAPEM, tc.ca) || !bytes.Equal(stored.CAPEM, tc.ca) {
+				t.Errorf("the certificates shown %q, stored %q", got.Destination.CAPEM, stored.CAPEM)
+			}
+		})
+	}
+}
+
+func withCA(in app.BackupDestinationInput, ca []byte) app.BackupDestinationInput {
+	in.CAPEM = ca
+	return in
 }

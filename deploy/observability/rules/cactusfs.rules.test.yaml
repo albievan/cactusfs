@@ -1760,3 +1760,96 @@ tests:
             exp_annotations:
               summary: "The audit trail cannot be written"
               description: "a:9001 has failed to append to the audit trail for ten minutes. Refusals and failed sign-ins are kept in memory for a while and are lost if this goes on."
+
+  # --- CactusFSBackupStale: the stalest plan current to more than 26 h ago --
+  # time() is the evaluation time in seconds; 26 h is 93600 s. The gauge is
+  # the stalest scheduled plan's newest successful cut, or its creation.
+  # a: a plan made at 0 s whose backups never succeed: the gauge stays 0.
+  #    Above 93600 s from 1561m (93660 s): true from 1561m, fires at 1576m.
+  - name: a plan whose backups never succeed
+    interval: 1m
+    input_series:
+      - series: 'cactusfs_backup_stalest_plan_last_success_timestamp_seconds{job="cactusfs", instance="a:9001"}'
+        values: '0x1700'
+      - series: 'cactusfs_backup_plans_scheduled{job="cactusfs", instance="a:9001"}'
+        values: '1x1700'
+    alert_rule_test:
+      - eval_time: 1570m
+        alertname: CactusFSBackupStale
+        exp_alerts: []
+      - eval_time: 1580m
+        alertname: CactusFSBackupStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: cactusfs
+            exp_annotations:
+              summary: "A backup plan has had no backup succeed for more than a day"
+              description: "A backup plan with a schedule of the job cactusfs has had no backup succeed in the last 26 hours. GET /api/v1/backups (or the console's Backups page) says which plan's runs failed and the class of each failure; that plan's newest backup that succeeded is the newest point a restore of it can return to."
+
+  # daily: every plan succeeds daily - the stalest is current to 3600 s
+  #   (from 60m), then 90000 s (from 1500m). At 1700m (102000 s) it is
+  #   12000 s old: never stale.
+  # stopped: one plan's last success was at 3600 s, while another plan of
+  #   the job succeeds on (which the stalest gauge does not show): its age
+  #   passes 93600 s at 1621m (97260 s), and the alert fires 15m later.
+  - name: plans that succeed daily, and a plan that stops
+    interval: 1m
+    input_series:
+      - series: 'cactusfs_backup_stalest_plan_last_success_timestamp_seconds{job="daily", instance="a:9001"}'
+        values: '0x59 3600x1439 90000x300'
+      - series: 'cactusfs_backup_stalest_plan_last_success_timestamp_seconds{job="stopped", instance="b:9001"}'
+        values: '0x59 3600x1740'
+    alert_rule_test:
+      - eval_time: 1630m
+        alertname: CactusFSBackupStale
+        exp_alerts: []
+      - eval_time: 1700m
+        alertname: CactusFSBackupStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: stopped
+            exp_annotations:
+              summary: "A backup plan has had no backup succeed for more than a day"
+              description: "A backup plan with a schedule of the job stopped has had no backup succeed in the last 26 hours. GET /api/v1/backups (or the console's Backups page) says which plan's runs failed and the class of each failure; that plan's newest backup that succeeded is the newest point a restore of it can return to."
+
+  # A deployment without a scheduled plan exposes no stalest plan: nothing
+  # fires.
+  - name: no plan with a schedule
+    interval: 1m
+    input_series:
+      - series: 'cactusfs_backup_plans_scheduled{job="cactusfs", instance="a:9001"}'
+        values: '0x1800'
+    alert_rule_test:
+      - eval_time: 1750m
+        alertname: CactusFSBackupStale
+        exp_alerts: []
+
+  # --- CactusFSBackupFreshnessUnknown: no node can read the freshness -----
+  # a and b of job "blind" say 0 from 10m on: true from 10m, fires at 40m.
+  # Of job "half", b can still say: max is 1, nothing fires.
+  - name: no node can say how current the backups are
+    interval: 1m
+    input_series:
+      - series: 'cactusfs_backup_freshness_known{job="blind", instance="a:9001"}'
+        values: '1x9 0x60'
+      - series: 'cactusfs_backup_freshness_known{job="blind", instance="b:9001"}'
+        values: '1x9 0x60'
+      - series: 'cactusfs_backup_freshness_known{job="half", instance="a:9001"}'
+        values: '1x9 0x60'
+      - series: 'cactusfs_backup_freshness_known{job="half", instance="b:9001"}'
+        values: '1x70'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: CactusFSBackupFreshnessUnknown
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CactusFSBackupFreshnessUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: blind
+            exp_annotations:
+              summary: "No node can say how current the backups are"
+              description: "No node of the job blind has been able to read the freshness of backups for 30 minutes, so the alert CactusFSBackupStale cannot fire. The nodes' logs say why: the metadata could not be read in time."

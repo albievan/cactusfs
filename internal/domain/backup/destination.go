@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 )
 
@@ -117,6 +118,10 @@ type Destination struct {
 	// written, and extended on chunks a later backup reuses.
 	Lock     LockMode
 	LockDays int
+	// CAPEM, of an s3 destination, is the certificates the endpoint's own
+	// must chain to, in PEM; empty is the system's roots. Certificates are
+	// public: no key is ever part of a destination.
+	CAPEM []byte
 
 	// Dir is the name of a directory declared on nodes, of a filesystem
 	// destination.
@@ -198,6 +203,8 @@ func (d Destination) Validate() error {
 			return invalid("a filesystem destination has no endpoint, bucket or credential")
 		case d.Lock != LockNone || d.LockDays != 0:
 			return invalid("only an s3 destination puts Object Lock on what it writes")
+		case len(d.CAPEM) > 0:
+			return invalid("only an s3 destination names certificates")
 		}
 		return nil
 	}
@@ -220,6 +227,10 @@ func (d Destination) Validate() error {
 		return invalid("an s3 destination has an access key ID of 1 to 128 printable characters")
 	case !sealed(d.Secret) || !sealedFits(d.Secret):
 		return invalid("an s3 destination has a secret, sealed")
+	case delivery.CheckCAFraming(d.CAPEM) != nil:
+		// The framing only, a rule of bytes: the use case parses them
+		// (delivery.CheckCA), as it does a target's.
+		return invalid(fmt.Sprintf("the certificates are at most %d bytes of PEM blocks of certificates, and nothing else", delivery.MaxCAPEMBytes))
 	}
 	switch d.Lock {
 	case LockNone:

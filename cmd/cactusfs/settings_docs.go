@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/albievan/cactusfs/internal/domain/cluster"
@@ -73,15 +74,16 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 }
 
 // documentedSettings returns what the documents list: the settings of
-// "cactusfs server", then those of "cactusfs export".
+// "cactusfs server", then those of "cactusfs export", then those of the
+// admin API client of "cactusfs backup".
 func documentedSettings() []settingSpec {
-	return append(serverSettings(), exportSettings()...)
+	return slices.Concat(serverSettings(), exportSettings(), cliSettings())
 }
 
 // documentedGroups returns the headings of the documents, in their order:
 // the server's groups, then the exporter's.
 func documentedGroups() []settingGroup {
-	return append(settingGroups(), exportSettingGroup())
+	return append(settingGroups(), exportSettingGroup(), cliSettingGroup())
 }
 
 // holdsSecret reports whether the value of a setting is a secret or the path

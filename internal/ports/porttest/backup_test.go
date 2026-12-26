@@ -20,3 +20,11 @@ func TestMemBackupRepositoryContract(t *testing.T) {
 		})
 	}
 }
+
+func TestMemBackupStoreClockedContract(t *testing.T) {
+	t.Parallel()
+	porttest.BackupStoreClockedContract(t, func(*testing.T) (ports.BackupStore, string, *porttest.Clock) {
+		clock := porttest.NewClock(time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC))
+		return porttest.NewMemBackupStore(nil, "node-a", clock.Now), "node-a", clock
+	})
+}

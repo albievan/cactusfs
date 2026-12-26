@@ -134,7 +134,9 @@ func (p *BackupPruner) Prune(ctx context.Context, planName string) ([]string, er
 	}
 	var candidates []backup.Candidate
 	for _, r := range runs {
-		if r.Plan == plan.Name {
+		// An imported backup is no plan's, whatever its plan's name
+		// (backup.Run.Chained): only a deletion by hand removes it.
+		if r.Plan == plan.Name && r.Chained() {
 			candidates = append(candidates, backup.Candidate{ID: r.ID, Cut: r.CutTime, Succeeded: r.State == backup.RunSucceeded, InUse: inUse[r.ID]})
 		}
 	}

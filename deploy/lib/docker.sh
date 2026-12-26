@@ -1212,6 +1212,13 @@ docker_uninstall() {
 	docker_purge
 }
 
+# command_words <word>...: the words of a command, as one line, for a
+# message that tells the operator what to run (target_engine command_words
+# ...); nothing is run.
+command_words() {
+	printf '%s' "$*"
+}
+
 # docker_purge [<function>]: the data volumes; a listing that proves none
 # is left; the secrets' volumes; a listing that proves no volume of the
 # deployment is left; the function given, when one is (a compose cluster's
@@ -1222,11 +1229,22 @@ docker_uninstall() {
 docker_purge() {
 	# _dk_labelled: docker_uninstall listed and checked them before it
 	# removed anything.
+	# The backups' volume (a compose cluster's, ADR-0058) is kept unless
+	# --purge-backups says otherwise: backups that go with the deployment
+	# protect little.
 	_pg_data=
 	_pg_keys=
+	_pg_kept=
 	for _pg in $_dk_labelled; do
 		case $_pg in
 		"$_s_name-secrets" | "$_s_name-config") _pg_keys="$_pg_keys $_pg" ;;
+		"${_dk_backup_volume:-}")
+			if [ "${PURGE_BACKUPS:-0}" = 1 ]; then
+				_pg_data="$_pg_data $_pg"
+			else
+				_pg_kept=$_pg
+			fi
+			;;
 		*) _pg_data="$_pg_data $_pg" ;;
 		esac
 	done
@@ -1239,7 +1257,7 @@ docker_purge() {
 		docker_labelled after
 		for _pg in $_dk_labelled; do
 			case $_pg in
-			"$_s_name-secrets" | "$_s_name-config") ;;
+			"$_s_name-secrets" | "$_s_name-config" | "$_pg_kept") ;;
 			*) fail "purge: the volume $_pg of the deployment is still there after it was deleted; its secrets and $STATE are kept" ;;
 			esac
 		done
@@ -1252,9 +1270,12 @@ docker_purge() {
 	fi
 	if [ "$DRY_RUN" = 0 ]; then
 		docker_labelled after
-		[ -z "$_dk_labelled" ] ||
+		[ "$_dk_labelled" = "$_pg_kept" ] ||
 			fail "purge: the volumes $_dk_labelled of the deployment are still there; $STATE is kept"
-		say "purge: no volume of $_s_name is left on $(engine)"
+		say "purge: no volume of $_s_name is left on $(engine)${_pg_kept:+ but the backup volume $_pg_kept}"
+	fi
+	if [ -n "$_pg_kept" ]; then
+		say "purge: kept the volume $_pg_kept, the backups (ADR-0058): a recovery key opens them without the deployment; delete it with '$(target_engine command_words volume rm "$_pg_kept")'; next time, purge with --purge-backups to delete them with the rest"
 	fi
 	[ -z "${1:-}" ] || "$1"
 	# The image tags the script made and recorded, those no container uses

@@ -41,6 +41,9 @@ var (
 	// ErrTombstoned is a run started under the ID of a backup that was
 	// forgotten and whose manifest is still to be removed (Tombstone).
 	ErrTombstoned = fmt.Errorf("%w: backup: a forgotten backup of that ID is still being removed", domain.ErrConflict)
+	// ErrKnown is an import of a backup whose ID this deployment knows
+	// already (ImportRun).
+	ErrKnown = fmt.Errorf("%w: backup: a backup of that ID is known already", domain.ErrConflict)
 	// ErrTargetNotEmpty is a faithful restore into a bucket that holds
 	// something: only a new or empty bucket takes one.
 	ErrTargetNotEmpty = fmt.Errorf("%w: a faithful restore needs a new or empty bucket", domain.ErrBucketNotEmpty)

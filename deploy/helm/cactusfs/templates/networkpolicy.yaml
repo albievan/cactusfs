@@ -66,7 +66,7 @@ spec:
       ports:
         - {protocol: TCP, port: {{ int .Values.upgrade.fromConsole.apiServer.port }}}
     {{- end }}
-    {{- range .Values.networkPolicy.egressTo }}
+    {{- range concat .Values.networkPolicy.egressTo (dig "backup" "egressTo" list .Values.AsMap) }}
     - to: {{- toYaml .to | nindent 8 }}
       ports:
         {{- range .ports }}

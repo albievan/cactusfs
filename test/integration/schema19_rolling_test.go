@@ -5,6 +5,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -34,9 +35,12 @@ const schema18Commit = "c4eaaf45"
 // 19 - and every object put at any step reads back the same through every
 // node.
 //
-// The operations of backups answer 501 until their handlers are wired
-// (PLAN BQ.20); BQ.28 adds a destination, a plan and a run through the API
-// to this walk.
+// Backups through the admin API (PLAN BQ.28): while the deployment is at
+// level 18, a node of this release refuses a destination, a plan and a
+// restore - 503 with the levels, or a refusal of what is not there - and
+// leaves nothing at the destination; once at level 19 a destination, a plan,
+// a backup and a restore are made, each through another node, and the
+// restored bucket reads back what was put.
 func TestRollingUpgradeFromSchema18ToSchema19(t *testing.T) {
 	old := rollingFrom(t, schema18Commit)
 	nodes, voters := clustertest.Nodes, clustertest.Nodes[:3]
@@ -44,7 +48,8 @@ func TestRollingUpgradeFromSchema18ToSchema19(t *testing.T) {
 	for _, id := range voters {
 		images[id] = old
 	}
-	c := clustertest.Start(t, clustertest.Options{Images: images})
+	rig := clustertest.StartBackupDestRig(t, clustertest.Options{Images: images})
+	c := rig.Cluster
 	if c.ImageOf("node4") == old {
 		t.Fatalf("the image under test is %s, the image of the release before: nothing would be upgraded", old)
 	}
@@ -95,6 +100,33 @@ func TestRollingUpgradeFromSchema18ToSchema19(t *testing.T) {
 			t.Errorf("%s: the state of %s says schema %d, want %d or less", when, id, state.Schema, before)
 		}
 	}
+	// backupsRefused: at level 18 a node of this release makes no
+	// destination (503, saying the levels), no plan and no restore, and the
+	// destination holds nothing of a repository.
+	vault := rig.S3Destination("data", "rolling", 0)
+	backupsRefused := func(when, id string) {
+		t.Helper()
+		status, _, body, err := gridCall(ctx, c, id, root, http.MethodPut, "/backup/destinations/vault", vault)
+		if err != nil || status != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("metadata level 18")) {
+			t.Fatalf("%s: PUT a destination through %s = %d, %v: want 503 saying level 19 is needed: %s", when, id, status, err, redacted(body))
+		}
+		for _, call := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodPut, "/backup/plans/nightly", map[string]any{"data_destination": "vault", "buckets": []string{"photos"}}},
+			{http.MethodPost, "/restores", map[string]any{"kind": "data", "at": time.Now().UTC().Format(time.RFC3339), "mode": "current", "selections": []map[string]any{{"bucket": "photos"}}}},
+		} {
+			status, _, body, err := gridCall(ctx, c, id, root, call.method, call.path, call.body)
+			if err != nil || status < 400 || status == http.StatusInternalServerError {
+				t.Fatalf("%s: %s %s through %s = %d, %v: want it refused: %s", when, call.method, call.path, id, status, err, redacted(body))
+			}
+		}
+		listed, err := rig.Dest.S3().ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(clustertest.BackupDestBucket), Prefix: aws.String("rolling/")})
+		if err != nil || len(listed.Contents) != 0 {
+			t.Fatalf("%s: the destination holds %v, %v: want nothing", when, listed, err)
+		}
+	}
 	// written holds the key of every object put, and its contents.
 	written := map[string][]byte{}
 	put := func(when, id, key string) {
@@ -124,6 +156,7 @@ func TestRollingUpgradeFromSchema18ToSchema19(t *testing.T) {
 	put("at level 18", "node1", "step-a.txt")
 	level("node4", before)
 	noDestination("at level 18", "node4")
+	backupsRefused("at level 18", "node4")
 	put("at level 18", "node4", "step-b.txt")
 	answering("node4")
 	c.Stop("node4")
@@ -141,6 +174,7 @@ func TestRollingUpgradeFromSchema18ToSchema19(t *testing.T) {
 			step := fmt.Sprintf("upgrade step %d", i)
 			level(id, before)
 			noDestination(step, id)
+			backupsRefused(step, id)
 			put(step, id, fmt.Sprintf("step-%d.txt", i))
 			readBack(step)
 		}
@@ -153,6 +187,7 @@ func TestRollingUpgradeFromSchema18ToSchema19(t *testing.T) {
 
 	put("at level 19", "node2", "after.txt")
 	readBack("at level 19")
+	backupsAt19(ctx, t, rig, written)
 	answering("node1")
 	c.Stop("node1")
 	if state := schema5MemberOf(t, c.MetaFile("node1", "state.db")); state.Schema != uint64(mine) {
@@ -163,4 +198,50 @@ func TestRollingUpgradeFromSchema18ToSchema19(t *testing.T) {
 	}
 	c.Restart("node1")
 	c.WaitReady("node1")
+}
+
+// backupsAt19: at level 19 a destination, a plan, a backup and a restore
+// through the admin API, each through another node; the restore, of the
+// current state into a new bucket, reads back every object written.
+func backupsAt19(ctx context.Context, t *testing.T, rig *clustertest.BackupRig, written map[string][]byte) {
+	t.Helper()
+	c := rig.Cluster
+	// As root, a change saying it is JSON even without a body.
+	call := func(id, method, path string, body any, want int, out any) {
+		t.Helper()
+		status, data, err := c.AdminJSON(ctx, id, method, path, body)
+		if err != nil || status != want {
+			t.Fatalf("at level 19: %s %s through %s = %d, %v; want %d: %s", method, path, id, status, err, want, redacted(data))
+		}
+		if out != nil {
+			if err := json.Unmarshal(data, out); err != nil {
+				t.Fatalf("at level 19: %s %s: %v", method, path, err)
+			}
+		}
+	}
+	var made struct {
+		RecoveryKey string `json:"recovery_key"`
+	}
+	call("node2", http.MethodPut, "/backup/destinations/vault", rig.S3Destination("data", "rolling", 0), http.StatusOK, &made)
+	if made.RecoveryKey == "" {
+		t.Fatal("at level 19: the destination made no repository")
+	}
+	call("node3", http.MethodPut, "/backup/plans/nightly", map[string]any{"data_destination": "vault", "buckets": []string{"photos"}}, http.StatusOK, nil)
+	var run clustertest.BackupRun
+	call("node4", http.MethodPost, "/backup/plans/nightly/run", nil, http.StatusAccepted, &run)
+	if ended := c.WaitBackup(ctx, t, run.ID, 3*time.Minute); ended.State != "succeeded" || ended.Stats["versions"] != len(written) {
+		t.Fatalf("at level 19: the backup ended %s (%s) with %d versions; want succeeded with %d", ended.State, ended.Class, ended.Stats["versions"], len(written))
+	}
+	var restore clustertest.Restore
+	call("node1", http.MethodPost, "/restores", map[string]any{
+		"kind": "data", "backup": run.ID, "mode": "current", "selections": []map[string]any{{"bucket": "photos", "target": "photos-restored"}},
+	}, http.StatusAccepted, &restore)
+	if ended := c.WaitRestore(ctx, t, restore.ID, 3*time.Minute); ended.State != "done" || ended.Stats["versions"] != len(written) {
+		t.Fatalf("at level 19: the restore ended %s (%s), %v; want done with %d versions", ended.State, ended.Class, ended.Stats, len(written))
+	}
+	for key, want := range written {
+		if got, err := c.Get(ctx, "node3", "photos-restored", key); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("at level 19: photos-restored/%s = %q, %v; want %q", key, got, err, want)
+		}
+	}
 }

@@ -590,7 +590,9 @@ func (h *runHandle) chain(ctx context.Context, o *openedRepo, purpose backup.Pur
 		if purpose == backup.PurposeConfig {
 			hash, repoID = r.ConfigManifest, r.ConfigRepo
 		}
-		if r.State != backup.RunSucceeded || repoID != o.header.RepoID || hash == "" || r.ID == h.run.ID {
+		// An imported backup is of another deployment's chain, whose cut
+		// indexes order nothing here (backup.Run.Chained).
+		if r.State != backup.RunSucceeded || repoID != o.header.RepoID || hash == "" || r.ID == h.run.ID || !r.Chained() {
 			continue
 		}
 		// By the cut's Raft index, as the verification chains them: two

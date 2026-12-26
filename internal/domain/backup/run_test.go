@@ -422,3 +422,74 @@ func TestMayProceedAndClasses(t *testing.T) {
 		t.Error("ValidHash, ValidID")
 	}
 }
+
+// TestFreshnessOf: the plans whose schedule starts backups, and the
+// moment the stalest of them is current to - its newest successful cut, or
+// its creation when none succeeded - never hidden by another plan that
+// succeeds, and never a cut of a backup that failed, was cancelled or runs.
+func TestFreshnessOf(t *testing.T) {
+	t.Parallel()
+	at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
+	daily, hourly := "0 2 * * *", "0 * * * *"
+	plan := func(name, schedule string, enabled bool, created int) backup.Plan {
+		return backup.Plan{Name: name, Schedule: schedule, Enabled: enabled, CreatedAt: at(created)}
+	}
+	run := func(plan string, state backup.RunState, cut int) backup.Run {
+		return backup.Run{Plan: plan, State: state, CutTime: at(cut)}
+	}
+	for _, tc := range []struct {
+		name  string
+		plans []backup.Plan
+		runs  []backup.Run
+		want  backup.Freshness
+	}{
+		{"nothing", nil, nil, backup.Freshness{}},
+		{
+			"no plan with a schedule",
+			[]backup.Plan{plan("off", daily, false, 0), plan("manual", "", true, 0)},
+			[]backup.Run{run("manual", backup.RunSucceeded, 3)},
+			backup.Freshness{},
+		},
+		{"never succeeded: since its creation", []backup.Plan{plan("nightly", daily, true, 1)}, []backup.Run{
+			run("nightly", backup.RunFailed, 3),
+			run("nightly", backup.RunRunning, 4),
+			run("nightly", backup.RunCancelled, 5),
+		}, backup.Freshness{ScheduledPlans: 1, Stalest: at(1)}},
+		{"an imported backup of a plan of the same name counts for nothing", []backup.Plan{plan("nightly", daily, true, 1)}, []backup.Run{
+			{Plan: "nightly", State: backup.RunSucceeded, CutTime: at(5), Trigger: backup.TriggerImport},
+		}, backup.Freshness{ScheduledPlans: 1, Stalest: at(1)}},
+		{"its newest success", []backup.Plan{plan("nightly", daily, true, 0)}, []backup.Run{
+			run("nightly", backup.RunSucceeded, 1),
+			run("nightly", backup.RunSucceeded, 2),
+			run("nightly", backup.RunFailed, 6),
+		}, backup.Freshness{ScheduledPlans: 1, Stalest: at(2)}},
+		{"one plan succeeds, another fails: the failing one's age", []backup.Plan{
+			plan("hourly", hourly, true, 0), plan("nightly", daily, true, 0),
+		}, []backup.Run{
+			run("hourly", backup.RunSucceeded, 47),
+			run("hourly", backup.RunSucceeded, 48),
+			run("nightly", backup.RunSucceeded, 2),
+			run("nightly", backup.RunFailed, 26),
+			run("nightly", backup.RunFailed, 50),
+		}, backup.Freshness{ScheduledPlans: 2, Stalest: at(2)}},
+		{
+			"a plan made again counts from its creation",
+			[]backup.Plan{plan("nightly", daily, true, 10)},
+			[]backup.Run{run("nightly", backup.RunSucceeded, 2)},
+			backup.Freshness{ScheduledPlans: 1, Stalest: at(10)},
+		},
+		{
+			"a disabled plan's failures do not count",
+			[]backup.Plan{plan("hourly", hourly, true, 0), plan("old", daily, false, 0)},
+			[]backup.Run{run("hourly", backup.RunSucceeded, 30), run("old", backup.RunFailed, 31)},
+			backup.Freshness{ScheduledPlans: 1, Stalest: at(30)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := backup.FreshnessOf(tc.plans, tc.runs); got != tc.want {
+				t.Errorf("FreshnessOf = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

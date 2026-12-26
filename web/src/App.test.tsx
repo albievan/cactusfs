@@ -152,6 +152,7 @@ describe('session', () => {
       'Notification',
       'CactusFS Nodes',
       'Activities',
+      'Backups',
       'Cluster',
       'Updates',
       'Tags',
@@ -541,6 +542,15 @@ describe('navigation', () => {
     const activities = platform.getByRole('link', { name: 'Activities' });
     expect(activities.getAttribute('href')).toBe('#/settings/activities');
     expect(activities.querySelector('i.bi-activity')).not.toBeNull();
+    // And Backups, after Activities (ADR-0058, PLAN BQ.23).
+    const backups = platform.getByRole('link', { name: 'Backups' });
+    expect(backups.getAttribute('href')).toBe('#/settings/backups');
+    expect(backups.querySelector('i.bi-archive')).not.toBeNull();
+    window.location.hash = '#/settings/backups';
+    expect(await screen.findByRole('heading', { name: 'Backups', level: 1 })).toBeDefined();
+    await waitFor(() => {
+      expect(api.callsTo('GET', '/backups')).toHaveLength(1);
+    });
     // How deep sub-buckets nest, beside Email (ADR-0039).
     const subBuckets = pages.getByRole('link', { name: 'Sub-buckets' });
     expect(subBuckets.getAttribute('href')).toBe('#/settings/sub-buckets');

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/albievan/cactusfs/internal/domain/audit"
 	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/backup/repo"
+	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/iam"
 	"github.com/albievan/cactusfs/internal/ports"
 )
@@ -50,6 +52,9 @@ type BackupDestinationService struct {
 	entropy io.Reader
 	names   nameLocks
 	peers   ports.BackupReach
+	// importReads is how many manifests one import reads; zero is
+	// MaxImportManifests. A test lowers it.
+	importReads int
 }
 
 // BackupDestinationServiceConfig lists what a BackupDestinationService
@@ -97,7 +102,10 @@ type ShownBackupDestination struct {
 	SecretSet   bool
 	Lock        backup.LockMode
 	LockDays    int
-	Dir         string
+	// CAPEM is the certificates an s3 destination's endpoint is verified
+	// against; empty is the system's roots. Certificates are public.
+	CAPEM []byte
+	Dir   string
 	// Connected says the destination is connected to a repository.
 	Connected bool
 	// References counts the plans that name it.
@@ -116,7 +124,7 @@ func shownDestination(d backup.Destination, plans []backup.Plan) ShownBackupDest
 	return ShownBackupDestination{
 		Name: d.Name, Kind: d.Kind, Purpose: d.Purpose, Endpoint: d.Endpoint, Region: d.Region, Bucket: d.Bucket,
 		Prefix: d.Prefix, AccessKeyID: d.AccessKeyID, SecretSet: len(d.Secret.Ciphertext) > 0, Lock: d.Lock,
-		LockDays: d.LockDays, Dir: d.Dir, Connected: d.RepoID != "", References: refs, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+		LockDays: d.LockDays, CAPEM: slices.Clone(d.CAPEM), Dir: d.Dir, Connected: d.RepoID != "", References: refs, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }
 
@@ -135,7 +143,11 @@ type BackupDestinationInput struct {
 	SecretKey string
 	Lock      backup.LockMode
 	LockDays  int
-	Dir       string
+	// CAPEM, of an s3 destination, is the certificates its endpoint's own
+	// must chain to, in PEM (delivery.CheckCA); empty is the system's
+	// roots. A change replaces what the destination had.
+	CAPEM []byte
+	Dir   string
 }
 
 // BackupDestinationPutResult is the answer to a definition or a change.
@@ -275,7 +287,11 @@ func (s *BackupDestinationService) put(ctx context.Context, in BackupDestination
 	}
 	d := backup.Destination{
 		Name: in.Name, Kind: in.Kind, Purpose: in.Purpose, Region: in.Region, Bucket: in.Bucket, Prefix: in.Prefix,
-		AccessKeyID: in.AccessKeyID, Lock: in.Lock, LockDays: in.LockDays, Dir: in.Dir,
+		AccessKeyID: in.AccessKeyID, Lock: in.Lock, LockDays: in.LockDays, Dir: in.Dir, CAPEM: slices.Clone(in.CAPEM),
+	}
+	// Parsed here, as a target's are: the entry checks their framing only.
+	if err := delivery.CheckCA(in.CAPEM); err != nil {
+		return BackupDestinationPutResult{}, fmt.Errorf("%w: the certificates are PEM blocks of certificates, and nothing else", backup.ErrInvalid)
 	}
 	if in.Kind == backup.KindS3 {
 		if d.Endpoint, err = backup.CheckEndpoint(in.Endpoint); err != nil {

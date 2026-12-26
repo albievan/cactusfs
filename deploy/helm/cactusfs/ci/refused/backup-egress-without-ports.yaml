@@ -1,0 +1,6 @@
+# expect: backup.egressTo[0].ports: name the ports
+# Laid over ci/cluster-values.yaml; a rule without ports would let the pods
+# reach every port of an S3 destination's address.
+backup:
+  egressTo:
+    - to: [{ipBlock: {cidr: 198.51.100.20/32}}]

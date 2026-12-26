@@ -101,6 +101,9 @@ func (o *operations) PutBackupDestination(ctx context.Context, request api.PutBa
 		Region: optional(b.Region), Bucket: optional(b.Bucket), Prefix: optional(b.Prefix), AccessKeyID: optional(b.AccessKeyId),
 		SecretKey: optional(b.SecretKey), Dir: optional(b.Dir),
 	}
+	if b.CaPem != nil {
+		in.CAPEM = []byte(*b.CaPem)
+	}
 	if b.ObjectLock != nil {
 		in.Lock, in.LockDays = backup.LockMode(b.ObjectLock.Mode), b.ObjectLock.Days
 	}
@@ -160,6 +163,29 @@ func (o *operations) ConnectBackupRepository(ctx context.Context, request api.Co
 		return nil, err
 	}
 	return api.ConnectBackupRepository200JSONResponse(backupDestinationOf(d)), nil
+}
+
+// ImportBackups implements api.StrictServerInterface (importBackups).
+func (o *operations) ImportBackups(ctx context.Context, request api.ImportBackupsRequestObject) (api.ImportBackupsResponseObject, error) {
+	dests, err := o.backupDestinations()
+	if err != nil {
+		return nil, err
+	}
+	result, err := dests.Import(ctx, who(ctx), request.Name)
+	if err != nil {
+		return nil, err
+	}
+	ids := func(in []string) []string {
+		if in == nil {
+			return []string{}
+		}
+		return in
+	}
+	return api.ImportBackups200JSONResponse{
+		Imported: ids(result.Imported), Known: ids(result.Known), Tombstoned: ids(result.Tombstoned), Corrupt: ids(result.Corrupt),
+		KnownCount: result.KnownCount, TombstonedCount: result.TombstonedCount, CorruptCount: result.CorruptCount,
+		Truncated: result.Truncated,
+	}, nil
 }
 
 // ListBackupPlans implements api.StrictServerInterface (listBackupPlans).
@@ -442,6 +468,10 @@ func backupDestinationOf(d app.ShownBackupDestination) api.BackupDestination {
 	if d.Lock != backup.LockNone {
 		out.ObjectLock = &api.BackupObjectLock{Mode: api.BackupObjectLockMode(d.Lock), Days: d.LockDays}
 	}
+	if len(d.CAPEM) > 0 {
+		ca := string(d.CAPEM)
+		out.CaPem = &ca
+	}
 	return out
 }
 
@@ -507,7 +537,7 @@ func backupRunOf(r backup.Run) api.BackupRun {
 	s := r.Stats
 	out := api.BackupRun{
 		Id: r.ID, Plan: stringOrNil(r.Plan), DataDestination: stringOrNil(r.DataDestination),
-		ConfigDestination: stringOrNil(r.ConfigDestination), Trigger: api.BackupRunTrigger(r.Trigger), Slot: timeOrNil(r.Slot),
+		ConfigDestination: stringOrNil(r.ConfigDestination), Trigger: string(r.Trigger), Slot: timeOrNil(r.Slot),
 		Initiator: r.Initiator, State: api.BackupRunState(r.State), CutTime: timeOrNil(r.CutTime),
 		CancelRequested: r.CancelRequested, CancelledBy: stringOrNil(r.CancelledBy), Class: backupClassOf(r.Class),
 		CreatedAt: r.CreatedAt, StartedAt: timeOrNil(r.StartedAt), EndedAt: timeOrNil(r.EndedAt),

@@ -25,6 +25,13 @@ func (s *ObjectService) WithShardDeadlines(create, write, commit time.Duration) 
 	return s
 }
 
+// WithImportReads lowers how many manifests one import reads, so that a
+// test reaches the bound with a few backups.
+func (s *BackupDestinationService) WithImportReads(n int) *BackupDestinationService {
+	s.importReads = n
+	return s
+}
+
 // SearchChunk is the most keys one walk of the index visits for a search.
 const SearchChunk = searchChunk
 

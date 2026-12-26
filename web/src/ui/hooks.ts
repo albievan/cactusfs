@@ -145,3 +145,30 @@ export function useAction(): Action {
 
   return { busy, error, run, fail: setError };
 }
+
+/**
+ * usePolling calls reload every `ms` while `active`, and only while the
+ * page is visible; when a hidden page is shown again it reloads at once.
+ */
+export function usePolling(reload: () => void, ms: number, active = true): void {
+  useEffect(() => {
+    if (!active) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        reload();
+      }
+    }, ms);
+    const shown = () => {
+      if (document.visibilityState === 'visible') {
+        reload();
+      }
+    };
+    document.addEventListener('visibilitychange', shown);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', shown);
+    };
+  }, [reload, ms, active]);
+}

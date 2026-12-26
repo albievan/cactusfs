@@ -380,6 +380,28 @@ func (m *MemBackupStore) StartBackup(_ context.Context, r backup.Run, node strin
 	return started, nil
 }
 
+// ImportBackup implements ports.BackupStore.
+func (m *MemBackupStore) ImportBackup(_ context.Context, r backup.Run, _ string, record audit.Record) (backup.Run, error) {
+	at, err := m.entry()
+	if err != nil {
+		return backup.Run{}, err
+	}
+	defer m.mu.Unlock()
+	tombstones := make([]backup.Tombstone, 0, len(m.tombstones))
+	for _, at := range m.tombstones {
+		for _, t := range at {
+			tombstones = append(tombstones, t)
+		}
+	}
+	imported, err := backup.ImportRun(m.runList(), m.destinationList(), tombstones, r, at)
+	if err != nil {
+		return backup.Run{}, err
+	}
+	m.saveRun(imported)
+	m.audit(record)
+	return imported, nil
+}
+
 // ClaimBackup implements ports.BackupStore.
 func (m *MemBackupStore) ClaimBackup(_ context.Context, id, node string, fromEpoch uint64) (backup.Run, error) {
 	at, err := m.entry()
@@ -481,7 +503,9 @@ func (m *MemBackupStore) PruneBackups(_ context.Context, plan string, ids []stri
 	}
 	var candidates []backup.Candidate
 	for _, r := range m.runs {
-		if manual || r.Plan == plan {
+		// An imported backup is no plan's, whatever its plan's name: only
+		// a deletion by hand removes it.
+		if manual || r.Plan == plan && r.Chained() {
 			candidates = append(candidates, backup.Candidate{ID: r.ID, Cut: r.CutTime, Succeeded: r.State == backup.RunSucceeded, InUse: inUse[r.ID]})
 		}
 	}

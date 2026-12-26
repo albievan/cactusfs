@@ -452,6 +452,7 @@ func wellFormedCalls(keyID string, document map[string]any) map[string]call {
 		"deleteBackupDestination": {path: "/backup/destinations/vault"},
 		"testBackupDestination":   {path: "/backup/destinations/vault/test", headers: media},
 		"connectBackupRepository": {path: "/backup/destinations/vault/connect", body: map[string]any{"recovery_key": "not-a-key-that-is-kept"}},
+		"importBackups":           {path: "/backup/destinations/vault/import", headers: media},
 		"listBackupPlans":         {path: "/backup/plans"},
 		"getBackupPlan":           {path: "/backup/plans/nightly"},
 		"putBackupPlan":           {path: "/backup/plans/nightly", body: map[string]any{"data_destination": "vault"}},

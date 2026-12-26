@@ -55,6 +55,11 @@ func SampleS3Destination(name, prefix string, purpose backup.Purpose) backup.Des
 	}
 }
 
+// SampleCAPEM is framed as one PEM block of a certificate: what the state
+// machine checks of a destination's certificates (delivery.CheckCAFraming).
+// It is not a certificate.
+const SampleCAPEM = "-----BEGIN CERTIFICATE-----\nQ0FDVFVTRlM=\n-----END CERTIFICATE-----\n"
+
 // SampleRun returns a manual run of a plan into the repositories the plan's
 // sample destinations are connected to (SampleDestination repo bytes 1 and
 // 2).
@@ -72,7 +77,7 @@ func sampleHash(n int) string {
 
 // backupScene stores the destinations "data" and "config" and the plan
 // "nightly" that names both.
-func backupScene(ctx context.Context, t *testing.T, s Schema19) {
+func backupScene(ctx context.Context, t *testing.T, s ports.BackupStore) {
 	t.Helper()
 	for _, d := range []backup.Destination{
 		SampleDestination("data", "vault-a", backup.PurposeData, 1),
@@ -670,6 +675,13 @@ func BelowLevel19Contract(t *testing.T, open func(t *testing.T) Schema19) {
 			_, err := s.CancelBackup(ctx, r.ID, "user/alice", audit.Record{})
 			return err
 		},
+		"ImportBackup": func() error {
+			imported := r
+			imported.Trigger, imported.ConfigDestination, imported.ConfigRepo, imported.Manifest = backup.TriggerImport, "", "", sampleHash(1)
+			imported.CutTime = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			_, err := s.ImportBackup(ctx, imported, "n1", audit.Record{})
+			return err
+		},
 		"PruneBackups":          func() error { return s.PruneBackups(ctx, "", []string{r.ID}, true, audit.Record{}) },
 		"ClearBackupTombstones": func() error { return s.ClearBackupTombstones(ctx, "data", []string{r.ID}) },
 		"StartRestore": func() error {
@@ -710,8 +722,25 @@ func BelowLevel19Contract(t *testing.T, open func(t *testing.T) Schema19) {
 // that needs time to pass. open returns a new, empty store every member of
 // whose cluster knows entry schema 19, the node it proposes as, and the
 // clock its entries take their time from, which the contract moves
-// forward.
+// forward. It is BackupStoreClockedContract, asked of such a store.
 func Schema19ClockedContract(t *testing.T, open func(t *testing.T) (Schema19, string, *Clock)) {
+	t.Helper()
+	BackupStoreClockedContract(t, func(t *testing.T) (ports.BackupStore, string, *Clock) {
+		t.Helper()
+		s, node, clock := open(t)
+		if level := levelOf(t, s); level < ports.Level19 {
+			t.Fatalf("the store is at metadata level %d: this contract is of level %d", level, ports.Level19)
+		}
+		return s, node, clock
+	})
+}
+
+// BackupStoreClockedContract is the behaviour of every ports.BackupStore -
+// the store of entry schema 19 and MemBackupStore alike - that needs time
+// to pass. open returns a new, empty store, the node it proposes as, and
+// the clock its changes take their time from, which the contract moves
+// forward.
+func BackupStoreClockedContract(t *testing.T, open func(t *testing.T) (ports.BackupStore, string, *Clock)) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -765,7 +794,7 @@ func Schema19ClockedContract(t *testing.T, open func(t *testing.T) (Schema19, st
 		connected := before
 		connected.Slot = strings.Repeat("ee", 32)
 		got, err := s.PutBackupDestination(ctx, connected, audit.Record{})
-		want := backup.Sweep{Epoch: before.Sweep.Epoch + 1, Holder: backup.ConnectHolder, Until: clock.Now().Add(backup.SweepLease)}
+		want := backup.Sweep{Epoch: before.Sweep.Epoch + 1, Holder: backup.ConnectHolder, Until: clock.Now().Add(backup.SweepLease + backup.SweepMargin)}
 		if err != nil || got.Slot != connected.Slot || got.Sweep.Epoch != want.Epoch || got.Sweep.Holder != want.Holder || !got.Sweep.Until.Equal(want.Until) {
 			t.Fatalf("a put of another slot = %+v, %v; want the fence %+v", got, err, want)
 		}
@@ -779,9 +808,68 @@ func Schema19ClockedContract(t *testing.T, open func(t *testing.T) (Schema19, st
 		if _, err := s.SweepBackupDestination(ctx, "data", ""); !errors.Is(err, backup.ErrSweeping) {
 			t.Errorf("a sweep in the quiet period = %v, want %v", err, backup.ErrSweeping)
 		}
-		clock.Advance(backup.SweepLease)
+		clock.Advance(backup.SweepLease + backup.SweepMargin)
 		if _, err := s.StartBackup(ctx, SampleRun(1, "nightly"), node, audit.Record{}); err != nil {
 			t.Errorf("a backup after the quiet period = %v", err)
+		}
+	})
+
+	t.Run("an imported backup is registered from the entry, completed, and never twice", func(t *testing.T) {
+		t.Parallel()
+		s, node, clock := open(t)
+		backupScene(ctx, t, s)
+		data := backup.Run{
+			ID: SampleBackupID(7), Plan: "elsewhere", Trigger: backup.TriggerImport, Initiator: "user/alice", Cut: 9000,
+			CutTime: clock.Now().Add(-48 * time.Hour), DataDestination: "data", DataRepo: SampleRepoID(1), Manifest: sampleHash(7),
+			State: backup.RunRunning, Holder: "someone",
+		}
+		got, err := s.ImportBackup(ctx, data, node, audit.Record{})
+		if err != nil || got.State != backup.RunSucceeded || got.Holder != "" || !got.CreatedAt.Equal(clock.Now()) || got.Cut != 9000 || got.Plan != "elsewhere" {
+			t.Fatalf("ImportBackup = %+v, %v", got, err)
+		}
+		if _, err := s.ImportBackup(ctx, data, node, audit.Record{}); !errors.Is(err, backup.ErrKnown) {
+			t.Errorf("an import of a part imported already = %v, want %v", err, backup.ErrKnown)
+		}
+		conf := data
+		conf.DataDestination, conf.DataRepo, conf.Manifest = "", "", ""
+		conf.ConfigDestination, conf.ConfigRepo, conf.ConfigManifest = "config", SampleRepoID(2), sampleHash(8)
+		if both, err := s.ImportBackup(ctx, conf, node, audit.Record{}); err != nil || both.Manifest != sampleHash(7) || both.ConfigManifest != sampleHash(8) {
+			t.Errorf("an import of the other part = %+v, %v", both, err)
+		}
+		other := data
+		other.ID, other.DataRepo = SampleBackupID(8), SampleRepoID(9)
+		if _, err := s.ImportBackup(ctx, other, node, audit.Record{}); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("an import from another repository = %v, want %v", err, domain.ErrInvalidArgument)
+		}
+		if err := s.PruneBackups(ctx, "", []string{data.ID}, true, audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ImportBackup(ctx, data, node, audit.Record{}); !errors.Is(err, backup.ErrTombstoned) {
+			t.Errorf("an import of a backup being removed = %v, want %v", err, backup.ErrTombstoned)
+		}
+		// An imported backup is pruned by no retention, not even that of a
+		// plan of its plan's name: only a deletion by hand removes it.
+		if _, err := s.PutBackupPlan(ctx, backup.Plan{
+			Name: "nightly", DataDestination: "data", ConfigDestination: "config", Retention: backup.Retention{KeepLast: 1},
+		}.Normalized(), audit.Record{}); err != nil {
+			t.Fatal(err)
+		}
+		var older string
+		for i, n := range []int{20, 21} {
+			r := data
+			r.ID, r.Plan, r.Manifest, r.CutTime = SampleBackupID(n), "nightly", sampleHash(n), clock.Now().Add(-time.Duration(48-i)*time.Hour)
+			if _, err := s.ImportBackup(ctx, r, node, audit.Record{}); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				older = r.ID
+			}
+		}
+		if err := s.PruneBackups(ctx, "nightly", []string{older}, false, audit.Record{}); !errors.Is(err, domain.ErrInvalidArgument) {
+			t.Errorf("the retention of a plan of the same name pruned an imported backup: %v", err)
+		}
+		if err := s.PruneBackups(ctx, "", []string{older}, true, audit.Record{}); err != nil {
+			t.Errorf("an imported backup deleted by hand = %v", err)
 		}
 	})
 }

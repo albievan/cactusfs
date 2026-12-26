@@ -89,30 +89,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else -}}
 {{- if or (not .Values.kms.local.keyFileSecret) (not .Values.kms.local.passphraseSecret) -}}{{- fail "kms.local: keyFileSecret and passphraseSecret are required" -}}{{- end -}}
 {{- end -}}
-{{- /* networkPolicy.egressTo: each rule names peers and ports, nothing else. A
-     rule without either would render `to: null` or `ports: null`, which a
-     NetworkPolicy reads as every address or every port: the default deny
-     would be gone by a typo (`port:` for `ports:`, a bare `cidr:`). */ -}}
-{{- range $i, $rule := .Values.networkPolicy.egressTo -}}
-{{- if not (kindIs "map" $rule) -}}{{- fail (printf "networkPolicy.egressTo[%d]: a rule is {to: [peers], ports: [numbers]}" $i) -}}{{- end -}}
-{{- range $k, $_ := $rule -}}
-{{- if not (has $k (list "to" "ports")) -}}{{- fail (printf "networkPolicy.egressTo[%d]: %q is not a field of a rule; a rule is {to: [peers], ports: [numbers]}, as {to: [{ipBlock: {cidr: 203.0.113.10/32}}], ports: [443]}" $i $k) -}}{{- end -}}
-{{- end -}}
-{{- $to := index $rule "to" -}}
-{{- if or (not (kindIs "slice" $to)) (not $to) -}}{{- fail (printf "networkPolicy.egressTo[%d].to: name the peers - without them the rule would let the pods reach every address" $i) -}}{{- end -}}
-{{- range $to -}}
-{{- if not (kindIs "map" .) -}}{{- fail (printf "networkPolicy.egressTo[%d].to: a peer is an ipBlock, a podSelector or a namespaceSelector" $i) -}}{{- end -}}
-{{- with index . "ipBlock" -}}
-{{- if not (regexMatch "^[0-9a-fA-F.:]+/[0-9]{1,3}$" (toString (index . "cidr"))) -}}{{- fail (printf "networkPolicy.egressTo[%d].to: %q is not an address range (203.0.113.10/32)" $i (toString (index . "cidr"))) -}}{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $ports := index $rule "ports" -}}
-{{- if or (not (kindIs "slice" $ports)) (not $ports) -}}{{- fail (printf "networkPolicy.egressTo[%d].ports: name the ports - without them the rule would let the pods reach every port" $i) -}}{{- end -}}
-{{- range $ports -}}
-{{- if not (regexMatch "^[0-9]{1,5}$" (toString .)) -}}{{- fail (printf "networkPolicy.egressTo[%d].ports: %q is not a port, 1 to 65535" $i (toString .)) -}}{{- end -}}
-{{- if or (lt (atoi (toString .)) 1) (gt (atoi (toString .)) 65535) -}}{{- fail (printf "networkPolicy.egressTo[%d].ports: %q is not a port, 1 to 65535" $i (toString .)) -}}{{- end -}}
-{{- end -}}
-{{- end -}}
+{{- include "cactusfs.egressRules" (dict "rules" .Values.networkPolicy.egressTo "key" "networkPolicy.egressTo") -}}
+{{- include "cactusfs.backupValues" . -}}
 {{- range $key := list "service" "adminService" -}}
 {{- $policy := dig $key "externalTrafficPolicy" "" $root.Values.AsMap | toString -}}
 {{- if not (has $policy (list "" "Local" "Cluster")) -}}{{- fail (printf "%s.externalTrafficPolicy is Local or Cluster, or empty, not %q" $key $policy) -}}{{- end -}}
@@ -143,6 +121,70 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- range .Values.extraEnv -}}{{- if eq (toString .name) "CACTUSFS_UPDATE_SOURCE" -}}{{- $source = true -}}{{- end -}}{{- end -}}
 {{- if not $source -}}{{- fail "updates.caSecret and updates.trustedRootSecret are files of the update source, and a node with either and no source does not start: set CACTUSFS_UPDATE_SOURCE through extraEnv" -}}{{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{- /* cactusfs.egressRules refuses a list of egress rules (dict "rules"
+     the list "key" its name in the values) unless each rule names peers and
+     ports, nothing else. A rule without either would render `to: null` or
+     `ports: null`, which a NetworkPolicy reads as every address or every
+     port: the default deny would be gone by a typo (`port:` for `ports:`, a
+     bare `cidr:`). */ -}}
+{{- define "cactusfs.egressRules" -}}
+{{- $rules := .rules -}}
+{{- $key := .key -}}
+{{- if not (kindIs "slice" ($rules | default list)) -}}{{- fail (printf "%s: a list of rules {to: [peers], ports: [numbers]}" $key) -}}{{- end -}}
+{{- range $i, $rule := $rules -}}
+{{- if not (kindIs "map" $rule) -}}{{- fail (printf "%s[%d]: a rule is {to: [peers], ports: [numbers]}" $key $i) -}}{{- end -}}
+{{- range $k, $_ := $rule -}}
+{{- if not (has $k (list "to" "ports")) -}}{{- fail (printf "%s[%d]: %q is not a field of a rule; a rule is {to: [peers], ports: [numbers]}, as {to: [{ipBlock: {cidr: 203.0.113.10/32}}], ports: [443]}" $key $i $k) -}}{{- end -}}
+{{- end -}}
+{{- $to := index $rule "to" -}}
+{{- if or (not (kindIs "slice" $to)) (not $to) -}}{{- fail (printf "%s[%d].to: name the peers - without them the rule would let the pods reach every address" $key $i) -}}{{- end -}}
+{{- range $to -}}
+{{- if not (kindIs "map" .) -}}{{- fail (printf "%s[%d].to: a peer is an ipBlock, a podSelector or a namespaceSelector" $key $i) -}}{{- end -}}
+{{- with index . "ipBlock" -}}
+{{- if not (regexMatch "^[0-9a-fA-F.:]+/[0-9]{1,3}$" (toString (index . "cidr"))) -}}{{- fail (printf "%s[%d].to: %q is not an address range (203.0.113.10/32)" $key $i (toString (index . "cidr"))) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $ports := index $rule "ports" -}}
+{{- if or (not (kindIs "slice" $ports)) (not $ports) -}}{{- fail (printf "%s[%d].ports: name the ports - without them the rule would let the pods reach every port" $key $i) -}}{{- end -}}
+{{- range $ports -}}
+{{- if not (regexMatch "^[0-9]{1,5}$" (toString .)) -}}{{- fail (printf "%s[%d].ports: %q is not a port, 1 to 65535" $key $i (toString .)) -}}{{- end -}}
+{{- if or (lt (atoi (toString .)) 1) (gt (atoi (toString .)) 65535) -}}{{- fail (printf "%s[%d].ports: %q is not a port, 1 to 65535" $key $i (toString .)) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* cactusfs.backupValues refuses backup values the nodes could not use
+     (ADR-0058): a directory is {name, existingClaim} or {name, size}, its
+     name a backup directory's (lowercase letters, digits and hyphens, no
+     hyphen at either end) and short enough to name a volume, each name
+     once; backup.egressTo is a list of egress rules. */ -}}
+{{- define "cactusfs.backupValues" -}}
+{{- $dirs := dig "backup" "dirs" list .Values.AsMap -}}
+{{- if not (kindIs "slice" $dirs) -}}{{- fail "backup.dirs: a list of directories {name, existingClaim} or {name, size}" -}}{{- end -}}
+{{- $seen := dict -}}
+{{- range $i, $dir := $dirs -}}
+{{- if not (kindIs "map" $dir) -}}{{- fail (printf "backup.dirs[%d]: a directory is {name, existingClaim} or {name, size}" $i) -}}{{- end -}}
+{{- range $k, $_ := $dir -}}
+{{- if not (has $k (list "name" "existingClaim" "size")) -}}{{- fail (printf "backup.dirs[%d]: %q is not a field of a directory; a directory is {name, existingClaim} or {name, size}" $i $k) -}}{{- end -}}
+{{- end -}}
+{{- $name := toString (index $dir "name" | default "") -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$" $name) -}}{{- fail (printf "backup.dirs[%d].name: %q is not a backup directory's name: 1 to 56 lowercase letters, digits and hyphens, no hyphen at either end" $i $name) -}}{{- end -}}
+{{- if hasKey $seen $name -}}{{- fail (printf "backup.dirs: the directory %s is named twice" $name) -}}{{- end -}}
+{{- $_ := set $seen $name true -}}
+{{- $claim := index $dir "existingClaim" | default "" -}}
+{{- $size := index $dir "size" | default "" -}}
+{{- if or (and $claim $size) (and (not $claim) (not $size)) -}}{{- fail (printf "backup.dirs[%d]: give existingClaim (a claim of yours, shared by every node: ReadWriteMany) or size (a claim of each node's own), one of them" $i) -}}{{- end -}}
+{{- end -}}
+{{- include "cactusfs.egressRules" (dict "rules" (dig "backup" "egressTo" list .Values.AsMap) "key" "backup.egressTo") -}}
+{{- end -}}
+
+{{- /* cactusfs.backupDirs is the backup directories as JSON (a list), none
+     when the values have none. Read with dig, so that the values of a
+     release installed before the setting existed read as none. */ -}}
+{{- define "cactusfs.backupDirs" -}}
+{{- dig "backup" "dirs" list .Values.AsMap | toJson -}}
 {{- end -}}
 
 {{/* The Secrets of the files of the update source (ADR-0029): their names,

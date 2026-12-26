@@ -78,6 +78,7 @@ const (
 	cmdEndRestore        = "restore.end"
 	cmdCancelRestore     = "restore.cancel"
 	cmdRestoreVersion    = "version.restore"
+	cmdImportedBackup    = "backup.imported"
 	backupRecordVersion  = 1
 	backupsKept          = "backups are kept"
 	maxBackupPruneAtOnce = backup.MaxUnsuccessful
@@ -126,6 +127,7 @@ type backupDestRecord struct {
 	Secret      *sealedRecord `json:"secret,omitempty"`
 	Lock        string        `json:"lock,omitempty"`
 	LockDays    int           `json:"lock_days,omitempty"`
+	CAPEM       []byte        `json:"ca_pem,omitempty"`
 	Dir         string        `json:"dir,omitempty"`
 	RepoID      string        `json:"repo_id,omitempty"`
 	Slot        string        `json:"slot,omitempty"`
@@ -142,7 +144,7 @@ func destToRecord(d backup.Destination) backupDestRecord {
 	return backupDestRecord{
 		V: backupRecordVersion, Name: d.Name, Kind: string(d.Kind), Purpose: string(d.Purpose), Endpoint: d.Endpoint, Region: d.Region,
 		Bucket: d.Bucket, Prefix: d.Prefix, AccessKeyID: d.AccessKeyID, Secret: sealedToRecord(d.Secret), Lock: string(d.Lock),
-		LockDays: d.LockDays, Dir: d.Dir, RepoID: d.RepoID, Slot: d.Slot, SweepEpoch: d.Sweep.Epoch, SweepHolder: d.Sweep.Holder,
+		LockDays: d.LockDays, CAPEM: slices.Clone(d.CAPEM), Dir: d.Dir, RepoID: d.RepoID, Slot: d.Slot, SweepEpoch: d.Sweep.Epoch, SweepHolder: d.Sweep.Holder,
 		SweepUntil: utcOrZero(d.Sweep.Until), CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC(),
 	}
 }
@@ -151,7 +153,8 @@ func (r backupDestRecord) toDomain() backup.Destination {
 	return backup.Destination{
 		Name: r.Name, Kind: backup.DestinationKind(r.Kind), Purpose: backup.Purpose(r.Purpose), Endpoint: r.Endpoint, Region: r.Region,
 		Bucket: r.Bucket, Prefix: r.Prefix, AccessKeyID: r.AccessKeyID, Secret: r.Secret.toDomain(), Lock: backup.LockMode(r.Lock),
-		LockDays: r.LockDays, Dir: r.Dir, RepoID: r.RepoID, Slot: r.Slot, Sweep: backup.Sweep{Epoch: r.SweepEpoch, Holder: r.SweepHolder, Until: r.SweepUntil},
+		LockDays: r.LockDays, CAPEM: slices.Clone(r.CAPEM), Dir: r.Dir, RepoID: r.RepoID, Slot: r.Slot,
+		Sweep:     backup.Sweep{Epoch: r.SweepEpoch, Holder: r.SweepHolder, Until: r.SweepUntil},
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
@@ -471,7 +474,7 @@ func isBackupCommand(kind string) bool {
 	switch kind {
 	case cmdPutBackupDest, cmdDeleteBackupDest, cmdSweepBackupDest, cmdUnsweepBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
 		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup, cmdClearedTombstones,
-		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion:
+		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion, cmdImportedBackup:
 		return true
 	}
 	return false
@@ -492,7 +495,7 @@ func backupCmdFits(kind string, c backupCmd) bool {
 		return c.Name != ""
 	case cmdUnsweepBackupDest:
 		return c.Name != "" && c.Epoch != 0
-	case cmdStartBackup:
+	case cmdStartBackup, cmdImportedBackup:
 		return c.Run != nil
 	case cmdStartRestore:
 		return c.Restore != nil
@@ -789,6 +792,8 @@ func applyBackup(tx *bbolt.Tx, kind string, cmd backupCmd, now applied) (applyRe
 	case cmdStartBackup, cmdClaimBackup, cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup,
 		cmdVerifiedBackup:
 		changed, err = applyRunCommand(tx, kind, cmd, now)
+	case cmdImportedBackup:
+		changed, err = applyImportedBackup(tx, cmd, now)
 	case cmdPrunedBackup:
 		changed, err = applyPrunedBackups(tx, cmd, now)
 	case cmdClearedTombstones:
@@ -1212,6 +1217,39 @@ func startRun(tx *bbolt.Tx, runs []backup.Run, cmd backupCmd, now applied) (appl
 	return result, nil
 }
 
+// applyImportedBackup is backup.imported: a part of a backup another
+// deployment made, registered from the entry's values alone at the entry's
+// time (backup.ImportRun) - succeeded, held by no one, opening no hold.
+func applyImportedBackup(tx *bbolt.Tx, cmd backupCmd, now applied) (applyResult, error) {
+	runs, err := readRuns(tx)
+	if err != nil {
+		return applyResult{}, err
+	}
+	destinations, err := readDestinations(tx)
+	if err != nil {
+		return applyResult{}, err
+	}
+	records, err := readJSONRows[backupTombstoneRecord](tx, backupTombstonesBucket(), "backup tombstone")
+	if err != nil {
+		return applyResult{}, err
+	}
+	tombstones := make([]backup.Tombstone, 0, len(records))
+	for _, r := range records {
+		tombstones = append(tombstones, r.toDomain())
+	}
+	r, err := backup.ImportRun(runs, destinations, tombstones, cmd.Run.toDomain(), now.at)
+	if err != nil {
+		return applyResult{err: err}, nil
+	}
+	var result applyResult
+	if err := saveRun(tx, r, now, &result); err != nil {
+		return applyResult{}, err
+	}
+	record := runToRecord(r)
+	result.backup = &backupAnswer{Run: &record}
+	return result, nil
+}
+
 func forgetRun(tx *bbolt.Tx, id string) error {
 	if err := tx.Bucket(backupRunsBucket()).Delete([]byte(id)); err != nil {
 		return err
@@ -1220,7 +1258,8 @@ func forgetRun(tx *bbolt.Tx, id string) error {
 }
 
 // applyPrunedBackups forgets successful backups: of a plan, by its
-// retention (backup.Retention.CheckPrune), or by hand. One in use by a
+// retention (backup.Retention.CheckPrune) - never an imported one - or by
+// hand. One in use by a
 // restore is never forgotten; nor is the newest of a plan's by retention.
 func applyPrunedBackups(tx *bbolt.Tx, cmd backupCmd, now applied) (applyResult, error) {
 	runs, err := readRuns(tx)
@@ -1241,7 +1280,9 @@ func applyPrunedBackups(tx *bbolt.Tx, cmd backupCmd, now applied) (applyResult, 
 	var candidates []backup.Candidate
 	for _, r := range runs {
 		byID[r.ID] = r
-		if cmd.Manual || r.Plan == cmd.Name {
+		// An imported backup is no plan's, whatever its plan's name
+		// (backup.Run.Chained): only a deletion by hand removes it.
+		if cmd.Manual || r.Plan == cmd.Name && r.Chained() {
 			candidates = append(candidates, backup.Candidate{ID: r.ID, Cut: r.CutTime, Succeeded: r.State == backup.RunSucceeded, InUse: inUse[r.ID]})
 		}
 	}

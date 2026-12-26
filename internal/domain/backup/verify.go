@@ -56,12 +56,13 @@ func CompareChain(a, b Run) int {
 // orders cuts even when two are at one time, as a verification chains them
 // - or empty for the first. It is asked when a run takes
 // its cut, so a run that waited in the queue names the backup that ended
-// before it.
+// before it. An imported backup is never one: its cut's index is another
+// deployment's (Chained).
 func PreviousManifest(stored []Run, dataRepo string) string {
 	var best *Run
 	for i := range stored {
 		r := &stored[i]
-		if r.State != RunSucceeded || r.DataRepo != dataRepo || dataRepo == "" || r.Manifest == "" {
+		if r.State != RunSucceeded || r.DataRepo != dataRepo || dataRepo == "" || r.Manifest == "" || !r.Chained() {
 			continue
 		}
 		if best == nil || CompareChain(*r, *best) > 0 {

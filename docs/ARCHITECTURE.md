@@ -384,6 +384,15 @@ test. The binary reads no file of variables: what starts it hands it its environ
 | `--log-level` | `CACTUSFS_EXPORT_LOG_LEVEL` | `info` | minimum log level: debug, info, warn or error; keys are logged at debug only |
 | `--otlp-endpoint` | `CACTUSFS_EXPORT_OTLP_ENDPOINT` | — | URL of an OTLP/HTTP trace collector, https unless on loopback; traces are not exported when empty |
 
+**Admin API client: "cactusfs backup" (CACTUSFS_CLI_ENDPOINT is --endpoint)**
+
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `--endpoint` | `CACTUSFS_CLI_ENDPOINT` | required | URL of the deployment's admin API, an https origin such as https://cactusfs.example:9001; http on loopback only |
+| `--access-key-id` | `CACTUSFS_CLI_ACCESS_KEY_ID` | required | ID of the API key the client signs in with |
+| `--secret-file` | `CACTUSFS_CLI_SECRET_FILE` | required | path of a file holding the secret of the API key. The file holds a secret: its path is not shown with the node's settings |
+| `--ca-file` | `CACTUSFS_CLI_CA_FILE` | the system's CAs | path of a PEM file of the CA certificates the admin API's certificate is verified against; default the system's CAs |
+
 <!-- settings:end -->
 
 Secrets have no flag, because a command line is visible to every user of the machine:
@@ -612,6 +621,9 @@ Prometheus client and are not listed.
 | `cactusfs_backup_cut_removal_failures_total` | counter | - | copies of backups' cuts (`<meta>/backup-cut-<run>.db`) this node could not remove since it started; the sweep at its next start removes them, and each is logged at warn with its run ID (ADR-0058 item 3) |
 | `cactusfs_backup_objects_total` | counter | `result` | objects this node put to backup destinations: `created`, or `present` (there already, left as it was); both a series from the start (sum over the nodes) |
 | `cactusfs_backup_chunk_cache_lookups_total` | counter | `result` | chunk IDs looked up in this node's chunk cache (PLAN BQ.12): `hit` (known to be at the destination) or `miss`; both a series from the start (sum over the nodes) |
+| `cactusfs_backup_plans_scheduled` | gauge | - | backup plans whose schedule starts backups (enabled, with a schedule), none named, from the node's copy of the metadata; absent when the node cannot say (aggregate with `max`) |
+| `cactusfs_backup_stalest_plan_last_success_timestamp_seconds` | gauge | - | Unix time the stalest backup plan with a schedule is current to: of each such plan the cut of its newest backup that succeeded, or its creation when none has, and the earliest of those - a failing plan is not hidden by another that succeeds; absent without such a plan; what the alert `CactusFSBackupStale` reads (ADR-0058 item 14; aggregate with `max`) |
+| `cactusfs_backup_freshness_known` | gauge | - | 1 when the node could read how current the backups are, 0 when its metadata did not answer in time and the two gauges above are absent (it logs why, at most every ten minutes); absent before backups are opened. `CactusFSBackupFreshnessUnknown` fires when no node of a job can say for 30 minutes |
 | `cactusfs_replication_versions_total` | counter | `result` | versions this node, while it led, found at or sent to another deployment (`completed`) or gave up on (`failed`: SSE-C, or refused there for itself), from the outbox and from resyncs; both results a series from the start (sum over the nodes) |
 | `cactusfs_replication_lag_entries` | gauge | - | rows of the outbox that wait for a target of kind `s3` (another deployment), all such targets together; the leader's, absent elsewhere (aggregate with `max`); one bucket's is `GET /api/v1/buckets/{bucket}/replication/status` |
 | `cactusfs_replication_lag_seconds` | gauge | - | how long the oldest of those rows has waited, 0 when none waits; the leader's, absent elsewhere (aggregate with `max`); `CactusFSReplicationLag` fires above 15 min |

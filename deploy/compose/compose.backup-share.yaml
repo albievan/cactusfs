@@ -1,0 +1,17 @@
+# An NFS or SMB share behind the backup volume of compose.yaml (ADR-0058),
+# opt-in: given after compose.yaml only when CACTUSFS_BACKUP_SHARE_TYPE is set
+# (make up does so when deploy/compose/.env sets it):
+#   docker compose -f compose.yaml -f compose.backup-share.yaml up -d
+# The engine's local driver mounts the share when it makes the volume, and
+# only then: remove the volume (docker volume rm cactusfs_backup) to change
+# it. Mounting needs a rootful engine; rootless Podman cannot mount NFS or
+# CIFS. See .env.example, "Backups", for the values.
+# Give this file from the first up. Added after a first up, it changes the
+# declaration of the backup volume: Compose offers to recreate the volume,
+# which DELETES THE BACKUPS IN IT. Copy them out first.
+volumes:
+  backup:
+    driver_opts:
+      type: ${CACTUSFS_BACKUP_SHARE_TYPE:?set CACTUSFS_BACKUP_SHARE_TYPE (nfs or cifs), or leave this file out}
+      device: ${CACTUSFS_BACKUP_SHARE_DEVICE:?set CACTUSFS_BACKUP_SHARE_DEVICE, the share to mount}
+      o: ${CACTUSFS_BACKUP_SHARE_OPTIONS:-}

@@ -69,6 +69,7 @@ Prometheus data source (`DS_PROMETHEUS`) and one for the nodes shown.
 | `cactusfs.quotas` | a bucket at its quota, quotas that no node can say anything of, a recount that found the usage of a bucket counted wrong |
 | `cactusfs.delivery` | a row of the outbox that has waited more than 15 minutes for a webhook or a NATS server (`CactusFSDeliveryStalled`, by kind of target), an outbox at its bound that drops rows (`CactusFSOutboxDropping`) |
 | `cactusfs.replication` | a version that has waited more than 15 minutes to be sent to another deployment (`CactusFSReplicationLag`), a resync held at a version for 15 minutes (`CactusFSReplicationResyncHeld`) |
+| `cactusfs.backup` | a backup plan with a schedule that has had no backup succeed in the last 26 hours, or none since it was made more than 26 hours ago (`CactusFSBackupStale`; ADR-0058) - 26 hours fits a daily schedule: raise it in your copy for plans that run less often; no node able to read the freshness of backups for 30 minutes (`CactusFSBackupFreshnessUnknown`) |
 | `cactusfs.nodes` | a node certificate that ends within 14 and within 3 days, a certificate on disk that was refused, refused handshakes, failing calls between nodes, a node that is not ready |
 | `cactusfs.audit` | an audit trail that cannot be written |
 
@@ -121,6 +122,37 @@ anything for its target; the target's status, and the status of the bucket's
 replication, show it as the target's state and class meanwhile. A resync that keeps
 beginning again is a target that keeps losing rows, which `CactusFSOutboxDropping`
 shows; the events have no alert of their own.
+
+Backups (ADR-0058) are `CactusFSBackupStale`'s. It fires when a plan with a schedule has
+had no backup succeed for more than 26 hours, held for 15 minutes. It reads
+`cactusfs_backup_stalest_plan_last_success_timestamp_seconds`: of each plan with a
+schedule, the cut of its newest backup that succeeded - or the plan's creation, when none
+has - and the earliest of those. A plan that fails is not hidden by another that
+succeeds, and a new plan has a day before it fires. No metric names a plan:
+`GET /api/v1/backups`, or the console's Backups page, says which plan's runs failed and
+the class of each failure.
+
+While a node cannot read the freshness - its metadata does not answer in time - that
+gauge is absent, and `cactusfs_backup_freshness_known` is 0; the node logs "the freshness
+of backups could not be read" (the first time, then at most every ten minutes).
+`CactusFSBackupFreshnessUnknown` fires when no node of a job has been able to say for 30
+minutes, so that `CactusFSBackupStale` cannot go quiet unseen.
+
+**Changing its threshold.** 26 hours (93600 s) is a daily schedule and two hours of slack.
+For plans that run less often, raise it: a weekly plan wants a week and a day, `691200`:
+
+```yaml
+- alert: CactusFSBackupStale
+  expr: time() - max by (job) (cactusfs_backup_stalest_plan_last_success_timestamp_seconds) > 691200
+```
+
+The threshold is one for every plan of the deployment: with daily and weekly plans
+together, the weekly threshold lets a failing daily plan go unseen for a week.
+
+Change it in your copy of `rules/cactusfs.rules.yaml` (and its test, if you run
+`promtool test rules` on your copy). The chart's PrometheusRule carries this file as it
+is written: to run another threshold there, leave `prometheusRule.enabled` false and
+apply your copy as a PrometheusRule of your own.
 
 ## What is not here yet
 

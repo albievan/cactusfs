@@ -31,7 +31,7 @@ interface Section {
  * (ADR-0046), how files are sent by email (ADR-0051), where notifications and
  * the audit trail are sent (the targets; Albie, 2026-12-24), and - under Platform - what
  * every node is configured with and the work the nodes do in the background
- * (PLAN Goal AG), the cluster, updates and tags (Albie, 2026-12-24). The first
+ * (PLAN Goal AG), backups and restores (ADR-0058), the cluster, updates and tags (Albie, 2026-12-24). The first
  * is where Settings itself leads.
  */
 export const SETTINGS_PAGES: SubSection[] = [
@@ -42,6 +42,7 @@ export const SETTINGS_PAGES: SubSection[] = [
   { segment: 'notification', label: 'Notification', icon: 'bi-broadcast' },
   { segment: 'nodes', label: 'CactusFS Nodes', icon: 'bi-hdd-stack', group: 'Platform' },
   { segment: 'activities', label: 'Activities', icon: 'bi-activity', group: 'Platform' },
+  { segment: 'backups', label: 'Backups', icon: 'bi-archive', group: 'Platform' },
   { segment: 'cluster', label: 'Cluster', icon: 'bi-hdd-network', group: 'Platform' },
   { segment: 'updates', label: 'Updates', icon: 'bi-arrow-up-circle', group: 'Platform' },
   { segment: 'tags', label: 'Tags', icon: 'bi-tags', group: 'Platform' },

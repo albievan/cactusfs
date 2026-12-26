@@ -1,0 +1,20 @@
+# A cluster that backs up (ADR-0058): into a share every node mounts (an NFS
+# claim of the operator's, ReadWriteMany), into a claim of each node's own,
+# and to an S3 service of another site.
+secrets: {root: cactusfs-root, tls: cactusfs-tls, nodeCA: cactusfs-node-ca}
+kms:
+  type: vault
+  vault: {addr: "https://vault.example.test:8200", key: cactusfs, tokenSecret: cactusfs-vault-token}
+networkPolicy:
+  egressTo:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: vault}}}]
+      ports: [8200]
+backup:
+  dirs:
+    - name: offsite
+      existingClaim: cactusfs-backup-nfs
+    - name: local
+      size: 50Gi
+  egressTo:
+    - to: [{ipBlock: {cidr: 198.51.100.20/32}}]
+      ports: [443]

@@ -12,9 +12,11 @@ const (
 	// SweepMargin is how long before its lease ends the holder of a
 	// sweep stops deleting, for the clocks of two nodes to differ by.
 	SweepMargin = time.Minute
-	// ConnectHolder holds the fence a connect takes (TakeOver); no node
-	// sweeps under that name.
-	ConnectHolder = "connect"
+	// ConnectHolder holds the fence a connect takes (TakeOver). It is no
+	// node's ID - a node's ID is lowercase letters, digits and inner
+	// hyphens (cluster.ValidateNodeID) - so no node renews or ends that
+	// fence, and BeginSweep and EndSweep refuse it besides.
+	ConnectHolder = "@connect"
 )
 
 // Sweep is the fence of a sweep of a destination's repository, kept on the
@@ -105,7 +107,9 @@ func CheckNotSwept(destinations []Destination, r Run, at time.Time) error {
 // the repository, and stops deleting only when it next sees the header
 // (at its next page or renewal) - at the latest when its fence would have
 // ended, SweepLease after it last renewed. So the put takes the fence
-// itself, for SweepLease, under ConnectHolder and a new epoch (every node
+// itself, for SweepLease and SweepMargin more - the budget of the clocks
+// of the two deployments, which must agree within it - under
+// ConnectHolder and a new epoch (every node
 // forgets what it remembers of the repository): no backup into the
 // repository starts (CheckNotSwept) and no sweep begins (BeginSweep)
 // until any sweep of the other deployment must have stopped (ADR-0058
@@ -114,6 +118,6 @@ func TakeOver(stored, d Destination, at time.Time) Destination {
 	if d.Slot == "" || d.Slot == stored.Slot {
 		return d
 	}
-	d.Sweep = Sweep{Epoch: stored.Sweep.Epoch + 1, Holder: ConnectHolder, Until: at.Add(SweepLease)}
+	d.Sweep = Sweep{Epoch: stored.Sweep.Epoch + 1, Holder: ConnectHolder, Until: at.Add(SweepLease + SweepMargin)}
 	return d
 }

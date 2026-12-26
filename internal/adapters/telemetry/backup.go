@@ -3,10 +3,12 @@ package telemetry
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/ports"
 )
 
@@ -33,11 +35,12 @@ const (
 )
 
 // backupMetrics are the counters of backups, every series there from the
-// start.
+// start, and the gauges of their freshness.
 type backupMetrics struct {
 	bytes   *prometheus.CounterVec
 	objects *prometheus.CounterVec
 	lookups *prometheus.CounterVec
+	gauges  *backupGauges
 }
 
 func newBackupMetrics() *backupMetrics {
@@ -54,6 +57,7 @@ func newBackupMetrics() *backupMetrics {
 			Name: "cactusfs_backup_chunk_cache_lookups_total",
 			Help: "Chunk IDs looked up in this node's chunk cache, by result: hit (known to be at the destination) or miss.",
 		}, []string{"result"}),
+		gauges: newBackupGauges(stateTimeout),
 	}
 	for _, direction := range []string{backupWritten, backupRead} {
 		m.bytes.WithLabelValues(direction)
@@ -68,7 +72,94 @@ func newBackupMetrics() *backupMetrics {
 }
 
 func (m *backupMetrics) collectors() []prometheus.Collector {
-	return []prometheus.Collector{m.bytes, m.objects, m.lookups}
+	return []prometheus.Collector{m.bytes, m.objects, m.lookups, m.gauges}
+}
+
+// BackupFreshnessSource says how current the backups are
+// (app.BackupScheduler.Freshness). It reports false when it cannot say.
+type BackupFreshnessSource interface {
+	BackupFreshness() (backup.Freshness, bool)
+}
+
+// freshnessAnswer is what a freshness source said, and whether it could.
+type freshnessAnswer struct {
+	f     backup.Freshness
+	known bool
+}
+
+// backupGauges is the collector of the gauges of the freshness of backups,
+// read at scrape time from the source the composition root attaches,
+// through a probe: a scrape waits for it at most its timeout, and the
+// series are absent when it does not answer or cannot say. Every node
+// shows the same, from its copy of the metadata (aggregate with max).
+type backupGauges struct {
+	timeout time.Duration
+	source  atomic.Pointer[BackupFreshnessSource]
+	probe   probe[freshnessAnswer]
+
+	plans, stalest, known *prometheus.Desc
+}
+
+func newBackupGauges(timeout time.Duration) *backupGauges {
+	return &backupGauges{
+		timeout: timeout,
+		plans: prometheus.NewDesc("cactusfs_backup_plans_scheduled",
+			"Backup plans whose schedule starts backups - enabled, with a schedule - none named (ADR-0058); absent when the node cannot say.",
+			nil, nil),
+		stalest: prometheus.NewDesc("cactusfs_backup_stalest_plan_last_success_timestamp_seconds",
+			"Unix time the stalest backup plan with a schedule is current to: of each, the cut of its newest backup that succeeded, or its creation when none has; the earliest of those. Absent without such a plan, or when the node cannot say. What the alert CactusFSBackupStale reads.",
+			nil, nil),
+		known: prometheus.NewDesc("cactusfs_backup_freshness_known",
+			"1 when the node could say how current the backups are, 0 when it could not - its metadata could not be read in time - and the gauges of freshness are absent. What the alert CactusFSBackupFreshnessUnknown reads, so that CactusFSBackupStale cannot go quiet unseen. Absent before backups are opened.",
+			nil, nil),
+	}
+}
+
+// Describe implements prometheus.Collector.
+func (g *backupGauges) Describe(ch chan<- *prometheus.Desc) {
+	ch <- g.plans
+	ch <- g.stalest
+	ch <- g.known
+}
+
+// Collect implements prometheus.Collector.
+func (g *backupGauges) Collect(ch chan<- prometheus.Metric) {
+	source := g.source.Load()
+	if source == nil {
+		return
+	}
+	asked := g.probe.ask(source, func() freshnessAnswer {
+		f, known := (*source).BackupFreshness()
+		return freshnessAnswer{f: f, known: known}
+	})
+	expired, cancel := context.WithTimeout(context.Background(), g.timeout)
+	defer cancel()
+	answer, ok := asked.wait(expired, source)
+	if !ok || !answer.known {
+		ch <- prometheus.MustNewConstMetric(g.known, prometheus.GaugeValue, 0)
+		return
+	}
+	ch <- prometheus.MustNewConstMetric(g.known, prometheus.GaugeValue, 1)
+	f := answer.f
+	ch <- prometheus.MustNewConstMetric(g.plans, prometheus.GaugeValue, float64(f.ScheduledPlans))
+	if !f.Stalest.IsZero() {
+		ch <- prometheus.MustNewConstMetric(g.stalest, prometheus.GaugeValue, unixSeconds(f.Stalest))
+	}
+}
+
+// unixSeconds is t as Unix seconds, to the millisecond.
+func unixSeconds(t time.Time) float64 {
+	return float64(t.UnixMilli()) / 1000
+}
+
+// ObserveBackupFreshness attaches the source of the gauges of the
+// freshness of backups; nil detaches it.
+func (t *Telemetry) ObserveBackupFreshness(source BackupFreshnessSource) {
+	if source == nil {
+		t.backup.gauges.source.Store(nil)
+		return
+	}
+	t.backup.gauges.source.Store(&source)
 }
 
 // InstrumentBackupRepository returns next wrapped so that every call is

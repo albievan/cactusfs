@@ -3,6 +3,7 @@ package backup_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -95,6 +96,13 @@ func TestPlanHelpers(t *testing.T) {
 	p.Buckets = []string{"one"}
 	if !p.Includes("one") || p.Includes("two") {
 		t.Error("Includes")
+	}
+	// The buckets in order, as a manifest names them; the caller's list
+	// as it was.
+	given := []string{"photos", "locked", "archive"}
+	if got := (backup.Plan{Name: "p", DataDestination: "d", Buckets: given}).Normalized().Buckets; !slices.Equal(got, []string{"archive", "locked", "photos"}) ||
+		!slices.Equal(given, []string{"photos", "locked", "archive"}) {
+		t.Errorf("Normalized buckets = %v, the given %v", got, given)
 	}
 	config := backup.Plan{Name: "c", ConfigDestination: "c"}
 	if config.Includes("one") {

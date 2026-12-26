@@ -491,14 +491,33 @@ while read -r id voter stores gateway <&4; do
 		claims_total=$((claims_total + drives))
 	fi
 	claims_total=$((claims_total + 1))
-	want "$R" "a claim for the metadata and one for each drive" "$D" '[.spec.volumeClaimTemplates[].metadata.name] | join(",")' "$claims"
+	# Backup directories (ADR-0058): one of a size is a claim of each node's
+	# own, one of an existing claim is that claim; each mounted at
+	# /var/lib/cactusfs/backup/<name> and declared, in order, by
+	# CACTUSFS_BACKUP_DIR - on every node, whatever its roles.
+	backups=$(q "$V" '[(.backup.dirs // [])[] | .name + "=/var/lib/cactusfs/backup/" + .name] | join(",")')
+	backup_own=$(q "$V" '[(.backup.dirs // [])[] | select(has("size")) | "backup-" + .name] | join(",")')
+	shared=$(q "$V" '[(.backup.dirs // [])[] | select(has("existingClaim")) | "backup-" + .name + "=" + .existingClaim] | join(",")')
+	claims="$claims${backup_own:+,$backup_own}"
+	claims_total=$((claims_total + $(number "$(q "$V" '[(.backup.dirs // [])[] | select(has("size"))] | length')")))
+	want "$R" "CACTUSFS_BACKUP_DIR declares each of backup.dirs at its mount (none without)" "$D" "$C | .env[] | select(.name == \"CACTUSFS_BACKUP_DIR\") | .value" "$backups"
+	want "$R" "each of backup.dirs mounted at /var/lib/cactusfs/backup/<name>" "$D" \
+		"[$C | .volumeMounts[] | select(.name | test(\"^backup-\")) | .name + \"=\" + .mountPath] | join(\",\")" \
+		"$(q "$V" '[(.backup.dirs // [])[] | "backup-" + .name + "=/var/lib/cactusfs/backup/" + .name] | join(",")')"
+	want "$R" "every backup directory writable" "$D" "[$C | .volumeMounts[] | select(.name | test(\"^backup-\")) | select(.readOnly == true)] | length" "0"
+	want "$R" "each of backup.dirs with an existingClaim mounts that claim" "$D" \
+		"[$P.volumes[] | select(.name | test(\"^backup-\")) | .name + \"=\" + .persistentVolumeClaim.claimName] | join(\",\")" "$shared"
+	want "$R" "each of backup.dirs with a size is a claim of backup.dirs[].size" "$D" \
+		'[.spec.volumeClaimTemplates[] | select(.metadata.name | test("^backup-")) | .spec.resources.requests.storage] | join(",")' \
+		"$(q "$V" '[(.backup.dirs // [])[] | select(has("size")) | .size] | join(",")')"
+	want "$R" "a claim for the metadata, one for each drive and one for each backup directory of a size" "$D" '[.spec.volumeClaimTemplates[].metadata.name] | join(",")' "$claims"
 	want "$R" "the metadata claim of metadata.size" "$D" '[.spec.volumeClaimTemplates[] | select(.metadata.name == "meta") | .spec.resources.requests.storage] | join(",")' "$meta_size"
 	want "$R" "the metadata claim mounted at CACTUSFS_META_DIR" "$D" "[$C | .volumeMounts[] | select(.name == \"meta\") | .mountPath] | join(\",\")" "$(q "$D" "$C | .env[] | select(.name == \"CACTUSFS_META_DIR\") | .value")"
 	have "$R" "CACTUSFS_META_DIR" "$D" "$C | .env[] | select(.name == \"CACTUSFS_META_DIR\") | .value"
 	want "$R" "CACTUSFS_DATA names a directory for each drive (none on a node that does not store)" "$D" "$C | .env[] | select(.name == \"CACTUSFS_DATA\") | .value" "$paths"
 	want "$R" "CACTUSFS_DRIVE_LABELS names the claim of each drive, data<N>-<StatefulSet>-0, in the order of CACTUSFS_DATA (none on a node that does not store)" "$D" "$C | .env[] | select(.name == \"CACTUSFS_DRIVE_LABELS\") | .value" "$labels"
 	if [ "$stores" = yes ]; then
-		want "$R" "every drive's claim of drives.size" "$D" '[.spec.volumeClaimTemplates[] | select(.metadata.name != "meta") | .spec.resources.requests.storage] | unique | join(",")' "$drive_size"
+		want "$R" "every drive's claim of drives.size" "$D" '[.spec.volumeClaimTemplates[] | select(.metadata.name | test("^data[0-9]+$")) | .spec.resources.requests.storage] | unique | join(",")' "$drive_size"
 		want "$R" "every drive's claim mounted at its directory of CACTUSFS_DATA" "$D" "[$C | .volumeMounts[] | select(.name | test(\"^data[0-9]+$\")) | .mountPath] | join(\",\")" "$paths"
 	fi
 	want "$R" "claims of one node at a time (ReadWriteOnce)" "$D" '[.spec.volumeClaimTemplates[].spec.accessModes[]] | unique | join(",")' "ReadWriteOnce"
@@ -698,6 +717,13 @@ EOF
 		i=$((i + 1))
 	done
 	cat "$TMP/egress.named" >>"$TMP/egress.expected"
+	# The s3 backup destinations (ADR-0058): backup.egressTo, rule by rule.
+	bn=$(number "$(q "$V" '.backup.egressTo // [] | length')")
+	i=0
+	while [ "$i" -lt "$bn" ]; do
+		echo "$(q "$V" "[.backup.egressTo[$i].ports[] | [\"TCP\", .] | join(\"/\")] | sort | join(\",\")") $(peers "$V" ".backup.egressTo[$i].to")" >>"$TMP/egress.expected"
+		i=$((i + 1))
+	done
 	# The API server, for upgrades from the console, and only then.
 	if [ "$upgrade" = true ]; then
 		q "$V" '[.upgrade.fromConsole.apiServer.cidrs[] | {"ipBlock": {"cidr": .}}]' >"$TMP/apiserver.yaml"

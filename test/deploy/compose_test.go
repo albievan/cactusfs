@@ -97,6 +97,9 @@ type clusterState struct {
 	podmanRemote string
 	// purged: the listings by label change after each deletion.
 	purged bool
+	// backupsPurged: the purge deletes the backups' volume too
+	// (--purge-backups); without it the volume is kept (ADR-0058).
+	backupsPurged bool
 }
 
 // adminPort is the admin port of a node with the default S3_PORT.
@@ -127,6 +130,9 @@ func runningCluster(t *testing.T, e dockerEngine, state, image string) clusterSt
 			s.byName = append(s.byName, "cactusfs_"+n+"-"+v)
 		}
 	}
+	// The backup directory "shared" every node mounts (ADR-0058).
+	s.vols = append(s.vols, "cactusfs_backup "+e.target)
+	s.byName = append(s.byName, "cactusfs_backup")
 	s.vols = append(s.vols, "cactusfs-config "+e.target)
 	s.running = []string{
 		"cactusfs-node1-1|0.0.0.0:9000->9000/tcp, [::]:9000->9000/tcp, 127.0.0.1:9001->9001/tcp|cactusfs",
@@ -256,10 +262,15 @@ func (s clusterState) rules(t *testing.T) []rule {
 		targets += v + "\n"
 	}
 	if s.purged {
+		kept, keptTargets := "cactusfs_backup\n", "cactusfs_backup "+s.e.target+"\n"
+		if s.backupsPurged {
+			kept, keptTargets = "", ""
+		}
 		rules = append(rules,
-			rule{Tool: tool, Contains: []string{"volume", "ls", byLabel}, After: []string{"volume", "rm", "cactusfs-config"}},
-			rule{Tool: tool, Contains: []string{"volume", "ls", byLabel}, After: []string{"volume", "rm", "cactusfs_node1-meta"}, Stdout: "cactusfs-config\n"},
-			rule{Tool: tool, Contains: []string{"volume", "inspect", targetFormat}, After: []string{"volume", "rm", "cactusfs_node1-meta"}, Stdout: "cactusfs-config " + s.e.target + "\n"})
+			rule{Tool: tool, Contains: []string{"volume", "ls", byLabel}, After: []string{"volume", "rm", "cactusfs-config"}, Stdout: kept},
+			rule{Tool: tool, Contains: []string{"volume", "inspect", targetFormat}, After: []string{"volume", "rm", "cactusfs-config"}, Stdout: keptTargets},
+			rule{Tool: tool, Contains: []string{"volume", "ls", byLabel}, After: []string{"volume", "rm", "cactusfs_node1-meta"}, Stdout: "cactusfs-config\n" + kept},
+			rule{Tool: tool, Contains: []string{"volume", "inspect", targetFormat}, After: []string{"volume", "rm", "cactusfs_node1-meta"}, Stdout: "cactusfs-config " + s.e.target + "\n" + keptTargets})
 	}
 	rules = append(rules,
 		rule{Tool: tool, Contains: []string{"volume", "ls", byLabel}, Stdout: names},
@@ -362,6 +373,23 @@ func interpolated(t *testing.T) []string {
 		t.Fatalf("compose.yaml interpolates %d variables: %q", len(out), out)
 	}
 	return out
+}
+
+// TestComposeInstallBesideKeptBackups: the backups' volume a purge kept
+// (ADR-0058) is no data volume of a deployment the entry lost: a new
+// install beside it, with no entry in STATE_DIR, is not refused and asks
+// for no --adopt.
+func TestComposeInstallBesideKeptBackups(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, r *rig) {
+		e := dockerEngines[0]
+		r = secretsRig(t, r.fresh(t))
+		r.rules(clusterState{
+			e: e, devInit: devInitOutput(),
+			vols: []string{"cactusfs_backup " + e.target}, byName: []string{"cactusfs_backup"},
+		}.rules(t)...)
+		clusterRun(r, e, clusterEnv, "--install").want(t, 0, "ready: the cluster cactusfs runs")
+	})
 }
 
 // TestComposeInstall: a first install of a cluster on each engine - the
@@ -476,6 +504,7 @@ func TestComposeInstall(t *testing.T) {
 					"      CACTUSFS_S3_DOMAIN: 's3.example.test'\n",
 					"  config:\n    external: true\n    name: 'cactusfs-config'\n",
 					"  node2-data2:\n    labels:\n",
+					"  backup:\n    labels:\n",
 					"networks:\n  default:\n    labels:\n",
 				} {
 					if !strings.Contains(override, w) {
@@ -1093,7 +1122,8 @@ func TestComposePurge(t *testing.T) {
 				s.purged = true
 				r.rules(s.rules(t)...)
 				res := clusterRun(r, e, env, "--uninstall", "--purge", "--purge-confirm=cactusfs")
-				res.want(t, 0, "purged: cactusfs and its secrets are gone")
+				res.want(t, 0, "purged: cactusfs and its secrets are gone",
+					"purge: kept the volume cactusfs_backup, the backups (ADR-0058)", "volume rm cactusfs_backup'; next time, purge with --purge-backups to delete them with the rest")
 				var did []string
 				for _, c := range res.calls {
 					s := sub(c)
@@ -1109,7 +1139,9 @@ func TestComposePurge(t *testing.T) {
 						}
 					case len(s) > 1 && s[0] == "volume" && s[1] == "rm":
 						did = append(did, "volume rm data")
-						if len(s) != 2+12 {
+						// Three of each of the four nodes; the backups'
+						// volume is kept (ADR-0058).
+						if len(s) != 2+12 || slices.Contains(s, "cactusfs_backup") {
 							t.Errorf("the data volumes deleted: %q", s)
 						}
 					case len(s) > 1 && s[0] == "volume" && s[1] == "ls" && slices.Contains(s, byLabel):
@@ -1134,6 +1166,29 @@ func TestComposePurge(t *testing.T) {
 					t.Error("the purge touched a sibling entry")
 				}
 				if !onCE {
+					// --purge-backups deletes the backups' volume with the
+					// data volumes, and says nothing of keeping it.
+					r = clone(t, base)
+					s = runningCluster(t, e, r.stateOf(e.targetID), nodeImage)
+					s.purged, s.backupsPurged = true, true
+					r.rules(s.rules(t)...)
+					res = clusterRun(r, e, env, "--uninstall", "--purge", "--purge-backups", "--purge-confirm=cactusfs")
+					res.want(t, 0, "purged: cactusfs and its secrets are gone")
+					if strings.Contains(res.stdout+res.stderr, "kept the volume") {
+						t.Errorf("--purge-backups kept the backups:\n%s", res.stdout)
+					}
+					deleted := false
+					for _, c := range res.calls {
+						if v := sub(c); len(v) == 2+13 && v[0] == "volume" && v[1] == "rm" && slices.Contains(v, "cactusfs_backup") {
+							deleted = true
+						}
+					}
+					if !deleted {
+						t.Error("--purge-backups did not delete the backups' volume with the data volumes")
+					}
+					// --purge-backups without --purge is refused.
+					res = clusterRun(clone(t, base), e, env, "--uninstall", "--purge-backups")
+					res.want(t, 2, "--purge-backups goes with --purge")
 					// A volume of the name that is not the cluster's - a
 					// standalone deployment's - refuses the purge before
 					// anything is stopped or deleted.

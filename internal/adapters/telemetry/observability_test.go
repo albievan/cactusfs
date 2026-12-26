@@ -18,6 +18,7 @@ import (
 	"github.com/albievan/cactusfs/internal/adapters/s3api"
 	"github.com/albievan/cactusfs/internal/adapters/telemetry"
 	"github.com/albievan/cactusfs/internal/app"
+	"github.com/albievan/cactusfs/internal/domain/backup"
 	"github.com/albievan/cactusfs/internal/domain/delivery"
 	"github.com/albievan/cactusfs/internal/domain/object"
 	"github.com/albievan/cactusfs/internal/ports"
@@ -117,6 +118,7 @@ func observedTelemetry(t *testing.T) *telemetry.Telemetry {
 	tel.ObserveReplication(fixedReplication{known: true})
 	tel.ObserveTransform(app.TransformCopied, "")
 	tel.ObserveTransforms(fixedTransforms{known: true})
+	tel.ObserveBackupFreshness(fixedFreshness{known: true, f: backup.Freshness{ScheduledPlans: 1, Stalest: time.Unix(1, 0)}})
 	return tel
 }
 

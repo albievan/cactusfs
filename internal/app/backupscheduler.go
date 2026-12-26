@@ -126,6 +126,21 @@ const (
 	backupScheduler = "system:scheduler"
 )
 
+// Freshness says how current the backups are (backup.FreshnessOf), from
+// this node's copy of the metadata: what the gauge behind the alert
+// CactusFSBackupStale shows (ADR-0058 item 14). It names no plan.
+func (s *BackupScheduler) Freshness(ctx context.Context) (backup.Freshness, error) {
+	plans, err := s.store.ListBackupPlans(ctx)
+	if err != nil {
+		return backup.Freshness{}, fmt.Errorf("backup.Freshness: %w", err)
+	}
+	runs, err := s.store.ListBackups(ctx)
+	if err != nil {
+		return backup.Freshness{}, fmt.Errorf("backup.Freshness: %w", err)
+	}
+	return backup.FreshnessOf(plans, runs), nil
+}
+
 // Run passes every interval until ctx ends, then waits for what it started.
 func (s *BackupScheduler) Run(ctx context.Context, interval time.Duration) error {
 	ticker := time.NewTicker(interval)

@@ -936,7 +936,7 @@ func decodeEntry(data []byte, supported byte) (entry, error) {
 			(!e.EmailShare.IfNone || e.Type == cmdPutSharingSettings && data[0] >= entrySchema17)
 	case cmdPutBackupDest, cmdDeleteBackupDest, cmdSweepBackupDest, cmdUnsweepBackupDest, cmdPutBackupPlan, cmdDeleteBackupPlan, cmdStartBackup, cmdClaimBackup,
 		cmdProgressBackup, cmdCompleteBackup, cmdFailBackup, cmdCancelBackup, cmdVerifiedBackup, cmdPrunedBackup, cmdClearedTombstones,
-		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion:
+		cmdStartRestore, cmdClaimRestore, cmdProgressRestore, cmdEndRestore, cmdCancelRestore, cmdRestoreVersion, cmdImportedBackup:
 		ok = ok && e.Backup != nil && data[0] >= entrySchema19 && backupCmdFits(e.Type, *e.Backup)
 	default:
 		if !isIAMCommand(e.Type) {

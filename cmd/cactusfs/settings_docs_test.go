@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/albievan/cactusfs/internal/adapters/backupfs"
 	"github.com/albievan/cactusfs/internal/domain/cluster"
 )
 
@@ -377,12 +378,16 @@ func composeOnly() []string {
 		// The share behind the exporter's volume, which the engine's
 		// local driver mounts (ADR-0050).
 		"CACTUSFS_EXPORT_SHARE_TYPE", "CACTUSFS_EXPORT_SHARE_DEVICE", "CACTUSFS_EXPORT_SHARE_OPTIONS",
+		// The share behind the backup directory's volume (ADR-0058), read
+		// by compose.backup-share.yaml.
+		"CACTUSFS_BACKUP_SHARE_TYPE", "CACTUSFS_BACKUP_SHARE_DEVICE", "CACTUSFS_BACKUP_SHARE_OPTIONS",
 	}
 }
 
 // TestDeploymentVariablesAreSettings: the deployments name no variable the
 // binary does not read, and the compose cluster's example lists exactly what
-// its file can be told.
+// its files can be told - compose.yaml's and the opt-in share of
+// compose.backup-share.yaml.
 func TestDeploymentVariablesAreSettings(t *testing.T) {
 	t.Parallel()
 	variable := regexp.MustCompile(`CACTUSFS_[A-Z0-9]+(?:_[A-Z0-9]+)*`)
@@ -393,7 +398,7 @@ func TestDeploymentVariablesAreSettings(t *testing.T) {
 		settings[spec.Env] = spec
 	}
 
-	compose := readRepository(t, "deploy/compose/compose.yaml")
+	compose := readRepository(t, "deploy/compose/compose.yaml") + readRepository(t, "deploy/compose/compose.backup-share.yaml")
 	for _, name := range variable.FindAllString(compose, -1) {
 		if _, ok := settings[name]; !ok && !slices.Contains(composeOnly(), name) {
 			t.Errorf("compose.yaml names %s, which is no setting of the binary and not one of the engine's (composeOnly)", name)
@@ -518,6 +523,43 @@ func TestComposeNamesItsVolumes(t *testing.T) {
 	}
 }
 
+// TestComposeMountsTheBackupDirectory: every node of the compose cluster
+// declares the backup directories of CACTUSFS_BACKUP_DIR, and mounts at each
+// path a volume compose.yaml declares - one every node shares (ADR-0058),
+// none of the drives' or the metadata's.
+func TestComposeMountsTheBackupDirectory(t *testing.T) {
+	t.Parallel()
+	compose := readRepository(t, "deploy/compose/compose.yaml")
+	declared := regexp.MustCompile(`(?m)^  CACTUSFS_BACKUP_DIR: (\S+)$`).FindStringSubmatch(compose)
+	if declared == nil {
+		t.Fatal("compose.yaml declares no backup directory")
+	}
+	values := strings.Split(declared[1], ",")
+	if _, err := backupfs.ParseDirs(values); err != nil {
+		t.Fatalf("CACTUSFS_BACKUP_DIR: %v", err)
+	}
+	nodes := regexp.MustCompile(`(?m)^      CACTUSFS_NODE_ID: (\S+)$`).FindAllStringSubmatch(compose, -1)
+	for _, value := range values {
+		name, path, _ := strings.Cut(value, "=")
+		mounts := regexp.MustCompile(`(?m)^      - ([a-z0-9-]+):`+regexp.QuoteMeta(path)+`$`).FindAllStringSubmatch(compose, -1)
+		if len(mounts) != len(nodes) {
+			t.Errorf("%s (%s) is mounted %d times, want once on each of %d nodes", name, path, len(mounts), len(nodes))
+			continue
+		}
+		for _, m := range mounts {
+			if m[1] != mounts[0][1] {
+				t.Errorf("%s: the nodes mount %s and %s: one volume, which every node shares", name, mounts[0][1], m[1])
+			}
+			if strings.Contains(m[1], "-data") || strings.HasSuffix(m[1], "-meta") {
+				t.Errorf("%s: the volume %s is a drive's or the metadata's", name, m[1])
+			}
+		}
+		if !strings.Contains(compose, "\n  "+mounts[0][1]+":\n") {
+			t.Errorf("compose.yaml declares no volume %s", mounts[0][1])
+		}
+	}
+}
+
 // TestChartNamesItsClaims: the chart tells every node the claim behind each
 // drive as the StatefulSet names it, in the order of the directories. What
 // the render says is asserted by scripts/helm-assert.sh; here the two lines
@@ -543,4 +585,98 @@ func TestChartNamesItsClaims(t *testing.T) {
 	if !strings.Contains(assertion, `labels="$labels${labels:+,}data$i-$id-0"`) || !strings.Contains(assertion, `select(.name == \"`+envDriveLabels+`\") | .value" "$labels"`) {
 		t.Error("scripts/helm-assert.sh does not assert the labels of the drives")
 	}
+}
+
+// TestComposeVolumesKeepTheirDeclaration: compose offers to recreate -
+// empty - a volume whose declaration changes, and with -y does so (Compose
+// 5.7.1, 2026-12-26). So the exporter's volume is declared as 0.22.0 made
+// it, its share by its driver options in compose.yaml (ADR-0050). The backup
+// volume, first made by this release, is plain: no option of the volume
+// driver that a rootless engine might try to mount. Its share is opt-in:
+// compose.backup-share.yaml, given only when a share is wanted, names it
+// and requires its type and device, and make up adds it when the type is
+// set.
+func TestComposeVolumesKeepTheirDeclaration(t *testing.T) {
+	t.Parallel()
+	compose := readRepository(t, "deploy/compose/compose.yaml")
+	makefile := readRepository(t, "Makefile")
+	// Every volume 0.22.0 declared is declared as it was, comments aside:
+	// Compose offers to recreate a volume whose declaration changed, which
+	// deletes what it holds. testdata/compose-volumes-0.22.0.yaml is the
+	// block of that release, its comments taken out; a new volume may be
+	// added beside them.
+	released := volumeDeclarations(t, readRepository(t, "cmd/cactusfs/testdata/compose-volumes-0.22.0.yaml"))
+	now := volumeDeclarations(t, compose)
+	if len(released) == 0 {
+		t.Fatal("the pinned block of 0.22.0 declares no volume")
+	}
+	for name, body := range released {
+		if got, ok := now[name]; !ok || got != body {
+			t.Errorf("compose.yaml declares the volume %s of 0.22.0 as %q (declared: %v); it was %q", name, got, ok, body)
+		}
+	}
+	for _, tc := range []struct{ volume, want string }{
+		{"export", "    driver_opts:\n" +
+			"      type: ${CACTUSFS_EXPORT_SHARE_TYPE:-}\n" +
+			"      device: ${CACTUSFS_EXPORT_SHARE_DEVICE:-}\n" +
+			"      o: ${CACTUSFS_EXPORT_SHARE_OPTIONS:-}\n"},
+		{"backup", ""},
+	} {
+		t.Run(tc.volume, func(t *testing.T) {
+			t.Parallel()
+			declaration := regexp.MustCompile(`(?m)^  ` + tc.volume + `:\n((?:    .*\n)*)`).FindStringSubmatch(compose)
+			if declaration == nil {
+				t.Fatalf("compose.yaml declares no volume %s", tc.volume)
+			}
+			if declaration[1] != tc.want {
+				t.Errorf("compose.yaml declares the volume %s with %q; want %q", tc.volume, declaration[1], tc.want)
+			}
+		})
+	}
+	if strings.Contains(compose, "CACTUSFS_BACKUP_SHARE_") {
+		t.Error("compose.yaml interpolates a CACTUSFS_BACKUP_SHARE_* variable: the share belongs to compose.backup-share.yaml")
+	}
+	share := readRepository(t, "deploy/compose/compose.backup-share.yaml")
+	for _, line := range []string{
+		"volumes:\n  backup:\n    driver_opts:\n",
+		"      type: ${CACTUSFS_BACKUP_SHARE_TYPE:?",
+		"      device: ${CACTUSFS_BACKUP_SHARE_DEVICE:?",
+		"      o: ${CACTUSFS_BACKUP_SHARE_OPTIONS:-}\n",
+	} {
+		if !strings.Contains(share, line) {
+			t.Errorf("compose.backup-share.yaml has no %q", line)
+		}
+	}
+	if !strings.Contains(makefile, "COMPOSE_BACKUP_SHARE := $(call compose_env_value,CACTUSFS_BACKUP_SHARE_TYPE)") ||
+		!strings.Contains(makefile, "$(if $(COMPOSE_BACKUP_SHARE),-f deploy/compose/compose.backup-share.yaml)") {
+		t.Error("make up does not add compose.backup-share.yaml when CACTUSFS_BACKUP_SHARE_TYPE is set")
+	}
+}
+
+// volumeDeclarations returns each volume of the top-level volumes block of
+// a compose file - by name, its indented lines - without comment lines.
+func volumeDeclarations(t *testing.T, compose string) map[string]string {
+	t.Helper()
+	start := strings.Index(compose, "\nvolumes:\n")
+	if strings.HasPrefix(compose, "volumes:\n") {
+		start = -1
+	} else if start < 0 {
+		t.Fatal("no top-level volumes block")
+	}
+	out := map[string]string{}
+	name := ""
+	for _, line := range strings.Split(compose[start+1:], "\n")[1:] {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+		case !strings.HasPrefix(line, " "):
+			return out
+		case strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   "):
+			name = strings.TrimSuffix(trimmed, ":")
+			out[name] = ""
+		default:
+			out[name] += line + "\n"
+		}
+	}
+	return out
 }

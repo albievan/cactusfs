@@ -88,6 +88,14 @@ type BackupStore interface {
 	// and is cut, and held by the node that ends the one before, when it
 	// is promoted.
 	StartBackup(ctx context.Context, r backup.Run, node string, record audit.Record) (backup.Run, error)
+	// ImportBackup registers a backup another deployment made, found and
+	// verified in the repository a destination is connected to
+	// (backup.ImportRun; ADR-0058 item 5): one part of it, succeeded, of
+	// the trigger import, proposed by node. A run whose ID is known wraps
+	// backup.ErrKnown - but for the other part of a backup imported before,
+	// which completes it - and one tombstoned at the destination
+	// backup.ErrTombstoned. It is idempotent by the run's ID.
+	ImportBackup(ctx context.Context, r backup.Run, node string, record audit.Record) (backup.Run, error)
 	// ClaimBackup gives a running run to node (backup.ClaimRun). A run
 	// another node takes over in the catalogue phase is cut again at the
 	// claim's entry, and node keeps the copy of that cut.
@@ -110,7 +118,9 @@ type BackupStore interface {
 	// PruneBackups forgets successful backups of a plan the prune service
 	// chose by its retention (backup.Retention.Select); the store checks
 	// them (backup.Retention.CheckPrune) and refuses all of them when one
-	// may not be pruned. manual forgets backups a caller deleted by hand:
+	// may not be pruned. An imported backup (backup.Run.Chained) is no
+	// plan's, whatever its plan's name: a plan's prune refuses it. manual
+	// forgets backups a caller deleted by hand:
 	// any successful backup no restore reads. Their manifests and data are
 	// removed from the destination afterwards: Raft first. In the same
 	// entry each forgotten backup leaves a tombstone at every destination

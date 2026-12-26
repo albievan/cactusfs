@@ -1,0 +1,5 @@
+# expect: backup.dirs[0]: give existingClaim
+# Laid over ci/cluster-values.yaml; a directory is a claim of the operator's
+# or one of each node's own, not both.
+backup:
+  dirs: [{name: offsite, size: 1Gi, existingClaim: share}]

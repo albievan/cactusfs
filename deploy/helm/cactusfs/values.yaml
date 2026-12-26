@@ -272,6 +272,38 @@ networkPolicy:
   #     ports: [4222]
   egressTo: []
 
+# --- backups (ADR-0058) ----------------------------------------------------
+backup:
+  # The directories a filesystem backup destination may name. Each is mounted
+  # at /var/lib/cactusfs/backup/<name> on every node and declared with
+  # CACTUSFS_BACKUP_DIR; the API names the directory, never a path. A
+  # directory is either
+  #   {name, existingClaim}: a claim of yours that every node mounts - it
+  #     must be ReadWriteMany (an NFS or SMB share, CephFS): one repository
+  #     every node writes into and restores from; or
+  #   {name, size}: a claim of each node's own (ReadWriteOnce, from
+  #     storageClassName). Each node then has a repository of its own, and a
+  #     destination defined at one node is written by that node only.
+  # The name is 1 to 56 lowercase letters, digits and hyphens. A directory
+  # with a size is a claim template, and the claim templates of a
+  # StatefulSet cannot change: adding or removing one on a release that is
+  # installed means deleting the StatefulSets with --cascade=orphan and
+  # upgrading. A directory on the same volumes as the drives protects
+  # nothing from their loss: put it on other storage, or off the cluster.
+  #   - name: offsite
+  #     existingClaim: cactusfs-backup-nfs
+  #   - name: local
+  #     size: 500Gi
+  dirs: []
+  # What the nodes may reach for s3 backup destinations - an S3 service of
+  # another site, or a cloud's - in the form of networkPolicy.egressTo, and
+  # checked as it is: peers and TCP ports, each rule adding to the default
+  # deny. A destination is reached by its address: give the range (a CIDR)
+  # of its endpoint and its port, 443 for https:// without one.
+  #   - to: [{ipBlock: {cidr: 198.51.100.20/32}}]
+  #     ports: [443]
+  egressTo: []
+
 # --- checking for releases (ADR-0029) --------------------------------------
 # The nodes check for releases once extraEnv sets CACTUSFS_UPDATE_SOURCE
 # (README, "Upgrading from the console"). These give the check the files it

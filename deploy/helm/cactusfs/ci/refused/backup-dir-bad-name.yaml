@@ -1,0 +1,4 @@
+# expect: backup.dirs[0].name: "Offsite" is not a backup directory's name
+# Laid over ci/cluster-values.yaml; the node would refuse the name at start.
+backup:
+  dirs: [{name: Offsite, size: 1Gi}]

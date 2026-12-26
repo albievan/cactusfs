@@ -1505,7 +1505,8 @@ html {
   margin: 0;
 }
 
-.field > span {
+.field > span,
+.field > .field-label {
   color: var(--night-green);
   font-size: 0.875rem;
   font-weight: 600;

@@ -68,7 +68,11 @@ Flags:
                   DEPLOY_TARGET, else what runs under DEPLOY_NAME
   --env FILE      the settings; default deploy/.env (deploy/.env.example
                   explains every one)
-  --purge         with --uninstall: delete the data too
+  --purge         with --uninstall: delete the data too - but not the
+                  backups: the compose volume backup and the chart's
+                  backup-* claims are kept (ADR-0058)
+  --purge-backups with --purge: delete the backups the deployment keeps
+                  too (the compose volume backup, the claims backup-*)
   --purge-confirm=NAME
                   with --purge: the deployment's name, confirming it without
                   a terminal (never a setting of the env file)
@@ -115,6 +119,7 @@ USAGE
 
 ACTION=
 PURGE=0
+PURGE_BACKUPS=0
 PURGE_CONFIRM=
 ANOTHER_TARGET=0
 ADOPT=0
@@ -189,6 +194,7 @@ while [ $# -gt 0 ]; do
 	--adopt) ADOPT=1 ;;
 	--engine-replaced) ENGINE_REPLACED=1 ;;
 	--purge) PURGE=1 ;;
+	--purge-backups) PURGE_BACKUPS=1 ;;
 	--purge-confirm)
 		flag_value --purge-confirm "the deployment's name" $# "${2:-}"
 		PURGE_CONFIRM=$2
@@ -217,6 +223,7 @@ done
 }
 [ "$PURGE" = 0 ] || [ "$ACTION" = --uninstall ] || refuse "--purge goes with --uninstall"
 [ -z "$PURGE_CONFIRM" ] || [ "$PURGE" = 1 ] || refuse "--purge-confirm goes with --purge"
+[ "$PURGE_BACKUPS" = 0 ] || [ "$PURGE" = 1 ] || refuse "--purge-backups goes with --purge"
 [ "$ADOPT" = 0 ] || [ "$ACTION" = --install ] || [ "$PURGE" = 1 ] || refuse "--adopt goes with --install, or with --uninstall --purge"
 [ "$ENGINE_REPLACED" = 0 ] || [ "$ACTION" = --install ] || refuse "--engine-replaced goes with --install"
 [ "$TAKE_IMAGE" = 0 ] || [ "$ACTION" = --install ] || refuse "--take-image goes with --install"

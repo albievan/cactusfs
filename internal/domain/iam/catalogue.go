@@ -423,6 +423,7 @@ func adminEntries() []entry {
 		{ActionDeleteBackupDestination, groupBackups, "Delete a backup destination no plan names; the backups in it stay.", []string{templateBackupDest}, false},
 		{ActionTestBackupDestination, groupBackups, "Write, read, list and delete a probe at a backup destination.", []string{templateBackupDest}, false},
 		{ActionConnectBackupRepository, groupBackups, "Connect a destination to a repository that is there, with its recovery key.", []string{templateBackupDest}, false},
+		{ActionImportBackups, groupBackups, "Register the backups found in a connected destination's repository, so that they can be restored.", []string{templateBackupDest}, false},
 		{ActionListBackupPlans, groupBackups, "List the backup plans.", []string{templateBackupPlans}, true},
 		{ActionGetBackupPlan, groupBackups, "Read a backup plan.", []string{templateBackupPlan}, true},
 		{ActionPutBackupPlan, groupBackups, "Define or change a backup plan: what is backed up, where to and when.", []string{templateBackupPlan}, false},

@@ -4,6 +4,7 @@ import { routeHref, useRoute } from '../router';
 import { AccessScreen } from './AccessScreen';
 import { ActivitiesScreen } from './ActivitiesScreen';
 import { AuditScreen } from './AuditScreen';
+import { BackupsScreen } from './BackupsScreen';
 import { BucketsScreen } from './BucketsScreen';
 import { ComposerScreen } from './ComposerScreen';
 import { EmailSharesScreen } from './EmailShares';
@@ -104,7 +105,7 @@ export function Screens({ passwordSession = false }: ScreensProps) {
     case 'settings':
       // Settings has places of its own (Albie, 2026-12-12): Email, where
       // Settings itself leads, Sub-buckets, Uploads, Sharing (PLAN AT.14), Notification (the targets),
-      // and under Platform the nodes' settings, Activities, Cluster, Updates and Tags.
+      // and under Platform the nodes' settings, Activities, Backups (ADR-0058), Cluster, Updates and Tags.
       switch (item) {
         case undefined:
         case 'email':
@@ -175,6 +176,13 @@ export function Screens({ passwordSession = false }: ScreensProps) {
             <>
               <SettingsTabs current="activities" />
               <ActivitiesScreen />
+            </>
+          );
+        case 'backups':
+          return (
+            <>
+              <SettingsTabs current="backups" />
+              <BackupsScreen passwordSession={passwordSession} />
             </>
           );
         default:

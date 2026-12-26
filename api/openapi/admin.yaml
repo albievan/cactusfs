@@ -5516,6 +5516,45 @@ paths:
                 $ref: '#/components/schemas/BackupDestination'
         default:
           $ref: '#/components/responses/Problem'
+  /backup/destinations/{name}/import:
+    post:
+      operationId: importBackups
+      tags: [backups]
+      summary: Register the backups in a connected destination's repository
+      description: |
+        For disaster recovery: after a fresh deployment connects a destination to the repository at its place
+        (`/connect`), this registers the backups another deployment made there, so that they can be listed,
+        verified and restored here. Every manifest is read with the repository's keys - which checks that it
+        is the repository's and was not changed - and the chain of manifests that leads to it is checked; one
+        that fails is in `corrupt` and is not registered. Each backup found is registered as succeeded, of
+        trigger `import`, with its plan's name as the manifest says; a backup of a configuration destination
+        completes one imported from the data destination of the same backup. A backup this deployment knows
+        is in `known`, and one it deleted whose removal is still under way in `tombstoned`: a repeated import
+        registers nothing twice, and reads no manifest of a backup it registered before, except the newest one
+        a new manifest follows, read again to check the chain across them.
+
+        One import is bounded - at most 10000 manifests and 1 GiB of them read, oldest first, and 250000 names
+        listed - and says when it stopped short (`truncated`); an import repeated continues.
+
+        An imported backup is no plan's, whatever its plan's name: no retention prunes it - not even that of a
+        plan of the same name made here - and it makes no plan fresh. It is kept until it is deleted by hand. 409 `Conflict` when the destination is not connected. Each
+        backup registered is written to the audit trail (`admin:ImportBackups`); a request that registers none
+        is written once. The request has no body. Answers 503 until every member of the metadata group is of a
+        release that knows backups.
+      x-cactusfs-action: admin:ImportBackups
+      parameters:
+        - $ref: '#/components/parameters/BackupDestinationName'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: What the import found and registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupImportResult'
+        default:
+          $ref: '#/components/responses/Problem'
   /backup/plans:
     get:
       operationId: listBackupPlans
@@ -8147,6 +8186,11 @@ components:
           description: Whether a secret key is set. It is all that is told of it.
         object_lock:
           $ref: '#/components/schemas/BackupObjectLock'
+        ca_pem:
+          type: string
+          description: |
+            Kind `s3`. The certificates the endpoint's own must chain to, in PEM. Absent when the system's roots
+            are used. Certificates are public; no key is ever part of a destination.
         dir:
           type: string
           description: Kind `filesystem`. The name of a directory nodes declare with `--backup-dir`; never a path.
@@ -8199,6 +8243,13 @@ components:
           description: Kind `s3`. Sealed through the key service; in no answer, log line, audit record or event.
         object_lock:
           $ref: '#/components/schemas/BackupObjectLock'
+        ca_pem:
+          type: string
+          maxLength: 65536
+          description: |
+            Kind `s3`. The certificates the endpoint's own must chain to, in PEM, as a target's: PEM blocks of
+            certificates and nothing else (400 otherwise). Absent or empty: the system's roots. A change without
+            it removes the ones the destination had.
         dir:
           type: string
           maxLength: 63
@@ -8225,6 +8276,56 @@ components:
           writeOnly: true
           minLength: 1
           maxLength: 256
+    BackupImportResult:
+      type: object
+      description: >-
+        What one import did with the backups of the repository, each by its ID. One import is bounded: it reads at most
+        10000 manifests and 1 GiB of them, oldest first, and lists at most 250000 names; truncated says it stopped short,
+        and an import repeated continues, reading nothing it registered before. Known, tombstoned and corrupt list the
+        first 1000 of each; their counts say how many there were.
+      required: [imported, known, known_count, tombstoned, tombstoned_count, corrupt, corrupt_count, truncated]
+      properties:
+        imported:
+          type: array
+          description: Registered now, or completed with the part this repository holds, in the order of the repository.
+          maxItems: 10000
+          items:
+            $ref: '#/components/schemas/BackupIDValue'
+        known:
+          type: array
+          description: Known to this deployment already - imported before, or its own - and not read again.
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/BackupIDValue'
+        known_count:
+          type: integer
+          minimum: 0
+          description: How many backups were known.
+        tombstoned:
+          type: array
+          description: Deleted here, and still being removed from the repository.
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/BackupIDValue'
+        tombstoned_count:
+          type: integer
+          minimum: 0
+          description: How many backups were tombstoned.
+        corrupt:
+          type: array
+          description: >-
+            Manifests that do not open with the repository's keys, whose chain does not verify, or that this deployment
+            refuses (a cut after now).
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/BackupIDValue'
+        corrupt_count:
+          type: integer
+          minimum: 0
+          description: How many manifests were corrupt.
+        truncated:
+          type: boolean
+          description: Whether the import stopped at one of its bounds; import again to continue.
     BackupDestinationTestResult:
       type: object
       required: [ok, capabilities]
@@ -8401,7 +8502,10 @@ components:
           type: string
         trigger:
           type: string
-          enum: [schedule, manual]
+          x-extensible-enum: [schedule, manual, import]
+          description: |
+            What started it. More may be added; a client shows one it does not know as it is. `import`: a backup another deployment made, registered from the repository of a connected
+            destination (`POST /backup/destinations/{name}/import`). It was never run here.
         slot:
           type: string
           format: date-time

@@ -128,6 +128,14 @@ func (s *backupStore) StartBackup(ctx context.Context, r backup.Run, node string
 	return out0, err
 }
 
+// ImportBackup implements ports.BackupStore.
+func (s *backupStore) ImportBackup(ctx context.Context, r backup.Run, node string, record audit.Record) (backup.Run, error) {
+	ctx, done := s.t.call(ctx, portBackupStore, "ImportBackup")
+	out0, err := s.next.ImportBackup(ctx, r, node, record)
+	done(err)
+	return out0, err
+}
+
 // ClaimBackup implements ports.BackupStore.
 func (s *backupStore) ClaimBackup(ctx context.Context, id, node string, fromEpoch uint64) (backup.Run, error) {
 	ctx, done := s.t.call(ctx, portBackupStore, "ClaimBackup")

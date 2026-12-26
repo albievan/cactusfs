@@ -290,6 +290,14 @@ opens once the keys are purged, and removing it is the cluster's administrator's
 purge must be confirmed by typing the deployment's name at a terminal, or with
 `--purge-confirm=<name>`; never from the env file.
 
+**Backups are kept unless asked** (Albie's coordinator, 2026-12-25, PLAN BQ.27): a purge
+leaves the backups ADR-0058 keeps on the deployment's own storage - the compose volume
+`<name>_backup` and, on Kubernetes, the release's claims `backup-*` (the namespace is
+then left, as a namespace that holds more is) - names them, and prints how to delete
+them. `--purge-backups`, only with `--purge`, deletes them with the data. A new install
+beside a kept backup volume is not refused for lack of a record: the backups are sealed
+and opened by their recovery key, not by the deployment's keys.
+
 On a Docker engine, standalone (PLAN 10.5), a purge is refused unless the engine's ID
 is the one recorded for the deployment (an uninstall too); a deployment of which
 `STATE_DIR` holds no record is purged only with `--adopt`, which asks the engine's ID,

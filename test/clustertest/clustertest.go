@@ -95,6 +95,16 @@ type Options struct {
 	// node RPC itself; the nodes reach each other without it. A caller there
 	// is served only with a certificate of the cluster's node CA.
 	PublishNodeRPC bool
+	// SharedVolumes are volumes every node mounts, one each of a name, at
+	// its path: a directory the nodes share, as a backup directory of
+	// ADR-0058 is. They are removed with the cluster.
+	SharedVolumes []SharedVolume
+}
+
+// SharedVolume is a volume every node of a cluster mounts at Path.
+type SharedVolume struct {
+	Name string
+	Path string
 }
 
 // ConfigFile is a file in the configuration directory the nodes share. Its
@@ -120,6 +130,8 @@ type Cluster struct {
 	images map[string]string
 	// publishRPC says that node RPC is published to the test.
 	publishRPC bool
+	// shared are the volumes every node mounts.
+	shared []SharedVolume
 
 	// AccessKey and SecretKey are the root credential of the cluster.
 	AccessKey string
@@ -233,6 +245,7 @@ func Start(t *testing.T, opts Options) *Cluster {
 		containers: map[string]*testcontainers.DockerContainer{}, images: map[string]string{},
 		nodeEnv:    map[string]map[string]string{},
 		publishRPC: opts.PublishNodeRPC,
+		shared:     slices.Clone(opts.SharedVolumes),
 		// Credentials and passphrase are made up for this run; none is
 		// written anywhere.
 		AccessKey: "TEST" + strings.ToUpper(randomHex(t, 8)),
@@ -387,18 +400,22 @@ func (c *Cluster) run(ctx context.Context, id string) error {
 	if c.publishRPC {
 		published = append(published, rpcPort)
 	}
+	mounts := []testcontainers.ContainerMount{
+		testcontainers.VolumeMount(c.volume("config"), configDir),
+		testcontainers.VolumeMount(c.volume(id+"-meta"), dataRoot+"/meta"),
+		testcontainers.VolumeMount(c.volume(id+"-data1"), dataRoot+"/data1"),
+		testcontainers.VolumeMount(c.volume(id+"-data2"), dataRoot+"/data2"),
+	}
+	for _, v := range c.shared {
+		mounts = append(mounts, testcontainers.VolumeMount(c.SharedVolume(v.Name), testcontainers.ContainerMountTarget(v.Path)))
+	}
 	ctr, err := testcontainers.Run(ctx, c.ImageOf(id),
 		testcontainers.WithCmd("server"),
 		testcontainers.WithEnv(env),
 		testcontainers.WithExposedPorts(published...),
 		tcnetwork.WithNetwork(nil, c.edge),
 		tcnetwork.WithNetwork([]string{id}, c.cluster),
-		testcontainers.WithMounts(
-			testcontainers.VolumeMount(c.volume("config"), configDir),
-			testcontainers.VolumeMount(c.volume(id+"-meta"), dataRoot+"/meta"),
-			testcontainers.VolumeMount(c.volume(id+"-data1"), dataRoot+"/data1"),
-			testcontainers.VolumeMount(c.volume(id+"-data2"), dataRoot+"/data2"),
-		),
+		testcontainers.WithMounts(mounts...),
 		testcontainers.WithWaitStrategyAndDeadline(startTimeout, wait.ForLog(`"msg":"node started"`)),
 	)
 	if ctr != nil {
@@ -504,9 +521,44 @@ func (c *Cluster) removeVolumes() {
 	for _, id := range Nodes {
 		names = append(names, c.volume(id+"-meta"), c.volume(id+"-data1"), c.volume(id+"-data2"))
 	}
+	for _, v := range c.shared {
+		names = append(names, c.SharedVolume(v.Name))
+	}
 	for _, name := range names {
 		_, _ = c.docker.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: true})
 	}
+}
+
+// SharedVolume returns the engine's name of a volume of Options.SharedVolumes,
+// for another container - a standalone node - to mount.
+func (c *Cluster) SharedVolume(name string) string {
+	return c.volume("shared-" + name)
+}
+
+// ShellVolume runs a shell script in a helper container that has the volume
+// named - an engine's name, such as SharedVolume returns - mounted at /v, and
+// returns its output. It is how a test looks at, or damages, what the nodes
+// share.
+func (c *Cluster) ShellVolume(volume, script string) string {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	helper, err := testcontainers.Run(ctx, hubmirror.Ref(helperImage),
+		testcontainers.WithCmd("sh", "-c", script),
+		testcontainers.WithMounts(testcontainers.VolumeMount(volume, "/v")),
+		testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(time.Minute)),
+	)
+	if helper != nil {
+		defer func() { _ = helper.Terminate(context.WithoutCancel(ctx)) }()
+	}
+	if err != nil {
+		c.t.Fatalf("helper on %s: %v", volume, err)
+	}
+	out := logsOf(ctx, helper)
+	if state, err := helper.State(ctx); err != nil || state.ExitCode != 0 {
+		c.t.Fatalf("helper on %s exited with %v, %v\n%s", volume, state, err, out)
+	}
+	return out
 }
 
 func (c *Cluster) container(id string) *testcontainers.DockerContainer {

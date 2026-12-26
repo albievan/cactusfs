@@ -2873,6 +2873,24 @@ k8s_claims() {
 	_k8_claims=$(printf '%s\n' "$_k_cl" | printable | k8s_flat | k8s_items .metadata.name | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ *$//')
 }
 
+# k8s_purge_claims: _k8_claims, the release's claims a purge deletes, and
+# _k8_kept, those it keeps: the claims of backup directories (backup-*,
+# ADR-0058) unless --purge-backups - backups that go with the deployment
+# protect little.
+k8s_purge_claims() {
+	k8s_claims
+	_k8_kept=
+	[ "${PURGE_BACKUPS:-0}" = 0 ] || return 0
+	_k_pc_all=$_k8_claims
+	_k8_claims=
+	for _k_pc in $_k_pc_all; do
+		case $_k_pc in
+		backup-*) _k8_kept="$_k8_kept${_k8_kept:+ }$_k_pc" ;;
+		*) _k8_claims="$_k8_claims${_k8_claims:+ }$_k_pc" ;;
+		esac
+	done
+}
+
 # k8s_uninstall: --uninstall, and with --purge k8s_purge (ADR-0033 sections
 # 3 and 7). Everything is asked before anything is removed: the record and
 # the confirmation of a purge, the cluster (the one recorded), the namespace
@@ -3020,8 +3038,9 @@ k8s_secrets_verify_in() {
 # deployment's entry of STATE_DIR. A step that fails ends the run with the
 # entry kept.
 k8s_purge() {
-	k8s_claims
+	k8s_purge_claims
 	_k_pg_claims=$_k8_claims
+	_k_pg_kept=$_k8_kept
 	if [ -n "$_k_pg_claims" ]; then
 		_k_pg_names=
 		for _k_c in $_k_pg_claims; do _k_pg_names="$_k_pg_names persistentvolumeclaim/$_k_c"; done
@@ -3047,6 +3066,9 @@ k8s_purge() {
 	k8s_in_workdir tmp k8s_ns_delete
 	k8s_images_remove
 	k8s_purge_left
+	if [ -n "$_k_pg_kept" ]; then
+		say "purge: kept the claims $_k_pg_kept, the backups (ADR-0058), and so the namespace $_k8_ns: a recovery key opens them without the deployment; delete them with 'kubectl -n $_k8_ns delete pvc $_k_pg_kept'; next time, purge with --purge-backups to delete them with the rest. An --install run at a terminal takes the namespace back, once you type the deployment's name"
+	fi
 	k8s_purge_entry
 }
 
@@ -3066,14 +3088,14 @@ k8s_purge_left() {
 k8s_purge_proof() {
 	_k_pp_start=$(date +%s)
 	while :; do
-		k8s_claims
+		k8s_purge_claims
 		[ -n "$_k8_claims" ] || break
 		_k_pp_now=$(date +%s)
 		[ $((_k_pp_now - _k_pp_start)) -lt "$_k8_wait" ] ||
 			fail "purge: the claims $_k8_claims of $_k8_name are still there after WAIT_TIMEOUT=$_k8_wait s; their Secrets and $STATE are kept"
 		sleep 2
 	done
-	say "purge: no claim of $_k8_name is left in the namespace $_k8_ns"
+	say "purge: no claim of $_k8_name is left in the namespace $_k8_ns${_k8_kept:+ but the backup claims $_k8_kept}"
 	[ -n "$1" ] || return 0
 	_k_pp_kept=
 	while :; do
